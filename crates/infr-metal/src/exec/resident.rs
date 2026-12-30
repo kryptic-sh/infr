@@ -149,6 +149,10 @@ pub(super) struct Resident {
     pub(super) vals: Vec<Vec<f32>>,
     pub(super) dev: Vec<Option<Arc<MtlBuffer>>>,
     pub(super) loc: Vec<Loc>,
+    /// Device buffers checked out from (or newly allocated for) [`MetalBackend::dev_pool`] during
+    /// this non-recording forward; returned to `dev_pool` after the trailing `flush` succeeds.
+    /// Direct-bound `Input`/`Output` buffers are never placed here.
+    pub(super) pooled: Vec<Arc<MtlBuffer>>,
     pub(super) cb: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
     pub(super) enc: Option<Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>>,
     pub(super) tape: Option<Vec<TapeEntry>>,
@@ -347,7 +351,63 @@ impl MetalBackend {
         Ok(r.dev[i].clone().expect("filled just above"))
     }
 
-    /// Get (or allocate) the persistent device output buffer for a tensor, sized for `n` f32s.
+    /// An uninitialized device buffer of `n` f32s (for `dev_dst` kernels that overwrite every
+    /// element they produce, avoiding an O(n) CPU memset on 100+ MiB activation buffers in release
+    /// builds). Debug builds poison with `0xFF` (= NaN as f32), matching
+    /// [`MetalBackend::alloc_uninit`](crate::MetalBackend::alloc_uninit), so partial-write bugs
+    /// surface loudly in tests.
+    fn uninit_buf(&self, n: usize) -> Result<MtlBuffer> {
+        let bytes = n
+            .max(1)
+            .checked_mul(4)
+            .ok_or_else(|| crate::be(format!("uninit_buf: {n} f32s overflows usize bytes")))?;
+        let buf = new_shared_buffer(&self.device, bytes)?;
+        #[cfg(debug_assertions)]
+        // SAFETY: `buf` is a freshly allocated shared-storage buffer of `bytes` bytes.
+        unsafe {
+            std::ptr::write_bytes(buf.contents() as *mut u8, 0xFFu8, bytes);
+        }
+        Ok(buf)
+    }
+
+    /// Take a best-fit reusable buffer of at least `need_bytes` from [`MetalBackend::dev_pool`].
+    fn take_pooled_buf(&self, need_bytes: usize) -> Option<Arc<MtlBuffer>> {
+        let mut pool = self.dev_pool.lock().unwrap();
+        let idx = policy::pick_pooled_buf_index(
+            pool.entries.iter().map(|(_, b)| b.length() as usize),
+            need_bytes,
+        )?;
+        let (_, buf) = pool.entries.swap_remove(idx);
+        #[cfg(debug_assertions)]
+        // SAFETY: `buf` was returned to `dev_pool` after `flush` completed, so no GPU work
+        // references it and `MetalBackend::access` serializes all forwards.
+        unsafe {
+            std::ptr::write_bytes(buf.contents() as *mut u8, 0xFFu8, buf.length() as usize);
+        }
+        Some(buf)
+    }
+
+    /// Advance the pool's forward generation, evict entries idle for more than
+    /// [`policy::POOL_IDLE_FORWARDS_MAX`] forwards, and return this forward's pooled buffers
+    /// tagged with the new generation (once the trailing `flush` has completed and no GPU work
+    /// references them). Preserves reuse across interleaved graphs (e.g. DiffusionGemma's
+    /// `denoise` + `EbPlan`) while bounding growth on monotonically growing intermediates (e.g.
+    /// MLA `TopkMask`).
+    pub(super) fn return_pooled_bufs(&self, r: &mut Resident) {
+        let mut pool = self.dev_pool.lock().unwrap();
+        pool.forward_gen = pool.forward_gen.saturating_add(1);
+        let fwd_gen = pool.forward_gen;
+        pool.entries
+            .retain(|(last_used, _)| policy::pool_entry_survives(*last_used, fwd_gen));
+        for buf in r.pooled.drain(..) {
+            pool.entries.push((fwd_gen, buf));
+        }
+    }
+
+    /// Get (or allocate / reuse from [`MetalBackend::dev_pool`]) the device output buffer for a
+    /// tensor, sized for `n` f32s. Callers overwrite every element they produce (ops that read
+    /// prior values of `dst` — `Copy`, `CopyStrided`, `GatherRows`, `RmsNormAdd` — prepare `dst`
+    /// via `ensure_device` or upload `r.vals[i]` before reaching here).
     pub(super) fn dev_dst(
         &self,
         r: &mut Resident,
@@ -355,9 +415,25 @@ impl MetalBackend {
         n: usize,
     ) -> Result<Arc<MtlBuffer>> {
         let i = id.0 as usize;
-        let big_enough = matches!(&r.dev[i], Some(b) if b.length() as usize >= n * 4);
+        let min_bytes = n
+            .checked_mul(4)
+            .ok_or_else(|| crate::be(format!("dev_dst: {n} f32s overflows usize bytes")))?;
+        let big_enough = matches!(&r.dev[i], Some(b) if b.length() as usize >= min_bytes);
         if !big_enough {
-            r.dev[i] = Some(Arc::new(self.zeros_buf(n)?));
+            let need_bytes = min_bytes.max(4);
+            let buf = if r.tape.is_some() {
+                // Recording a decode replay tape: the tape retains its own buffers for its
+                // lifetime, so keep them out of `dev_pool`.
+                Arc::new(self.zeros_buf(n)?)
+            } else {
+                let b = match self.take_pooled_buf(need_bytes) {
+                    Some(pooled) => pooled,
+                    None => Arc::new(self.uninit_buf(n)?),
+                };
+                r.pooled.push(Arc::clone(&b));
+                b
+            };
+            r.dev[i] = Some(buf);
         }
         Ok(r.dev[i].clone().expect("filled just above"))
     }

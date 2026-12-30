@@ -174,6 +174,56 @@ pub fn select_attention<E>(
     Ok(AttnKernel::Plain)
 }
 
+/// Minimum `kv_len` for the 4-query-row tiled bidirectional `hd > 256` kernel
+/// (`attention_canvas_hd512_q4_f16kv`). Below this length, the f16 K/V cache is already
+/// L2-resident (~138 KiB at `kv_len = 135`, `n_kv = 1`, `hd = 512`), so the 8-way split kernel
+/// (`attention_canvas_hd512_f16kv`) beats `q4`'s 3 barriers/tile + 2 KV splits.
+pub const CANVAS_HD512_Q4_MIN_KV_LEN: usize = 512;
+
+/// Whether a bidirectional attention launch should prefer `attention_canvas_hd512_q4_f16kv`
+/// (subject to its 256-thread pipeline cap).
+pub fn prefer_canvas_hd512_q4(f16: bool, hd: usize, rows: usize, kv_len: usize) -> bool {
+    f16 && hd > 256 && rows >= 4 && kv_len >= CANVAS_HD512_Q4_MIN_KV_LEN
+}
+
+/// Upper bound on pooled buffer reuse for small `dev_dst` requests: requests smaller than half
+/// this size may still reuse any pooled buffer up to this ceiling, while larger buffers (such as
+/// 134 MiB logits/softmax buffers) remain reserved for matching large requests.
+pub const POOL_SMALL_REQUEST_MAX_BYTES: usize = 4096;
+
+/// Maximum number of forwards an unused `dev_dst` pool entry may remain cached before eviction.
+/// Covers interleaved graphs (such as DiffusionGemma alternating the denoise graph with
+/// `EbPlan`'s single-`Op::EbSample` graph, whose outputs are all direct-bound and use no pooled
+/// internals) while bounding pool growth on monotonically growing intermediates (such as MLA
+/// `TopkMask`) to at most `POOL_IDLE_FORWARDS_MAX + 1` working sets.
+pub const POOL_IDLE_FORWARDS_MAX: u64 = 4;
+
+/// Whether a pooled buffer last used on forward `last_used_gen` should be retained after
+/// completing forward `current_gen`.
+pub fn pool_entry_survives(last_used_gen: u64, current_gen: u64) -> bool {
+    current_gen.saturating_sub(last_used_gen) <= POOL_IDLE_FORWARDS_MAX
+}
+
+/// Pick the best-fit pooled device buffer for a `dev_dst` request of `need_bytes` bytes: the
+/// smallest buffer whose length is at least `need_bytes` and at most
+/// `need_bytes.saturating_mul(2).max(POOL_SMALL_REQUEST_MAX_BYTES)` (so a small activation never
+/// steals a 134 MiB logits/softmax buffer and forces a second 134 MiB allocation later in the same
+/// forward).
+pub fn pick_pooled_buf_index(
+    lengths: impl IntoIterator<Item = usize>,
+    need_bytes: usize,
+) -> Option<usize> {
+    let max_bytes = need_bytes
+        .saturating_mul(2)
+        .max(POOL_SMALL_REQUEST_MAX_BYTES);
+    lengths
+        .into_iter()
+        .enumerate()
+        .filter(|&(_, len)| len >= need_bytes && len <= max_bytes)
+        .min_by_key(|&(_, len)| len)
+        .map(|(idx, _)| idx)
+}
+
 /// The capacity, in elements, to allocate for a pooled scratch buffer that holds `have` elements
 /// (`None`: nothing pooled yet) when an op needs `need`, on a device whose largest buffer holds
 /// `max` elements; `None` means the pooled buffer already fits and is reused. Growth at least

@@ -113,6 +113,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Metal pooled intermediate buffers and direct-bound F32 outputs
+  (DiffusionGemma S4c)** — F32 graph outputs that do not alias an input are now
+  written straight into the caller's buffer (no 134 MiB destination allocation
+  or copy-back for DiffusionGemma's `[128, 262144]` logits), and internal device
+  destinations are reused across forwards from a pool that drops buffers idle
+  for more than `POOL_IDLE_FORWARDS_MAX` forwards, skipping the per-forward CPU
+  zero-fill. `attention_canvas_hd512_q4_f16kv` now runs only at `kv_len >= 512`;
+  shorter contexts, whose K/V already fits in cache, stay on
+  `attention_canvas_hd512_f16kv`, which was faster there (#224).
 - **Metal split-K F16 linear for deep-K shapes (DiffusionGemma S4d)** — added
   float-staged `linear_f16_cmm_ks` + `cmm_ks_reduce_unscaled`, which split the K
   dimension of DiffusionGemma's `sc_embT` projection

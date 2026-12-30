@@ -1826,6 +1826,7 @@ fn f32_graph_input_is_direct_bound_without_host_copy() {
         vals: vec![Vec::new(); n],
         dev: vec![None; n],
         loc: vec![Loc::Host; n],
+        pooled: Vec::new(),
         cb: None,
         enc: None,
         tape: None,
@@ -1875,4 +1876,308 @@ fn f32_graph_input_is_direct_bound_without_host_copy() {
     be.download(x_buf.as_ref(), bytemuck::cast_slice_mut(&mut got_x))
         .unwrap();
     assert_eq!(got_x, mutated);
+}
+
+#[test]
+fn direct_bind_f32_output_refuses_aliased_or_undersized_buffers() {
+    assert!(direct_bind_f32_output(
+        DType::F32,
+        128 * 262_144,
+        128 * 262_144 * 4,
+        false
+    ));
+    assert!(!direct_bind_f32_output(
+        DType::F32,
+        128 * 262_144,
+        128 * 262_144 * 4,
+        true
+    ));
+    assert!(!direct_bind_f32_output(DType::F32, 4, 12, false));
+    assert!(!direct_bind_f32_output(DType::F16, 4, 16, false));
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn f32_graph_output_is_direct_bound_without_alloc_or_copy() {
+    let be = MetalBackend::new().expect("Metal backend");
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![4], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![4], DType::F32));
+    g.push(Op::Scale {
+        x,
+        dst,
+        n: 4,
+        s: 2.5,
+    });
+
+    let init = [1.0f32, -2.0, 3.0, 4.0];
+    let x_buf = be.alloc(16, BufferUsage::Activations).unwrap();
+    be.upload(x_buf.as_ref(), bytemuck::cast_slice(&init))
+        .unwrap();
+    let dst_buf = be.alloc(16, BufferUsage::Activations).unwrap();
+    let mut bindings = Bindings::new();
+    bindings.bind(x, x_buf.as_ref());
+    bindings.bind(dst, dst_buf.as_ref());
+
+    // Execute the full graph: `x` and `dst` are both direct-bound, so `dev_dst` never allocates
+    // or populates `dev_pool`, and `write_back` does not need a host copy.
+    let plan = be.compile(&g).unwrap();
+    be.execute(plan.as_ref(), &bindings).unwrap();
+    assert!(
+        be.dev_pool.lock().unwrap().entries.is_empty(),
+        "direct-bound f32 output must not allocate a pooled destination buffer"
+    );
+    let mut got = [0f32; 4];
+    be.download(dst_buf.as_ref(), bytemuck::cast_slice_mut(&mut got))
+        .unwrap();
+    assert_eq!(got, [2.5, -5.0, 7.5, 10.0]);
+
+    // Verify directly that `dev_dst` returns the pre-bound output buffer without allocation and
+    // `write_back` leaves the host mirror untouched.
+    let n = g.tensors.len();
+    let mut r = Resident {
+        vals: vec![Vec::new(); n],
+        dev: vec![None; n],
+        loc: vec![Loc::Host; n],
+        pooled: Vec::new(),
+        cb: None,
+        enc: None,
+        tape: None,
+        posbuf: None,
+        fused: std::collections::HashMap::new(),
+        csb: None,
+        csb_idx: 0,
+        op_samples: Vec::new(),
+        cur_op: "",
+        dynpos: None,
+    };
+    let di = dst.0 as usize;
+    let bound_raw = metal_buf(dst_buf.as_ref()).raw.clone();
+    let bound_ptr = bound_raw.contents();
+    r.dev[di] = Some(Arc::new(bound_raw));
+    let returned = be.dev_dst(&mut r, dst, 4).unwrap();
+    assert_eq!(returned.contents(), bound_ptr);
+    assert!(r.pooled.is_empty());
+    r.loc[di] = Loc::Device;
+    be.write_back(&g, &bindings, &mut r).unwrap();
+    assert!(
+        r.vals[di].is_empty(),
+        "write_back must skip downloading a direct-bound device output"
+    );
+
+    // Aliasing case: binding `dst` to `x_buf` must NOT direct-bind `dst`, so it allocates a
+    // separate destination buffer and writes back cleanly.
+    let mut aliased = Bindings::new();
+    aliased.bind(x, x_buf.as_ref());
+    aliased.bind(dst, x_buf.as_ref());
+    be.execute(plan.as_ref(), &aliased).unwrap();
+    assert_eq!(
+        be.dev_pool.lock().unwrap().entries.len(),
+        1,
+        "aliased output must use a pooled destination buffer instead of racing with input"
+    );
+    be.download(x_buf.as_ref(), bytemuck::cast_slice_mut(&mut got))
+        .unwrap();
+    assert_eq!(got, [2.5, -5.0, 7.5, 10.0]);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn repeated_forwards_reuse_internal_dev_dst_buffers() {
+    let be = MetalBackend::new().expect("Metal backend");
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![16], DType::F32));
+    let mid = g.internal(TensorDesc::new(vec![16], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![16], DType::F32));
+    g.push(Op::Scale {
+        x,
+        dst: mid,
+        n: 16,
+        s: 2.0,
+    });
+    g.push(Op::Scale {
+        x: mid,
+        dst,
+        n: 16,
+        s: 3.0,
+    });
+
+    let x_buf = be.alloc(16 * 4, BufferUsage::Activations).unwrap();
+    let dst_buf = be.alloc(16 * 4, BufferUsage::Activations).unwrap();
+    let mut bindings = Bindings::new();
+    bindings.bind(x, x_buf.as_ref());
+    bindings.bind(dst, dst_buf.as_ref());
+    let plan = be.compile(&g).unwrap();
+
+    // Forward 1: allocates one internal buffer for `mid` and returns it to `dev_pool`.
+    let in1: Vec<f32> = (0..16).map(|i| i as f32 + 1.0).collect();
+    be.upload(x_buf.as_ref(), bytemuck::cast_slice(&in1))
+        .unwrap();
+    be.execute(plan.as_ref(), &bindings).unwrap();
+    let first_buf = {
+        let pool = be.dev_pool.lock().unwrap();
+        assert_eq!(
+            pool.entries.len(),
+            1,
+            "only the internal tensor should be pooled"
+        );
+        Arc::clone(&pool.entries[0].1)
+    };
+    let mut got = vec![0f32; 16];
+    be.download(dst_buf.as_ref(), bytemuck::cast_slice_mut(&mut got))
+        .unwrap();
+    assert_eq!(got, in1.iter().map(|v| v * 6.0).collect::<Vec<_>>());
+
+    // Forward 2: checks out and returns the exact same `Arc<MtlBuffer>` without reallocating.
+    let in2: Vec<f32> = (0..16).map(|i| -(i as f32) - 0.5).collect();
+    be.upload(x_buf.as_ref(), bytemuck::cast_slice(&in2))
+        .unwrap();
+    be.execute(plan.as_ref(), &bindings).unwrap();
+    let second_buf = {
+        let pool = be.dev_pool.lock().unwrap();
+        assert_eq!(
+            pool.entries.len(),
+            1,
+            "pool must not grow across identical forwards"
+        );
+        Arc::clone(&pool.entries[0].1)
+    };
+    assert!(
+        Arc::ptr_eq(&first_buf, &second_buf),
+        "repeated forwards must reuse the same pooled Arc<MtlBuffer>"
+    );
+    assert_eq!(first_buf.contents(), second_buf.contents());
+    be.download(dst_buf.as_ref(), bytemuck::cast_slice_mut(&mut got))
+        .unwrap();
+    assert_eq!(got, in2.iter().map(|v| v * 6.0).collect::<Vec<_>>());
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn growing_internal_dev_dst_evicts_stale_pooled_buffers() {
+    let be = MetalBackend::new().expect("Metal backend");
+    let max_retained = policy::POOL_IDLE_FORWARDS_MAX as usize + 1;
+    let total_steps = max_retained + 2;
+    let first_n = 2048usize;
+    // Strictly growing sizes above `POOL_SMALL_REQUEST_MAX_BYTES` so no step can reuse a smaller
+    // prior buffer (mirrors MLA `TopkMask` growing with `kv_len` across prefill chunks).
+    for step in 0..total_steps {
+        let n = first_n + step * 2048;
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![n], DType::F32));
+        let mid = g.internal(TensorDesc::new(vec![n], DType::F32));
+        let dst = g.output(TensorDesc::new(vec![n], DType::F32));
+        g.push(Op::Scale {
+            x,
+            dst: mid,
+            n: n as u32,
+            s: 2.0,
+        });
+        g.push(Op::Scale {
+            x: mid,
+            dst,
+            n: n as u32,
+            s: 3.0,
+        });
+
+        let x_buf = be.alloc(n * 4, BufferUsage::Activations).unwrap();
+        let dst_buf = be.alloc(n * 4, BufferUsage::Activations).unwrap();
+        let mut bindings = Bindings::new();
+        bindings.bind(x, x_buf.as_ref());
+        bindings.bind(dst, dst_buf.as_ref());
+        let plan = be.compile(&g).unwrap();
+        be.execute(plan.as_ref(), &bindings).unwrap();
+
+        let pool = be.dev_pool.lock().unwrap();
+        assert!(
+            pool.entries.len() <= max_retained,
+            "dev_pool must stay bounded to POOL_IDLE_FORWARDS_MAX + 1 ({max_retained}) entries, \
+             got {} at step {step}",
+            pool.entries.len()
+        );
+    }
+    let pool = be.dev_pool.lock().unwrap();
+    assert_eq!(pool.entries.len(), max_retained);
+    assert!(
+        !pool
+            .entries
+            .iter()
+            .any(|(_, b)| b.length() as usize == first_n * 4),
+        "oldest stale buffer must be evicted once idle past POOL_IDLE_FORWARDS_MAX forwards"
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn interleaved_direct_bound_graph_preserves_pooled_internal_buffers() {
+    let be = MetalBackend::new().expect("Metal backend");
+    // Graph A has a pooled internal tensor (like DiffusionGemma's denoise graph with Softmax).
+    let mut ga = Graph::new();
+    let xa = ga.input(TensorDesc::new(vec![16], DType::F32));
+    let mid = ga.internal(TensorDesc::new(vec![16], DType::F32));
+    let dsta = ga.output(TensorDesc::new(vec![16], DType::F32));
+    ga.push(Op::Scale {
+        x: xa,
+        dst: mid,
+        n: 16,
+        s: 2.0,
+    });
+    ga.push(Op::Scale {
+        x: mid,
+        dst: dsta,
+        n: 16,
+        s: 3.0,
+    });
+
+    // Graph B has only direct-bound inputs/outputs and zero internals (like EbPlan's EbSample).
+    let mut gb = Graph::new();
+    let xb = gb.input(TensorDesc::new(vec![16], DType::F32));
+    let dstb = gb.output(TensorDesc::new(vec![16], DType::F32));
+    gb.push(Op::Scale {
+        x: xb,
+        dst: dstb,
+        n: 16,
+        s: 0.5,
+    });
+
+    let x_buf = be.alloc(16 * 4, BufferUsage::Activations).unwrap();
+    let dst_buf = be.alloc(16 * 4, BufferUsage::Activations).unwrap();
+    let mut binds_a = Bindings::new();
+    binds_a.bind(xa, x_buf.as_ref());
+    binds_a.bind(dsta, dst_buf.as_ref());
+    let mut binds_b = Bindings::new();
+    binds_b.bind(xb, x_buf.as_ref());
+    binds_b.bind(dstb, dst_buf.as_ref());
+
+    let plan_a = be.compile(&ga).unwrap();
+    let plan_b = be.compile(&gb).unwrap();
+
+    // Forward 1 (Graph A): allocates and pools `mid`.
+    be.execute(plan_a.as_ref(), &binds_a).unwrap();
+    let first_buf = {
+        let pool = be.dev_pool.lock().unwrap();
+        assert_eq!(pool.entries.len(), 1);
+        Arc::clone(&pool.entries[0].1)
+    };
+
+    // Forward 2 (Graph B): uses no pooled internals, must NOT evict Graph A's buffer.
+    be.execute(plan_b.as_ref(), &binds_b).unwrap();
+    assert_eq!(
+        be.dev_pool.lock().unwrap().entries.len(),
+        1,
+        "interleaved direct-bound graph must not evict Graph A's pooled buffer"
+    );
+
+    // Forward 3 (Graph A): reuses the exact same `Arc<MtlBuffer>` from Forward 1.
+    be.execute(plan_a.as_ref(), &binds_a).unwrap();
+    let second_buf = {
+        let pool = be.dev_pool.lock().unwrap();
+        assert_eq!(pool.entries.len(), 1);
+        Arc::clone(&pool.entries[0].1)
+    };
+    assert!(
+        Arc::ptr_eq(&first_buf, &second_buf),
+        "Graph A's second forward must reuse the same pooled Arc<MtlBuffer> across Graph B"
+    );
+    assert_eq!(first_buf.contents(), second_buf.contents());
 }

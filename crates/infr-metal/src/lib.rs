@@ -73,6 +73,15 @@ pub struct WorkingSet {
 #[derive(Clone)]
 pub(crate) struct MtlBuffer(Retained<ProtocolObject<dyn MTLBuffer>>);
 
+/// Generation-aged pool of reusable `dev_dst` buffers: `forward_gen` increments on each completed
+/// `run_graph` walk (recording or not; tape replays and failed forwards do not advance it), and
+/// each entry records the last generation that used it.
+#[derive(Default)]
+pub(crate) struct DevPool {
+    pub(crate) forward_gen: u64,
+    pub(crate) entries: Vec<(u64, Arc<MtlBuffer>)>,
+}
+
 // SAFETY: Objective-C retain/release is atomic, Apple documents `MTLBuffer` as thread-safe for
 // concurrent use, and `infr-metal` serializes all host reads/writes and GPU submits touching a
 // buffer's contents under `MetalBackend::access`.
@@ -246,6 +255,13 @@ pub struct MetalBackend {
     /// writes after the previous layer's reads.
     pub(crate) scratch:
         std::sync::Mutex<std::collections::HashMap<u8, (usize, std::sync::Arc<MtlBuffer>)>>,
+    /// Generation-aged pool of reusable `dev_dst` destination buffers (see [`DevPool`]). Entries
+    /// checked out during a non-recording forward are re-tagged on return after `flush`, and
+    /// entries idle for more than [`policy::POOL_IDLE_FORWARDS_MAX`] forwards are evicted. Keeps
+    /// large intermediates (e.g. DiffusionGemma's 134 MiB `[128, 262144]` Softmax output) alive
+    /// across interleaved graphs (`denoise` + `EbPlan`) while bounding growth on monotonically
+    /// growing intermediates (e.g. MLA `TopkMask`).
+    pub(crate) dev_pool: std::sync::Mutex<DevPool>,
     /// Cached host [`infr_core::math::rope_freqs`] tables in device buffers, keyed by
     /// `(theta.to_bits(), rope_dim)`. Kept for the backend's life so recorded decode-replay
     /// tapes that bind one never outlive it.
@@ -360,6 +376,7 @@ impl MetalBackend {
             replay: std::sync::Mutex::new(None),
             dispatch_log: route::DispatchLog::default(),
             scratch: std::sync::Mutex::new(std::collections::HashMap::new()),
+            dev_pool: std::sync::Mutex::new(DevPool::default()),
             rope_freq_tables: std::sync::Mutex::new(std::collections::HashMap::new()),
             cfg,
         })

@@ -147,6 +147,37 @@ total GPU device time):
   `kernel_names`, `msl_shader_lint`, `aarch64-apple-darwin` cross-clippy, and
   before/after M3 Max `infr bench` numbers on `#224`.
 
+### S4c — `attention_canvas_hd512_q4_f16kv` `kv_len >= 512` gate & zero-realloc `dev_dst` _(implemented)_
+
+- **Code (targets `cd2b7f2` M3 Max profile on `#224` — `Softmax` 542 ms +
+  `linear_q6k_cmm` 531 ms CPU encode + short-context `q4` regression):**
+  - Gate `attention_canvas_hd512_q4_f16kv` in
+    `crates/infr-metal/src/exec/attention.rs` (`policy::prefer_canvas_hd512_q4`)
+    to `kv_len >= 512` so short contexts where K/V is already L2-resident stay
+    on the 8-way split `attention_canvas_hd512_f16kv`.
+  - Pre-bind non-aliasing `DType::F32` `TensorKind::Output` `MTLBuffer`s into
+    `Resident::dev` in `crates/infr-metal/src/exec.rs`
+    (`direct_bind_f32_output`), so LM-head writes go directly into
+    `sc_ping[write]` with no 134 MiB destination allocation and no `write_back`
+    copy.
+  - Pool non-recording `dev_dst` buffers in a generation-aged
+    `MetalBackend::dev_pool` (`crates/infr-metal/src/exec/resident.rs`,
+    `policy::pick_pooled_buf_index`, `policy::POOL_IDLE_FORWARDS_MAX`),
+    re-tagging each forward's checkouts after `flush` and evicting entries idle
+    for more than `POOL_IDLE_FORWARDS_MAX` forwards (preserving reuse across
+    interleaved graphs like `denoise` + `EbPlan` while bounding growth on
+    monotonically growing intermediates), and skipping release-build CPU
+    zero-fills on `dev_dst` allocations (debug builds poison with `0xFF`).
+- **Verified by:** Linux host + `aarch64-apple-darwin` cross-clippy
+  (`-D warnings`), `cargo doc -D warnings`, and local unit/policy tests
+  (`crates/infr-metal/src/policy/policy_tests.rs`, `kernel_names`, `pcache`,
+  `device_facts`); GPU-gated tests (`#[ignore = "requires a Metal GPU"]` in
+  `crates/infr-metal/src/exec/exec_tests.rs` — direct-bound F32 output,
+  repeated-forward reuse, interleaved direct-bound graph reuse, and growing-size
+  eviction — and `crates/infr-metal/tests/parity/attention.rs` — `kv_len < 512`
+  vs `>= 512` routing assertions) run in `ci.yml`'s macOS job with
+  `--include-ignored` on push; M3 Max confirmation pending on `#224`.
+
 ### S4d — Float-staged split-K cooperative F16 GEMM (`linear_f16_cmm_ks`) for deep-K `sc_embT` _(implemented)_
 
 - **Code (targets `sc_embT` `[128, 262144] × [262144, 2816]` — 5.57s / 8.23% in

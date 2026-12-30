@@ -1789,9 +1789,10 @@ fn attention_causal_hd512_decode_and_prefill_parity() {
 
 /// Bidirectional `head_dim = 512` (`AttnMask::Canvas` — DiffusionGemma's global layers — over F16
 /// and F32 caches, plus `BidirectionalSwa`, `BidirectionalAlibi`, `BidirectionalLeftWindow`, and
-/// per-head sinks): routes `rows < 4` (and F32 caches) to `attention_canvas_hd512_*`, and
-/// `rows >= 4` on F16 caches (including exact tiles `rows = 4` and partial tails `rows = 10, 17`)
-/// to the 4-query-row tiled `attention_canvas_hd512_q4_f16kv`, matching the CPU reference.
+/// per-head sinks): routes `rows < 4`, `kv_len < 512`, and F32 caches to
+/// `attention_canvas_hd512_*`, and `rows >= 4 && kv_len >= 512` on F16 caches (including exact
+/// tiles `rows = 4` and partial tails `rows = 10, 17`) to the 4-query-row tiled
+/// `attention_canvas_hd512_q4_f16kv`, matching the CPU reference.
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn attention_bidir_hd512_matches_reference() {
@@ -1799,8 +1800,9 @@ fn attention_bidir_hd512_matches_reference() {
     let cpu = CpuBackend::new();
     let cases = [
         (
-            "hd512 canvas f16 rows=1",
+            "hd512 canvas f16 rows=1 kv_len=136",
             1usize,
+            136usize,
             AttnMask::Canvas { lo: 40 },
             DType::F16,
             false,
@@ -1808,100 +1810,140 @@ fn attention_bidir_hd512_matches_reference() {
             720u64,
         ),
         (
-            "hd512 canvas f16 rows=4",
+            "hd512 canvas f16 rows=4 kv_len=136 stays on 8-split",
             4,
+            136,
             AttnMask::Canvas { lo: 40 },
-            DType::F16,
-            false,
-            "attention_canvas_hd512_q4_f16kv",
-            721,
-        ),
-        (
-            "hd512 canvas f16 rows=10 tail",
-            10,
-            AttnMask::Canvas { lo: 40 },
-            DType::F16,
-            false,
-            "attention_canvas_hd512_q4_f16kv",
-            722,
-        ),
-        (
-            "hd512 canvas f16 rows=17",
-            17,
-            AttnMask::Canvas { lo: 40 },
-            DType::F16,
-            false,
-            "attention_canvas_hd512_q4_f16kv",
-            723,
-        ),
-        (
-            "hd512 canvas f32 rows=17",
-            17,
-            AttnMask::Canvas { lo: 40 },
-            DType::F32,
-            false,
-            "attention_canvas_hd512_f32",
-            724,
-        ),
-        (
-            "hd512 bidir swa f16 rows=1",
-            1,
-            AttnMask::BidirectionalSwa(32),
             DType::F16,
             false,
             "attention_canvas_hd512_f16kv",
+            721,
+        ),
+        (
+            "hd512 canvas f16 rows=17 kv_len=136 stays on 8-split",
+            17,
+            136,
+            AttnMask::Canvas { lo: 40 },
+            DType::F16,
+            false,
+            "attention_canvas_hd512_f16kv",
+            722,
+        ),
+        (
+            "hd512 canvas f16 rows=1 kv_len=512",
+            1,
+            512,
+            AttnMask::Canvas { lo: 40 },
+            DType::F16,
+            false,
+            "attention_canvas_hd512_f16kv",
+            723,
+        ),
+        (
+            "hd512 canvas f16 rows=4 kv_len=512",
+            4,
+            512,
+            AttnMask::Canvas { lo: 40 },
+            DType::F16,
+            false,
+            "attention_canvas_hd512_q4_f16kv",
+            724,
+        ),
+        (
+            "hd512 canvas f16 rows=10 tail kv_len=520",
+            10,
+            520,
+            AttnMask::Canvas { lo: 40 },
+            DType::F16,
+            false,
+            "attention_canvas_hd512_q4_f16kv",
             725,
         ),
         (
-            "hd512 bidir swa f16 rows=4",
-            4,
-            AttnMask::BidirectionalSwa(32),
+            "hd512 canvas f16 rows=17 kv_len=520",
+            17,
+            520,
+            AttnMask::Canvas { lo: 40 },
             DType::F16,
             false,
             "attention_canvas_hd512_q4_f16kv",
             726,
         ),
         (
-            "hd512 bidir swa f16 rows=10 tail",
-            10,
-            AttnMask::BidirectionalSwa(32),
-            DType::F16,
+            "hd512 canvas f32 rows=17 kv_len=512",
+            17,
+            512,
+            AttnMask::Canvas { lo: 40 },
+            DType::F32,
             false,
-            "attention_canvas_hd512_q4_f16kv",
+            "attention_canvas_hd512_f32",
             727,
         ),
         (
-            "hd512 bidir swa f16 rows=17",
-            17,
+            "hd512 bidir swa f16 rows=1 kv_len=512",
+            1,
+            512,
+            AttnMask::BidirectionalSwa(32),
+            DType::F16,
+            false,
+            "attention_canvas_hd512_f16kv",
+            728,
+        ),
+        (
+            "hd512 bidir swa f16 rows=4 kv_len=512",
+            4,
+            512,
             AttnMask::BidirectionalSwa(32),
             DType::F16,
             false,
             "attention_canvas_hd512_q4_f16kv",
-            728,
+            729,
         ),
         (
-            "hd512 bidir alibi+sinks f16 rows=10",
+            "hd512 bidir swa f16 rows=10 tail kv_len=520",
             10,
+            520,
+            AttnMask::BidirectionalSwa(32),
+            DType::F16,
+            false,
+            "attention_canvas_hd512_q4_f16kv",
+            730,
+        ),
+        (
+            "hd512 bidir swa f16 rows=17 kv_len=520",
+            17,
+            520,
+            AttnMask::BidirectionalSwa(32),
+            DType::F16,
+            false,
+            "attention_canvas_hd512_q4_f16kv",
+            731,
+        ),
+        (
+            "hd512 bidir alibi+sinks f16 rows=10 kv_len=512",
+            10,
+            512,
             AttnMask::BidirectionalAlibi {
                 max_bias_bits: 8.0f32.to_bits(),
             },
             DType::F16,
             true,
             "attention_canvas_hd512_q4_f16kv",
-            729,
+            732,
         ),
         (
-            "hd512 bidir left window f16 rows=10",
+            "hd512 bidir left window f16 rows=10 kv_len=512",
             10,
+            512,
             AttnMask::BidirectionalLeftWindow(48),
             DType::F16,
             false,
             "attention_canvas_hd512_q4_f16kv",
-            730,
+            733,
         ),
     ];
-    let (kv_len, nh, nkv, hd) = (136usize, 4usize, 1usize, 512usize);
-    for (what, rows, mask, kv, with_sinks, expected_kern, seed) in cases {
+    let (nh, nkv, hd) = (4usize, 1usize, 512usize);
+    for (what, rows, kv_len, mask, kv, with_sinks, expected_kern, seed) in cases {
         let cache = |v: &[f32]| {
             if kv == DType::F16 {
                 f16_bytes(v)

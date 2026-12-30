@@ -343,6 +343,48 @@ fn a_per_token_growing_request_reallocates_logarithmically() {
     assert!(cap >= 4096 * row && cap < 2 * 4096 * row);
 }
 
+#[test]
+fn canvas_hd512_q4_is_gated_to_kv_len_at_least_512() {
+    assert!(!prefer_canvas_hd512_q4(true, 512, 128, 135));
+    assert!(!prefer_canvas_hd512_q4(true, 512, 4, 511));
+    assert!(prefer_canvas_hd512_q4(true, 512, 4, 512));
+    assert!(prefer_canvas_hd512_q4(true, 512, 128, 1024));
+    assert!(!prefer_canvas_hd512_q4(true, 512, 3, 512));
+    assert!(!prefer_canvas_hd512_q4(true, 256, 4, 512));
+    assert!(!prefer_canvas_hd512_q4(false, 512, 4, 512));
+}
+
+#[test]
+fn pooled_dev_dst_picks_best_fit_without_stealing_oversized_buffers() {
+    const BIG_BYTES: usize = 128 * 262_144 * 4;
+    let small_cap = POOL_SMALL_REQUEST_MAX_BYTES;
+    assert_eq!(pick_pooled_buf_index([], small_cap), None);
+    // A small request must not steal a 134 MiB buffer.
+    assert_eq!(pick_pooled_buf_index([BIG_BYTES], small_cap), None);
+    // A 134 MiB request picks the exact match over a larger one.
+    assert_eq!(
+        pick_pooled_buf_index([small_cap, BIG_BYTES + small_cap, BIG_BYTES], BIG_BYTES),
+        Some(2)
+    );
+    // Small requests reuse buffers up to `POOL_SMALL_REQUEST_MAX_BYTES`.
+    assert_eq!(
+        pick_pooled_buf_index([small_cap, 256, BIG_BYTES], 16),
+        Some(1)
+    );
+    assert_eq!(pick_pooled_buf_index([small_cap * 2, BIG_BYTES], 16), None);
+}
+
+#[test]
+fn pool_entry_survives_up_to_idle_forward_limit() {
+    for idle in 0..=POOL_IDLE_FORWARDS_MAX {
+        assert!(
+            pool_entry_survives(1, 1 + idle),
+            "entry idle for {idle} forwards must survive"
+        );
+    }
+    assert!(!pool_entry_survives(1, 1 + POOL_IDLE_FORWARDS_MAX + 1));
+}
+
 /// The static walk's live-position decision (`static_walk_live_positions`) on graphs shaped
 /// like a llama decode step: plain `Rope` for Q and K, one f16 KV write and one causal
 /// attention row. `with` adds or changes ops before the graph is judged.

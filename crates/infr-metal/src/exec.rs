@@ -310,6 +310,19 @@ fn direct_bind_f32_input(dtype: DType, numel: usize, buf_bytes: usize) -> bool {
     dtype == DType::F32 && numel.checked_mul(4).is_some_and(|need| buf_bytes >= need)
 }
 
+/// Whether a bound `TensorKind::Output` can be pre-bound directly into `Resident::dev` so GPU ops
+/// write straight into the caller's buffer without allocating a destination buffer or copying in
+/// `write_back`. Requires `DType::F32`, enough capacity, and no aliasing with any bound `Input` or
+/// already-direct-bound `Output` (which would turn a read-then-write graph into an in-place race).
+fn direct_bind_f32_output(
+    dtype: DType,
+    numel: usize,
+    buf_bytes: usize,
+    aliases_other: bool,
+) -> bool {
+    !aliases_other && direct_bind_f32_input(dtype, numel, buf_bytes)
+}
+
 /// What recording needs beyond a plain walk (`replay_shape` held): the tape must read and write
 /// the BOUND buffers, not per-execute host-mirror copies — the engine mutates the bound
 /// hidden/positions buffers between replays and reads logits from its bound buffer. So f32
@@ -434,6 +447,7 @@ impl MetalBackend {
             vals: vec![Vec::new(); n],
             dev: vec![None; n],
             loc: vec![Loc::Host; n],
+            pooled: Vec::new(),
             cb: None,
             enc: None,
             tape: record.then(Vec::new),
@@ -456,14 +470,48 @@ impl MetalBackend {
         if record {
             bind_for_record(g, bindings, &mut r);
         }
+        // Track bound Input (and already-direct-bound Output) buffer identities so non-recording
+        // walks only direct-bind a `TensorKind::Output` when its buffer does not alias another
+        // live binding.
+        let mut bound_uids: Vec<u64> = if record {
+            Vec::new()
+        } else {
+            g.tensors
+                .iter()
+                .enumerate()
+                .filter(|(_, decl)| decl.kind == TensorKind::Input)
+                .filter_map(|(i, _)| bindings.get(TensorId(i as u32)).map(|b| metal_buf(b).uid))
+                .collect()
+        };
         // Per-kind working-store setup, classified by the shared `infr_core::exec::Provision` (the
         // cpu interpreter makes the identical calls). An `F32` `Input` already lives in a shared
         // `MTLBuffer`, so bind its handle directly into `r.dev[i]` (`Loc::Device`) instead of
-        // copying through the host mirror `r.vals[i]` and re-uploading on first GPU use.
+        // copying through the host mirror `r.vals[i]` and re-uploading on first GPU use. Likewise,
+        // a non-aliasing bound `F32` `Output` pre-binds its `MTLBuffer` into `r.dev[i]` (leaving
+        // `r.loc[i] = Loc::Host` until a GPU op writes it) so `dev_dst` writes straight into the
+        // caller's buffer with no destination allocation and no `write_back` copy.
         for (id, decl, p) in infr_core::exec::provisions(g) {
             let i = id.0 as usize;
             match p {
-                Provision::Zero => r.vals[i] = vec![0f32; decl.desc.numel()],
+                Provision::Zero => {
+                    r.vals[i] = vec![0f32; decl.desc.numel()];
+                    if !record
+                        && decl.kind == TensorKind::Output
+                        && let Some(bound) = bindings.get(id)
+                    {
+                        let buf = metal_buf(bound);
+                        let aliases = bound_uids.contains(&buf.uid);
+                        if direct_bind_f32_output(
+                            decl.desc.dtype,
+                            decl.desc.numel(),
+                            buf.raw.length() as usize,
+                            aliases,
+                        ) {
+                            r.dev[i] = Some(Arc::new(buf.raw.clone()));
+                            bound_uids.push(buf.uid);
+                        }
+                    }
+                }
                 Provision::Load if record && decl.desc.dtype == DType::F32 => {}
                 Provision::Load => {
                     let buf = metal_buf(bindings.get(id).expect("metal backend: unbound Input"));
@@ -519,6 +567,7 @@ impl MetalBackend {
         self.write_back(g, bindings, &mut r)?;
         // Close any trailing batch (an Internal-only tail never pulled to host).
         self.flush(&mut r)?;
+        self.return_pooled_bufs(&mut r);
         Ok(r.tape.take())
     }
 

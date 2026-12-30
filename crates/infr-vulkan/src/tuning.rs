@@ -998,8 +998,12 @@ pub(crate) struct Tuning {
     /// to the seam through `Backend::moe_experts_int8` for its prefill chunk cap.
     pub moe_int8_experts: bool,
     /// `moe.coopmat_experts`: opt-in int8 cooperative-matrix `EXPERT_GRID` batched MoE expert
-    /// GEMM (`native_gemm_i8cm_*_xp` / `_xp32`) for `Q4_K`, `Q6_K`, and `MXFP4`.
+    /// GEMM (`native_gemm_i8cm_*_xp` / `_xp32`, and `native_gemm_i8cm_cm2_*_xp` / `_xp32` when
+    /// coopmat2 is active) for `Q4_K` and `Q6_K`.
     pub moe_coopmat_experts: bool,
+    /// `moe.coopmat_mxfp4`: opt-in int8 cooperative-matrix `EXPERT_GRID` batched MoE expert
+    /// GEMM (`native_gemm_i8cm_mxfp4_xp` / `_xp32`) for `MXFP4`.
+    pub moe_coopmat_mxfp4: bool,
     /// `moe.coopvec`: opt-in `VK_NV_cooperative_vector` MoE expert GEMV over an F16 expert bank
     /// (`native_idm_f16_coopvec`, requires `caps.f16 && caps.coopvec_f16_f32`,
     /// `in_f % 32 == 0 && out_f % 16 == 0`, and a 64-byte aligned arena base and per-expert
@@ -1255,10 +1259,21 @@ impl Tuning {
         caps.i8_dot && !self.float_lineup(caps)
     }
 
-    /// Whether int8 cooperative-matrix kernels (`i8cm_q8`, `i8cm_kq`, `moe.coopmat_experts`) are
-    /// allowed by the lineup: disabled under `linear.lineup = float`.
+    /// Whether int8 cooperative-matrix kernels (`i8cm_q8`, `i8cm_kq`, `moe.coopmat_experts`,
+    /// `moe.coopmat_mxfp4`) are allowed by the lineup: disabled under `linear.lineup = float`.
     pub fn int8_coopmat_allowed(&self) -> bool {
         self.linear_lineup != LinearLineup::Float
+    }
+
+    /// Whether the int8 cooperative-matrix `EXPERT_GRID` batched MoE expert GEMM is enabled for
+    /// `dtype`: `moe.coopmat_experts` covers `Q4_K` and `Q6_K`, while `moe.coopmat_mxfp4` covers
+    /// `MXFP4`.
+    pub fn moe_coopmat_for(&self, dtype: infr_core::DType) -> bool {
+        match dtype {
+            infr_core::DType::Q4K | infr_core::DType::Q6K => self.moe_coopmat_experts,
+            infr_core::DType::Mxfp4 => self.moe_coopmat_mxfp4,
+            _ => false,
+        }
     }
 
     /// `gemm.mmq_lo` for `dt`: whether the non-coopmat tier's int8 prefill GEMMs run on two int8

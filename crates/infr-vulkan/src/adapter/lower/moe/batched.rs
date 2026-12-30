@@ -4,6 +4,15 @@
 use super::*;
 use crate::recorder::{ActBias, DownBias, GateUp, Q8Out};
 
+/// Whether `dt` at `(k, n)` can dispatch the int8 cooperative-matrix `EXPERT_GRID` GEMM on
+/// `be_` (`moe.coopmat_experts` for `Q4_K`/`Q6_K`, `moe.coopmat_mxfp4` for `MXFP4`).
+fn i8cm_xp_stage_ok(be_: &VulkanBackend, dt: infr_core::DType, k: usize, n: usize) -> bool {
+    be_.moe_i8cm_ready(dt)
+        && crate::kernels::native_gemm_i8cm_kq_xp_block_align(dt).is_some_and(|align| {
+            k.is_multiple_of(align) && k.is_multiple_of(64) && n.is_multiple_of(64)
+        })
+}
+
 /// The batched arm of [`moe_ffn`]: route on the GPU into packed per-expert buckets, then one
 /// dispatch per stage of the int8 expert GEMMs.
 pub(super) fn batched_ffn(
@@ -140,14 +149,10 @@ fn batched_ffn_with_mode(
         let dsa = pooled(pool, be_, "moe_dsa", npad * (nff / 32) * 2)?;
         // `quant_q8.experts_hi`: each stage whose GEMMs all have an outlier build quantizes
         // on it and carries each block's outlier remainder (`vec2`, 8 bytes a block), unless the
-        // opt-in int8 cooperative-matrix `EXPERT_GRID` tier (`moe.coopmat_experts`) takes that
-        // stage.
-        let i8cm_stage_ok = |dt: infr_core::DType, k: usize, n: usize| {
-            be_.moe_i8cm_ready()
-                && crate::kernels::native_gemm_i8cm_kq_xp_block_align(dt).is_some_and(|align| {
-                    k.is_multiple_of(align) && k.is_multiple_of(64) && n.is_multiple_of(64)
-                })
-        };
+        // opt-in int8 cooperative-matrix `EXPERT_GRID` tier (`moe.coopmat_experts` for
+        // `Q4_K`/`Q6_K`, `moe.coopmat_mxfp4` for `MXFP4`) takes that stage.
+        let i8cm_stage_ok =
+            |dt: infr_core::DType, k: usize, n: usize| i8cm_xp_stage_ok(be_, dt, k, n);
         let gu_i8cm = i8cm_stage_ok(gdt, ne, gu_width)
             && (fused_gate_up || ungated || i8cm_stage_ok(udt, ne, nff));
         let down_i8cm = i8cm_stage_ok(ddt, nff, ne);
@@ -478,11 +483,7 @@ fn run_bucketed_experts(
         )
     };
     let i8cm_xp_ok = |dt: infr_core::DType, k: usize, n: usize, has_hi: bool| {
-        ffn.be_.moe_i8cm_ready()
-            && !has_hi
-            && crate::kernels::native_gemm_i8cm_kq_xp_block_align(dt).is_some_and(|align| {
-                k.is_multiple_of(align) && k.is_multiple_of(64) && n.is_multiple_of(64)
-            })
+        !has_hi && i8cm_xp_stage_ok(ffn.be_, dt, k, n)
     };
     match *act_scratch {
         ExpertActScratch::Float { xa } => {

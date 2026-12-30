@@ -16,6 +16,8 @@ use super::*;
 fn moe_ffn_batched_fused_act_q8_matches_outlier_reference_bit_for_bit() {
     let backend = |hi: bool| {
         let mut cfg = crate::test_config();
+        // Keep batched Q4_K down on `matmul_mmq_experts_with` so `quant_q8.experts_hi` runs.
+        cfg.kernels.vulkan.tune.pin("moe.coopmat_experts", "false");
         cfg.kernels
             .vulkan
             .tune

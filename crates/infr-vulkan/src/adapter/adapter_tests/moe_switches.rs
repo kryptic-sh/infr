@@ -17,6 +17,8 @@ use super::*;
 fn moe_ffn_batched_experts_hi_switch() {
     let backend = |hi: Option<bool>| {
         let mut cfg = crate::test_config();
+        // Keep batched Q4_K experts on `matmul_mmq_experts_with` so `quant_q8.experts_hi` runs.
+        cfg.kernels.vulkan.tune.pin("moe.coopmat_experts", "false");
         if let Some(on) = hi {
             cfg.kernels
                 .vulkan

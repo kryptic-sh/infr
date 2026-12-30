@@ -1,7 +1,7 @@
 //! Live Vulkan GPU parity tests for:
-//! - Cooperative-matrix (`int8` WMMA) `EXPERT_GRID` batched MoE GEMMs (`Q4_K`, `Q6_K`, `MXFP4`,
-//!   gated behind `moe.coopmat_experts`), covering both `BM=64` (`_xp`) and `BM=32` (`_xp32`)
-//!   row tiles and `k % 128 == 64` shapes.
+//! - Cooperative-matrix (`int8` WMMA) `EXPERT_GRID` batched MoE GEMMs (`Q4_K`, `Q6_K` gated
+//!   behind `moe.coopmat_experts`, `MXFP4` gated behind `moe.coopmat_mxfp4`), covering both
+//!   `BM=64` (`_xp`) and `BM=32` (`_xp32`) row tiles and `k % 128 == 64` shapes.
 //! - `BN=64` (`-DNARROW_N64`) warp GEMM for `out_f % 128 != 0 && out_f % 64 == 0` dense `Q8_0`
 //!   projections (`native_gemm_warp_q8_0_n64_ag*`, fused `_res`, and `gemm.act_scale=row`
 //!   `_srow`), including the `2880`-wide `gpt-oss-20b` `o_proj` width.
@@ -246,7 +246,15 @@ fn coopmat_expert_grid_matches_cpu_for_q4k_q6k_mxfp4() {
             .vulkan
             .tune
             .pin("moe.small_m", &SMALL_M.to_string());
-        cfg.kernels.vulkan.tune.pin("moe.coopmat_experts", "true");
+        let is_mxfp4 = dt == DType::Mxfp4;
+        cfg.kernels.vulkan.tune.pin(
+            "moe.coopmat_experts",
+            if is_mxfp4 { "false" } else { "true" },
+        );
+        cfg.kernels
+            .vulkan
+            .tune
+            .pin("moe.coopmat_mxfp4", if is_mxfp4 { "true" } else { "false" });
         let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg)))
         else {
             return;
@@ -266,6 +274,69 @@ fn coopmat_expert_grid_matches_cpu_for_q4k_q6k_mxfp4() {
         assert!(
             err < 2.5e-2,
             "{tag} rows={rows}: rel_l2={err:.6e} exceeded 2.5e-2"
+        );
+    }
+
+    // Verify the split directly: enabling `moe.coopmat_experts` alone must keep `MXFP4` on
+    // `native_gemm_mmq_mxfp4_xp*`, and enabling `moe.coopmat_mxfp4` alone must keep `Q4_K` on
+    // `native_gemm_mmq_q4k_xp*`.
+    for &(dt, tag, ne, nff, kq_on, mxfp4_on, want_mmq, forbid_i8cm) in &[
+        (
+            DType::Mxfp4,
+            "mxfp4",
+            192usize,
+            192usize,
+            true,
+            false,
+            "native_gemm_mmq_mxfp4_xp",
+            "native_gemm_i8cm_mxfp4_xp",
+        ),
+        (
+            DType::Q4K,
+            "q4k",
+            256usize,
+            256usize,
+            false,
+            true,
+            "native_gemm_mmq_q4k_xp",
+            "native_gemm_i8cm_q4k_xp",
+        ),
+    ] {
+        let mut cfg = infr_testkit::env_config();
+        cfg.kernels
+            .vulkan
+            .tune
+            .pin("moe.small_m", &SMALL_M.to_string());
+        cfg.kernels
+            .vulkan
+            .tune
+            .pin("moe.coopmat_experts", if kq_on { "true" } else { "false" });
+        cfg.kernels
+            .vulkan
+            .tune
+            .pin("moe.coopmat_mxfp4", if mxfp4_on { "true" } else { "false" });
+        let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg)))
+        else {
+            return;
+        };
+        if !be.capabilities().i8_dot || !be.capabilities().i8_coopmat() {
+            infr_testkit::note_skip(&"requires i8_dot and i8_coopmat on this device");
+            return;
+        }
+        let (got, want) = run_moe_graph(&be, dt, ne, nff, 64);
+        let built = be.built_kernel_names();
+        assert!(
+            built.iter().any(|k| k.starts_with(want_mmq)),
+            "{tag} split check: expected {want_mmq}*, built={built:?}"
+        );
+        assert!(
+            !built.iter().any(|k| k.starts_with(forbid_i8cm)),
+            "{tag} split check: {forbid_i8cm}* must not dispatch when gated off, built={built:?}"
+        );
+        let err = rel_l2(&got, &want);
+        assert!(
+            err < 2.5e-2,
+            "{tag} split check: rel_l2={err:.6e} exceeded 2.5e-2"
         );
     }
 }

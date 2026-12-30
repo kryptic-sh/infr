@@ -1139,7 +1139,7 @@ pub(super) const EXPERT_MMQ: &[Entry] = &[
         &["-DFMT_TQ2_0", "-DEXPERT_GRID", "-DPAGED", "-DBM_TILE=32u"],
     ),
     // Cooperative-matrix (int8 WMMA) batched-MoE expert GEMMs (`-DEXPERT_GRID`, gated behind
-    // `moe.coopmat_experts`, default off until measured on RX 7900 XTX). `TILE_BW=64` matches
+    // `moe.coopmat_experts` for Q4_K/Q6_K and `moe.coopmat_mxfp4` for MXFP4). `TILE_BW=64` matches
     // `MOE_EXPERT_GEMM_TILE_N`, and `TILE_BKS=2` covers `k % 64 == 0` shapes such as
     // `gpt-oss-20b` (`2880`). Each entry also gets an automatic `_gfx12` twin in `build/main.rs`.
     (

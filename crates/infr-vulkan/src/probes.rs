@@ -210,10 +210,11 @@ impl VulkanBackend {
     }
 
     /// Whether the opt-in int8 cooperative-matrix batched-MoE expert GEMM
-    /// (`native_gemm_i8cm_*_xp` / `_xp32`, gated on `moe.coopmat_experts`) may be dispatched.
-    pub(crate) fn moe_i8cm_ready(&self) -> bool {
+    /// (`native_gemm_i8cm_*_xp` / `_xp32`, gated on `moe.coopmat_experts` for `Q4_K`/`Q6_K` and
+    /// `moe.coopmat_mxfp4` for `MXFP4`) may be dispatched for `dtype`.
+    pub(crate) fn moe_i8cm_ready(&self, dtype: infr_core::DType) -> bool {
         self.tuning().int8_coopmat_allowed()
-            && self.tuning().moe_coopmat_experts
+            && self.tuning().moe_coopmat_for(dtype)
             && self.i8cm_layout().is_some()
     }
 
@@ -241,7 +242,8 @@ impl VulkanBackend {
         let wanted = self.tuning().int8_coopmat_allowed()
             && (self.tuning().gemm_i8_coopmat_q8
                 || self.i8cm_kq_wanted()
-                || self.tuning().moe_coopmat_experts);
+                || self.tuning().moe_coopmat_experts
+                || self.tuning().moe_coopmat_mxfp4);
         if !(self.shared.caps.i8_coopmat() && wanted) {
             return; // no int8 coopmat tier reachable this run — nothing to arm, nothing to check
         }

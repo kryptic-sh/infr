@@ -1614,7 +1614,7 @@ fn attn_flash_cm2_hd_and_mla_gates_and_spvs() {
 
 #[test]
 fn coopmat2_gemm_and_moe_gates_and_spvs() {
-    use infr_core::DType::{Q4K, Q6K, Q8_0};
+    use infr_core::DType::{Mxfp4, Q4K, Q6K, Q8_0};
     let mut caps = infr_core::backend::Capabilities::default();
     let mut tuning = crate::tuning::Tuning::default();
     caps.coopmat2 = true;
@@ -1655,8 +1655,10 @@ fn coopmat2_gemm_and_moe_gates_and_spvs() {
     assert!(native_gemm_i8cm_cm2_kq_spv(Q8_0, false).is_none());
 
     tuning.moe_coopmat_experts = true;
+    tuning.moe_coopmat_mxfp4 = true;
     assert!(moe_i8cm_kq_coopmat2_ok(&caps, &tuning, Q4K));
     assert!(moe_i8cm_kq_coopmat2_ok(&caps, &tuning, Q6K));
+    assert!(!moe_i8cm_kq_coopmat2_ok(&caps, &tuning, Mxfp4));
     assert!(!moe_i8cm_kq_coopmat2_ok(&caps, &tuning, Q8_0));
     for dt in [Q4K, Q6K] {
         for bm32 in [false, true] {

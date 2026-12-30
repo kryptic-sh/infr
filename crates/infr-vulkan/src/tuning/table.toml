@@ -220,6 +220,20 @@ command = "2026-12-20 gatr perf ABAB (Q4_K_M, infr bench <model> -p P -n 0 -d D 
 evidence = "2026-12-20 bcc8dcdd ABAB pp4 at 16k / 32k: Qwen3-0.6B 511.54 -> 716.34 / 313.94 -> 484.92 t/s (+40.0% / +54.5%); Qwen3-1.7B 524.87 -> 594.01 / 300.97 -> 407.62 t/s (+13.2% / +35.4%); Qwen3-8B 207.34 -> 308.38 / 113.03 -> 251.54 t/s (+48.7% / +122.5%); pp2, pp8 and pp512 routing unaffected (min_rows = 4 changes only rows in 4..8); Float prefill at ub5@d32k kl_max 1.9446e-4 -> 8.7057e-5 (superseded by the 1.17e-4 below) and KV-q8 prefill kl_max 0.595 -> 0.240. 2026-12-25 45d356503 + radv-rdna3-flash-few-rows rule-(c) spread on qwen3-0.6b gpu Int8 (INFR_TOL_REFCACHE=on; ub2/ub3 bit-identical since min_rows = 4): d16384 prefill worst row kl_max = 1.3870e-2 (ub4), kl_mean = 8.1222e-4 vs default kl_max = 1.5533e-2 (ub6), kl_mean = 8.0010e-4 (ub7), default_ub bit-identical (kl_max 7.8174e-5 / kl_mean 5.2953e-6); at d32768 (re-measured 2026-12-27 on e1a9bd342, RX 7900 XTX RADV Mesa 26.3.3, INFR_TOL_REFCACHE=on, superseding the 2026-12-25 figures) gpu Int8 prefill with the row is over the 2.4e-3 mean bound at every chunk height from 4 to 7, worst mean KL 2.86e-3 (ub7) and worst row kl_max = 2.71e-2 (ub4); the comparison without the row ran at ub5 only: kl_max = 2.20e-2, kl_mean = 2.67e-3 with the row vs kl_max = 2.09e-2, kl_mean = 2.60e-3 without it (attn_partial_bda), so the row is no longer better there, and two tokens rank above the reference's choice with it (bound 1); default_ub is inside every bound (kl_max 6.76e-5 / kl_mean 1.15e-5); gpu-float at ub5 has prefill kl_max 1.17e-4, kl_mean 1.56e-5 (bound 1.4e-5) and logit deviation 2.69e-3 (bound 2.5e-3) (docs/testing/gpu-tolerance/yarn-and-depth.md, \"Qwen3-0.6B at 32k on RDNA3 against the 16k rows\"); at d16384 every other gated check (logit deviation, top-k cosine, top-1/rank) passed inside bound at every cell; gpu_deep_tolerance_qwen3 (d16384) and gpu_deep_tolerance_qwen35 (d16384) PASS; attention_prefill_flash_gqa_fold_matches_cpu (including q_len = 5 with NaN/Inf Q-padding) PASS (max_err <= 5.71e-5, max KL <= 6.44e-13)"
 
 [[row]]
+id = "radv-rdna3-moe-coopmat-experts"
+match = { vendor = "amd", arch = "AmdRdna3", driver = "MESA_RADV", integrated = false }
+verified = "maintainer"
+params = { "moe.coopmat_experts" = true }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 7900 XTX (RADV NAVI31, 96 CUs)"
+driver = "Mesa RADV (MESA_RADV)"
+date = "2026-12-30"
+command = "ABBA prefill benchmark and 64-token greedy parity check on RX 7900 XTX (Vulkan0, RADV) for Qwen3.6-35B-A3B (pp512@d0, pp2048@d0) and gpt-oss-20b MXFP4"
+evidence = "Qwen3.6-35B-A3B ABBA on RX 7900 XTX RADV: pp512@d0 4404 -> 4701 t/s (+6.75%), pp2048@d0 4968 -> 5211 t/s (+4.88%), 64/64 greedy identical; MXFP4 stays off (moe.coopmat_mxfp4 = false) because gpt-oss-20b MXFP4 regressed -10.08% under coopmat"
+
+[[row]]
 id = "amd-proprietary-rdna3-flash-row-own"
 match = { vendor = "amd", arch = "AmdRdna3", driver = "AMD_PROPRIETARY", integrated = false }
 verified = "maintainer"

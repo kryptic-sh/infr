@@ -273,6 +273,16 @@ replay = true # false records no decode replay tape
 # out_f % 16 == 0, and 64-byte BDA alignment). Activations are rounded to f16,
 # so one past 65504 becomes inf. Default: false.
 # "gemv.coopvec" = false
+# Opt-in int8 cooperative-matrix EXPERT_GRID batched MoE expert GEMM
+# (native_gemm_i8cm_*_xp / _xp32, and native_gemm_i8cm_cm2_*_xp / _xp32 when
+# coopmat2 is active) for Q4_K and Q6_K when the device enumerates int8 coopmat
+# and passes the accumulator-layout probe. Default: false (on for discrete AMD
+# RDNA3 under Mesa RADV via radv-rdna3-moe-coopmat-experts).
+# "moe.coopmat_experts" = false
+# Opt-in int8 cooperative-matrix EXPERT_GRID batched MoE expert GEMM
+# (native_gemm_i8cm_mxfp4_xp / _xp32) for MXFP4 when the device enumerates int8
+# coopmat and passes the accumulator-layout probe. Default: false.
+# "moe.coopmat_mxfp4" = false
 # Opt-in VK_NV_cooperative_vector MoE expert GEMV over an F16 expert bank
 # (native_idm_f16_coopvec, M=16/K=32, decode and small-batch MoE; requires
 # caps.f16 && caps.coopvec_f16_f32, in_f % 32 == 0 && out_f % 16 == 0, and a

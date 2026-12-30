@@ -299,3 +299,68 @@ fn float_lineup_keeps_moe_small_m_off_int8_and_arms_batched_kq_fma() {
         16,
     ));
 }
+
+/// `moe.coopmat_experts` gates `Q4_K`/`Q6_K` and `moe.coopmat_mxfp4` gates `MXFP4` cleanly
+/// without cross-bleeding, `linear.lineup = float` turns both off, and the built-in
+/// `radv-rdna3-moe-coopmat-experts` row enables only `Q4_K`/`Q6_K` on discrete RDNA3 RADV.
+#[test]
+fn coopmat_experts_and_mxfp4_gate_disjoint_formats() {
+    use crate::kernels::{moe_i8cm_kq_coopmat2_ok, native_gemm_i8cm_kq_xp_block_align};
+    use crate::tuning::{LinearLineup, Tuning};
+    use infr_core::DType;
+
+    let mut caps = nc_caps(true);
+    caps.coopmat2 = true;
+    caps.coopmat_i8 = Some(infr_core::backend::COOPMAT_TILE_16);
+
+    let only_kq = Tuning {
+        gemm_f8cm_coopmat2: true,
+        moe_coopmat_experts: true,
+        ..Default::default()
+    };
+    assert!(only_kq.moe_coopmat_for(DType::Q4K));
+    assert!(only_kq.moe_coopmat_for(DType::Q6K));
+    assert!(!only_kq.moe_coopmat_for(DType::Mxfp4));
+    assert!(!only_kq.moe_coopmat_for(DType::Q8_0));
+    assert!(moe_i8cm_kq_coopmat2_ok(&caps, &only_kq, DType::Q4K));
+    assert!(moe_i8cm_kq_coopmat2_ok(&caps, &only_kq, DType::Q6K));
+    assert!(!moe_i8cm_kq_coopmat2_ok(&caps, &only_kq, DType::Mxfp4));
+
+    let only_mxfp4 = Tuning {
+        gemm_f8cm_coopmat2: true,
+        moe_coopmat_mxfp4: true,
+        ..Default::default()
+    };
+    assert!(!only_mxfp4.moe_coopmat_for(DType::Q4K));
+    assert!(!only_mxfp4.moe_coopmat_for(DType::Q6K));
+    assert!(only_mxfp4.moe_coopmat_for(DType::Mxfp4));
+    assert!(!only_mxfp4.moe_coopmat_for(DType::Q8_0));
+    assert!(!moe_i8cm_kq_coopmat2_ok(&caps, &only_mxfp4, DType::Q4K));
+    assert!(!moe_i8cm_kq_coopmat2_ok(&caps, &only_mxfp4, DType::Mxfp4));
+
+    // Alignment requirements stay distinct: Q4_K/Q6_K need k % 256, MXFP4 needs k % 64 (32 * BKS=2).
+    assert_eq!(native_gemm_i8cm_kq_xp_block_align(DType::Q4K), Some(256));
+    assert_eq!(native_gemm_i8cm_kq_xp_block_align(DType::Q6K), Some(256));
+    assert_eq!(native_gemm_i8cm_kq_xp_block_align(DType::Mxfp4), Some(32));
+
+    let mut float_lineup = Tuning {
+        linear_lineup: LinearLineup::Float,
+        moe_coopmat_experts: true,
+        moe_coopmat_mxfp4: true,
+        ..Default::default()
+    };
+    assert!(!float_lineup.int8_coopmat_allowed());
+    float_lineup.linear_lineup = LinearLineup::Auto;
+    assert!(float_lineup.int8_coopmat_allowed());
+
+    let rx7900_radv = crate::tuning::tests::fixture_tuning("rx7900xtx-radv");
+    assert!(rx7900_radv.moe_coopmat_experts);
+    assert!(!rx7900_radv.moe_coopmat_mxfp4);
+    assert!(rx7900_radv.moe_coopmat_for(DType::Q4K));
+    assert!(rx7900_radv.moe_coopmat_for(DType::Q6K));
+    assert!(!rx7900_radv.moe_coopmat_for(DType::Mxfp4));
+
+    let rx7900_amdwin = crate::tuning::tests::fixture_tuning("rx7900xtx-amdwin");
+    assert!(!rx7900_amdwin.moe_coopmat_experts);
+    assert!(!rx7900_amdwin.moe_coopmat_mxfp4);
+}

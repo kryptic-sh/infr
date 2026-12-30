@@ -1,8 +1,8 @@
 # Mixture-of-Experts (MoE) kernels
 
 Vulkan tuning parameters for Mixture-of-Experts routing thresholds, expert
-GEMMs, cooperative vector dispatch, paged decode handoff, and expert MMQ tile
-geometry (`moe.*`, `moe_mmq.*`). See
+GEMMs, cooperative-matrix expert tiles, cooperative vector dispatch, paged
+decode handoff, and expert MMQ tile geometry (`moe.*`, `moe_mmq.*`). See
 [`../kernel-tuning.md`](../kernel-tuning.md) for resolution levels, CLI
 inspection, and overrides.
 
@@ -55,6 +55,34 @@ work-bounded submit splitter instead of relying only on
   `linear_native_id_multi`) keeps aligned MoE shapes free of inner-loop shader
   overhead while matching the f64 host reference to `<= 1.02e-6` of RMS on
   `Vulkan0` (`moe_batched_ffn_widths`).
+
+## Cooperative-matrix batched expert GEMMs
+
+### `moe.coopmat_experts`
+
+- **Type / default:** `bool`, default `false` (on for discrete AMD RDNA3 under
+  Mesa RADV via `radv-rdna3-moe-coopmat-experts`).
+
+Opt-in int8 cooperative-matrix `EXPERT_GRID` batched MoE expert GEMM
+(`native_gemm_i8cm_*_xp` / `_xp32`, and `native_gemm_i8cm_cm2_*_xp` / `_xp32`
+when `VK_NV_cooperative_matrix2` is active) for `Q4_K` and `Q6_K`, when the
+device enumerates int8 cooperative matrices, passes the accumulator-layout
+probe, and the stage dimensions meet the kernel alignment (`k % 256 == 0` and
+`n % 64 == 0`). Taking this tier bypasses `quant_q8.experts_hi` for that stage
+and uses plain Q8 activation quantization. Disabled under
+`linear.lineup = float`.
+
+### `moe.coopmat_mxfp4`
+
+- **Type / default:** `bool`, default `false`.
+
+Opt-in int8 cooperative-matrix `EXPERT_GRID` batched MoE expert GEMM
+(`native_gemm_i8cm_mxfp4_xp` / `_xp32`) for `MXFP4`, split from
+`moe.coopmat_experts` because `MXFP4` (`gpt-oss-20b` `-10.08%`) regresses on RX
+7900 XTX RADV against the scalar `dp4a` MMQ tile (`native_gemm_mmq_mxfp4_xp`)
+where `Q4_K`/`Q6_K` gain (`Qwen3.6-35B-A3B` `+6.75%` `pp512@d0` / `+4.88%`
+`pp2048@d0`). Requires int8 cooperative matrices, the accumulator-layout probe,
+and `k % 64 == 0 && n % 64 == 0`. Disabled under `linear.lineup = float`.
 
 ## Cooperative vector and paged decode handoff
 

@@ -568,6 +568,8 @@ fn expected(f: Fields, batched: bool, down: Option<Int8Variant>) -> Vec<String> 
 #[cfg(not(target_os = "macos"))]
 fn backend(int8: bool, experts_hi: bool) -> Option<VulkanBackend> {
     let mut cfg = infr_testkit::env_config();
+    cfg.kernels.vulkan.tune.pin("moe.coopmat_experts", "false");
+    cfg.kernels.vulkan.tune.pin("moe.coopmat_mxfp4", "false");
     cfg.kernels.vulkan.tune.pin(
         "quant_q8.experts_hi",
         if experts_hi { "true" } else { "false" },

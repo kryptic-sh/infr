@@ -879,6 +879,102 @@ fn a_failed_descriptor_set_allocation_at_a_work_cut_fails_the_recording() {
     assert!(be.segment_cuts().work > 0, "no range opened a new buffer");
 }
 
+/// A `DISPATCH_BASE` twin pipeline build that fails when a dispatch is cut records the error
+/// without submitting or leaking transient pools, and leaves the backend able to cut the next
+/// recording cleanly.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_failed_dispatch_base_twin_build_at_a_work_cut_fails_the_recording() {
+    let (q_len, kv_len, nh, nkv, hd) = (448, 2000, 16, 8, 128);
+    let mut cfg = crate::test_config();
+    cfg.kernels.vulkan.push_desc = false;
+    cfg.prof.ops = true;
+    cfg.kernels.vulkan.tune = infr_core::config::tune::TuneMap {
+        entries: infr_core::config::tune::parse_list("submit.budget_ms=1,submit.prior_gflops=1")
+            .expect("tune list"),
+    };
+    let Some(be) =
+        infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
+    else {
+        return; // no GPU — self-skip
+    };
+    let q = upf16(&be, &vec![0.5; q_len * nh * hd]);
+    let kv = upf16(&be, &vec![0.5; kv_len * nkv * hd]);
+    let out = be
+        .alloc(q_len * nh * hd * 4, BufferUsage::Activations)
+        .unwrap();
+    let before_freed = crate::TEST_TRANSIENTS_FREED.with(std::cell::Cell::get);
+
+    let rec = be.recorder().unwrap();
+    let fail = crate::TwinBuildFailGuard::set();
+    rec.attention_prefill_nc_fa(
+        q.as_ref(),
+        kv.as_ref(),
+        kv.as_ref(),
+        out.as_ref(),
+        q_len,
+        kv_len,
+        nh,
+        nkv,
+        hd,
+        kv_len - q_len,
+        0,
+        0.0,
+        kv_len * nkv * hd,
+    );
+    drop(fail);
+
+    let why = rec
+        .finish()
+        .expect_err("a failed twin build must fail the recording")
+        .to_string();
+    assert!(
+        why.contains("DISPATCH_BASE twin of kernel"),
+        "unexpected error: {why}"
+    );
+    assert_eq!(be.work_splits(), 0, "a failed twin build must not split");
+    assert_eq!(
+        be.segment_cuts().work,
+        0,
+        "a failed twin build must not submit"
+    );
+    assert_eq!(
+        crate::TEST_TRANSIENTS_FREED.with(std::cell::Cell::get),
+        before_freed + 1,
+        "transient pools must be freed on twin-build failure"
+    );
+    assert_eq!(
+        be.shared.cmd_pools.idle(),
+        be.shared.cmd_pools.live(),
+        "command buffer leaked on twin-build failure"
+    );
+
+    let rec = be.recorder().unwrap();
+    rec.attention_prefill_nc_fa(
+        q.as_ref(),
+        kv.as_ref(),
+        kv.as_ref(),
+        out.as_ref(),
+        q_len,
+        kv_len,
+        nh,
+        nkv,
+        hd,
+        kv_len - q_len,
+        0,
+        0.0,
+        kv_len * nkv * hd,
+    );
+    rec.finish()
+        .expect("the next recording must build its twin and run");
+    assert!(be.work_splits() > 0, "the recovery dispatch was not cut");
+    assert!(
+        be.segment_cuts().work > 0,
+        "the recovery dispatch did not submit work cuts"
+    );
+    assert_eq!(be.shared.cmd_pools.idle(), be.shared.cmd_pools.live());
+}
+
 /// One `attn_nc_fa` microbenchmark cell: `(label, rows, kv_len, nh, nkv, hd, window, ring
 /// rows)`; the query rows sit at the end of the context (`pos = kv_len - rows`).
 type NcFaBenchCell = (

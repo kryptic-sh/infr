@@ -317,6 +317,29 @@ thread_local! {
     /// How many recorders on this test thread have freed their transient Vulkan objects.
     pub(crate) static TEST_TRANSIENTS_FREED: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
+    /// Whether `DISPATCH_BASE` twin pipeline builds on this test thread fail, as a driver error
+    /// would.
+    pub(crate) static TEST_TWIN_BUILD_FAIL: std::cell::Cell<bool> =
+        const { std::cell::Cell::new(false) };
+}
+
+/// Forces every `DISPATCH_BASE` twin pipeline build on this test thread to fail until dropped,
+/// restoring the previous flag even if the test panics.
+#[cfg(test)]
+pub(crate) struct TwinBuildFailGuard(bool);
+
+#[cfg(test)]
+impl TwinBuildFailGuard {
+    pub(crate) fn set() -> Self {
+        Self(TEST_TWIN_BUILD_FAIL.with(|f| f.replace(true)))
+    }
+}
+
+#[cfg(test)]
+impl Drop for TwinBuildFailGuard {
+    fn drop(&mut self) {
+        TEST_TWIN_BUILD_FAIL.with(|f| f.set(self.0));
+    }
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

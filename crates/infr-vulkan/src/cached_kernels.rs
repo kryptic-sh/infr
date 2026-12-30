@@ -212,16 +212,22 @@ impl VulkanBackend {
         if let Some(&p) = map.get(&key) {
             return Ok(p);
         }
-        let built = create_pipeline(
-            &self.shared.device,
-            self.shared.pipeline_cache,
-            k.shader,
-            k.pipeline_layout,
-            k.pin,
-            &k.constants,
-            vk::PipelineCreateFlags::DISPATCH_BASE,
-        );
-        let p = twin_pipeline(k.name, built)?;
+        let build = || {
+            #[cfg(test)]
+            if crate::TEST_TWIN_BUILD_FAIL.with(std::cell::Cell::get) {
+                return Err(vk::Result::ERROR_OUT_OF_HOST_MEMORY);
+            }
+            create_pipeline(
+                &self.shared.device,
+                self.shared.pipeline_cache,
+                k.shader,
+                k.pipeline_layout,
+                k.pin,
+                &k.constants,
+                vk::PipelineCreateFlags::DISPATCH_BASE,
+            )
+        };
+        let p = twin_pipeline(k.name, build())?;
         map.insert(key, p);
         drop(map);
         self.shared.persist_pipeline_cache();

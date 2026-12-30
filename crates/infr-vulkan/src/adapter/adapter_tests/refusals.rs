@@ -1619,3 +1619,110 @@ fn a_short_weight_is_refused_beside_an_installed_pager() {
     let why = be_.execute(plan.as_ref(), &bind).unwrap_err().to_string();
     assert!(why.ends_with("holds 1024 bytes, and its buffer 4"), "{why}");
 }
+
+/// A `DISPATCH_BASE` twin pipeline build that fails during a cut dispatch returns an `Err` from
+/// the forward without panicking or leaking pools, and leaves the backend able to cut and finish
+/// the next forward cleanly.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_failed_dispatch_base_twin_build_fails_the_forward_and_not_the_next() {
+    let (rows, kv_len, nh, nkv, hd) = (448usize, 2000usize, 16usize, 8usize, 128usize);
+    let mut cfg = crate::test_config();
+    cfg.kernels.vulkan.push_desc = false;
+    cfg.kernels.vulkan.tune = infr_core::config::tune::TuneMap {
+        entries: infr_core::config::tune::parse_list("submit.budget_ms=1,submit.prior_gflops=1")
+            .expect("tune list"),
+    };
+    let Some(be_) =
+        infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
+    else {
+        return; // no GPU — self-skip
+    };
+
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F16));
+    let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+    let attn_out = g.internal(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    g.push(Op::Attention {
+        q,
+        k_cache: kc,
+        v_cache: vc,
+        dst: attn_out,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale: 1.0,
+        mask: AttnMask::Canvas { lo: 0 },
+        pos: 0,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    g.push(Op::Softcap {
+        x: attn_out,
+        dst,
+        cap: 1.0,
+        n: (rows * nh * hd) as u32,
+    });
+
+    let qb = be_
+        .alloc(rows * nh * hd * 2, BufferUsage::Activations)
+        .unwrap();
+    let kcb = be_
+        .alloc(kv_len * nkv * hd * 2, BufferUsage::KvCache)
+        .unwrap();
+    let vcb = be_
+        .alloc(kv_len * nkv * hd * 2, BufferUsage::KvCache)
+        .unwrap();
+    let db = be_
+        .alloc(rows * nh * hd * 4, BufferUsage::Activations)
+        .unwrap();
+    let plan = be_.compile(&g).unwrap();
+    let mut bind = Bindings::new();
+    bind.bind(q, qb.as_ref());
+    bind.bind(kc, kcb.as_ref());
+    bind.bind(vc, vcb.as_ref());
+    bind.bind(dst, db.as_ref());
+
+    let before_freed = crate::TEST_TRANSIENTS_FREED.with(std::cell::Cell::get);
+    let fail = crate::TwinBuildFailGuard::set();
+    let failed = be_.execute(plan.as_ref(), &bind);
+    drop(fail);
+
+    let why = failed
+        .expect_err("the forward must fail on twin build error")
+        .to_string();
+    assert!(
+        why.contains("DISPATCH_BASE twin of kernel"),
+        "unexpected error: {why}"
+    );
+    assert_eq!(be_.work_splits(), 0, "a failed twin build must not split");
+    assert_eq!(
+        be_.segment_cuts().work,
+        0,
+        "a failed twin build must not submit"
+    );
+    assert_eq!(
+        crate::TEST_TRANSIENTS_FREED.with(std::cell::Cell::get),
+        before_freed + 1,
+        "transient pools must be freed when the forward aborts"
+    );
+    assert_eq!(
+        be_.shared.cmd_pools.idle(),
+        be_.shared.cmd_pools.live(),
+        "command buffer leaked on twin-build failure"
+    );
+
+    be_.execute(plan.as_ref(), &bind)
+        .expect("the next forward must build its twin and run");
+    assert!(be_.work_splits() > 0, "the recovery forward was not cut");
+    assert!(
+        be_.segment_cuts().work > 0,
+        "the recovery forward did not submit work cuts"
+    );
+    assert_eq!(be_.shared.cmd_pools.idle(), be_.shared.cmd_pools.live());
+}

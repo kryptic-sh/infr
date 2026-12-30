@@ -130,7 +130,7 @@ impl<'a> Recorder<'a> {
             self.be.shared.device.cmd_write_timestamp(
                 self.cmd.get(),
                 vk::PipelineStageFlags::BOTTOM_OF_PIPE,
-                self.query_pool,
+                self.query_pool.get(),
                 idx,
             );
         }

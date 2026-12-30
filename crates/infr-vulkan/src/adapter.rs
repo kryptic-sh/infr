@@ -1160,10 +1160,9 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
 /// Tear down the segment being recorded when a forward stops on an error, an op that fails to
 /// lower or a setup step ahead of the first one, and return the error to propagate.
 ///
-/// `Recorder` has no `Drop` (see `Recorder::free_transient`), so a bare `return Err(..)` past an
-/// open one leaves that segment's descriptor pools alive and `vkDestroyDevice` reports them —
-/// VUID-vkDestroyDevice-device-05137, which is what the validation layer prints if this is skipped.
-/// The partial recording is waste (the forward is being abandoned), so it is discarded rather than
+/// `Recorder`'s `Drop` frees its own Vulkan handles, while `abort_segment` still explicitly
+/// discards it so `discard_segment` takes back any weight-pager placements staged into it. The
+/// partial recording is waste (the forward is being abandoned), so it is discarded rather than
 /// submitted, exactly as the shutdown abort in the loop does. Already-submitted segments need
 /// nothing here: `PendingSegment`'s `Drop` drains and frees them.
 ///

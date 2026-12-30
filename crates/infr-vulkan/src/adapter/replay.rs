@@ -358,9 +358,10 @@ fn record_decode_replay(
     // (no dyn kernel reads the `positions` buffer; they all read params). INFR_GPU_POS=0
     // keeps the per-replay host read_pos0 + params upload instead (A/B).
     let self_advancing = be_.cfg().kernels.vulkan.gpu_pos;
-    // `Recorder` has no `Drop`, and a closed segment is only freed once it is inside a
-    // `RecordedCmd`, so every error from here on must tear both down (see `abort_segment`) rather
-    // than leak a command buffer and its descriptor pools. Hence one fallible block.
+    // `Recorder` implements `Drop`, while a closed `RecordedSegment` is only freed once it is
+    // inside a `RecordedCmd`, so every error from here on must tear both down (see `abort_segment`)
+    // rather than leak a closed segment's command buffer and descriptor pools. Hence one fallible
+    // block.
     let recorded_ops = (|| -> Result<Option<Box<dyn Buffer>>> {
         if self_advancing {
             let mut pbytes = [0u8; 8];

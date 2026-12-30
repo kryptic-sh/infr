@@ -124,7 +124,7 @@ impl<'a> Recorder<'a> {
 
         Ok(Self {
             be: backend,
-            lease: RefCell::new(lease),
+            lease: RefCell::new(Some(lease)),
             cmd: std::cell::Cell::new(cmd),
             pools: std::cell::RefCell::new(pools),
             pending: RefCell::default(),
@@ -141,7 +141,8 @@ impl<'a> Recorder<'a> {
             stages: profcfg.stages,
             prof_ops,
             op_shapes,
-            query_pool,
+            query_pool: std::cell::Cell::new(query_pool),
+            released: std::cell::Cell::new(false),
             seg_query_pool: std::cell::Cell::new(seg_query_pool),
             ts_labels: RefCell::new(Vec::new()),
             ts_dropped: std::cell::Cell::new(0),

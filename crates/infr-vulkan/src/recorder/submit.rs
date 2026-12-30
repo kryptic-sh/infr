@@ -80,39 +80,70 @@ impl<'a> Recorder<'a> {
         self.be.note_arena_barrier();
     }
 
+    fn lease(&self) -> std::cell::Ref<'_, CmdLease> {
+        std::cell::Ref::map(self.lease.borrow(), |l| {
+            l.as_ref().expect("recorder still owns its command lease")
+        })
+    }
+
+    fn lease_mut(&self) -> std::cell::RefMut<'_, CmdLease> {
+        std::cell::RefMut::map(self.lease.borrow_mut(), |l| {
+            l.as_mut().expect("recorder still owns its command lease")
+        })
+    }
+
+    pub(super) fn take_lease(&self) -> CmdLease {
+        self.lease
+            .borrow_mut()
+            .take()
+            .expect("recorder still owns its command lease")
+    }
+
+    pub(super) fn replace_lease(&self, lease: CmdLease) -> CmdLease {
+        self.lease
+            .borrow_mut()
+            .replace(lease)
+            .expect("recorder still owns its command lease")
+    }
+
     /// Free the recorder's transient Vulkan objects — the query pools (if any) and every
-    /// descriptor-pool tranche; the command buffer goes back with its lease. `Recorder` has no
-    /// `Drop` (by design — the arena pools would otherwise be reported live at
-    /// `vkDestroyDevice`), so `finish`/`finish_nowait` must call this on BOTH their success AND
-    /// their `?`-error exits (as `discard` and a failed `end_segment` do); a bare early return
-    /// would leak these — and it leaks precisely on device-lost, exactly when those live pools
-    /// then trip `vkDestroyDevice`. Call once per recorder.
+    /// descriptor-pool tranche; the command buffer goes back with its lease. Shared by `finish`,
+    /// `discard`, error exits, and [`Drop`]: `released` ensures it runs at most once per
+    /// recorder, and `Drop` skips it when the backend is poisoned so pools potentially still used
+    /// by in-flight GPU work are never destroyed (see `gpu_wait`).
     fn free_transient(&self) {
+        if self.released.get() {
+            return;
+        }
         let device = &self.be.shared.device;
         // A command buffer this recorder already submitted may still read its descriptor pools
         // and write its profiling timestamps (`query_pool`, shared by every buffer of the
         // recorder): wait for those before anything is destroyed. A failed wait poisoned the
         // backend, and then nothing is freed, as after any failed wait (see `gpu_wait`).
         if self.drain_flushed().is_err() {
+            self.released.set(true);
             return;
         }
+        self.released.set(true);
         #[cfg(test)]
         crate::TEST_TRANSIENTS_FREED.with(|n| n.set(n.get() + 1));
         // SAFETY: `drain_flushed` waited for every rolled-over segment above (a failed wait
         // returned early), and this recorder's own command buffer was either never submitted or
-        // already waited for. Every pool destroyed below was created on `device` and `free_transient`
-        // runs at most once per consumed `Recorder`.
+        // already waited for. Every handle destroyed below was created on `device`, and each
+        // field is cleared as it is destroyed so double-destroy is impossible.
         unsafe {
             // query_pool is null unless prof_ops created one; the null check is equivalent to `prof_ops`.
-            if self.query_pool != vk::QueryPool::null() {
-                device.destroy_query_pool(self.query_pool, None);
+            let qp = self.query_pool.replace(vk::QueryPool::null());
+            if qp != vk::QueryPool::null() {
+                device.destroy_query_pool(qp, None);
             }
-            if self.seg_query_pool.get() != vk::QueryPool::null() {
-                device.destroy_query_pool(self.seg_query_pool.get(), None);
+            let sqp = self.seg_query_pool.replace(vk::QueryPool::null());
+            if sqp != vk::QueryPool::null() {
+                device.destroy_query_pool(sqp, None);
             }
             self.watch.borrow_mut().destroy(device);
-            for p in self.pools.borrow().iter() {
-                device.destroy_descriptor_pool(*p, None);
+            for p in self.pools.borrow_mut().drain(..) {
+                device.destroy_descriptor_pool(p, None);
             }
         }
     }
@@ -130,12 +161,7 @@ impl<'a> Recorder<'a> {
     /// Only the last segment is timed: command buffers the recorder already submitted at a
     /// `rollover` are not included.
     pub fn finish_timed(self) -> Result<Option<u64>> {
-        if let Err(e) = self.settle() {
-            if !self.be.shared.poisoned() {
-                self.free_transient();
-            }
-            return Err(e);
-        }
+        self.settle()?;
         let device = &self.be.shared.device;
         let t_record = self.t0.elapsed();
         if self.stages {
@@ -151,37 +177,27 @@ impl<'a> Recorder<'a> {
                 device.cmd_write_timestamp(
                     self.cmd.get(),
                     vk::PipelineStageFlags::BOTTOM_OF_PIPE,
-                    self.query_pool,
+                    self.query_pool.get(),
                     idx,
                 );
             }
         }
         self.stamp_segment_end();
-        // Each fallible step frees the transient objects before propagating — see `free_transient`.
-        let ended = self.lease.borrow_mut().end();
-        if let Err(e) = ended {
-            self.free_transient();
-            return Err(e);
-        }
+        self.lease_mut().end()?;
         let desc = self.submit_desc();
         // The wait fence rides on this submit, so waiting adds no submit. A submit that failed
-        // with an ordinary error queued nothing and its objects are freed; any failure that
+        // with an ordinary error queued nothing and `Drop` frees its objects; any failure that
         // poisons the backend (a failed wait, a lost device) leaves them to the GPU that may
         // still be running them: leaked, never freed (see `gpu_wait`).
         let submitted = std::time::Instant::now();
         // SAFETY: what was recorded is the recorder's own objects and buffers its caller keeps
         // until this returns; on a failed wait they are leaked with the poisoned backend.
         let waited = unsafe {
-            self.lease.borrow().submit_and_wait(1, &|| {
+            self.lease().submit_and_wait(1, &|| {
                 format!("a forward submitted as one command buffer of {desc}")
             })
         };
-        if let Err(e) = waited {
-            if !self.be.shared.poisoned() {
-                self.free_transient();
-            }
-            return Err(e);
-        }
+        waited?;
         // Remembered only now: a failed submit or wait names this segment itself.
         let recent = self.be.shared.note_segment_submitted_at(desc, submitted);
         // A missing closing stamp poisons the backend (see `account_segment`); what the reset
@@ -217,9 +233,6 @@ impl<'a> Recorder<'a> {
     /// abandoned, so nothing will ever read what those dispatches would write. Submitting it anyway
     /// (the obvious `finish()`) would add a whole segment of GPU time to how long Ctrl-C takes —
     /// and would hand the driver more work at the exact moment we are trying to stop giving it any.
-    /// Dropping the recorder instead is not an option: it has no `Drop`, so its descriptor pools
-    /// would outlive it and `vkDestroyDevice` would (rightly) be reported as destroying a device
-    /// with live pools.
     ///
     /// Only the NOT-yet-submitted buffer is abandoned. Anything already on the queue is still
     /// drained by the caller — a submitted command buffer cannot be cancelled, only waited on.
@@ -245,12 +258,7 @@ impl<'a> Recorder<'a> {
     /// per-recorder, so cross-submission RAW/WAR ordering (scratch reuse, arena-slot rewrites vs
     /// a prior segment's reads) is otherwise invisible to it.
     pub fn finish_nowait(self) -> Result<PendingSegment> {
-        if let Err(e) = self.check_failed() {
-            if !self.be.shared.poisoned() {
-                self.free_transient();
-            }
-            return Err(e);
-        }
+        self.check_failed()?;
         let desc = self.submit_desc();
         let earlier_dispatches = self.flushed_dispatches.get();
         if self.stages || self.prof_ops {
@@ -272,32 +280,23 @@ impl<'a> Recorder<'a> {
         }
         self.stamp_segment_end();
         // On SUCCESS the lease + pools are handed to the returned `PendingSegment` (released in
-        // its `wait`); on every ERROR exit we own them still and must free them here (`Recorder`
-        // has no `Drop`) — see `free_transient`.
-        let ended = self.lease.borrow_mut().end();
-        if let Err(e) = ended {
-            self.free_transient();
-            return Err(e);
-        }
+        // its `wait`); on every ERROR exit `Drop` releases what was not yet handed off (unless
+        // the backend was poisoned).
+        self.lease_mut().end()?;
         // SAFETY: what was recorded goes with the `PendingSegment`, which waits before it destroys
         // anything; the buffers bound are kept by the caller until then.
         let submit = unsafe {
-            self.lease.borrow().submit(Semaphores::default(), &|| {
+            self.lease().submit(Semaphores::default(), &|| {
                 format!("a forward segment of {desc}")
             })
         };
-        if let Err(err) = submit {
-            // A lost device poisoned the backend, which then leaks the transient objects.
-            if !self.be.shared.poisoned() {
-                self.free_transient();
-            }
-            return Err(err);
-        }
+        submit?;
+        self.released.set(true);
         Ok(PendingSegment {
             drained_gpu_ns: None,
             shared: std::sync::Arc::clone(&self.be.shared),
-            pools: self.pools.borrow().clone(),
-            seg_query_pool: self.seg_query_pool.get(),
+            pools: std::mem::take(&mut *self.pools.borrow_mut()),
+            seg_query_pool: self.seg_query_pool.replace(vk::QueryPool::null()),
             watch: std::mem::take(&mut *self.watch.borrow_mut()),
             work: std::mem::take(&mut *self.seg_work.borrow_mut()),
             earlier: std::mem::take(&mut *self.flushed.borrow_mut())
@@ -306,7 +305,7 @@ impl<'a> Recorder<'a> {
             earlier_dispatches,
             desc,
             recent: self.be.shared.note_segment_submitted(desc),
-            lease: Some(self.lease.into_inner()),
+            lease: Some(self.take_lease()),
         })
     }
 
@@ -376,24 +375,16 @@ impl<'a> Recorder<'a> {
     /// submit can trip the per-submit GPU hang watchdog. A discrete GPU records the whole decode
     /// into one segment.
     pub(crate) fn end_segment(self) -> Result<RecordedSegment> {
-        if let Err(e) = self.settle() {
-            if !self.be.shared.poisoned() {
-                self.free_transient();
-            }
-            return Err(e);
-        }
+        self.settle()?;
         if self.stages {
             tracing::info!("[prof] barriers emitted = {}", self.barriers.borrow());
         }
-        let ended = self.lease.borrow_mut().end();
-        if let Err(e) = ended {
-            self.free_transient();
-            return Err(e);
-        }
+        self.lease_mut().end()?;
+        self.released.set(true);
         Ok(RecordedSegment {
-            pools: self.pools.borrow().clone(),
+            pools: std::mem::take(&mut *self.pools.borrow_mut()),
             desc: self.submit_desc(),
-            lease: self.lease.into_inner(),
+            lease: self.take_lease(),
         })
     }
 
@@ -434,7 +425,7 @@ impl<'a> Recorder<'a> {
         // wrote, within `MAX_TS`.
         let read = unsafe {
             self.be.shared.device.get_query_pool_results(
-                self.query_pool,
+                self.query_pool.get(),
                 0,
                 &mut stamps,
                 vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WITH_AVAILABILITY,
@@ -470,5 +461,15 @@ impl<'a> Recorder<'a> {
             p.add(labels[i], us);
         }
         p.flush();
+    }
+}
+
+impl Drop for Recorder<'_> {
+    fn drop(&mut self) {
+        // A poisoned backend leaks everything: a buffer this recorder submitted before the loss
+        // (e.g. a rolled-over segment in `flushed`) may still name its pools (see `gpu_wait`).
+        if !self.released.get() && !self.be.shared.poisoned() {
+            self.free_transient();
+        }
     }
 }

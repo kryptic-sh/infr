@@ -303,7 +303,7 @@ impl<'a> Recorder<'a> {
         // Close the old segment and hand the recorder the fresh one.
         let desc = self.submit_desc();
         self.stamp_segment_end();
-        let mut old = self.lease.replace(lease);
+        let mut old = self.replace_lease(lease);
         self.cmd.set(fresh);
         // SAFETY: `fresh` was just begun, and only this recorder, which is one thread's, holds it.
         let stamps = unsafe { Self::open_segment_stamps(self.be, fresh) };

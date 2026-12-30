@@ -134,7 +134,7 @@ impl<F: FnMut(&Recorder<'_>, usize) -> Result<()>> BenchSegments for VulkanSegme
 }
 
 impl<F> Drop for VulkanSegments<'_, F> {
-    /// A run that failed with a segment open frees it: a recorder has no `Drop` of its own.
+    /// A run that failed with a segment open explicitly discards it before dropping.
     fn drop(&mut self) {
         if let Some(rec) = self.open.take() {
             let _ = rec.discard(); // already unwinding from the error that matters

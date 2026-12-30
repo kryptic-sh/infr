@@ -48,17 +48,6 @@ commits:**
   integrated GPU here lost the device holding the replicated 30B model before
   (`ep_matches_single_device_synthetic` covers world=2 on tiny experts).
 
-- **A recorder dropped without `finish` leaks its segment timestamp pool:**
-  under the validation layer,
-  `embed_gather_refuses_a_forced_fold_on_an_unaligned_row`,
-  `moe_topk_refuses_above_the_expert_ceiling` and
-  `moe_topk_refuses_groups_it_cannot_route` each end in
-  `VUID-vkDestroyDevice-device-05137`, "1 leaked objects … VkQueryPool", on both
-  GPUs, on `5135b8b5` as well. Each test gets a refusal from a recorder op and
-  drops the `Recorder` unfinished; `Recorder` has no `Drop`, and
-  `seg_query_pool` is destroyed only on the finish and discard paths. Whether a
-  production error path drops a recorder the same way was not checked.
-
 To fix:
 
 2. **Builds no op-level test dispatches:** `native_gemm_mmq_q4k_xpg` (the paged

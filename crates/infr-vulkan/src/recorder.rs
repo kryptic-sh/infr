@@ -253,8 +253,9 @@ enum ConvKind {
 
 pub struct Recorder<'a> {
     be: &'a VulkanBackend,
-    /// The command buffer being recorded and its pool, on lease for this recorder.
-    lease: RefCell<CmdLease>,
+    /// The command buffer being recorded and its pool, on lease for this recorder. `None` only
+    /// after ownership transfers into a `PendingSegment` or `RecordedSegment`.
+    lease: RefCell<Option<CmdLease>>,
     /// `lease`'s buffer, kept here for the recording calls; replaced together with it.
     cmd: std::cell::Cell<vk::CommandBuffer>,
     /// Descriptor pools, GROWN on exhaustion (a batched-MoE prefill chunk records ~50k dispatches
@@ -294,7 +295,10 @@ pub struct Recorder<'a> {
     /// INFR_PROF_OP_SHAPES (on top of INFR_PROF_OPS): GEMV/GEMM dispatches get shape-itemized labels
     /// (`kind:mM:KxN`) instead of the bare kernel name. Read once at construction.
     op_shapes: bool,
-    query_pool: vk::QueryPool,
+    query_pool: std::cell::Cell<vk::QueryPool>,
+    /// Whether transient Vulkan handles (`query_pool`, `seg_query_pool`, `watch`, `pools`) have
+    /// already been freed or transferred out to a segment.
+    released: std::cell::Cell<bool>,
     /// Two timestamps bracketing this command buffer's GPU execution (index 0 written first,
     /// index 1 by `finish`/`finish_nowait`), for the submit splitter's GPU-time measurement
     /// (`crate::ForwardClock`). Null on a persistent recorder or when the queue writes no

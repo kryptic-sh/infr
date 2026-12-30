@@ -994,7 +994,7 @@ fn execute_static_inner(
 
     let first = be_.recorder()?;
     let mut tap = ForwardTap::open(graph);
-    // `Recorder` has no `Drop`, and `ForwardSegments` does not own this one yet.
+    // `ForwardSegments` does not own this one yet; `abort_segment` rolls back staged placements.
     let live = match live_decode_params(be_, graph, &rope_pos, is_dynamic) {
         Ok(live) => live,
         Err(e) => return Err(abort_segment(be_, Some(first), e)),
@@ -1112,8 +1112,8 @@ fn execute_static_inner(
                 .expect("segment always Some between ops");
             rt.zero_fill_due(rec, &scratch, op_idx);
         }
-        // Every error of an op goes through `abort_segment`: the segment being recorded has no
-        // `Drop`, so a bare `?` here would leak its descriptor pools.
+        // Every error of an op goes through `abort_segment` so `forget_staged` rolls back any
+        // pager placements recorded into the partial segment before `discard` frees it.
         let mut covered_end = op_idx;
         lowering.pool.set_op(op_idx);
         match lowering.record_op(op_idx, op, &mut segments.rec, &mut segments.stream) {

@@ -1,9 +1,9 @@
 #![cfg(not(target_os = "macos"))]
 //! A record-once decode replay that fails part-way through recording must free the command buffer
-//! and descriptor pools it already holds. `Recorder` has no `Drop`, so an error path that skips the
-//! teardown leaks them silently: the decode just falls over with its error, and the only witness
-//! is the Khronos layer reporting the leaked objects when the device is destroyed (see
-//! `gpuav_support`).
+//! and descriptor pools it already holds — both the open `Recorder` and any already-closed
+//! `RecordedSegment`s. An error path that skips tearing down closed segments leaks them silently:
+//! the decode just falls over with its error, and the only witness is the Khronos layer reporting
+//! the leaked objects when the device is destroyed (see `gpuav_support`).
 //!
 //! The failure is an op the lowering refuses, a clamped ReLU² gate after the attention. Every
 //! tensor is bound, so the recording starts and holds the rope and attention dispatches when it

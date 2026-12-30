@@ -14,8 +14,7 @@ fn buffer(be: &VulkanBackend) -> Box<dyn infr_core::backend::Buffer> {
     be.alloc(BYTES, BufferUsage::Activations).expect("buffer")
 }
 
-/// One of each way a recording ends that frees what it made. A recorder dropped unfinished keeps
-/// its query and descriptor pools, so it has a test of its own.
+/// One of each way a recording ends that frees what it made.
 fn run_every_path(be: &VulkanBackend, buf: &dyn infr_core::backend::Buffer) {
     let record = || {
         let rec = be.recorder().expect("recorder");
@@ -30,6 +29,7 @@ fn run_every_path(be: &VulkanBackend, buf: &dyn infr_core::backend::Buffer) {
         .expect("wait");
     drop(record().finish_nowait().expect("submit"));
     record().discard().expect("discard");
+    drop(record());
     let replay = be.recorder_persistent().expect("recorder");
     replay.zero(buf, BYTES / 4);
     let replay = replay.finish_record().expect("record");
@@ -445,5 +445,73 @@ fn a_dropped_recording_destroys_nothing_a_submit_still_uses() {
         "a_dropped_recording_destroys_nothing_a_submit_still_uses",
         "that the drop waited",
         drop_a_submitted_recording,
+    );
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_recorder_dropped_unfinished_frees_transients_only_when_live() {
+    let mut cfg = crate::test_config();
+    cfg.kernels.vulkan.push_desc = false;
+    cfg.prof.ops = true;
+    let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).expect("backend");
+    let buf = buffer(&be);
+    let freed = || crate::TEST_TRANSIENTS_FREED.with(std::cell::Cell::get);
+    let before = freed();
+
+    let rec = be.recorder().expect("recorder");
+    rec.zero(buf.as_ref(), BYTES / 4);
+    drop(rec);
+    assert_eq!(freed(), before + 1, "a live recorder drop frees");
+    assert!(all_idle(&be));
+
+    let rec = be.recorder().expect("recorder");
+    rec.zero(buf.as_ref(), BYTES / 4);
+    let _poisoned = be.shared.work_dropped("a planted loss");
+    drop(rec);
+    assert_eq!(freed(), before + 1, "a poisoned backend leaks");
+}
+
+fn drop_unfinished_recorders() {
+    let mut cfg = crate::test_config();
+    cfg.kernels.vulkan.push_desc = false;
+    cfg.prof.ops = true;
+    let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).expect("backend");
+    let (gu, y) = (buffer(&be), buffer(&be));
+    let w = be
+        .alloc(BYTES, BufferUsage::Weights)
+        .expect("weights buffer");
+
+    let rec = be.recorder().expect("recorder");
+    rec.silu_mul_fused(gu.as_ref(), y.as_ref(), 1, BYTES / 8, None);
+    drop(rec);
+
+    // Also drop unfinished after a recorded dispatch + op refusal (no finish/discard).
+    let rec = be.recorder().expect("recorder");
+    rec.silu_mul_fused(gu.as_ref(), y.as_ref(), 1, BYTES / 8, None);
+    let err = rec
+        .embed_gather(
+            infr_core::DType::F16,
+            w.as_ref(),
+            y.as_ref(),
+            y.as_ref(),
+            1,
+            8,
+            1.0,
+        )
+        .expect_err("misaligned row must be refused");
+    assert!(err.to_string().contains("table row (ne=8)"), "{err}");
+    drop(rec);
+}
+
+/// Dropping a `Recorder` unfinished (e.g. after an op refusal or early return) destroys its
+/// segment query pool, per-op query pool, and descriptor pools cleanly before device teardown.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU and the Khronos validation layer"]
+fn a_recorder_dropped_unfinished_leaks_no_pools_under_validation() {
+    under_validation(
+        "a_recorder_dropped_unfinished_leaks_no_pools_under_validation",
+        "that no query or descriptor pool leaked",
+        drop_unfinished_recorders,
     );
 }

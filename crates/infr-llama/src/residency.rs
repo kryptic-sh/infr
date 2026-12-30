@@ -1,9 +1,10 @@
 //! Keeping a loaded model's backend and [`BoundWeights`] alive across runs in one process.
 //!
 //! Each [`Residency`] holds at most one resident per device (keyed by model instance ID, backend
-//! target, and the full edited [`EngineConfig`]). Taking a lease on a matching key reuses the
-//! backend and its bound weights without re-uploading; a miss evicts any previous resident on
-//! that device before constructing the new backend.
+//! target, and the construction-time subset of [`EngineConfig`]). Taking a lease on a matching
+//! key reuses the backend and its bound weights without re-uploading — swapping per-run dispatch
+//! knobs on Vulkan via [`infr_vulkan::VulkanBackend::set_run_cfg`] for the duration of the
+//! lease; a miss evicts any previous resident on that device before constructing the new backend.
 //!
 //! Per-run isolation: KV/recurrent state is allocated fresh per run and dropped when the run
 //! ends, placement pins are created fresh per run inside `enter_model_scope`, and on Vulkan
@@ -118,8 +119,8 @@ impl DeviceKey {
     }
 }
 
-/// Exact identity of a resident: model instance, backend target, full edited configuration, and
-/// whether a pager-capable binder is requested when `paging.cache` is set.
+/// Identity of a resident: model instance, backend target, the construction-time subset of the
+/// configuration, and whether a pager-capable binder is requested when `paging.cache` is set.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ResidentKey {
     model_id: u64,
@@ -133,7 +134,7 @@ impl ResidentKey {
         Self {
             model_id: model.instance_id(),
             on,
-            config_key: config_key(ec),
+            config_key: config_key(&construction_config(ec, on)),
             // When `paging.cache` is unset, resident-fitting forced and greedy runs share the same
             // upload binder; when `paging.cache` is set, forced runs stay resident while greedy
             // runs install a pager session, so they must not share a resident.
@@ -142,8 +143,74 @@ impl ResidentKey {
     }
 }
 
-/// Canonical string covering every field of `ec` so any configuration edit misses rather than
-/// reusing a mismatched backend.
+/// Normalize `ec` to its construction-time / weight-bind-time subset for `on` by resetting only
+/// the audited per-run / dispatch-time fields to `EngineConfig::default()`.
+///
+/// Any new field added to `EngineConfig` stays in the key by default (a safe cache miss) until
+/// explicitly audited and cleared here.
+fn construction_config(ec: &EngineConfig, on: ForcedOn) -> EngineConfig {
+    let mut key = ec.clone();
+    let def = EngineConfig::default();
+
+    // Seam-only per-run batch and context shape: read per run by `forced_run` / `runner` /
+    // placement pins, never by backend construction or resident weight binding.
+    key.device.ctx = def.device.ctx;
+    key.device.ubatch = def.device.ubatch;
+    key.device.ubatch_specified = def.device.ubatch_specified;
+    key.device.ubatch_parallel = def.device.ubatch_parallel;
+
+    // KV cache format and host-overflow knobs: KV is allocated fresh per run; on Vulkan
+    // `attn_score_tile` and `kv_spill` read `self.cfg` dynamically through `set_run_cfg`.
+    key.kv = def.kv;
+
+    // Per-run sampling, speculation/chaining, server, hub, and chat-template knobs.
+    key.sampling = def.sampling;
+    key.spec = def.spec;
+    key.serve = def.serve;
+    key.hub = def.hub;
+    key.chat = def.chat;
+
+    // Graph-shape gate read per run by the runner (`forced.rs`, `runner.rs`), never at weight
+    // bind time (unlike `kernels.qkv_fuse`, which changes the uploaded weight layout and stays
+    // in the key).
+    key.kernels.gated_rmsnorm = def.kernels.gated_rmsnorm;
+
+    match on {
+        ForcedOn::Vulkan => {
+            // Audited Vulkan dispatch-time switches: every read site in `infr-vulkan` goes
+            // through `be_.cfg()` at lowering/dispatch/alloc time (updated per lease via
+            // `VulkanBackend::set_run_cfg`), and none of them affect init, capability masks,
+            // tuning, weight layout, or cached pipeline names.
+            key.kernels.vulkan.replay = def.kernels.vulkan.replay;
+            key.kernels.vulkan.mmv = def.kernels.vulkan.mmv;
+            key.kernels.vulkan.mrow = def.kernels.vulkan.mrow;
+            key.kernels.vulkan.f8_prepack = def.kernels.vulkan.f8_prepack;
+            key.kernels.vulkan.i8_row_scale = def.kernels.vulkan.i8_row_scale;
+            key.kernels.vulkan.moe_sm_pool = def.kernels.vulkan.moe_sm_pool;
+            key.kernels.vulkan.gpu_pos = def.kernels.vulkan.gpu_pos;
+            key.kernels.vulkan.fuse_add = def.kernels.vulkan.fuse_add;
+            key.kernels.vulkan.delta_strided = def.kernels.vulkan.delta_strided;
+            key.kernels.vulkan.vram_guard = def.kernels.vulkan.vram_guard;
+            // Other backends' kernel configs never affect a Vulkan backend.
+            key.kernels.cpu = def.kernels.cpu;
+            key.kernels.metal = def.kernels.metal;
+        }
+        ForcedOn::CpuReference | ForcedOn::Cpu => {
+            // Other backends' kernel configs never affect a CPU backend.
+            key.kernels.vulkan = def.kernels.vulkan;
+            key.kernels.metal = def.kernels.metal;
+        }
+        ForcedOn::Metal => {
+            // Metal reads `kernels.vulkan.replay` (`infr-metal/src/exec/replay.rs`) and does not
+            // yet swap per-run config on a reused backend; strip only unrelated CPU knobs.
+            key.kernels.cpu = def.kernels.cpu;
+        }
+    }
+
+    key
+}
+
+/// Canonical string covering every field of a normalized construction-time `EngineConfig`.
 fn config_key(ec: &EngineConfig) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
@@ -274,8 +341,18 @@ impl Residency {
             }
         };
 
+        #[cfg(vulkan_backend)]
+        let mut prev_vulkan_cfg = None;
         let resident = match existing {
-            Some(res) => res,
+            Some(res) => {
+                #[cfg(vulkan_backend)]
+                let mut res = res;
+                #[cfg(vulkan_backend)]
+                if let ResidentBackend::Vulkan(vk) = &mut res.backend {
+                    prev_vulkan_cfg = Some(vk.set_run_cfg(ec.clone()));
+                }
+                res
+            }
             None => {
                 let backend = build_backend(model, on, ec)?;
                 let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -292,6 +369,8 @@ impl Residency {
             residency: self,
             dev_key,
             resident: Some(resident),
+            #[cfg(vulkan_backend)]
+            prev_vulkan_cfg,
         })
     }
 }
@@ -342,6 +421,8 @@ pub(crate) struct Lease<'a> {
     residency: &'a Residency,
     dev_key: DeviceKey,
     resident: Option<Resident>,
+    #[cfg(vulkan_backend)]
+    prev_vulkan_cfg: Option<Arc<EngineConfig>>,
 }
 
 impl Lease<'_> {
@@ -364,6 +445,13 @@ impl Lease<'_> {
 
 impl Drop for Lease<'_> {
     fn drop(&mut self) {
+        #[cfg(vulkan_backend)]
+        let prev_vulkan_cfg = self.prev_vulkan_cfg.take();
+        #[cfg(vulkan_backend)]
+        let Some(mut res) = self.resident.take() else {
+            return;
+        };
+        #[cfg(not(vulkan_backend))]
         let Some(res) = self.resident.take() else {
             return;
         };
@@ -372,9 +460,12 @@ impl Drop for Lease<'_> {
             return;
         }
         #[cfg(vulkan_backend)]
-        if let ResidentBackend::Vulkan(vk) = &res.backend {
+        if let ResidentBackend::Vulkan(vk) = &mut res.backend {
             if vk.is_poisoned() {
                 return;
+            }
+            if let Some(prev) = prev_vulkan_cfg {
+                vk.set_run_cfg(prev);
             }
             vk.reset_run_state();
         }

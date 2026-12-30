@@ -136,7 +136,7 @@ fn reused_cpu_resident_matches_fresh_backend_bit_for_bit_across_prompts_and_conf
         }
     );
 
-    // Switch to config B (ubatch=11) on CpuReference: evicts A, loads B, then reuses B.
+    // Switch to ubatch=11 on CpuReference: per-run knob reuses the existing resident (0 evictions).
     for p in &prompts[..2] {
         model
             .forced_logits_with_residency(
@@ -149,13 +149,37 @@ fn reused_cpu_resident_matches_fresh_backend_bit_for_bit_across_prompts_and_conf
                 Some(&res),
                 |_, row| argmax(row),
             )
-            .expect("verify mode on config B");
+            .expect("verify mode on ubatch=11");
+    }
+    assert_eq!(
+        res.stats(),
+        ResidencyStats {
+            loads: 1,
+            reuses: 4,
+            evictions: 0,
+        }
+    );
+
+    // Switch a construction-time knob (`kernels.qkv_fuse=false`) on CpuReference: evicts and reloads.
+    for p in &prompts[..2] {
+        model
+            .forced_logits_with_residency(
+                ForcedOn::CpuReference,
+                |c| c.kernels.qkv_fuse = false,
+                p,
+                4,
+                PrefillHead::All,
+                None,
+                Some(&res),
+                |_, row| argmax(row),
+            )
+            .expect("verify mode on qkv_fuse=false");
     }
     assert_eq!(
         res.stats(),
         ResidencyStats {
             loads: 2,
-            reuses: 3,
+            reuses: 5,
             evictions: 1,
         }
     );
@@ -179,7 +203,7 @@ fn reused_cpu_resident_matches_fresh_backend_bit_for_bit_across_prompts_and_conf
         res.stats(),
         ResidencyStats {
             loads: 3,
-            reuses: 4,
+            reuses: 6,
             evictions: 1,
         }
     );
@@ -400,12 +424,13 @@ fn gate_loop_order_shares_resident_across_prompts_with_identical_scores() {
             ("gpu-ub32".to_string(), 2),
         ]
     );
+    // Both "gpu" and "gpu-ub32" share the construction-time key, so all 6 runs share 1 resident.
     assert_eq!(
         res.stats(),
         ResidencyStats {
-            loads: 2,
-            reuses: 4,
-            evictions: 1,
+            loads: 1,
+            reuses: 5,
+            evictions: 0,
         }
     );
 
@@ -534,5 +559,330 @@ fn clear_evicts_every_resident_and_counts_evictions() {
             reuses: 0,
             evictions: 2,
         }
+    );
+}
+
+#[test]
+fn per_run_knobs_reuse_resident_and_match_fresh_backend_bit_for_bit() {
+    let (_tmp, model) = load_tiny("residency-per-run", Fill::Quant(infr_core::DType::Q8_0));
+    let prompts = sample_prompts();
+    let res = Residency::new(ResidencyMode::Verify);
+    let base_ec = model.engine_config().clone();
+
+    // Baseline load.
+    model
+        .forced_logits_with_residency(
+            ForcedOn::CpuReference,
+            |_| {},
+            &prompts[0],
+            3,
+            PrefillHead::All,
+            None,
+            Some(&res),
+            |_, row| argmax(row),
+        )
+        .expect("baseline run");
+    let ptr_base = {
+        let lease = res
+            .lease(&model, ForcedOn::CpuReference, &base_ec, false)
+            .expect("baseline lease");
+        lease.weights_addr().expect("bound weights present")
+    };
+
+    // Changing per-run knobs (ubatch, KV types, replay, gated_rmsnorm, decode_chain) must reuse
+    // the resident and match a fresh backend bit for bit in Verify mode.
+    let per_run_edits: [fn(&mut EngineConfig); 5] = [
+        |c| {
+            c.device.ubatch = Some(7);
+            c.device.ubatch_specified = true;
+        },
+        |c| gate::kv_types(c, "q8_0", "q8_0"),
+        |c| gate::kv_types(c, "f16", "q4_0"),
+        |c| {
+            c.kernels.vulkan.replay = false;
+            c.kernels.gated_rmsnorm = false;
+        },
+        |c| {
+            c.spec.decode_chain = 1;
+            c.spec.gpu_argmax = false;
+        },
+    ];
+
+    for edit in per_run_edits {
+        model
+            .forced_logits_with_residency(
+                ForcedOn::CpuReference,
+                edit,
+                &prompts[1],
+                3,
+                PrefillHead::All,
+                None,
+                Some(&res),
+                |_, row| argmax(row),
+            )
+            .expect("per-run knob edit must reuse resident and pass Verify mode");
+    }
+
+    let mut edited_ec = (*base_ec).clone();
+    edited_ec.device.ubatch = Some(7);
+    gate::kv_types(&mut edited_ec, "q8_0", "q8_0");
+    edited_ec.kernels.vulkan.replay = false;
+    let ptr_after = {
+        let lease = res
+            .lease(&model, ForcedOn::CpuReference, &Arc::new(edited_ec), false)
+            .expect("reused lease");
+        lease.weights_addr().expect("bound weights present")
+    };
+
+    assert_eq!(
+        ptr_base, ptr_after,
+        "per-run knob changes must keep the exact same BoundWeights allocation"
+    );
+    assert_eq!(
+        res.stats(),
+        ResidencyStats {
+            loads: 1,
+            // 2 direct lease() calls + 5 forced_logits_with_residency calls = 7 reuses.
+            reuses: 7,
+            evictions: 0,
+        }
+    );
+}
+
+#[test]
+fn construction_time_knobs_evict_and_reload_resident() {
+    let (_tmp, model) = load_tiny("residency-ctor", Fill::Quant(infr_core::DType::Q8_0));
+    let prompts = sample_prompts();
+    let res = Residency::new(ResidencyMode::Verify);
+
+    model
+        .forced_logits_with_residency(
+            ForcedOn::Cpu,
+            |_| {},
+            &prompts[0],
+            2,
+            PrefillHead::All,
+            None,
+            Some(&res),
+            |_, row| argmax(row),
+        )
+        .expect("baseline Cpu run");
+    assert_eq!(
+        res.stats(),
+        ResidencyStats {
+            loads: 1,
+            reuses: 0,
+            evictions: 0,
+        }
+    );
+
+    // Changing `kernels.qkv_fuse` changes bound weight layout -> must evict and reload.
+    model
+        .forced_logits_with_residency(
+            ForcedOn::Cpu,
+            |c| c.kernels.qkv_fuse = false,
+            &prompts[0],
+            2,
+            PrefillHead::All,
+            None,
+            Some(&res),
+            |_, row| argmax(row),
+        )
+        .expect("qkv_fuse=false run");
+    assert_eq!(
+        res.stats(),
+        ResidencyStats {
+            loads: 2,
+            reuses: 0,
+            evictions: 1,
+        }
+    );
+
+    // Changing `kernels.cpu.fuse` on Cpu must also evict and reload.
+    model
+        .forced_logits_with_residency(
+            ForcedOn::Cpu,
+            |c| c.kernels.cpu.fuse = false,
+            &prompts[0],
+            2,
+            PrefillHead::All,
+            None,
+            Some(&res),
+            |_, row| argmax(row),
+        )
+        .expect("cpu.fuse=false run");
+    assert_eq!(
+        res.stats(),
+        ResidencyStats {
+            loads: 3,
+            reuses: 0,
+            evictions: 2,
+        }
+    );
+}
+
+#[test]
+fn vulkan_resident_key_splits_construction_time_from_per_run_knobs() {
+    let (_tmp, model) = load_tiny("residency-vk-key", Fill::Rand(0.0));
+    let base = EngineConfig::default();
+    let key_of = |edit: &dyn Fn(&mut EngineConfig)| {
+        let mut ec = base.clone();
+        edit(&mut ec);
+        ResidentKey::of(&model, ForcedOn::Vulkan, &ec, false)
+    };
+    let base_key = key_of(&|_| {});
+
+    type ConfigEdit = fn(&mut EngineConfig);
+
+    // 1. Every audited per-run / dispatch-time knob must produce the exact same Vulkan key.
+    let per_run: [(&str, ConfigEdit); 16] = [
+        ("device.ubatch", |c| {
+            c.device.ubatch = Some(32);
+            c.device.ubatch_specified = true;
+        }),
+        ("device.ctx", |c| {
+            c.device.ctx = Some(infr_core::SizeSpec::Bytes(4096));
+        }),
+        ("kv.type_k/v", |c| gate::kv_types(c, "q8_0", "q4_0")),
+        ("kv.overflow", |c| {
+            c.kv.overflow = false;
+            c.kv.overflow_specified = true;
+            c.kv.overflow_vram_mib = Some(512);
+        }),
+        ("kernels.vulkan.replay", |c| c.kernels.vulkan.replay = false),
+        ("kernels.vulkan.mmv", |c| c.kernels.vulkan.mmv = false),
+        ("kernels.vulkan.mrow", |c| c.kernels.vulkan.mrow = false),
+        ("kernels.vulkan.f8_prepack", |c| {
+            c.kernels.vulkan.f8_prepack = true;
+        }),
+        ("kernels.vulkan.i8_row_scale", |c| {
+            c.kernels.vulkan.i8_row_scale = true;
+        }),
+        ("kernels.vulkan.moe_sm_pool", |c| {
+            c.kernels.vulkan.moe_sm_pool = false;
+        }),
+        ("kernels.vulkan.gpu_pos", |c| {
+            c.kernels.vulkan.gpu_pos = false;
+        }),
+        ("kernels.vulkan.fuse_add", |c| {
+            c.kernels.vulkan.fuse_add = false;
+        }),
+        ("kernels.vulkan.delta_strided", |c| {
+            c.kernels.vulkan.delta_strided = true;
+        }),
+        ("kernels.vulkan.vram_guard", |c| {
+            c.kernels.vulkan.vram_guard = false;
+        }),
+        ("kernels.gated_rmsnorm", |c| c.kernels.gated_rmsnorm = false),
+        ("spec.decode_chain", |c| {
+            c.spec.decode_chain = 1;
+            c.sampling.temp = 0.7;
+        }),
+    ];
+    for (name, edit) in per_run {
+        assert_eq!(
+            key_of(&edit),
+            base_key,
+            "per-run knob `{name}` must NOT change the Vulkan ResidentKey"
+        );
+    }
+
+    // 2. Every construction-time / weight-bind-time knob must produce a distinct Vulkan key.
+    let ctor_time: [(&str, ConfigEdit); 14] = [
+        ("kernels.qkv_fuse", |c| c.kernels.qkv_fuse = false),
+        ("kernels.vulkan.i8_dot", |c| c.kernels.vulkan.i8_dot = false),
+        ("kernels.vulkan.coopmat", |c| {
+            c.kernels.vulkan.coopmat = false;
+        }),
+        ("kernels.vulkan.f16", |c| c.kernels.vulkan.f16 = false),
+        ("kernels.vulkan.tune", |c| {
+            c.kernels.vulkan.tune.pin("gemm_i8cm_kq.enabled", "false");
+        }),
+        ("kernels.vulkan.tuning.rows", |c| {
+            c.kernels.vulkan.tuning.rows = false;
+        }),
+        ("kernels.vulkan.force_wave64", |c| {
+            c.kernels.vulkan.force_wave64 = true;
+        }),
+        ("kernels.vulkan.subgroup_width", |c| {
+            c.kernels.vulkan.subgroup_width = Some(32);
+        }),
+        ("kernels.vulkan.push_desc", |c| {
+            c.kernels.vulkan.push_desc = false;
+        }),
+        ("kernels.vulkan.pipeline_cache_disk", |c| {
+            c.kernels.vulkan.pipeline_cache_disk = false;
+        }),
+        ("kernels.vulkan.max_vram", |c| {
+            c.kernels.vulkan.max_vram = Some(infr_core::SizeSpec::Bytes(4 << 30));
+        }),
+        ("kernels.vulkan.bda_chunk_elems", |c| {
+            c.kernels.vulkan.bda_chunk_elems = Some(1 << 20);
+        }),
+        ("device.gpu_wait_timeout_ms", |c| {
+            c.device.gpu_wait_timeout_ms = Some(5_000);
+        }),
+        ("prof.vram", |c| c.prof.vram = true),
+    ];
+    for (name, edit) in ctor_time {
+        assert_ne!(
+            key_of(&edit),
+            base_key,
+            "construction-time knob `{name}` MUST change the Vulkan ResidentKey"
+        );
+    }
+
+    // 3. The 12 gate configurations (`GPU_CONFIGS`) must collapse into exactly 3 Vulkan keys:
+    //    default, float (`i8_dot=false` + float tune), and float-nocoopmat (`+ coopmat=false`).
+    let group_key = |name: &str| {
+        let cfg = gate::gpu_config(name).expect("known GPU_CONFIGS entry");
+        key_of(&cfg.edit)
+    };
+    let k_default = group_key("gpu");
+    for name in [
+        "gpu",
+        "gpu-ub32",
+        "gpu-kv-q8",
+        "gpu-kv-q4v",
+        "gpu-kv-turbo3v",
+    ] {
+        assert_eq!(
+            group_key(name),
+            k_default,
+            "{name} must share the default Vulkan ResidentKey"
+        );
+    }
+    let k_float = group_key("gpu-float");
+    for name in [
+        "gpu-float",
+        "gpu-float-ub32",
+        "gpu-float-static",
+        "gpu-kv-q8-float",
+    ] {
+        assert_eq!(
+            group_key(name),
+            k_float,
+            "{name} must share the float Vulkan ResidentKey"
+        );
+    }
+    let k_nocoop = group_key("gpu-float-nocoopmat");
+    for name in [
+        "gpu-float-nocoopmat",
+        "gpu-float-nocoopmat-ub32",
+        "gpu-float-nocoopmat-static",
+    ] {
+        assert_eq!(
+            group_key(name),
+            k_nocoop,
+            "{name} must share the float-nocoopmat Vulkan ResidentKey"
+        );
+    }
+    assert_ne!(k_default, k_float);
+    assert_ne!(k_default, k_nocoop);
+    assert_ne!(k_float, k_nocoop);
+    assert_eq!(
+        gate::GPU_CONFIGS.len(),
+        5 + 4 + 3,
+        "every GPU_CONFIGS entry must be accounted for in the 3 resident groups"
     );
 }

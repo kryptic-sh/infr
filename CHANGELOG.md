@@ -113,6 +113,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Per-run dispatch config reuse in `infr_llama::residency` (Model Manager
+  Slice T2)** — split construction-time config from per-run dispatch knobs via
+  `VulkanBackend::set_run_cfg` and `construction_config`, collapsing all 12
+  tolerance-gate `GPU_CONFIGS` into 3 resident Vulkan backends per device/model
+  while verifying bit-for-bit identity against fresh backends.
 - **Multi-KV-set (`fork` / MTP checkpoint) support on `PipelineBackend`** —
   added layer-aware `Backend::alloc_kv(bytes, layer)` so forked slots, MTP
   checkpoints, DeepSeek V4 compressed buffers, and depth snapshots allocate each

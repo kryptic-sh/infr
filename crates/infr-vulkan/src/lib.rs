@@ -264,8 +264,9 @@ pub struct VulkanBackend {
     unused_binding: OnceLock<Box<dyn Buffer>>,
     /// RoPE frequency tables on the device — see [`Self::rope_freq_table`].
     rope_freq_tables: Mutex<RopeFreqTables>,
-    /// The engine configuration this backend reads its knobs from — one value, held for the
-    /// backend's whole life, borrowed (never cloned) at every read site.
+    /// The engine configuration this backend reads its knobs from — borrowed (never cloned) at
+    /// every read site. Construction-time settings stay fixed for the backend's life; per-run
+    /// dispatch knobs may be swapped on a reused backend via [`Self::set_run_cfg`].
     ///
     /// Handed in by [`VulkanBackend::new_with`]: `infr-cli` resolves the config layers once in
     /// `main()` and the `Arc` reaches here through the seam, so nothing on the production path
@@ -453,6 +454,19 @@ impl VulkanBackend {
     /// holds rather than growing a second env-sourced config of its own.
     pub fn cfg(&self) -> &Config {
         &self.cfg
+    }
+
+    /// Swap the [`Config`] read by per-run / dispatch-time knobs ([`Self::cfg`]), returning the
+    /// previous one.
+    ///
+    /// Used by a resident lease so a reused backend observes the current run's dispatch switches
+    /// (`kv.*`, `kernels.vulkan.{replay,mmv,mrow,f8_prepack,i8_row_scale,moe_sm_pool,gpu_pos,
+    /// fuse_add,delta_strided,vram_guard}`, etc.) without rebuilding the device or re-uploading
+    /// weights. Construction-time settings (capabilities, tuning, `max_vram`, `push_desc`,
+    /// subgroup width, `gpu_wait_timeout_ms`, `prof.vram`) were resolved once at init and are
+    /// unaffected.
+    pub fn set_run_cfg(&mut self, cfg: Arc<Config>) -> Arc<Config> {
+        std::mem::replace(&mut self.cfg, cfg)
     }
 }
 

@@ -484,7 +484,7 @@ fn compare_format_replaces_json_and_accepts_new_metadata_flags() {
     assert_eq!(llama_build_type.as_deref(), Some("Release"));
 }
 
-/// `infr launch <harness> <model>` parses all four harnesses like `serve`, with `--slots` (and
+/// `infr launch <harness> <model>` parses every launch harness like `serve`, with `--slots` (and
 /// `serve`'s `--parallel` / `--np` / `-n`), the loopback port, `--bin`, and the harness's own
 /// arguments after `--`. Legacy `infr claude` is no longer accepted.
 #[test]
@@ -494,6 +494,16 @@ fn launch_subcommand_parses_harnesses_flags_and_trailing_args() {
         ("codex", LaunchHarness::Codex),
         ("hrdr", LaunchHarness::Hrdr),
         ("opencode", LaunchHarness::Opencode),
+        ("aider", LaunchHarness::Aider),
+        ("goose", LaunchHarness::Goose),
+        ("qwen", LaunchHarness::Qwen),
+        ("openhands", LaunchHarness::Openhands),
+        ("hermes", LaunchHarness::Hermes),
+        ("pi", LaunchHarness::Pi),
+        ("omp", LaunchHarness::Omp),
+        ("crush", LaunchHarness::Crush),
+        ("vibe", LaunchHarness::Vibe),
+        ("exec", LaunchHarness::Exec),
     ] {
         let cli = Cli::try_parse_from(["infr", "launch", arg, "unsloth/Qwen3-8B-GGUF:Q4_K_M"])
             .expect("parses");
@@ -599,6 +609,27 @@ fn launch_subcommand_parses_harnesses_flags_and_trailing_args() {
             std::ffi::OsString::from("override"),
             std::ffi::OsString::from("exec"),
             std::ffi::OsString::from("hi"),
+        ]
+    );
+    let cli = Cli::try_parse_from([
+        "infr", "launch", "exec", "m", "--", "python3", "agent.py", "--flag",
+    ])
+    .expect("exec launch parses");
+    let Some(Cmd::Launch {
+        harness,
+        harness_args,
+        ..
+    }) = cli.cmd
+    else {
+        panic!("the launch subcommand");
+    };
+    assert_eq!(harness, LaunchHarness::Exec);
+    assert_eq!(
+        harness_args,
+        [
+            std::ffi::OsString::from("python3"),
+            std::ffi::OsString::from("agent.py"),
+            std::ffi::OsString::from("--flag"),
         ]
     );
 }

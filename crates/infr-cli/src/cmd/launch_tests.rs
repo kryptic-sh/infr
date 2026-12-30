@@ -414,6 +414,16 @@ fn the_childs_exit_code_is_propagated_after_the_server_stops() {
         LaunchHarness::Codex,
         LaunchHarness::Hrdr,
         LaunchHarness::Opencode,
+        LaunchHarness::Aider,
+        LaunchHarness::Goose,
+        LaunchHarness::Qwen,
+        LaunchHarness::Openhands,
+        LaunchHarness::Hermes,
+        LaunchHarness::Pi,
+        LaunchHarness::Omp,
+        LaunchHarness::Crush,
+        LaunchHarness::Vibe,
+        LaunchHarness::Exec,
     ] {
         let rt = tokio::runtime::Runtime::new().expect("a runtime");
         let stopped = Arc::new(AtomicBool::new(false));
@@ -446,6 +456,16 @@ fn a_missing_harness_binary_stops_the_server_and_names_the_fix() {
         LaunchHarness::Codex,
         LaunchHarness::Hrdr,
         LaunchHarness::Opencode,
+        LaunchHarness::Aider,
+        LaunchHarness::Goose,
+        LaunchHarness::Qwen,
+        LaunchHarness::Openhands,
+        LaunchHarness::Hermes,
+        LaunchHarness::Pi,
+        LaunchHarness::Omp,
+        LaunchHarness::Crush,
+        LaunchHarness::Vibe,
+        LaunchHarness::Exec,
     ] {
         let rt = tokio::runtime::Runtime::new().expect("a runtime");
         let stopped = Arc::new(AtomicBool::new(false));
@@ -473,6 +493,550 @@ fn a_missing_harness_binary_stops_the_server_and_names_the_fix() {
             "the server stopped cleanly when the child could not start"
         );
     }
+}
+
+fn env_map(env: &[(&'static str, OsString)]) -> HashMap<&'static str, String> {
+    env.iter()
+        .map(|(k, v)| (*k, v.to_str().expect("UTF-8 env value").to_string()))
+        .collect()
+}
+
+#[test]
+fn every_harness_reports_expected_binary_cli_name_and_display_name() {
+    let expected = [
+        (LaunchHarness::Claude, "claude", "claude", "Claude Code"),
+        (LaunchHarness::Codex, "codex", "codex", "Codex"),
+        (LaunchHarness::Hrdr, "hrdr", "hrdr", "hrdr"),
+        (LaunchHarness::Opencode, "opencode", "opencode", "opencode"),
+        (LaunchHarness::Aider, "aider", "aider", "Aider"),
+        (LaunchHarness::Goose, "goose", "goose", "Goose"),
+        (LaunchHarness::Qwen, "qwen", "qwen", "Qwen Code"),
+        (
+            LaunchHarness::Openhands,
+            "openhands",
+            "openhands",
+            "OpenHands",
+        ),
+        (LaunchHarness::Hermes, "hermes", "hermes", "Hermes Agent"),
+        (LaunchHarness::Pi, "pi", "pi", "Pi"),
+        (LaunchHarness::Omp, "omp", "omp", "Oh My Pi"),
+        (LaunchHarness::Crush, "crush", "crush", "Crush"),
+        (LaunchHarness::Vibe, "vibe", "vibe", "Mistral Vibe"),
+        (LaunchHarness::Exec, "", "exec", "exec"),
+    ];
+    for (harness, bin, cli, display) in expected {
+        assert_eq!(harness.default_bin(), bin, "{harness:?}");
+        assert_eq!(harness.cli_name(), cli, "{harness:?}");
+        assert_eq!(harness.display_name(), display, "{harness:?}");
+    }
+}
+
+#[test]
+fn aider_launch_sets_openai_env_and_model_flag_without_colliding_with_message_flag() {
+    let addr: SocketAddr = "127.0.0.1:43117".parse().expect("loopback addr");
+    let mut cfg = Config::default();
+    cfg.serve.api_keys = Some(vec!["hunter2".to_string()]);
+    let spec = prepare_harness_launch(
+        LaunchHarness::Aider,
+        "unsloth/Qwen3-8B-GGUF:Q4_K_M",
+        addr,
+        &cfg,
+        Some(16384),
+        &[OsString::from("-m"), OsString::from("fix bug")],
+    )
+    .expect("prepares aider launch");
+    assert!(spec._temp_dir.is_none());
+    assert_eq!(
+        spec.args,
+        [
+            OsString::from("--model"),
+            OsString::from("openai/unsloth/Qwen3-8B-GGUF:Q4_K_M"),
+            OsString::from("-m"),
+            OsString::from("fix bug"),
+        ],
+        "Aider's `-m` is `--message`, so `--model` must still be prepended"
+    );
+    let env = env_map(&spec.env);
+    assert_eq!(env["OPENAI_API_BASE"], "http://127.0.0.1:43117/v1");
+    assert_eq!(env["OPENAI_BASE_URL"], "http://127.0.0.1:43117/v1");
+    assert_eq!(env["OPENAI_API_KEY"], "hunter2");
+
+    // Explicit `--model` in trailing args is not duplicated, and unset key uses placeholder.
+    let overridden = prepare_harness_launch(
+        LaunchHarness::Aider,
+        "m",
+        addr,
+        &Config::default(),
+        None,
+        &[OsString::from("--model"), OsString::from("openai/other")],
+    )
+    .expect("prepares aider override");
+    assert_eq!(
+        overridden.args,
+        [OsString::from("--model"), OsString::from("openai/other")]
+    );
+    assert_eq!(
+        env_map(&overridden.env)["OPENAI_API_KEY"],
+        PLACEHOLDER_API_KEY
+    );
+}
+
+#[test]
+fn goose_launch_sets_provider_host_without_v1_and_forwards_args() {
+    let addr: SocketAddr = "127.0.0.1:43117".parse().expect("loopback addr");
+    let spec = prepare_harness_launch(
+        LaunchHarness::Goose,
+        "Qwen3-8B-Q4_K_M",
+        addr,
+        &Config::default(),
+        Some(32768),
+        &[OsString::from("session"), OsString::from("--name=local")],
+    )
+    .expect("prepares goose launch");
+    assert!(spec._temp_dir.is_none());
+    assert_eq!(
+        spec.args,
+        [OsString::from("session"), OsString::from("--name=local")]
+    );
+    let env = env_map(&spec.env);
+    assert_eq!(env["GOOSE_PROVIDER"], "openai");
+    assert_eq!(env["OPENAI_HOST"], "http://127.0.0.1:43117");
+    assert_eq!(env["OPENAI_BASE_PATH"], "v1/chat/completions");
+    assert_eq!(env["OPENAI_API_KEY"], PLACEHOLDER_API_KEY);
+    assert_eq!(env["GOOSE_MODEL"], "Qwen3-8B-Q4_K_M");
+}
+
+#[test]
+fn qwen_launch_sets_openai_and_qwen_model_env_and_forwards_args() {
+    let addr: SocketAddr = "127.0.0.1:43117".parse().expect("loopback addr");
+    let mut cfg = Config::default();
+    cfg.serve.api_keys = Some(vec!["qwen-key".to_string()]);
+    let spec = prepare_harness_launch(
+        LaunchHarness::Qwen,
+        "Qwen3-Coder-30B",
+        addr,
+        &cfg,
+        Some(32768),
+        &[OsString::from("-p"), OsString::from("hello")],
+    )
+    .expect("prepares qwen launch");
+    assert!(spec._temp_dir.is_none());
+    assert_eq!(spec.args, [OsString::from("-p"), OsString::from("hello")]);
+    let env = env_map(&spec.env);
+    assert_eq!(env["OPENAI_BASE_URL"], "http://127.0.0.1:43117/v1");
+    assert_eq!(env["OPENAI_API_KEY"], "qwen-key");
+    assert_eq!(env["OPENAI_MODEL"], "Qwen3-Coder-30B");
+    assert_eq!(env["QWEN_MODEL"], "Qwen3-Coder-30B");
+}
+
+#[test]
+fn openhands_launch_sets_llm_env_and_override_flag() {
+    let addr: SocketAddr = "127.0.0.1:43117".parse().expect("loopback addr");
+    let spec = prepare_harness_launch(
+        LaunchHarness::Openhands,
+        "Qwen3-8B-Q4_K_M",
+        addr,
+        &Config::default(),
+        Some(16384),
+        &[OsString::from("--headless")],
+    )
+    .expect("prepares openhands launch");
+    assert!(spec._temp_dir.is_none());
+    assert_eq!(
+        spec.args,
+        [
+            OsString::from("--override-with-envs"),
+            OsString::from("--headless"),
+        ]
+    );
+    let env = env_map(&spec.env);
+    assert_eq!(env["LLM_BASE_URL"], "http://127.0.0.1:43117/v1");
+    assert_eq!(env["LLM_API_KEY"], PLACEHOLDER_API_KEY);
+    assert_eq!(env["LLM_MODEL"], "openai/Qwen3-8B-Q4_K_M");
+
+    let dedup = prepare_harness_launch(
+        LaunchHarness::Openhands,
+        "m",
+        addr,
+        &Config::default(),
+        None,
+        &[OsString::from("--override-with-envs")],
+    )
+    .expect("prepares openhands dedup");
+    assert_eq!(dedup.args, [OsString::from("--override-with-envs")]);
+}
+
+#[test]
+fn hermes_launch_writes_yaml_overlay_sets_env_and_cleans_up() {
+    let addr: SocketAddr = "127.0.0.1:43117".parse().expect("loopback addr");
+    let model = "org/model\"quoted\\name";
+    let mut cfg = Config::default();
+    cfg.serve.api_keys = Some(vec!["hermes-key".to_string()]);
+    let spec = prepare_harness_launch(
+        LaunchHarness::Hermes,
+        model,
+        addr,
+        &cfg,
+        Some(32768),
+        &[OsString::from("--quiet")],
+    )
+    .expect("prepares hermes launch");
+    assert_eq!(
+        spec.args,
+        [
+            OsString::from("--model"),
+            OsString::from(model),
+            OsString::from("--quiet"),
+        ]
+    );
+    let env = env_map(&spec.env);
+    assert_eq!(env["OPENAI_BASE_URL"], "http://127.0.0.1:43117/v1");
+    assert_eq!(env["OPENAI_API_KEY"], "hermes-key");
+    assert_eq!(env["OPENAI_MODEL"], model);
+
+    let root = PathBuf::from(&env["HERMES_HOME"]);
+    let yaml = std::fs::read_to_string(root.join("config.yaml")).expect("config.yaml");
+    let lines: Vec<&str> = yaml.lines().collect();
+    assert_eq!(lines[0], "model:");
+    assert_eq!(lines[1], "  provider: custom");
+    let default_val = lines[2].strip_prefix("  default: ").expect("default line");
+    assert_eq!(
+        serde_json::from_str::<String>(default_val).expect("valid YAML double-quoted scalar"),
+        model
+    );
+    let url_val = lines[3]
+        .strip_prefix("  base_url: ")
+        .expect("base_url line");
+    assert_eq!(
+        serde_json::from_str::<String>(url_val).expect("valid YAML double-quoted scalar"),
+        "http://127.0.0.1:43117/v1"
+    );
+
+    drop(spec);
+    assert!(!root.exists(), "HERMES_HOME temp dir cleaned on drop");
+}
+
+#[test]
+fn pi_launch_writes_models_json_overlay_sets_env_args_and_cleans_up() {
+    let addr: SocketAddr = "127.0.0.1:43117".parse().expect("loopback addr");
+    let model = "unsloth/Qwen3\"8B";
+    let mut cfg = Config::default();
+    cfg.serve.api_keys = Some(vec!["pi-key".to_string()]);
+    let spec = prepare_harness_launch(
+        LaunchHarness::Pi,
+        model,
+        addr,
+        &cfg,
+        Some(32768),
+        &[OsString::from("--no-session")],
+    )
+    .expect("prepares pi launch");
+    assert_eq!(
+        spec.args,
+        [
+            OsString::from("--provider"),
+            OsString::from("infr"),
+            OsString::from("--model"),
+            OsString::from(model),
+            OsString::from("--no-session"),
+        ]
+    );
+    let env = env_map(&spec.env);
+    assert_eq!(env["INFR_API_KEY"], "pi-key");
+    assert_eq!(env["OPENAI_BASE_URL"], "http://127.0.0.1:43117/v1");
+    assert_eq!(env["OPENAI_API_KEY"], "pi-key");
+
+    let root = PathBuf::from(&env["PI_CODING_AGENT_DIR"]);
+    let raw = std::fs::read_to_string(root.join("models.json")).expect("models.json");
+    let parsed: serde_json::Value = serde_json::from_str(&raw).expect("valid JSON");
+    let provider = &parsed["providers"]["infr"];
+    assert_eq!(provider["baseUrl"], "http://127.0.0.1:43117/v1");
+    assert_eq!(provider["api"], "openai-completions");
+    assert_eq!(provider["apiKey"], "INFR_API_KEY");
+    let entry = &provider["models"][0];
+    assert_eq!(entry["id"], model);
+    assert_eq!(entry["name"], model);
+    assert_eq!(entry["input"], serde_json::json!(["text"]));
+    assert_eq!(entry["contextWindow"], 32768);
+
+    // Without reported slot context, contextWindow is omitted rather than invented.
+    let no_ctx = pi_models_json("m", addr, None);
+    let parsed_no_ctx: serde_json::Value = serde_json::from_str(&no_ctx).expect("valid JSON");
+    assert!(
+        parsed_no_ctx["providers"]["infr"]["models"][0]
+            .get("contextWindow")
+            .is_none()
+    );
+
+    drop(spec);
+    assert!(
+        !root.exists(),
+        "PI_CODING_AGENT_DIR temp dir cleaned on drop"
+    );
+}
+
+#[test]
+fn omp_launch_writes_models_yaml_overlay_sets_env_args_and_cleans_up() {
+    let addr: SocketAddr = "127.0.0.1:43117".parse().expect("loopback addr");
+    let model = "unsloth/Qwen3\"8B";
+    let mut cfg = Config::default();
+    cfg.serve.api_keys = Some(vec!["omp-key".to_string()]);
+    let spec = prepare_harness_launch(
+        LaunchHarness::Omp,
+        model,
+        addr,
+        &cfg,
+        Some(16384),
+        &[OsString::from("--continue")],
+    )
+    .expect("prepares omp launch");
+    assert_eq!(
+        spec.args,
+        [
+            OsString::from("--model"),
+            OsString::from(format!("infr/{model}")),
+            OsString::from("--continue"),
+        ]
+    );
+    let env = env_map(&spec.env);
+    let root = PathBuf::from(&env["PI_CONFIG_DIR"]);
+    assert_eq!(
+        PathBuf::from(&env["PI_CODING_AGENT_DIR"]),
+        root.join("agent")
+    );
+    assert_eq!(env["INFR_API_KEY"], "omp-key");
+    assert_eq!(env["OPENAI_BASE_URL"], "http://127.0.0.1:43117/v1");
+    assert_eq!(env["OPENAI_API_KEY"], "omp-key");
+    assert_eq!(env["CUSTOM_OPENAI_BASE_URL"], "http://127.0.0.1:43117/v1");
+    assert_eq!(env["CUSTOM_OPENAI_API_KEY"], "omp-key");
+    assert_eq!(env["CUSTOM_OPENAI_MODEL"], model);
+
+    let yaml = std::fs::read_to_string(root.join("agent").join("models.yml")).expect("models.yml");
+    let lines: Vec<&str> = yaml.lines().collect();
+    assert_eq!(lines[0], "providers:");
+    assert_eq!(lines[1], "  infr:");
+    let url_val = lines[2].strip_prefix("    baseUrl: ").expect("baseUrl");
+    assert_eq!(
+        serde_json::from_str::<String>(url_val).expect("valid scalar"),
+        "http://127.0.0.1:43117/v1"
+    );
+    assert_eq!(lines[3], "    api: openai-completions");
+    assert_eq!(lines[4], "    apiKey: INFR_API_KEY");
+    assert_eq!(lines[5], "    models:");
+    let id_val = lines[6].strip_prefix("      - id: ").expect("id");
+    assert_eq!(
+        serde_json::from_str::<String>(id_val).expect("valid scalar"),
+        model
+    );
+    let name_val = lines[7].strip_prefix("        name: ").expect("name");
+    assert_eq!(
+        serde_json::from_str::<String>(name_val).expect("valid scalar"),
+        model
+    );
+    assert_eq!(lines[8], "        contextWindow: 16384");
+
+    let no_ctx = omp_models_yaml("m", addr, None).expect("yaml without ctx");
+    assert!(!no_ctx.contains("contextWindow"), "{no_ctx}");
+
+    drop(spec);
+    assert!(!root.exists(), "PI_CONFIG_DIR temp dir cleaned on drop");
+}
+
+#[test]
+fn crush_launch_writes_json_overlay_with_offline_options_and_cleans_up() {
+    let addr: SocketAddr = "127.0.0.1:43117".parse().expect("loopback addr");
+    let model = "org/model\"quoted";
+    let mut cfg = Config::default();
+    cfg.serve.api_keys = Some(vec!["crush-key".to_string()]);
+    let spec = prepare_harness_launch(
+        LaunchHarness::Crush,
+        model,
+        addr,
+        &cfg,
+        Some(4096),
+        &[OsString::from("--cwd"), OsString::from(".")],
+    )
+    .expect("prepares crush launch");
+    assert_eq!(spec.args, [OsString::from("--cwd"), OsString::from(".")]);
+    let env = env_map(&spec.env);
+    assert_eq!(env["INFR_API_KEY"], "crush-key");
+    assert_eq!(env["OPENAI_BASE_URL"], "http://127.0.0.1:43117/v1");
+    assert_eq!(env["OPENAI_API_KEY"], "crush-key");
+
+    let root = PathBuf::from(&env["XDG_CONFIG_HOME"]);
+    let raw = std::fs::read_to_string(root.join("crush").join("crush.json")).expect("crush.json");
+    let parsed: serde_json::Value = serde_json::from_str(&raw).expect("valid JSON");
+    assert_eq!(parsed["options"]["disable_provider_auto_update"], true);
+    assert_eq!(parsed["options"]["disable_metrics"], true);
+    let provider = &parsed["providers"]["infr"];
+    assert_eq!(provider["type"], "openai-compat");
+    assert_eq!(provider["base_url"], "http://127.0.0.1:43117/v1");
+    assert_eq!(provider["api_key"], "$INFR_API_KEY");
+    let entry = &provider["models"][0];
+    assert_eq!(entry["id"], model);
+    assert_eq!(entry["name"], model);
+    assert_eq!(entry["context_window"], 4096);
+    assert_eq!(entry["default_max_tokens"], 2048);
+
+    let no_ctx = crush_config_json("m", addr, None, 131_072);
+    let parsed_no_ctx: serde_json::Value = serde_json::from_str(&no_ctx).expect("valid JSON");
+    assert!(
+        parsed_no_ctx["providers"]["infr"]["models"][0]
+            .get("context_window")
+            .is_none()
+    );
+
+    drop(spec);
+    assert!(!root.exists(), "XDG_CONFIG_HOME temp dir cleaned on drop");
+}
+
+#[test]
+fn vibe_launch_writes_toml_overlay_with_active_model_and_cleans_up() {
+    let addr: SocketAddr = "127.0.0.1:43117".parse().expect("loopback addr");
+    let model = "org/model\"quoted\\path";
+    let mut cfg = Config::default();
+    cfg.serve.api_keys = Some(vec!["vibe-key".to_string()]);
+    let spec = prepare_harness_launch(
+        LaunchHarness::Vibe,
+        model,
+        addr,
+        &cfg,
+        Some(32768),
+        &[OsString::from("--auto-approve")],
+    )
+    .expect("prepares vibe launch");
+    assert_eq!(spec.args, [OsString::from("--auto-approve")]);
+    let env = env_map(&spec.env);
+    assert_eq!(env["INFR_API_KEY"], "vibe-key");
+    assert_eq!(env["OPENAI_BASE_URL"], "http://127.0.0.1:43117/v1");
+    assert_eq!(env["OPENAI_API_KEY"], "vibe-key");
+
+    let root = PathBuf::from(&env["VIBE_HOME"]);
+    let raw = std::fs::read_to_string(root.join("config.toml")).expect("config.toml");
+    let parsed: toml::Table = toml::from_str(&raw).expect("valid TOML");
+    assert_eq!(
+        parsed["active_model"],
+        toml::Value::String(model.to_string())
+    );
+    let providers = parsed["providers"].as_array().expect("providers array");
+    let provider = providers[0].as_table().expect("provider table");
+    assert_eq!(provider["name"], toml::Value::String("infr".to_string()));
+    assert_eq!(
+        provider["api_base"],
+        toml::Value::String("http://127.0.0.1:43117/v1".to_string())
+    );
+    assert_eq!(
+        provider["api_key_env_var"],
+        toml::Value::String("INFR_API_KEY".to_string())
+    );
+    assert_eq!(
+        provider["api_style"],
+        toml::Value::String("openai".to_string())
+    );
+    assert_eq!(
+        provider["backend"],
+        toml::Value::String("GENERIC".to_string())
+    );
+    let models = parsed["models"].as_array().expect("models array");
+    let entry = models[0].as_table().expect("model table");
+    assert_eq!(entry["name"], toml::Value::String(model.to_string()));
+    assert_eq!(entry["provider"], toml::Value::String("infr".to_string()));
+    assert_eq!(entry["alias"], toml::Value::String(model.to_string()));
+
+    drop(spec);
+    assert!(!root.exists(), "VIBE_HOME temp dir cleaned on drop");
+}
+
+#[test]
+fn exec_resolves_trailing_command_or_bin_and_rejects_empty_before_server() {
+    let trailing = [
+        OsString::from("my-agent"),
+        OsString::from("--flag"),
+        OsString::from("val"),
+    ];
+    let (bin, args) = resolve_launch_target(LaunchHarness::Exec, None, &trailing)
+        .expect("resolves command after --");
+    assert_eq!(bin, Path::new("my-agent"));
+    assert_eq!(args, &trailing[1..]);
+
+    let (bin_override, args_override) =
+        resolve_launch_target(LaunchHarness::Exec, Some(Path::new("/opt/tool")), &trailing)
+            .expect("resolves --bin override");
+    assert_eq!(bin_override, Path::new("/opt/tool"));
+    assert_eq!(args_override, &trailing);
+
+    let err = resolve_launch_target(LaunchHarness::Exec, None, &[])
+        .expect_err("exec without --bin or trailing command fails");
+    let msg = format!("{err:#}");
+    assert!(msg.contains("infr launch exec"), "{msg}");
+    assert!(msg.contains("--bin"), "{msg}");
+
+    // `cmd_launch` must fail fast before loading a model or starting a server when `exec` has no command.
+    let cfg = Arc::new(Config::default());
+    let early_err = cmd_launch(
+        LaunchHarness::Exec,
+        "nonexistent-org/nonexistent-model-should-not-resolve",
+        None,
+        None,
+        None,
+        &[],
+        &cfg,
+        &PartialConfig::default(),
+    )
+    .expect_err("missing exec command fails before prepare_server");
+    let early_msg = format!("{early_err:#}");
+    assert!(early_msg.contains("infr launch exec"), "{early_msg}");
+}
+
+#[test]
+fn exec_env_exports_openai_anthropic_and_infr_variables() {
+    let addr: SocketAddr = "127.0.0.1:43117".parse().expect("loopback addr");
+    let mut cfg = Config::default();
+    cfg.serve.api_keys = Some(vec!["exec-key".to_string()]);
+    let spec = prepare_harness_launch(
+        LaunchHarness::Exec,
+        "Qwen3-8B-Q4_K_M",
+        addr,
+        &cfg,
+        Some(32768),
+        &[OsString::from("--help")],
+    )
+    .expect("prepares exec env");
+    assert!(spec._temp_dir.is_none());
+    assert_eq!(spec.args, [OsString::from("--help")]);
+    let env = env_map(&spec.env);
+    assert_eq!(env["OPENAI_BASE_URL"], "http://127.0.0.1:43117/v1");
+    assert_eq!(env["OPENAI_API_BASE"], "http://127.0.0.1:43117/v1");
+    assert_eq!(env["OPENAI_API_KEY"], "exec-key");
+    assert_eq!(env["OPENAI_MODEL"], "Qwen3-8B-Q4_K_M");
+    assert_eq!(env["ANTHROPIC_BASE_URL"], "http://127.0.0.1:43117");
+    assert_eq!(env["ANTHROPIC_AUTH_TOKEN"], "exec-key");
+    assert_eq!(env["ANTHROPIC_API_KEY"], "exec-key");
+    assert_eq!(env["ANTHROPIC_MODEL"], "Qwen3-8B-Q4_K_M");
+    assert_eq!(env["INFR_BASE_URL"], "http://127.0.0.1:43117");
+    assert_eq!(env["INFR_MODEL"], "Qwen3-8B-Q4_K_M");
+
+    let default_env = env_map(&exec_env("m", addr, None));
+    assert_eq!(default_env["OPENAI_API_KEY"], PLACEHOLDER_API_KEY);
+    assert_eq!(default_env["ANTHROPIC_AUTH_TOKEN"], PLACEHOLDER_API_KEY);
+    assert_eq!(default_env["ANTHROPIC_API_KEY"], PLACEHOLDER_API_KEY);
+}
+
+#[cfg(unix)]
+#[test]
+fn temp_config_dir_creates_owner_only_directory_and_removes_on_drop() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = TempConfigDir::new("perm-check").expect("creates temp config dir");
+    let path = temp.0.clone();
+    let mode = std::fs::metadata(&path)
+        .expect("temp dir metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o700, "temp config dir must be owner-only (0700)");
+    drop(temp);
+    assert!(!path.exists(), "temp config dir removed on drop");
 }
 
 /// Muting the `SwitchableMakeWriter` silences all `tracing` output (even across in-flight writers)

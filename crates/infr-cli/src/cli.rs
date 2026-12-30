@@ -364,16 +364,56 @@ pub enum LaunchHarness {
     Hrdr,
     /// OpenCode (`opencode`), via OpenAI's `/v1/chat/completions` endpoint.
     Opencode,
+    /// Aider (`aider`), via OpenAI's `/v1/chat/completions` endpoint.
+    Aider,
+    /// Goose (`goose`), via OpenAI's `/v1/chat/completions` endpoint.
+    Goose,
+    /// Qwen Code (`qwen`), via OpenAI's `/v1/chat/completions` endpoint.
+    Qwen,
+    /// OpenHands (`openhands`), via OpenAI's `/v1/chat/completions` endpoint.
+    Openhands,
+    /// Hermes Agent (`hermes`), via OpenAI's `/v1/chat/completions` endpoint.
+    Hermes,
+    /// Pi Coding Agent (`pi`), via OpenAI's `/v1/chat/completions` endpoint.
+    Pi,
+    /// Oh My Pi (`omp`), via OpenAI's `/v1/chat/completions` endpoint.
+    Omp,
+    /// Charm Crush (`crush`), via OpenAI's `/v1/chat/completions` endpoint.
+    Crush,
+    /// Mistral Vibe (`vibe`), via OpenAI's `/v1/chat/completions` endpoint.
+    Vibe,
+    /// Run any command (`-- <CMD> [ARGS...]` or `--bin <CMD>`) with OpenAI, Anthropic, and `INFR_*`
+    /// environment variables pointing at the embedded server.
+    Exec,
 }
 
 impl LaunchHarness {
     /// Default executable name searched on `PATH` when `--bin` / `INFR_LAUNCH_BIN` is unset.
+    /// Returns `""` for `Exec`, which takes its command from `-- <CMD>` or `--bin`.
     pub const fn default_bin(self) -> &'static str {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Hrdr => "hrdr",
             Self::Opencode => "opencode",
+            Self::Aider => "aider",
+            Self::Goose => "goose",
+            Self::Qwen => "qwen",
+            Self::Openhands => "openhands",
+            Self::Hermes => "hermes",
+            Self::Pi => "pi",
+            Self::Omp => "omp",
+            Self::Crush => "crush",
+            Self::Vibe => "vibe",
+            Self::Exec => "",
+        }
+    }
+
+    /// CLI value name (`infr launch <cli_name>`).
+    pub const fn cli_name(self) -> &'static str {
+        match self {
+            Self::Exec => "exec",
+            _ => self.default_bin(),
         }
     }
 
@@ -384,6 +424,16 @@ impl LaunchHarness {
             Self::Codex => "Codex",
             Self::Hrdr => "hrdr",
             Self::Opencode => "opencode",
+            Self::Aider => "Aider",
+            Self::Goose => "Goose",
+            Self::Qwen => "Qwen Code",
+            Self::Openhands => "OpenHands",
+            Self::Hermes => "Hermes Agent",
+            Self::Pi => "Pi",
+            Self::Omp => "Oh My Pi",
+            Self::Crush => "Crush",
+            Self::Vibe => "Mistral Vibe",
+            Self::Exec => "exec",
         }
     }
 }
@@ -573,9 +623,11 @@ pub enum Cmd {
         serve: ServeOpts,
     },
     /// Start `infr serve` on a loopback port and open a coding harness pointed at it, already set
-    /// up for the served model; the harness's own arguments follow `--`.
+    /// up for the served model; the harness's own arguments (or `<CMD> [ARGS...]` for `exec`)
+    /// follow `--`.
     Launch {
-        /// Coding harness to launch (`claude`, `codex`, `hrdr`, or `opencode`).
+        /// Coding harness to launch (`claude`, `codex`, `hrdr`, `opencode`, `aider`, `goose`,
+        /// `qwen`, `openhands`, `hermes`, `pi`, `omp`, `crush`, `vibe`, or `exec`).
         #[arg(value_enum)]
         harness: LaunchHarness,
         model: String,
@@ -594,8 +646,8 @@ pub enum Cmd {
             value_name = "N"
         )]
         parallel: Option<usize>,
-        /// Harness binary to run (`claude`, `codex`, `hrdr`, or `opencode` on PATH by default);
-        /// `INFR_LAUNCH_BIN` overrides it.
+        /// Harness binary to run (defaults to the selected harness on PATH, or the first argument
+        /// after `--` for `exec`); `INFR_LAUNCH_BIN` overrides it.
         #[arg(long = "bin", value_name = "PATH", env = "INFR_LAUNCH_BIN")]
         bin: Option<PathBuf>,
         #[command(flatten)]

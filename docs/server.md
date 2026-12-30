@@ -1181,20 +1181,32 @@ as on every route.
 
 ## Launching a coding harness
 
-`infr launch <claude|codex|hrdr|opencode> <model>` starts the server on a free
-loopback port and opens a coding harness already pointed at it:
+`infr launch <harness> <model>` starts the server on a free loopback port and
+opens a coding harness already pointed at it (`claude`, `codex`, `hrdr`,
+`opencode`, `aider`, `goose`, `qwen`, `openhands`, `hermes`, `pi`, `omp`,
+`crush`, `vibe`, or `exec`):
 
 ```bash
 infr launch claude <model> --ctx 32768
 infr launch codex <model> --ctx 32768
 infr launch hrdr <model> --ctx 32768
 infr launch opencode <model> --ctx 32768
+infr launch aider <model> --ctx 32768
+infr launch goose <model> --ctx 32768
+infr launch qwen <model> --ctx 32768
+infr launch openhands <model> --ctx 32768
+infr launch hermes <model> --ctx 32768
+infr launch pi <model> --ctx 32768
+infr launch omp <model> --ctx 32768
+infr launch crush <model> --ctx 32768
+infr launch vibe <model> --ctx 32768
+infr launch exec <model> --ctx 32768 -- my-agent --flag
 ```
 
 - It takes `infr serve`'s flags (`--ctx`, `--dev`, `--temp`, …) and passes
   anything after `--` to the harness; `--bin <PATH>` (or `INFR_LAUNCH_BIN`)
-  picks the executable (`claude`, `codex`, `hrdr`, or `opencode` on `PATH` by
-  default).
+  picks the executable (defaulting to the selected harness on `PATH`, or the
+  first argument after `--` for `exec`).
 - The port is ephemeral unless `--port` names one.
 - It serves two slots by default (`--slots N`; `--parallel`, `--np` and `-n` are
   the same flag), so a side request or delegated subagent does not evict the
@@ -1330,6 +1342,39 @@ wire_api = "responses"
   supported on `/v1/responses`.
 - On slow CPUs or long prefills, raise `stream_idle_timeout_ms` on the provider
   if `serve.sse_keepalive_secs` is disabled (`0`).
+
+### Other harnesses (`aider`, `goose`, `qwen`, `openhands`, `hermes`, `pi`, `omp`, `crush`, `vibe`)
+
+All remaining presets point the harness at the embedded OpenAI-compatible
+`/v1/chat/completions` endpoint, exporting the first configured `serve.api_keys`
+entry (or `"unused"` when unset):
+
+| Harness     | Configuration & arguments                                                                                                                                                                                                                                           |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aider`     | Exports `OPENAI_API_BASE`, `OPENAI_BASE_URL`, `OPENAI_API_KEY`; passes `--model openai/<model>` unless `--model` is already in trailing args                                                                                                                        |
+| `goose`     | Exports `GOOSE_PROVIDER=openai`, `OPENAI_HOST=http://127.0.0.1:<port>`, `OPENAI_BASE_PATH=v1/chat/completions`, `OPENAI_API_KEY`, `GOOSE_MODEL=<model>`                                                                                                             |
+| `qwen`      | Exports `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL=<model>`, `QWEN_MODEL=<model>`                                                                                                                                                                           |
+| `openhands` | Exports `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL=openai/<model>`; passes `--override-with-envs`                                                                                                                                                                    |
+| `hermes`    | Writes `config.yaml` (`model.provider: custom`, `default`, `base_url`) under a temporary `HERMES_HOME`, exports `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL`, and passes `--model <model>`                                                                   |
+| `pi`        | Writes `models.json` under a temporary `PI_CODING_AGENT_DIR` with provider `infr` (`api: "openai-completions"`, `input: ["text"]`, slot `contextWindow`), exports `INFR_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_API_KEY`, and passes `--provider infr --model <model>` |
+| `omp`       | Writes `agent/models.yml` under a temporary `PI_CONFIG_DIR` (`PI_CODING_AGENT_DIR=<temp>/agent`), exports `INFR_API_KEY`, `OPENAI_*`, `CUSTOM_OPENAI_*`, and passes `--model infr/<model>`                                                                          |
+| `crush`     | Writes `crush/crush.json` under a temporary `XDG_CONFIG_HOME` with `options.disable_provider_auto_update` / `disable_metrics` and `providers.infr` (`type: "openai-compat"`, slot `context_window` and `default_max_tokens`), exports `INFR_API_KEY` and `OPENAI_*` |
+| `vibe`      | Writes `config.toml` under a temporary `VIBE_HOME` with `active_model`, `[[providers]]` (`name = "infr"`, `api_style = "openai"`, `backend = "GENERIC"`), and `[[models]]`, exports `INFR_API_KEY` and `OPENAI_*`                                                   |
+
+All temporary config directories are removed automatically when the child exits.
+
+### Generic command (`exec`)
+
+`infr launch exec <model> -- <cmd> [args...]` (or
+`infr launch exec <model> --bin <cmd> -- [args...]`) runs any custom binary or
+script against the embedded server without writing temporary config files. It
+fails before loading the model if neither `--bin` nor a command after `--` is
+given, and exports:
+
+- OpenAI: `OPENAI_BASE_URL`, `OPENAI_API_BASE`, `OPENAI_API_KEY`, `OPENAI_MODEL`
+- Anthropic: `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`,
+  `ANTHROPIC_MODEL`
+- `infr`: `INFR_BASE_URL` (`http://127.0.0.1:<port>`), `INFR_MODEL`
 
 ## Authentication, `/health` and the prefix cache
 

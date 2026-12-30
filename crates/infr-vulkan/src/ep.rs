@@ -125,15 +125,17 @@ fn as_ep(buf: &dyn Buffer) -> Result<&EpBuffer> {
         .ok_or_else(|| be("ep: a buffer bound to an ExpertParallelBackend was not an EpBuffer"))
 }
 
-/// One contiguous run of ops that runs on every rank, plus (except for the last) the MoE `dst`
-/// boundary to all-reduce after it.
+/// One contiguous run of ops that runs on every rank, plus the MoE `dst` boundary to all-reduce
+/// after it when the segment ends in [`Op::MoeFfn`].
 struct Segment {
     /// One compiled plan per rank (identical structure; the `Op::MoeFfn` in it carries the rank's
     /// `ep_band`, and the bound expert banks are the rank's shard, so the compiled bytes differ).
     plans: Vec<Box<dyn Plan>>,
     /// Tensors this segment's ops read/write that must be bound.
     needed: Vec<TensorId>,
-    /// The MoE `dst` partial produced at the end of this segment (all-reduced), or `None` for the last.
+    /// The MoE `dst` partial produced at the end of this segment to all-reduce across ranks
+    /// (including on the last segment when the graph ends in [`Op::MoeFfn`]), or `None` when the
+    /// segment has no trailing [`Op::MoeFfn`].
     reduce: Option<TensorId>,
     /// Whether this segment contains any position-dependent op (so a `replay_only` decode plan
     /// requires every rank's sub-plan here to be `decode_replay_ready`).
@@ -193,8 +195,9 @@ struct LoweredEp {
     reduce_dtype: DType,
 }
 
-/// Pure (device-free) EP graph lowering, extracted so every validation rule (trailing MoE,
-/// unsharded down scale, boundary size/dtype uniformity) is unit-tested on CPU without a GPU.
+/// Pure (device-free) EP graph lowering, extracted so every validation and segmentation rule
+/// (trailing MoE, sharded scales, boundary size/dtype uniformity) is unit-tested on CPU without a
+/// GPU.
 fn lower_ep_graph(full: &Graph, w: usize, expected_n_expert: usize) -> Result<LoweredEp> {
     let n_ops = full.ops.len();
     let mut lowered = full.clone();
@@ -271,14 +274,6 @@ fn lower_ep_graph(full: &Graph, w: usize, expected_n_expert: usize) -> Result<Lo
     let cuts: Vec<usize> = (0..n_ops)
         .filter(|&i| matches!(full.ops[i], Op::MoeFfn { .. }))
         .collect();
-    // A MoE layer's partial is all-reduced only when a later segment consumes it; as the
-    // graph's last op its output would leave each rank's band unsummed.
-    if cuts.last() == Some(&(n_ops - 1)) {
-        return Err(be(
-            "INFR_EXPERT_PARALLEL needs every Op::MoeFfn output consumed by a later op — this \
-             graph ends with one, whose per-rank partial would never be all-reduced",
-        ));
-    }
     let mut segments: Vec<(usize, Option<TensorId>)> = Vec::with_capacity(cuts.len() + 1);
     let mut boundary_set: HashSet<TensorId> = HashSet::new();
     let mut boundary: Vec<TensorId> = Vec::new();
@@ -289,15 +284,32 @@ fn lower_ep_graph(full: &Graph, w: usize, expected_n_expert: usize) -> Result<Lo
             Op::MoeFfn { dst, .. } => *dst,
             other => unreachable!("cut op {c} must be MoeFfn, got {}", other.kind()),
         };
-        if boundary_set.insert(dst) {
-            boundary.push(dst);
+        match lowered.tensors[dst.0 as usize].kind {
+            TensorKind::Internal => {
+                if boundary_set.insert(dst) {
+                    boundary.push(dst);
+                }
+            }
+            TensorKind::Input | TensorKind::Output => {
+                // Caller-bound tensor (e.g. a trailing `Op::MoeFfn` writing directly to a graph
+                // `Output`): keep its kind so `execute` writes and all-reduces the caller's bound
+                // replicated `EpBuffer` in place instead of shadowing it.
+            }
+            TensorKind::Weight => {
+                return Err(be(format!(
+                    "ep: MoE boundary tensor {} cannot have TensorKind::Weight",
+                    dst.0
+                )));
+            }
         }
         let desc = lowered.desc(dst);
         dtypes.push(desc.dtype);
         sizes.push(desc.numel() * crate::tp_allreduce::dtype_bytes(desc.dtype));
         segments.push((c + 1, Some(dst)));
     }
-    segments.push((n_ops, None));
+    if segments.last().map(|&(hi, _)| hi) != Some(n_ops) {
+        segments.push((n_ops, None));
+    }
 
     // ── promote the MoE `dst` boundaries and any replicated scratch crossing a cut ─────────────
     // Dual-FFN MoE (gemma4moe) writes its dense branch before `Op::MoeFfn` and sums it with the
@@ -615,12 +627,24 @@ impl Backend for ExpertParallelBackend {
                 self.ranks[r].execute(seg.plans[r].as_ref(), &sub)
             })?;
             // All-reduce the MoE `dst` partial across ranks (sum) → the full weighted top-k output,
-            // identical on every rank, so the following residual Add reads the same value everywhere.
+            // identical on every rank, so the following residual Add (or the caller reading a graph
+            // Output written by a trailing `Op::MoeFfn`) reads the same value everywhere.
             if let Some(tid) = seg.reduce {
-                let bufs = prep
-                    .boundary
-                    .get(&tid)
-                    .ok_or_else(|| be("ep: reduce tensor has no boundary buffer"))?;
+                let bufs: &[Box<dyn Buffer>] = if let Some(b) = prep.boundary.get(&tid) {
+                    b
+                } else {
+                    let bound = bindings
+                        .get(tid)
+                        .ok_or_else(|| be("ep: reduce tensor has no boundary or bound buffer"))?;
+                    let ep_buf = as_ep(bound)?;
+                    if ep_buf.sharded {
+                        return Err(be(
+                            "ep: reduce boundary must be a replicated EpBuffer, not a sharded \
+                             expert bank",
+                        ));
+                    }
+                    &ep_buf.bufs
+                };
                 let elems = prep.lowered.desc(tid).numel();
                 prep.allreduce.reduce(&self.ranks, bufs, elems)?;
             }
@@ -755,17 +779,6 @@ mod tests {
         g
     }
 
-    /// The lowering's refusals fire at the first execute, before any segment is compiled or any
-    /// buffer is read, so empty bindings are enough to reach them.
-    fn lowering_error(g: &Graph) -> String {
-        let ep = ExpertParallelBackend::new(vec![VulkanBackend::new().expect("vulkan")], 4, false)
-            .expect("1-device EP world");
-        let plan = ep.compile(g).expect("compile defers the lowering");
-        ep.execute(plan.as_ref(), &Bindings::new())
-            .expect_err("the lowering must refuse this graph")
-            .to_string()
-    }
-
     /// Both `in_scale` and `down_scale` tables split cleanly by expert band across `w` ranks.
     #[test]
     fn ep_splits_in_scale_and_down_scale_by_band() {
@@ -783,16 +796,96 @@ mod tests {
         assert_eq!(ep.lowered.desc(down_scale.unwrap()).numel(), 2);
     }
 
-    /// A MoeFfn that ends the graph has no later segment to hand its all-reduced output to; it is
-    /// refused by name rather than reported as a zero-byte all-reduce boundary.
+    /// A single-op graph ending in `Op::MoeFfn` (writing directly to a graph `Output`) keeps its
+    /// trailing all-reduce cut without appending an empty tail segment or shadowing the `Output`.
     #[test]
-    #[ignore = "requires a Vulkan GPU"]
-    fn ep_refuses_a_trailing_moe() {
-        let msg = lowering_error(&moe_graph(false, false, false));
+    fn ep_accepts_a_trailing_single_op_moe() {
+        let g = moe_graph(false, false, false);
+        let y = g.outputs[0];
+        let ep = lower_ep_graph(&g, 2, 4).expect("single-op trailing MoeFfn must lower cleanly");
+        assert_eq!(ep.segments, vec![(1, Some(y))]);
+        assert_eq!(ep.segments.last().unwrap().1, Some(y));
         assert!(
-            msg.contains("INFR_EXPERT_PARALLEL needs every Op::MoeFfn output consumed"),
-            "{msg}"
+            ep.boundary.is_empty(),
+            "Output boundary must stay caller-bound rather than shadowed by an internal buffer"
         );
+        assert_eq!(ep.lowered.tensors[y.0 as usize].kind, TensorKind::Output);
+        assert_eq!(ep.reduce_bytes, 32 * 4);
+        assert_eq!(ep.reduce_dtype, DType::F32);
+        let seg = crate::multi::segment(&ep.lowered, 0..1);
+        assert_eq!(seg.outputs, vec![y]);
+    }
+
+    /// A multi-layer graph ending in `Op::MoeFfn` promotes intermediate `Internal` boundaries,
+    /// keeps the trailing `Output` caller-bound, and records `Some(dst)` on the final segment.
+    #[test]
+    fn ep_accepts_a_multi_layer_graph_ending_in_moe() {
+        let (ne, n_expert, nff, rows) = (32usize, 4usize, 32usize, 1usize);
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+        let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::Q8_0));
+        let gate = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
+        let down = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q8_0));
+        let moe1 = g.internal(TensorDesc::new(vec![rows, ne], DType::F32));
+        let h = g.internal(TensorDesc::new(vec![rows, ne], DType::F32));
+        let y = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+        let push_moe = |g: &mut Graph, src: TensorId, dst: TensorId| {
+            g.push(Op::MoeFfn {
+                x: src,
+                router_x: src,
+                router,
+                gate_exps: gate,
+                up_exps: gate,
+                down_exps: down,
+                in_scale: None,
+                down_scale: None,
+                fused_gate_up: false,
+                dst,
+                ne: ne as u32,
+                n_expert: n_expert as u32,
+                n_used: 1,
+                n_ff_exp: nff as u32,
+                scale: 1.0,
+                act: Activation::Silu,
+                gating: MoeGating::Softmax,
+                norm_w: true,
+                weight_before: false,
+                ep_band: None,
+                exp_probs_b: None,
+                router_b: None,
+                gate_exps_b: None,
+                up_exps_b: None,
+                down_exps_b: None,
+                n_expert_groups: 0,
+                n_expert_groups_used: 0,
+                swiglu_clamp: None,
+                expert_ids: None,
+                ungated: false,
+                router_ne: 0,
+            });
+        };
+        // Segment 0: op 0 (`MoeFfn` -> `moe1`, promoted Internal boundary)
+        push_moe(&mut g, x, moe1);
+        // Segment 1: op 1 (`Add` -> `h`), op 2 (trailing `MoeFfn` -> `y`, Output boundary)
+        g.push(Op::Add {
+            a: x,
+            b: moe1,
+            dst: h,
+            n: (rows * ne) as u32,
+        });
+        push_moe(&mut g, h, y);
+
+        let ep = lower_ep_graph(&g, 2, n_expert)
+            .expect("multi-layer trailing MoeFfn must lower cleanly");
+        assert_eq!(ep.segments, vec![(1, Some(moe1)), (3, Some(y))]);
+        assert_eq!(ep.segments.last().unwrap().1, Some(y));
+        assert_eq!(ep.boundary, vec![moe1]);
+        assert_eq!(ep.lowered.tensors[moe1.0 as usize].kind, TensorKind::Input);
+        assert_eq!(ep.lowered.tensors[y.0 as usize].kind, TensorKind::Output);
+        assert_eq!(ep.reduce_bytes, ne * 4);
+        assert_eq!(ep.reduce_dtype, DType::F32);
+        assert!(crate::multi::segment(&ep.lowered, 0..1).outputs.is_empty());
+        assert_eq!(crate::multi::segment(&ep.lowered, 1..3).outputs, vec![y]);
     }
 
     #[test]

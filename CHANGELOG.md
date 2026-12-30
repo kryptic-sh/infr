@@ -1026,6 +1026,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Vulkan UMA fallback budget and replay binding-mismatch diagnostics** —
+  `budget_snapshot` now accounts for spilled/host-backed mapped allocations
+  (`spilled_used`) on unified-memory devices without `VK_EXT_memory_budget`
+  while keeping `device_local_room` isolated to device-local usage, and
+  `execute` / `execute_chain` log a one-time `tracing::debug!` per backend when
+  dropping a decode replay tape due to rebound buffers.
 - **Bounded host publish-fence wait and poisoning in Vulkan TP `AllReduce`** —
   `AllReduce` now waits for every rank's publish fence on the host in 1 ms
   slices up to the configured GPU wait bound before submitting gathers,

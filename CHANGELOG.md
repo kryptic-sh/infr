@@ -1014,6 +1014,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Multi-GPU Vulkan KV cache format selection** — `kv_ladder_fmts` now
+  recognizes multi-GPU Vulkan backend names (`vulkan-pipeline`,
+  `vulkan-tensor-parallel`, `vulkan-expert-parallel`) so named KV cache formats
+  (`INFR_KV_TYPE_K` / `INFR_KV_TYPE_V`) are honored instead of silently falling
+  back to `f16`.
 - **Mistral tool-call ID normalization** — client-minted tool-call IDs
   (`call_…`, `toolu_…`, etc.) are now deterministically normalized 1-to-1 to
   nine-character ASCII alphanumeric IDs when rendering Mistral chat templates

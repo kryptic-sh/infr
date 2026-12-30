@@ -48,10 +48,10 @@ in the same process, with nothing global (`crates/infr-llama/tests/planted/`).
   reverse on a NORM-rope model, which is exactly a rope kernel pairing the wrong
   elements; (h) a wrong quant nibble map: the two nibbles of every packed byte
   of one Q4_K `ffn_down` swapped; (i) a router that ignores its bias: every
-  `exp_probs_b.bias` zeroed
-  ([`moe-port-token-test`](../../backlog/moe-port-token-test.md)'s case). On the
-  synthetic MoE, (d) scales one layer's routed down bank (`ffn_down_exps`) and
-  (e) swaps every layer's routed gate and up banks.
+  `exp_probs_b.bias` zeroed (the ERNIE 4.5 MoE router-bias case; see
+  [`adding-an-architecture.md`](../../models/adding-an-architecture.md#7-verify-against-the-oracle)).
+  On the synthetic MoE, (d) scales one layer's routed down bank
+  (`ffn_down_exps`) and (e) swaps every layer's routed gate and up banks.
 - **Latent attention's bugs**, on `synthetic-mla`
   (`latent_attention_planted_bugs_fail_the_gate_on_the_cpu`, CPU reference) and
   in layer 23 of GLM-4.7-Flash `Q2_K`, against its Float row
@@ -308,9 +308,10 @@ the worst steady KL over its bound (mean KL in brackets), CPU reference /
   would select, at half the selections and at reference margins a thousand times
   the near tie, on the CPU and on both GPUs. The test's "the bug reached decode"
   check therefore reads a run's own selections along with its logit rows. This
-  is [`moe-port-token-test`](../../backlog/moe-port-token-test.md)'s case as a
-  planted weight bug; a backend whose selection kernel ignored the bias would
-  show the same way, since the readback runs that kernel.
+  is the ERNIE 4.5 MoE router-bias case
+  ([`adding-an-architecture.md`](../../models/adding-an-architecture.md#7-verify-against-the-oracle))
+  as a planted weight bug; a backend whose selection kernel ignored the bias
+  would show the same way, since the readback runs that kernel.
 - **(d) in the routed experts is a recorded miss.** A 1% scale of one layer's
   whole down bank leaves the shared expert beside it unscaled; on the CPU, where
   the clean distance is 0, it measures 0.35 of the KL bound and 0.77 of the mean

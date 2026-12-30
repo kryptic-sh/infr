@@ -135,9 +135,24 @@ In this order:
 3. **GPU seam** — the `gpu_seam_matches_cpu_*` tests in the same file compare
    the production Vulkan path against the CPU reference on the same model. These
    ones _are_ `#[ignore]`d behind a Vulkan device, so they need
-   `--include-ignored` on a GPU box. Use the strict token-identical form for a
-   dense model and the loose form (top-5 overlap + a cosine floor) for MoE,
-   where near-tie routing legitimately flips between f32 CPU and f16 GPU.
+   `--include-ignored` on a GPU box. Use the strict token-identical form
+   (`seam_vulkan_matches_cpu`) for a dense model. For MoE, the loose form (top-5
+   overlap + a cosine floor, as in `gpu_seam_matches_cpu_ernie4_5_moe`) is not
+   enough on its own: near-tie routing legitimately flips between f32 CPU and
+   f16 GPU, so a router that ignores its bias can still pass (on ERNIE 4.5
+   21B-A3B it scored 0.9976 whole-vocab cosine against 0.9986 fixed). Add a
+   token-identical test on a prompt with measured top-1 leads against the f32
+   CPU reference (`generate_cpu_reference`, following
+   `gpu_seam_matches_cpu_ernie4_5_moe_tokens` in
+   `crates/infr-llama/tests/cpu_backend/ernie.rs`), where a wrong router
+   diverges immediately. When adding a model to the tolerance gate
+   ([`gpu-tolerance.md`](../testing/gpu-tolerance.md)), MoE runs are
+   teacher-forced along the reference's expert selections (`Op::MoeFfn`'s
+   `expert_ids`) so logit metrics isolate arithmetic, while `Op::MoeRoute` reads
+   back what the backend's own router selected and
+   `tolerance::metrics::RouteScore` holds it against the table entry's
+   `route_near_tie` margin at every `(position, layer)` pair — catching a wrong
+   router even when forced logits match.
 4. **End to end** — `infr run <ref> "…"` produces coherent text, and
    `infr compare` puts a tok/s row next to llama.cpp.
 

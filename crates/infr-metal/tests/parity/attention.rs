@@ -1788,8 +1788,10 @@ fn attention_causal_hd512_decode_and_prefill_parity() {
 }
 
 /// Bidirectional `head_dim = 512` (`AttnMask::Canvas` — DiffusionGemma's global layers — over F16
-/// and F32 caches, plus `BidirectionalSwa` over F16): routes to `attention_canvas_hd512_*`
-/// (NSG=8, MAXHD=512, 16 KiB threadgroup accumulator) and matches the CPU reference.
+/// and F32 caches, plus `BidirectionalSwa`, `BidirectionalAlibi`, `BidirectionalLeftWindow`, and
+/// per-head sinks): routes `rows < 4` (and F32 caches) to `attention_canvas_hd512_*`, and
+/// `rows >= 4` on F16 caches (including exact tiles `rows = 4` and partial tails `rows = 10, 17`)
+/// to the 4-query-row tiled `attention_canvas_hd512_q4_f16kv`, matching the CPU reference.
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn attention_bidir_hd512_matches_reference() {
@@ -1797,29 +1799,109 @@ fn attention_bidir_hd512_matches_reference() {
     let cpu = CpuBackend::new();
     let cases = [
         (
-            "hd512 canvas f16",
+            "hd512 canvas f16 rows=1",
+            1usize,
             AttnMask::Canvas { lo: 40 },
             DType::F16,
+            false,
             "attention_canvas_hd512_f16kv",
-            721u64,
+            720u64,
         ),
         (
-            "hd512 canvas f32",
+            "hd512 canvas f16 rows=4",
+            4,
+            AttnMask::Canvas { lo: 40 },
+            DType::F16,
+            false,
+            "attention_canvas_hd512_q4_f16kv",
+            721,
+        ),
+        (
+            "hd512 canvas f16 rows=10 tail",
+            10,
+            AttnMask::Canvas { lo: 40 },
+            DType::F16,
+            false,
+            "attention_canvas_hd512_q4_f16kv",
+            722,
+        ),
+        (
+            "hd512 canvas f16 rows=17",
+            17,
+            AttnMask::Canvas { lo: 40 },
+            DType::F16,
+            false,
+            "attention_canvas_hd512_q4_f16kv",
+            723,
+        ),
+        (
+            "hd512 canvas f32 rows=17",
+            17,
             AttnMask::Canvas { lo: 40 },
             DType::F32,
+            false,
             "attention_canvas_hd512_f32",
             724,
         ),
         (
-            "hd512 bidir swa f16",
+            "hd512 bidir swa f16 rows=1",
+            1,
             AttnMask::BidirectionalSwa(32),
             DType::F16,
+            false,
             "attention_canvas_hd512_f16kv",
+            725,
+        ),
+        (
+            "hd512 bidir swa f16 rows=4",
+            4,
+            AttnMask::BidirectionalSwa(32),
+            DType::F16,
+            false,
+            "attention_canvas_hd512_q4_f16kv",
+            726,
+        ),
+        (
+            "hd512 bidir swa f16 rows=10 tail",
+            10,
+            AttnMask::BidirectionalSwa(32),
+            DType::F16,
+            false,
+            "attention_canvas_hd512_q4_f16kv",
             727,
         ),
+        (
+            "hd512 bidir swa f16 rows=17",
+            17,
+            AttnMask::BidirectionalSwa(32),
+            DType::F16,
+            false,
+            "attention_canvas_hd512_q4_f16kv",
+            728,
+        ),
+        (
+            "hd512 bidir alibi+sinks f16 rows=10",
+            10,
+            AttnMask::BidirectionalAlibi {
+                max_bias_bits: 8.0f32.to_bits(),
+            },
+            DType::F16,
+            true,
+            "attention_canvas_hd512_q4_f16kv",
+            729,
+        ),
+        (
+            "hd512 bidir left window f16 rows=10",
+            10,
+            AttnMask::BidirectionalLeftWindow(48),
+            DType::F16,
+            false,
+            "attention_canvas_hd512_q4_f16kv",
+            730,
+        ),
     ];
-    let (rows, kv_len, nh, nkv, hd) = (17usize, 136usize, 4usize, 1usize, 512usize);
-    for (what, mask, kv, expected_kern, seed) in cases {
+    let (kv_len, nh, nkv, hd) = (136usize, 4usize, 1usize, 512usize);
+    for (what, rows, mask, kv, with_sinks, expected_kern, seed) in cases {
         let cache = |v: &[f32]| {
             if kv == DType::F16 {
                 f16_bytes(v)
@@ -1831,6 +1913,7 @@ fn attention_bidir_hd512_matches_reference() {
         let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
         let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], kv));
         let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], kv));
+        let sk = with_sinks.then(|| g.weight(TensorDesc::new(vec![nh], DType::F32)));
         let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
         g.push(Op::Attention {
             q,
@@ -1845,15 +1928,18 @@ fn attention_bidir_hd512_matches_reference() {
             scale: 1.0 / (hd as f32).sqrt(),
             mask,
             pos: 0,
-            sinks: None,
+            sinks: sk,
             key_bias: None,
             comp: None,
         });
-        let bound = vec![
+        let mut bound = vec![
             (q, f32_bytes(&rand_f32(rows * nh * hd, seed))),
             (kc, cache(&rand_f32(kv_len * nkv * hd, seed + 1))),
             (vc, cache(&rand_f32(kv_len * nkv * hd, seed + 2))),
         ];
+        if let Some(sk_id) = sk {
+            bound.push((sk_id, f32_bytes(&[1.5, -2.0, 0.5, 3.0])));
+        }
         let out_n = rows * nh * hd;
         let want = run(&cpu, &g, &bound, dst, out_n);
         be.observe_dispatches(true);

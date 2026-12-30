@@ -576,6 +576,171 @@ ATTNSPLIT_CANVAS_KERNEL(attention_canvas_hd512_f16kv, half, 8u, 512u)
 ATTNSPLIT_CANVAS_KERNEL(attention_canvas32_f32, float, 32u, 128u)
 ATTNSPLIT_CANVAS_KERNEL(attention_canvas32_f16kv, half, 32u, 128u)
 
+// Inclusive-start, exclusive-end KV range [lo, hi) for one bidirectional query at `qpos`, matching
+// `ATTNSPLIT_CANVAS_KERNEL` for all four `AttnBidirParams::mask_type` values.
+static inline uint2 bidir_kv_range(uint mask_type, uint window, uint kv_len, uint qpos) {
+    if (mask_type == 0u) {
+        return uint2(min(window, kv_len), kv_len);
+    } else if (mask_type == 1u) {
+        uint half_w = window / 2u;
+        uint hi = (kv_len > qpos && kv_len - qpos > half_w + 1u) ? (qpos + half_w + 1u) : kv_len;
+        uint lo = min((qpos > half_w) ? (qpos - half_w) : 0u, hi);
+        return uint2(lo, hi);
+    } else if (mask_type == 3u) {
+        uint raw_lo = (window > 0u && qpos + 1u > window) ? (qpos + 1u - window) : 0u;
+        return uint2(min(raw_lo, kv_len), kv_len);
+    }
+    return uint2(0u, kv_len);
+}
+
+// ---- Multi-query-row tiled bidirectional attention for head_dim in (256, 512] over f16 KV:
+// 4 query rows per threadgroup, 8 simdgroups (256 threads), 2 KV-splits per query row.
+// Every KV tile (4 positions) is loaded cooperatively once into threadgroup memory (simdgroups
+// 0..3 load K, 4..7 load V -> 8 KiB) and reused across all 4 query rows, cutting K/V DRAM
+// bandwidth 4x relative to `attention_canvas_hd512_f16kv` while keeping the same 16 KiB static
+// threadgroup budget (4 KiB K + 4 KiB V + 8 KiB merge accumulator) and low register pressure
+// (~32 floats/lane: one Q slice + one O accumulator). Supports all four bidirectional masks,
+// optional per-head sinks, arbitrary head_dim <= 512, and non-multiple-of-4 row counts.
+kernel void attention_canvas_hd512_q4_f16kv(device const float* q          [[buffer(0)]],
+                                            device const half*  k          [[buffer(1)]],
+                                            device const half*  v          [[buffer(2)]],
+                                            device const float* sinks      [[buffer(3)]],
+                                            device float*       dst        [[buffer(4)]],
+                                            constant AttnBidirParams& p    [[buffer(5)]],
+                                            uint3 tgpig [[threadgroup_position_in_grid]],
+                                            uint sgid   [[simdgroup_index_in_threadgroup]],
+                                            uint lane   [[thread_index_in_simdgroup]]) {
+    uint tg = tgpig.x;
+    uint row_tiles = (p.rows + 3u) / 4u;
+    if (tg >= row_tiles * p.n_head) return; /* uniform per threadgroup — safe with barriers */
+    uint tile = tg / p.n_head;
+    uint h = tg % p.n_head;
+    uint ti_base = tile * 4u;
+    uint group = p.n_head / p.n_kv;
+    uint kvh = h / group;
+
+    uint q_local = sgid & 3u;
+    uint kv_split = sgid >> 2u;
+    uint ti = ti_base + q_local;
+    bool row_active = (ti < p.rows);
+    ulong qb = ((ulong)ti * p.n_head + h) * p.head_dim;
+    uint qpos = p.pos + ti;
+    float alibi_slope = (p.mask_type == 2u) ? alibi_slope_for_head(h, p.n_head, p.window) : 0.0f;
+
+    uint ti_last = min(ti_base + 3u, p.rows - 1u);
+    uint lo_tile = bidir_kv_range(p.mask_type, p.window, p.kv_len, p.pos + ti_base).x;
+    uint hi_tile = bidir_kv_range(p.mask_type, p.window, p.kv_len, p.pos + ti_last).y;
+    uint2 r_row = row_active ? bidir_kv_range(p.mask_type, p.window, p.kv_len, qpos) : uint2(0u, 0u);
+    uint lo_r = r_row.x;
+    uint hi_r = r_row.y;
+
+    float q_reg[16];
+    float acc[16];
+    for (uint t = 0u; t < 16u; t++) {
+        q_reg[t] = 0.0f;
+        acc[t] = 0.0f;
+    }
+    if (row_active) {
+        uint t = 0u;
+        for (uint d = lane; d < p.head_dim; d += 32u) {
+            q_reg[t] = q[qb + d];
+            t++;
+        }
+    }
+
+    threadgroup half tg_k[4u * 512u];
+    threadgroup half tg_v[4u * 512u];
+    threadgroup float tg_m[4u];
+    threadgroup float tg_l[4u];
+    threadgroup float tg_acc[4u * 512u];
+
+    float m = -INFINITY;
+    float l = 0.0f;
+    for (uint j0 = lo_tile; j0 < hi_tile; j0 += 4u) {
+        uint tile_len = min(4u, hi_tile - j0);
+        uint load_row = sgid & 3u;
+        if (load_row < tile_len) {
+            ulong kb = ((ulong)(j0 + load_row) * p.n_kv + kvh) * p.head_dim;
+            if (sgid < 4u) {
+                for (uint d = lane; d < p.head_dim; d += 32u) {
+                    tg_k[load_row * 512u + d] = k[kb + d];
+                }
+            } else {
+                for (uint d = lane; d < p.head_dim; d += 32u) {
+                    tg_v[load_row * 512u + d] = v[kb + d];
+                }
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (row_active) {
+            for (uint k_idx = kv_split; k_idx < tile_len; k_idx += 2u) {
+                uint j = j0 + k_idx;
+                if (j < lo_r || j >= hi_r) continue;
+                float part = 0.0f;
+                uint t = 0u;
+                for (uint d = lane; d < p.head_dim; d += 32u) {
+                    part += q_reg[t] * (float)tg_k[k_idx * 512u + d];
+                    t++;
+                }
+                float sc = simd_sum(part) * p.scale;
+                if (p.mask_type == 2u && alibi_slope != 0.0f) {
+                    uint dist = (j >= qpos) ? (j - qpos) : (qpos - j);
+                    sc += alibi_slope * (-(float)dist);
+                }
+                float mnew = max(m, sc);
+                float corr = exp(m - mnew);
+                float pw = exp(sc - mnew);
+                l = l * corr + pw;
+                t = 0u;
+                for (uint d = lane; d < p.head_dim; d += 32u) {
+                    acc[t] = acc[t] * corr + pw * (float)tg_v[k_idx * 512u + d];
+                    t++;
+                }
+                m = mnew;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    if (row_active && kv_split == 1u) {
+        if (lane == 0u) {
+            tg_m[q_local] = m;
+            tg_l[q_local] = l;
+        }
+        uint t = 0u;
+        for (uint d = lane; d < p.head_dim; d += 32u) {
+            tg_acc[q_local * 512u + d] = acc[t];
+            t++;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (row_active && kv_split == 0u) {
+        float m1 = tg_m[q_local];
+        float l1 = tg_l[q_local];
+        float gm = -INFINITY;
+        if (l > 0.0f) gm = max(gm, m);
+        if (l1 > 0.0f) gm = max(gm, m1);
+        if (p.has_sinks != 0u) {
+            gm = max(gm, sinks[h]);
+        }
+        float w0 = (l > 0.0f) ? exp(m - gm) : 0.0f;
+        float w1 = (l1 > 0.0f) ? exp(m1 - gm) : 0.0f;
+        float gl = l * w0 + l1 * w1;
+        if (p.has_sinks != 0u) {
+            gl += exp(sinks[h] - gm);
+        }
+        float inv_gl = (gl > 0.0f) ? (1.0f / gl) : 0.0f;
+        uint t = 0u;
+        for (uint d = lane; d < p.head_dim; d += 32u) {
+            float s = acc[t] * w0 + tg_acc[q_local * 512u + d] * w1;
+            dst[qb + d] = s * inv_gl;
+            t++;
+        }
+    }
+}
+
 // ---- Half-fragment flash attention for prefill (f16 KV cache, hd <= 128, hd % 8 == 0): one
 // simdgroup per (8-query tile, head). Unlike the earlier f32 simdgroup_matrix attempt (built,
 // benched, lost to the scalar split-KV kernel, removed), there is NO staging: K^T and V 8x8

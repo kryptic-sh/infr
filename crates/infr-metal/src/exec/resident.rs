@@ -134,7 +134,7 @@ pub struct QuiWeight {
 
 /// Where a tensor's current value lives. GPU ops keep their results on the device and only pay a
 /// CPU↔GPU round-trip when a host-side op (or the final write-back) actually needs the bytes.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Loc {
     Host,
     Device,

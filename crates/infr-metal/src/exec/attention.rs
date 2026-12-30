@@ -896,16 +896,19 @@ impl MetalBackend {
                 .max_total_threads_per_threadgroup()
                 >= threads)
         };
-        let (kern, nsg) = if hd <= 128 && fits(split32_name, 1024)? {
-            (split32_name, 32usize)
-        } else if fits(split_name, 256)? {
-            (split_name, 8usize)
-        } else {
-            return Err(Error::Unsupported(format!(
-                "metal attention: bidirectional split kernel {split_name} doesn't fit this \
-                 device's threadgroup cap"
-            )));
-        };
+        let (kern, nsg, row_groups) =
+            if f16 && hd > 256 && rows >= 4 && fits("attention_canvas_hd512_q4_f16kv", 256)? {
+                ("attention_canvas_hd512_q4_f16kv", 8usize, rows.div_ceil(4))
+            } else if hd <= 128 && fits(split32_name, 1024)? {
+                (split32_name, 32usize, rows)
+            } else if fits(split_name, 256)? {
+                (split_name, 8usize, rows)
+            } else {
+                return Err(Error::Unsupported(format!(
+                    "metal attention: bidirectional split kernel {split_name} doesn't fit this \
+                     device's threadgroup cap"
+                )));
+            };
         let bsk = sinks
             .map(|sk| self.weight_buf(sk, CacheUse::NonLinear, g, bindings))
             .transpose()?;
@@ -933,7 +936,7 @@ impl MetalBackend {
             &[bq.as_ref(), k_raw, v_raw, sinks_buf, bd.as_ref()],
             1 << 4,
             &params.to_bytes(),
-            rows * nh * nsg * 32,
+            row_groups * nh * nsg * 32,
             nsg * 32,
         );
         r.loc[dst.0 as usize] = Loc::Device;

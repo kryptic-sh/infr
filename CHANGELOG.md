@@ -113,6 +113,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Metal zero-copy F32 graph-input binding and 4-row tiled `head_dim = 512`
+  canvas attention (DiffusionGemma S4b)** — direct-bound `DType::F32`
+  `TensorKind::Input` `MTLBuffer`s in `MetalBackend::execute` (eliminating the
+  41 ms/step host copy in `Softmax` + `EbSample` on `[128, 262144]` `sc_ping`
+  while preserving `ensure_host` / `write_back` safety), and added
+  `attention_canvas_hd512_q4_f16kv` (4 query rows per threadgroup, 2 KV splits
+  per row, 16 KiB `half` K/V + merge staging) cutting bidirectional `hd = 512`
+  K/V DRAM bandwidth by 4× (#224).
 - **Metal grouped `cmm_id` MoE for `fused_gate_up`, `down_scale`, and 6 quant
   formats (DiffusionGemma S4a)** — lifted the `!fused_gate_up` and
   `down_scale.is_none()` exclusions from Metal's expert-grouped cooperative GEMM

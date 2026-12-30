@@ -131,11 +131,18 @@ total GPU device time):
   `cmm_id` parity vs CPU), Linux `aarch64-apple-darwin` cross-clippy + MSL
   lints, and M3 Max before/after `infr bench` numbers on `#224`.
 
-### S4b — Tiled `head_dim = 512` Metal canvas attention
+### S4b — Zero-copy F32 graph-input binding & tiled `head_dim = 512` Metal canvas attention _(implemented)_
 
-- **Code (targets 8.76% of M3 Max GPU time — 5.93s / 3.9 ms per layer):**
-  - Add a tiled Q×K `head_dim = 512` Metal canvas attention kernel amortizing
-    K/V loads across 8–16 canvas query rows per threadgroup.
+- **Code (targets 1.83s CPU encode host-copy + 5.89s / 20.4% M3 Max `Attention`
+  GPU time):**
+  - Direct-bind `DType::F32` `TensorKind::Input` `MTLBuffer`s in
+    `crates/infr-metal/src/exec.rs` (`direct_bind_f32_input`), eliminating the
+    5× 134 MB host copy for `[128, 262144]` `sc_ping` in `Softmax`/`EbSample`.
+  - Add `attention_canvas_hd512_q4_f16kv` (4 query rows per threadgroup, 8
+    simdgroups / 256 threads, 2 KV splits per query row, 16 KiB `half` K/V +
+    merge threadgroup staging) amortizing K/V loads 4× across canvas query rows
+    for all 4 bidirectional mask types + optional `sinks`.
 - **Verified by:** `crates/infr-metal/tests/parity/attention.rs` parity tests
-  (within emulated tolerance) and before/after M3 Max `infr bench` numbers on
-  `#224`.
+  (`rows = 1, 4, 10, 17` across all 4 masks + sinks), `device_facts`,
+  `kernel_names`, `msl_shader_lint`, `aarch64-apple-darwin` cross-clippy, and
+  before/after M3 Max `infr bench` numbers on `#224`.

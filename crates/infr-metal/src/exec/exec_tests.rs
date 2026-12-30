@@ -1780,3 +1780,99 @@ fn flush_replay_logs_metal_notice_once_and_counts_forwards() {
     assert!(be_off.replay.lock().unwrap().is_none());
     assert_eq!(count(), before + 7);
 }
+
+#[test]
+fn direct_bind_f32_input_accepts_f32_inputs_that_fit() {
+    assert!(direct_bind_f32_input(DType::F32, 0, 1));
+    assert!(direct_bind_f32_input(
+        DType::F32,
+        128 * 262_144,
+        128 * 262_144 * 4
+    ));
+    assert!(direct_bind_f32_input(DType::F32, 4, 32));
+    assert!(!direct_bind_f32_input(DType::F32, 4, 12));
+    assert!(!direct_bind_f32_input(DType::F32, usize::MAX, usize::MAX));
+    assert!(!direct_bind_f32_input(DType::F16, 4, 16));
+    assert!(!direct_bind_f32_input(DType::I32, 4, 16));
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn f32_graph_input_is_direct_bound_without_host_copy() {
+    let be = MetalBackend::new().expect("Metal backend");
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![4], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![4], DType::F32));
+    g.push(Op::Scale {
+        x,
+        dst,
+        n: 4,
+        s: 2.0,
+    });
+
+    let init = [1.5f32, -2.0, 3.25, 4.0];
+    let x_buf = be.alloc(16, BufferUsage::Activations).unwrap();
+    be.upload(x_buf.as_ref(), bytemuck::cast_slice(&init))
+        .unwrap();
+    let dst_buf = be.alloc(16, BufferUsage::Activations).unwrap();
+    let mut bindings = Bindings::new();
+    bindings.bind(x, x_buf.as_ref());
+    bindings.bind(dst, dst_buf.as_ref());
+
+    // Provision a non-recording Resident the same way `run_graph` does and verify `x` is
+    // direct-bound to `x_buf` with `Loc::Device` and an empty host mirror `r.vals`.
+    let n = g.tensors.len();
+    let mut r = Resident {
+        vals: vec![Vec::new(); n],
+        dev: vec![None; n],
+        loc: vec![Loc::Host; n],
+        cb: None,
+        enc: None,
+        tape: None,
+        posbuf: None,
+        fused: std::collections::HashMap::new(),
+        csb: None,
+        csb_idx: 0,
+        op_samples: Vec::new(),
+        cur_op: "",
+        dynpos: None,
+    };
+    for (id, decl, p) in infr_core::exec::provisions(&g) {
+        let i = id.0 as usize;
+        if p == Provision::Load {
+            let buf = metal_buf(bindings.get(id).expect("bound input"));
+            assert!(direct_bind_f32_input(
+                decl.desc.dtype,
+                decl.desc.numel(),
+                buf.raw.length() as usize,
+            ));
+            r.dev[i] = Some(Arc::new(buf.raw.clone()));
+            r.loc[i] = Loc::Device;
+        }
+    }
+    let xi = x.0 as usize;
+    let bound_ptr = metal_buf(x_buf.as_ref()).raw.contents();
+    assert_eq!(r.loc[xi], Loc::Device);
+    assert!(
+        r.vals[xi].is_empty(),
+        "direct-bound f32 input must not populate r.vals"
+    );
+    assert_eq!(
+        be.ensure_device(&mut r, x).unwrap().contents(),
+        bound_ptr,
+        "ensure_device must return the bound MTLBuffer directly"
+    );
+
+    // Host fallback path: `ensure_host` loads `r.vals[xi]` from the direct-bound buffer, and
+    // mutating `r.vals[xi]` (`Loc::Host`) still writes back to `x_buf` in `write_back`.
+    be.ensure_host(&mut r, &g, x).unwrap();
+    assert_eq!(r.loc[xi], Loc::Host);
+    assert_eq!(r.vals[xi], init);
+    let mutated = [9.0f32, -8.0, 7.0, 6.0];
+    r.vals[xi] = mutated.to_vec();
+    be.write_back(&g, &bindings, &mut r).unwrap();
+    let mut got_x = [0f32; 4];
+    be.download(x_buf.as_ref(), bytemuck::cast_slice_mut(&mut got_x))
+        .unwrap();
+    assert_eq!(got_x, mutated);
+}

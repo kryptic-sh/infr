@@ -302,6 +302,14 @@ fn check_live_position(
     }
 }
 
+/// Whether a bound `TensorKind::Input` can be bound directly into `Resident::dev` (`Loc::Device`)
+/// without copying through the host mirror `Resident::vals`. True for `DType::F32` inputs whose
+/// underlying shared `MTLBuffer` holds at least `numel * 4` bytes (the precondition `read_f32`
+/// asserts if a host fallback later calls `ensure_host`).
+fn direct_bind_f32_input(dtype: DType, numel: usize, buf_bytes: usize) -> bool {
+    dtype == DType::F32 && numel.checked_mul(4).is_some_and(|need| buf_bytes >= need)
+}
+
 /// What recording needs beyond a plain walk (`replay_shape` held): the tape must read and write
 /// the BOUND buffers, not per-execute host-mirror copies — the engine mutates the bound
 /// hidden/positions buffers between replays and reads logits from its bound buffer. So f32
@@ -449,8 +457,9 @@ impl MetalBackend {
             bind_for_record(g, bindings, &mut r);
         }
         // Per-kind working-store setup, classified by the shared `infr_core::exec::Provision` (the
-        // cpu interpreter makes the identical calls) — the one Metal-specific arm is the recording
-        // case, whose f32 Inputs were direct-BOUND above and so need no host mirror.
+        // cpu interpreter makes the identical calls). An `F32` `Input` already lives in a shared
+        // `MTLBuffer`, so bind its handle directly into `r.dev[i]` (`Loc::Device`) instead of
+        // copying through the host mirror `r.vals[i]` and re-uploading on first GPU use.
         for (id, decl, p) in infr_core::exec::provisions(g) {
             let i = id.0 as usize;
             match p {
@@ -458,9 +467,18 @@ impl MetalBackend {
                 Provision::Load if record && decl.desc.dtype == DType::F32 => {}
                 Provision::Load => {
                     let buf = metal_buf(bindings.get(id).expect("metal backend: unbound Input"));
-                    let bytes = Self::read_tensor(buf, &decl.desc);
-                    r.vals[i] = bytes_to_f32(&bytes, decl.desc.dtype)
-                        .map_err(|e| undecodable(id, decl.desc.dtype, e))?;
+                    if direct_bind_f32_input(
+                        decl.desc.dtype,
+                        decl.desc.numel(),
+                        buf.raw.length() as usize,
+                    ) {
+                        r.dev[i] = Some(Arc::new(buf.raw.clone()));
+                        r.loc[i] = Loc::Device;
+                    } else {
+                        let bytes = Self::read_tensor(buf, &decl.desc);
+                        r.vals[i] = bytes_to_f32(&bytes, decl.desc.dtype)
+                            .map_err(|e| undecodable(id, decl.desc.dtype, e))?;
+                    }
                 }
                 // A Weight (dequantized at its use site) or an in-place KV Input.
                 Provision::Skip => {}
@@ -517,9 +535,13 @@ impl MetalBackend {
             let i = id.0 as usize;
             if let Some(bound) = bindings.get(id) {
                 let b = metal_buf(bound);
-                // Direct-bound (recording): the GPU already wrote the bound buffer — nothing to
-                // copy, the trailing flush below makes it visible.
-                if matches!(&r.dev[i], Some(d) if d.contents() == b.raw.contents()) {
+                // Direct-bound (recording or zero-copy f32 Input): when the latest value is still
+                // on-device in the bound buffer, nothing needs to be copied and the trailing flush
+                // below makes it visible. If a host fallback moved it to `Loc::Host`, fall through
+                // and copy the host mirror back.
+                if r.loc[i] == Loc::Device
+                    && matches!(&r.dev[i], Some(d) if d.contents() == b.raw.contents())
+                {
                     continue;
                 }
                 // Pull the value back to the host mirror (flushes the batch if it's still

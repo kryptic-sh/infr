@@ -98,6 +98,7 @@ fn cap_checked_kernels() -> Vec<(String, u64)> {
         "attention_canvas_f16kv",
         "attention_canvas_f32",
         "attention_canvas_hd512_f16kv",
+        "attention_canvas_hd512_q4_f16kv",
         "attention_canvas_hd512_f32",
     ] {
         add(name.into(), 256);

@@ -46,12 +46,7 @@ impl MoeBinder<'_> {
         if let Some((pool, block_id, comps)) = self.dense_plan.get(name) {
             return self.bind_streamed(*pool, *block_id, comps, name, &tb, dt, numel);
         }
-        if let Some((l, role)) = paged_bank(name, self.n_paged, &self.unpaged) {
-            let WBytes::Mmap(bytes) = &tb else {
-                return Err(anyhow!(
-                    "{name}: a paged expert bank needs its mapped bytes"
-                ));
-            };
+        if let Some((l, role, bytes)) = paged_bank_bytes(name, self.n_paged, &self.unpaged, &tb)? {
             return self.bind_paged_expert(l, role, bytes, name, dt, numel);
         }
         self.upload_resident(name, tb, dt, numel)
@@ -367,6 +362,108 @@ fn release_mapped_pages(name: &str, views: &[TensorBytes]) {
                 tracing::warn!("{name}: releasing its mapped pages after the upload failed: {e}");
                 return;
             }
+        }
+    }
+}
+
+/// Resolve `(layer, role, mapped_bytes)` for a paged expert bank, returning `None` when `name`
+/// stays resident and refusing any non-`WBytes::Mmap` bank before it can fall through to a
+/// whole-bank resident upload past the pager's VRAM budget.
+pub(super) fn paged_bank_bytes<'a>(
+    name: &str,
+    n_paged: usize,
+    unpaged: &std::collections::BTreeSet<usize>,
+    tb: &'a WBytes,
+) -> AResult<Option<(usize, infr_vulkan::pager::Role, &'a TensorBytes)>> {
+    let Some((l, role)) = paged_bank(name, n_paged, unpaged) else {
+        return Ok(None);
+    };
+    let WBytes::Mmap(bytes) = tb else {
+        let kind = match tb {
+            WBytes::Owned(_) => "owned",
+            WBytes::Concat(_) => "concat",
+            WBytes::Mmap(_) => unreachable!(),
+        };
+        return Err(anyhow!(
+            "{name}: a paged expert bank needs its mapped bytes (got {kind}, {} bytes)",
+            tb.len()
+        ));
+    };
+    Ok(Some((l, role, bytes)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use infr_testkit::gguf::{Fill, SyntheticModel, TempGguf, TensorSpec};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn a_paged_expert_bank_without_mmap_bytes_is_refused() {
+        let bank = |name: &str| TensorSpec::new(name, vec![64, 4], Fill::Quant(DType::Q8_0));
+        let fixture = TempGguf::write(
+            "moe-binder-mmap-guard",
+            &SyntheticModel {
+                meta: vec![],
+                tensors: vec![
+                    bank("blk.0.ffn_gate_exps.weight"),
+                    bank("blk.0.ffn_up_exps.weight"),
+                    bank("blk.0.ffn_down_exps.weight"),
+                    bank("blk.1.ffn_gate_up_exps.weight"),
+                ],
+            },
+        );
+        let g = Gguf::open(fixture.path()).expect("open fixture");
+        let gate_tb = g
+            .tensor_bytes_arc("blk.0.ffn_gate_exps.weight")
+            .expect("mapped gate_exps");
+        let up_tb = g
+            .tensor_bytes_arc("blk.0.ffn_up_exps.weight")
+            .expect("mapped up_exps");
+        let unpaged = BTreeSet::from([1usize]);
+
+        for (name, tb) in [
+            ("blk.0.ffn_gate_exps.weight", WBytes::Owned(vec![0u8; 64])),
+            ("blk.0.ffn_up_exps.weight", WBytes::Owned(vec![0u8; 64])),
+            ("blk.0.ffn_down_exps.weight", WBytes::Owned(vec![0u8; 64])),
+            (
+                "blk.0.ffn_gate_exps.weight",
+                WBytes::Concat(vec![gate_tb.clone(), up_tb]),
+            ),
+        ] {
+            let err = paged_bank_bytes(name, 2, &unpaged, &tb)
+                .err()
+                .unwrap_or_else(|| panic!("{name}: expected non-mmap paged bank to be refused"));
+            let msg = err.to_string();
+            assert!(
+                msg.contains(name) && msg.contains("needs its mapped bytes"),
+                "{msg}"
+            );
+        }
+
+        let (layer, role, _) = paged_bank_bytes(
+            "blk.0.ffn_gate_exps.weight",
+            2,
+            &unpaged,
+            &WBytes::Mmap(gate_tb),
+        )
+        .expect("mapped paged bank succeeds")
+        .expect("layer 0 is paged");
+        assert_eq!(layer, 0);
+        assert_eq!(role, infr_vulkan::pager::Role::Gate);
+
+        // Resident layers (`unpaged` or `>= n_paged`) and non-bank tensors stay resident.
+        for name in [
+            "blk.1.ffn_gate_up_exps.weight",
+            "blk.2.ffn_down_exps.weight",
+            "blk.0.ffn_gate_inp.weight",
+        ] {
+            assert!(
+                paged_bank_bytes(name, 2, &unpaged, &WBytes::Owned(vec![0u8; 64]))
+                    .expect("non-paged tensor does not error")
+                    .is_none(),
+                "{name} should stay resident"
+            );
         }
     }
 }

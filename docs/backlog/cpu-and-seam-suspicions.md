@@ -4,8 +4,5 @@
 
 None reproduced.
 
-- In `vulkan_moe_binder`, an expert bank of a paged layer that does not arrive
-  as `WBytes::Mmap` is uploaded whole, after the pager has budgeted for it. Find
-  out whether any architecture hands over such a bank; if not, make it an error.
 - `turbo.rs` has not been compared with a reference; llama.cpp has no
   counterpart.

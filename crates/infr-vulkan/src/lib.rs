@@ -99,7 +99,7 @@ pub use adapter::{FixtureExtraScratch, builtin_fixture_ids, collect_fixture_extr
 pub use alloc::{GENERIC_WEIGHT_OVERHEAD_BP, VRAM_GUARD_MIN_ALLOC};
 pub use buffer::{decode_logits_direct, decode_logits_direct_for, mapped_device_local};
 pub use device_select::{DeviceInfo, resolve_infr_dev_index};
-pub use ep::{EpBuffer, ExpertParallelBackend};
+pub use ep::{EpBuffer, ExpertParallelBackend, equal_ep_bands, validate_ep_bands};
 pub use gpu_wait::{DEFAULT_GPU_WAIT_TIMEOUT_MS, any_backend_poisoned};
 pub use kernels::Q2WarpMode;
 pub use kv_spill::{

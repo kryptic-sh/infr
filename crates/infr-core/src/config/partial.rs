@@ -173,6 +173,39 @@ impl ConfigValue for super::AllReduceDType {
     }
 }
 
+impl ConfigValue for super::ExpertParallelSplit {
+    /// `equal`, `auto`, or comma-separated positive expert counts (e.g. `24,8`).
+    fn parse_set(raw: &str) -> Result<Self, String> {
+        raw.parse()
+    }
+    /// A TOML array spells explicit positive per-rank expert counts (e.g. `[24, 8]`).
+    fn parse_array(items: &[String]) -> Result<Self, String> {
+        if items.is_empty() {
+            return Err(
+                "expected at least one positive expert count (got empty array)".to_string(),
+            );
+        }
+        let mut counts = Vec::with_capacity(items.len());
+        for item in items {
+            let p = item.trim();
+            let n: usize = p
+                .parse()
+                .map_err(|_| format!("expected positive integer expert count (got {item:?})"))?;
+            if n == 0 {
+                return Err(
+                    "expert count must be >= 1 (every EP rank must own at least one expert)"
+                        .to_string(),
+                );
+            }
+            counts.push(n);
+        }
+        Ok(Self::Counts(counts))
+    }
+    fn to_display(&self) -> String {
+        self.to_string()
+    }
+}
+
 impl ConfigValue for super::RopeScaling {
     /// `file` or `yarn`; anything else is refused, since a typo that silently kept the file's
     /// rope would measure the wrong thing.

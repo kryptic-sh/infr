@@ -113,6 +113,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Asymmetric expert parallel bands (`multi.expert_parallel_split` /
+  `INFR_MULTI_EP_SPLIT`, Slice S1)** — generalized `ExpertParallelBackend`,
+  `lower_ep_graph`, and `expert_parallel_binder` from equal `E / W` bands to
+  arbitrary contiguous per-rank bands (lifting `n_expert % world == 0`), adding
+  `"equal"`, explicit counts (`24,8` / `[24, 8]`), and `"auto"` VRAM-first
+  dGPU→iGPU band planning with live 2-rank `[6, 2]` vs 1-rank `[8]` Vulkan GPU
+  parity.
 - **Shared system-memory `dma-buf` P2P fallback tier** — added
   `P2pPlacement::HostSysmem` (`HOST_VISIBLE | HOST_COHERENT`,
   non-`DEVICE_LOCAL`) and `p2p_export_and_import_pair` in `infr-vulkan`,

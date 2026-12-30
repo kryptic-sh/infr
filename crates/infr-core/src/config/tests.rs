@@ -3164,3 +3164,79 @@ fn multi_allreduce_dtype_parses_from_toml_env_and_set_and_rejects_invalid() {
     let mut partial = PartialConfig::default();
     assert!(partial.set_path("multi.allreduce_dtype", "int8").is_err());
 }
+
+#[test]
+fn multi_expert_parallel_split_parses_from_toml_env_and_set_and_rejects_invalid() {
+    use super::ExpertParallelSplit;
+
+    // Default is equal.
+    assert_eq!(
+        Config::default().multi.expert_parallel_split,
+        ExpertParallelSplit::Equal
+    );
+
+    // Env layer accepts equal, auto, and comma-separated positive counts.
+    for (raw, want) in [
+        ("equal", ExpertParallelSplit::Equal),
+        ("auto", ExpertParallelSplit::Auto),
+        (" AUTO ", ExpertParallelSplit::Auto),
+        ("24,8", ExpertParallelSplit::Counts(vec![24, 8])),
+        (" 6 , 2 ", ExpertParallelSplit::Counts(vec![6, 2])),
+        ("5,3,2", ExpertParallelSplit::Counts(vec![5, 3, 2])),
+    ] {
+        let cfg = Config::load_from_layers(&[env_layer(&[("INFR_MULTI_EP_SPLIT", raw)])]);
+        assert_eq!(cfg.multi.expert_parallel_split, want, "env raw={raw:?}");
+    }
+
+    // TOML file accepts strings ("equal", "auto", "24,8") and integer arrays ([24, 8]).
+    for (toml_rhs, want) in [
+        ("\"equal\"", ExpertParallelSplit::Equal),
+        ("\"auto\"", ExpertParallelSplit::Auto),
+        ("\"24,8\"", ExpertParallelSplit::Counts(vec![24, 8])),
+        ("[24, 8]", ExpertParallelSplit::Counts(vec![24, 8])),
+        ("[5, 2]", ExpertParallelSplit::Counts(vec![5, 2])),
+    ] {
+        let toml = format!("[multi]\nexpert_parallel_split = {toml_rhs}\n");
+        let (layer, warnings) = file::parse_str(&toml, Path::new("infr.toml")).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let cfg = Config::load_from_layers(&[layer]);
+        assert_eq!(cfg.multi.expert_parallel_split, want, "toml rhs={toml_rhs}");
+    }
+
+    // `--set` overrides env and TOML.
+    let cfg = Config::load_from_layers(&[
+        env_layer(&[("INFR_MULTI_EP_SPLIT", "auto")]),
+        cli_layer(&["multi.expert_parallel_split=24,8"]),
+    ]);
+    assert_eq!(
+        cfg.multi.expert_parallel_split,
+        ExpertParallelSplit::Counts(vec![24, 8])
+    );
+
+    // Invalid values are rejected in env, TOML, and `--set`.
+    for bad in ["", "0,8", "24,0", "bogus", "24,,8", "-4,8"] {
+        assert!(
+            try_env_layer(&[("INFR_MULTI_EP_SPLIT", bad)]).is_err(),
+            "env should reject {bad:?}"
+        );
+        let mut partial = PartialConfig::default();
+        assert!(
+            partial
+                .set_path("multi.expert_parallel_split", bad)
+                .is_err(),
+            "--set should reject {bad:?}"
+        );
+    }
+    for bad_toml in [
+        "[multi]\nexpert_parallel_split = []\n",
+        "[multi]\nexpert_parallel_split = [24, 0]\n",
+        "[multi]\nexpert_parallel_split = [\"auto\"]\n",
+        "[multi]\nexpert_parallel_split = \"unknown\"\n",
+    ] {
+        let err = file::parse_str(bad_toml, Path::new("infr.toml")).unwrap_err();
+        assert!(
+            matches!(&err, ConfigError::Value { path, .. } if path == "multi.expert_parallel_split"),
+            "unexpected toml err for {bad_toml:?}: {err:?}"
+        );
+    }
+}

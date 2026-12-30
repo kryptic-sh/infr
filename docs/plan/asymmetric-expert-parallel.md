@@ -45,7 +45,7 @@ or shared system-memory `dma-buf` / host-bounce otherwise).
 
 ## Slices
 
-### S1 — Asymmetric expert bands in `ExpertParallelBackend` and `expert_parallel_binder`
+### S1 — Asymmetric expert bands in `ExpertParallelBackend` and `expert_parallel_binder` (implemented)
 
 - **Code:**
   - Replace the uniform `n_expert / world` assumption in

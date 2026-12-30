@@ -10,15 +10,16 @@
 //! # Sharding scheme (comms-minimal — ONE all-reduce per MoE layer, ZERO dispatch traffic)
 //!
 //! * **Experts** — the stacked banks `ffn_{gate,up,down}_exps` are split by EXPERT: device `r` of a
-//!   `W`-way world owns the contiguous band `[r·E/W, (r+1)·E/W)` (needs `W | E`). The binder uploads
-//!   only that band to rank `r` (capacity split — each device holds `E/W` experts' banks).
+//!   `W`-way world owns a contiguous band `[start, start + count)` (equal `E/W` by default, or
+//!   explicit asymmetric bands covering `0..E` with each `count >= 1`). The binder uploads only
+//!   that band to rank `r` (capacity split — each device holds its `count` experts' banks).
 //! * **Router + everything else** (embeddings, attention, norms, the router GEMV + top-k, the
 //!   residual stream, the LM head, KV) is REPLICATED and bit-identical on every rank. Because the
 //!   router weight is replicated, every rank computes the IDENTICAL global top-k selection + the
 //!   normalized routing weights — so all ranks agree, deterministically, on which expert every token
 //!   wants and with what weight.
-//! * **Per-band expert compute** — the [`Op::MoeFfn`] on rank `r` carries `ep_band = Some((r·E/W,
-//!   E/W))`: it still routes over the FULL `E` (replicated router/top-k) but a `moe_ep_band_remap`
+//! * **Per-band expert compute** — the [`Op::MoeFfn`] on rank `r` carries `ep_band = Some((start,
+//!   count))`: it still routes over the FULL `E` (replicated router/top-k) but a `moe_ep_band_remap`
 //!   right after top-k rewrites the selected global ids into rank `r`'s LOCAL shard indices
 //!   (out-of-band → id 0, weight 0), so the expert GEMV/GEMM stages read only rank `r`'s bank and
 //!   the weighted combine drops the assignments rank `r` doesn't own. Rank `r`'s MoE output `dst` is
@@ -44,8 +45,9 @@
 //!
 //! # Scope (v1, correctness-first)
 //!
-//! One MoE arch (qwen3moe: split gate/up, softmax gating, `norm_w`, no shared expert), `W`-general as
-//! long as `W | n_expert`, experts RESIDENT (no pager) on each rank. Deferred: shared-expert
+//! One MoE arch (qwen3moe: split gate/up, softmax gating, `norm_w`, no shared expert), `W`-general
+//! for any contiguous bands covering `0..n_expert` (each rank `>= 1` expert), experts RESIDENT (no
+//! pager) on each rank. Deferred: shared-expert
 //! placement (qwen35moe / llama4 `MoeSharedExpertAdd`), the paged expert path, DeltaNet-MoE /
 //! gemma4-MoE / Scout, and compute/comms overlap. The GPU-resident decode fast paths (decode
 //! replay, embed-gather, GPU sampling, argmax) stay ON; only `gpu_penalties` stays OFF because
@@ -144,10 +146,9 @@ struct Segment {
 
 /// The lowered + partitioned form of a graph, built once per plan on first execute.
 struct Prepared {
-    /// The lowered graph (expert-bank decls shrunk to the per-rank band). Structurally the boundary
-    /// tensors are still Internal — the MoE `dst` is written+read within a step, so unlike TP's
-    /// cross-segment residual it needs no promotion; the executor binds the same per-rank buffer the
-    /// runner allocated. Kept for `desc()` lookups.
+    /// The base lowered graph (with cross-cut boundary tensors promoted to `TensorKind::Input`;
+    /// per-rank expert-bank shrinking and `ep_band` stamping live in [`LoweredEp::rank_graphs`]).
+    /// Kept for `desc()` lookups on boundary/all-reduce tensors.
     lowered: Graph,
     segments: Vec<Segment>,
     /// The MoE `dst` boundary tensors, promoted from Internal to bound Input: `tid -> per-rank
@@ -174,21 +175,76 @@ impl Plan for EpPlan {
     }
 }
 
+/// Build equal contiguous expert bands `[r * (E / W), (r + 1) * (E / W))` for `world` ranks.
+/// Requires `world >= 1`, `n_expert >= 1`, and `n_expert` divisible by `world`.
+pub fn equal_ep_bands(n_expert: usize, world: usize) -> Result<Vec<(usize, usize)>> {
+    if world == 0 {
+        return Err(be("ep: needs at least one device"));
+    }
+    if n_expert == 0 {
+        return Err(be("ep: n_expert must be >= 1"));
+    }
+    if !n_expert.is_multiple_of(world) {
+        return Err(be(format!(
+            "ep: n_expert={n_expert} is not divisible by the {world}-way expert-parallel world — \
+             EP equal split needs n_expert divisible by the device count (or configure \
+             multi.expert_parallel_split for an asymmetric band split)"
+        )));
+    }
+    let nl = n_expert / world;
+    Ok((0..world).map(|r| (r * nl, nl)).collect())
+}
+
+/// Validate that `bands` has `world >= 1` entries contiguously covering `0..n_expert` with every
+/// rank owning `count >= 1` experts, and return `n_expert`.
+pub fn validate_ep_bands(bands: &[(usize, usize)], world: usize) -> Result<usize> {
+    if world == 0 {
+        return Err(be("ep: needs at least one device"));
+    }
+    if bands.len() != world {
+        return Err(be(format!(
+            "ep: bands length {} does not match world {world}",
+            bands.len()
+        )));
+    }
+    let mut cursor = 0usize;
+    for (r, &(start, count)) in bands.iter().enumerate() {
+        if count == 0 {
+            return Err(be(format!(
+                "ep: rank {r} band ({start}, 0) must own at least 1 expert"
+            )));
+        }
+        if start != cursor {
+            return Err(be(format!(
+                "ep: rank {r} band starts at {start}, expected contiguous start {cursor}"
+            )));
+        }
+        cursor = cursor
+            .checked_add(count)
+            .ok_or_else(|| be("ep: band expert count overflow"))?;
+    }
+    Ok(cursor)
+}
+
 /// Multi-device expert-parallel (MoE) backend. Owns `W` real Vulkan devices (ranks) and presents one
-/// [`Backend`] to the runner; each MoE layer's experts are split across the ranks with a P2P
-/// all-reduce per `Op::MoeFfn`.
+/// [`Backend`] to the runner; each MoE layer's experts are split across the ranks (equally or by
+/// explicit asymmetric bands) with a P2P all-reduce per `Op::MoeFfn`.
 pub struct ExpertParallelBackend {
     ranks: Vec<VulkanBackend>,
     n_expert: usize,
+    /// Per-rank contiguous expert bands `(start, count)` covering `0..n_expert`.
+    bands: Vec<(usize, usize)>,
     /// Cached per-(bytes, dtype) all-reduce transports + latched P2P availability.
     allreduce_cache: AllReduceCache,
 }
 
-/// Pure (device-free) result of lowering an EP graph: expert-bank-sharded graph, segment end
-/// indices with each segment's all-reduce boundary, deterministic boundary list, and validated
-/// uniform boundary `(bytes, dtype)`.
+/// Pure (device-free) result of lowering an EP graph: base lowered graph (with promoted boundary
+/// kinds), per-rank expert-bank-sharded graphs (with each rank's shrunk expert decls and
+/// `ep_band`), segment end indices with each segment's all-reduce boundary, deterministic boundary
+/// list, and validated uniform boundary `(bytes, dtype)`.
 struct LoweredEp {
     lowered: Graph,
+    rank_graphs: Vec<Graph>,
     segments: Vec<(usize, Option<TensorId>)>,
     boundary: Vec<TensorId>,
     reduce_bytes: usize,
@@ -196,14 +252,15 @@ struct LoweredEp {
 }
 
 /// Pure (device-free) EP graph lowering, extracted so every validation and segmentation rule
-/// (trailing MoE, sharded scales, boundary size/dtype uniformity) is unit-tested on CPU without a
-/// GPU.
-fn lower_ep_graph(full: &Graph, w: usize, expected_n_expert: usize) -> Result<LoweredEp> {
+/// (asymmetric bands, trailing MoE, sharded scales/biases, boundary size/dtype uniformity) is
+/// unit-tested on CPU without a GPU.
+fn lower_ep_graph(full: &Graph, bands: &[(usize, usize)]) -> Result<LoweredEp> {
+    let expected_n_expert = validate_ep_bands(bands, bands.len())?;
     let n_ops = full.ops.len();
     let mut lowered = full.clone();
 
-    // ── shrink the expert-bank, per-expert scale, and per-expert bias tensor decls to the
-    //    per-rank band (`router_b` stays replicated across all ranks for global top-k) ─────────
+    // ── validate expert-bank, per-expert scale, and per-expert bias tensor decls (`router_b`
+    //    stays replicated across all ranks for global top-k) ────────────────────────────────────
     let mut bank_tids: HashSet<TensorId> = HashSet::new();
     let mut scale_tids: HashSet<TensorId> = HashSet::new();
     let mut bias_tids: HashSet<TensorId> = HashSet::new();
@@ -229,11 +286,6 @@ fn lower_ep_graph(full: &Graph, w: usize, expected_n_expert: usize) -> Result<Lo
                      n_expert={expected_n_expert} (all MoE layers must share the same expert count)"
                 )));
             }
-            if !(*n_expert as usize).is_multiple_of(w) {
-                return Err(be(format!(
-                    "ep: Op::MoeFfn n_expert={n_expert} not divisible by world {w}"
-                )));
-            }
             bank_tids.insert(*gate_exps);
             bank_tids.insert(*up_exps);
             bank_tids.insert(*down_exps);
@@ -254,39 +306,40 @@ fn lower_ep_graph(full: &Graph, w: usize, expected_n_expert: usize) -> Result<Lo
              model",
         ));
     }
+    let mut per_expert_numel: Vec<(TensorId, usize, DType)> =
+        Vec::with_capacity(bank_tids.len() + scale_tids.len() + bias_tids.len());
     for &tid in &bank_tids {
-        let decl = &mut lowered.tensors[tid.0 as usize];
+        let decl = &lowered.tensors[tid.0 as usize];
         let n = decl.desc.numel();
-        if !n.is_multiple_of(w) {
+        if !n.is_multiple_of(expected_n_expert) {
             return Err(be(format!(
-                "ep: expert bank {} numel={n} not divisible by world {w}",
+                "ep: expert bank {} numel={n} not divisible by n_expert={expected_n_expert}",
                 tid.0
             )));
         }
-        decl.desc = TensorDesc::new(vec![n / w], decl.desc.dtype);
+        per_expert_numel.push((tid, n / expected_n_expert, decl.desc.dtype));
     }
     for &tid in &scale_tids {
-        let decl = &mut lowered.tensors[tid.0 as usize];
+        let decl = &lowered.tensors[tid.0 as usize];
         let n = decl.desc.numel();
-        if n != expected_n_expert || !n.is_multiple_of(w) {
+        if n != expected_n_expert {
             return Err(be(format!(
-                "ep: expert scale {} numel={n} must equal n_expert={expected_n_expert} and be \
-                 divisible by world {w}",
+                "ep: expert scale {} numel={n} must equal n_expert={expected_n_expert}",
                 tid.0
             )));
         }
-        decl.desc = TensorDesc::new(vec![n / w], decl.desc.dtype);
+        per_expert_numel.push((tid, 1, decl.desc.dtype));
     }
     for &tid in &bias_tids {
-        let decl = &mut lowered.tensors[tid.0 as usize];
+        let decl = &lowered.tensors[tid.0 as usize];
         let n = decl.desc.numel();
-        if !n.is_multiple_of(w) {
+        if !n.is_multiple_of(expected_n_expert) {
             return Err(be(format!(
-                "ep: expert bias {} numel={n} not divisible by world {w}",
+                "ep: expert bias {} numel={n} not divisible by n_expert={expected_n_expert}",
                 tid.0
             )));
         }
-        decl.desc = TensorDesc::new(vec![n / w], decl.desc.dtype);
+        per_expert_numel.push((tid, n / expected_n_expert, decl.desc.dtype));
     }
 
     // ── segment cuts: after each Op::MoeFfn (its dst partial is all-reduced) ───────────────────
@@ -364,8 +417,25 @@ fn lower_ep_graph(full: &Graph, w: usize, expected_n_expert: usize) -> Result<Lo
     let reduce_bytes = crate::tp_allreduce::uniform_boundary_bytes(&sizes)?;
     let reduce_dtype = crate::tp_allreduce::uniform_boundary_dtype(&dtypes)?;
 
+    // ── per-rank lowered graphs: shrink expert-bank/scale/bias decls to each rank's own
+    //    `local_n_expert = count` and stamp `ep_band = Some((start, count))` on every MoeFfn ────
+    let mut rank_graphs = Vec::with_capacity(bands.len());
+    for &(start, count) in bands {
+        let mut rg = lowered.clone();
+        for &(tid, per_exp, dtype) in &per_expert_numel {
+            rg.tensors[tid.0 as usize].desc = TensorDesc::new(vec![per_exp * count], dtype);
+        }
+        for op in &mut rg.ops {
+            if let Op::MoeFfn { ep_band, .. } = op {
+                *ep_band = Some((start as u32, count as u32));
+            }
+        }
+        rank_graphs.push(rg);
+    }
+
     Ok(LoweredEp {
         lowered,
+        rank_graphs,
         segments,
         boundary,
         reduce_bytes,
@@ -374,23 +444,26 @@ fn lower_ep_graph(full: &Graph, w: usize, expected_n_expert: usize) -> Result<Lo
 }
 
 impl ExpertParallelBackend {
-    /// Build a `W`-way expert-parallel backend over `ranks`. `n_expert` is the model's global expert
-    /// count and MUST be divisible by `W = ranks.len()` for a clean per-expert band split.
+    /// Build a `W`-way expert-parallel backend over `ranks` with an equal expert split. `n_expert`
+    /// is the model's global expert count and MUST be divisible by `W = ranks.len()`.
     pub fn new(ranks: Vec<VulkanBackend>, n_expert: usize, use_p2p: bool) -> Result<Self> {
-        if ranks.is_empty() {
-            return Err(be("ep: needs at least one device"));
-        }
-        let w = ranks.len();
-        if !n_expert.is_multiple_of(w) {
-            return Err(be(format!(
-                "ep: n_expert={n_expert} is not divisible by the {w}-way expert-parallel world — \
-                 EP needs n_expert divisible by the device count for a contiguous per-device band"
-            )));
-        }
+        let bands = equal_ep_bands(n_expert, ranks.len())?;
+        Self::new_with_bands(ranks, bands, use_p2p)
+    }
+
+    /// Build a `W`-way expert-parallel backend over `ranks` with explicit contiguous expert
+    /// `bands` `(start, count)` covering `0..n_expert` (each rank `count >= 1`).
+    pub fn new_with_bands(
+        ranks: Vec<VulkanBackend>,
+        bands: Vec<(usize, usize)>,
+        use_p2p: bool,
+    ) -> Result<Self> {
+        let n_expert = validate_ep_bands(&bands, ranks.len())?;
         let wire_dtype = ranks[0].cfg().multi.allreduce_dtype;
         Ok(Self {
             ranks,
             n_expert,
+            bands,
             allreduce_cache: AllReduceCache::new(use_p2p, wire_dtype),
         })
     }
@@ -399,9 +472,19 @@ impl ExpertParallelBackend {
         self.ranks.len()
     }
 
-    /// Experts per device (the band width).
+    /// Per-rank contiguous expert bands `(start, count)` covering `0..n_expert`.
+    pub fn bands(&self) -> &[(usize, usize)] {
+        &self.bands
+    }
+
+    /// Total global routed experts across all ranks.
+    pub fn n_expert(&self) -> usize {
+        self.n_expert
+    }
+
+    /// Experts per device for an equal split (rank 0's band width).
     pub fn experts_per_device(&self) -> usize {
-        self.n_expert / self.ranks.len()
+        self.bands[0].1
     }
 
     /// The real backend for rank `r` — the binder allocs/uploads each per-rank expert shard through it.
@@ -436,14 +519,14 @@ impl ExpertParallelBackend {
         let w = self.world();
         let LoweredEp {
             lowered,
+            rank_graphs,
             segments: seg_specs,
             boundary,
             reduce_bytes,
             reduce_dtype,
-        } = lower_ep_graph(full, w, self.n_expert)?;
+        } = lower_ep_graph(full, &self.bands)?;
 
-        // ── per-rank sub-graphs (each MoeFfn's ep_band set to the rank's band) + compile ──────────
-        let nl = self.n_expert / w; // experts per band
+        // ── per-rank sub-graphs (already carrying each rank's shrunk decls + ep_band) + compile ─
         let mut segments = Vec::with_capacity(seg_specs.len());
         let mut lo = 0usize;
         for (hi, reduce) in seg_specs {
@@ -457,15 +540,9 @@ impl ExpertParallelBackend {
             let pos_dep = lowered.ops[lo..hi]
                 .iter()
                 .any(crate::multi::op_is_position_dependent);
-            // One compiled plan per rank: clone the segment, set the rank's ep_band on its MoeFfn.
             let mut plans = Vec::with_capacity(w);
             for (r, rank) in self.ranks.iter().enumerate() {
-                let mut sub = crate::multi::segment(&lowered, lo..hi);
-                for op in &mut sub.ops {
-                    if let Op::MoeFfn { ep_band, .. } = op {
-                        *ep_band = Some(((r * nl) as u32, nl as u32));
-                    }
-                }
+                let sub = crate::multi::segment(&rank_graphs[r], lo..hi);
                 plans.push(rank.compile(&sub)?);
             }
             segments.push(Segment {
@@ -732,18 +809,20 @@ mod tests {
     }
 
     /// [`Buffer::len_bytes`] is the LOGICAL size: a replica set is one whole tensor, a sharded
-    /// expert bank is the sum of its bands.
+    /// expert bank is the sum of its bands (equal or asymmetric).
     #[test]
     fn ep_buffer_reports_the_logical_size() {
         let bands = || -> Vec<Box<dyn Buffer>> { vec![Box::new(Len(96)), Box::new(Len(96))] };
         assert_eq!(EpBuffer::wrap(bands()).len_bytes(), 96);
         assert_eq!(EpBuffer::shard(bands()).len_bytes(), 192);
+        let asym: Vec<Box<dyn Buffer>> = vec![Box::new(Len(144)), Box::new(Len(48))];
+        assert_eq!(EpBuffer::shard(asym).len_bytes(), 192);
     }
 
-    /// `x → MoeFfn → y`, with or without a per-expert down scale, optionally followed by a copy so
-    /// the MoE output is consumed by a later op.
-    fn moe_graph(in_scale: bool, down_scale: bool, consumed: bool) -> Graph {
-        let (ne, n_expert, nff, rows) = (32usize, 4usize, 32usize, 1usize);
+    /// `x → MoeFfn → y` with configurable `n_expert`, optional per-expert scales, and optional
+    /// trailing consumer copy.
+    fn moe_graph_n(n_expert: usize, in_scale: bool, down_scale: bool, consumed: bool) -> Graph {
+        let (ne, nff, rows) = (32usize, 32usize, 1usize);
         let mut g = Graph::new();
         let x = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
         let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::Q8_0));
@@ -798,21 +877,30 @@ mod tests {
         g
     }
 
+    fn moe_graph(in_scale: bool, down_scale: bool, consumed: bool) -> Graph {
+        moe_graph_n(4, in_scale, down_scale, consumed)
+    }
+
     /// Both `in_scale` and `down_scale` tables split cleanly by expert band across `w` ranks.
     #[test]
     fn ep_splits_in_scale_and_down_scale_by_band() {
         let g = moe_graph(true, true, true);
-        let ep = lower_ep_graph(&g, 2, 4).expect("scale tables split across 2 ranks");
-        let Op::MoeFfn {
-            in_scale,
-            down_scale,
-            ..
-        } = ep.lowered.ops[0]
-        else {
-            unreachable!();
-        };
-        assert_eq!(ep.lowered.desc(in_scale.unwrap()).numel(), 2);
-        assert_eq!(ep.lowered.desc(down_scale.unwrap()).numel(), 2);
+        let bands = equal_ep_bands(4, 2).expect("equal bands");
+        let ep = lower_ep_graph(&g, &bands).expect("scale tables split across 2 ranks");
+        for (r, &(start, count)) in bands.iter().enumerate() {
+            let Op::MoeFfn {
+                in_scale,
+                down_scale,
+                ep_band,
+                ..
+            } = ep.rank_graphs[r].ops[0]
+            else {
+                unreachable!();
+            };
+            assert_eq!(ep_band, Some((start as u32, count as u32)));
+            assert_eq!(ep.rank_graphs[r].desc(in_scale.unwrap()).numel(), count);
+            assert_eq!(ep.rank_graphs[r].desc(down_scale.unwrap()).numel(), count);
+        }
     }
 
     /// `gate_exps_b`, `up_exps_b`, and `down_exps_b` split by expert band across `w` ranks while
@@ -865,11 +953,14 @@ mod tests {
             router_ne: 0,
         });
 
-        let ep = lower_ep_graph(&g, 2, n_expert).expect("gpt-oss biases lower cleanly under EP");
-        assert_eq!(ep.lowered.desc(router_b).numel(), n_expert);
-        assert_eq!(ep.lowered.desc(gate_b).numel(), (n_expert / 2) * nff);
-        assert_eq!(ep.lowered.desc(up_b).numel(), (n_expert / 2) * nff);
-        assert_eq!(ep.lowered.desc(down_b).numel(), (n_expert / 2) * ne);
+        let ep = lower_ep_graph(&g, &equal_ep_bands(n_expert, 2).unwrap())
+            .expect("gpt-oss biases lower cleanly under EP");
+        for rg in &ep.rank_graphs {
+            assert_eq!(rg.desc(router_b).numel(), n_expert);
+            assert_eq!(rg.desc(gate_b).numel(), (n_expert / 2) * nff);
+            assert_eq!(rg.desc(up_b).numel(), (n_expert / 2) * nff);
+            assert_eq!(rg.desc(down_b).numel(), (n_expert / 2) * ne);
+        }
     }
 
     /// A single-op graph ending in `Op::MoeFfn` (writing directly to a graph `Output`) keeps its
@@ -878,7 +969,8 @@ mod tests {
     fn ep_accepts_a_trailing_single_op_moe() {
         let g = moe_graph(false, false, false);
         let y = g.outputs[0];
-        let ep = lower_ep_graph(&g, 2, 4).expect("single-op trailing MoeFfn must lower cleanly");
+        let ep = lower_ep_graph(&g, &equal_ep_bands(4, 2).unwrap())
+            .expect("single-op trailing MoeFfn must lower cleanly");
         assert_eq!(ep.segments, vec![(1, Some(y))]);
         assert_eq!(ep.segments.last().unwrap().1, Some(y));
         assert!(
@@ -951,7 +1043,7 @@ mod tests {
         });
         push_moe(&mut g, h, y);
 
-        let ep = lower_ep_graph(&g, 2, n_expert)
+        let ep = lower_ep_graph(&g, &equal_ep_bands(n_expert, 2).unwrap())
             .expect("multi-layer trailing MoeFfn must lower cleanly");
         assert_eq!(ep.segments, vec![(1, Some(moe1)), (3, Some(y))]);
         assert_eq!(ep.segments.last().unwrap().1, Some(y));
@@ -1019,7 +1111,7 @@ mod tests {
             n: (rows * ne) as u32,
         });
 
-        let err = lower_ep_graph(&g, 2, n_expert)
+        let err = lower_ep_graph(&g, &equal_ep_bands(n_expert, 2).unwrap())
             .err()
             .expect("mixed F32/F16 MoE boundaries must fail");
         assert!(
@@ -1120,7 +1212,7 @@ mod tests {
             min_p: 0.05,
         });
 
-        let lowered = lower_ep_graph(&g, 2, n_expert)
+        let lowered = lower_ep_graph(&g, &equal_ep_bands(n_expert, 2).unwrap())
             .expect("EP lowering must accept EmbedGather before MoeFfn and Argmax/Sample after");
         assert_eq!(lowered.segments, vec![(2, Some(moe)), (6, None)]);
         assert_eq!(
@@ -1135,5 +1227,63 @@ mod tests {
         assert!(lowered.boundary.contains(&moe));
         assert_eq!(lowered.reduce_bytes, ne * 4);
         assert_eq!(lowered.reduce_dtype, DType::F32);
+    }
+
+    #[test]
+    fn ep_lowers_asymmetric_bands_and_non_divisible_expert_counts() {
+        for (n_expert, bands) in [
+            (8usize, vec![(0usize, 6usize), (6, 2)]),
+            (8, vec![(0, 5), (5, 3)]),
+            (7, vec![(0, 5), (5, 2)]),
+        ] {
+            let g = moe_graph_n(n_expert, true, true, true);
+            let lowered = lower_ep_graph(&g, &bands)
+                .unwrap_or_else(|e| panic!("bands={bands:?} should lower cleanly: {e}"));
+            assert_eq!(lowered.rank_graphs.len(), bands.len());
+            for (r, &(start, count)) in bands.iter().enumerate() {
+                let rg = &lowered.rank_graphs[r];
+                let Op::MoeFfn {
+                    gate_exps,
+                    up_exps,
+                    down_exps,
+                    in_scale,
+                    down_scale,
+                    ep_band,
+                    ..
+                } = rg.ops[0]
+                else {
+                    unreachable!();
+                };
+                assert_eq!(ep_band, Some((start as u32, count as u32)));
+                // ne = 32, nff = 32 -> 1024 elems per expert.
+                assert_eq!(rg.desc(gate_exps).numel(), count * 32 * 32);
+                assert_eq!(rg.desc(up_exps).numel(), count * 32 * 32);
+                assert_eq!(rg.desc(down_exps).numel(), count * 32 * 32);
+                assert_eq!(rg.desc(in_scale.unwrap()).numel(), count);
+                assert_eq!(rg.desc(down_scale.unwrap()).numel(), count);
+            }
+        }
+    }
+
+    #[test]
+    fn ep_rejects_invalid_bands() {
+        let g8 = moe_graph_n(8, false, false, true);
+        // Empty band (count == 0).
+        assert!(lower_ep_graph(&g8, &[(0, 8), (8, 0)]).is_err());
+        // Gap between bands.
+        assert!(lower_ep_graph(&g8, &[(0, 3), (4, 4)]).is_err());
+        // Overlap between bands.
+        assert!(lower_ep_graph(&g8, &[(0, 5), (4, 4)]).is_err());
+        // Non-zero start.
+        assert!(lower_ep_graph(&g8, &[(1, 3), (4, 4)]).is_err());
+        // Sum mismatch against graph's n_expert = 8.
+        let err = lower_ep_graph(&g8, &[(0, 5), (5, 2)])
+            .err()
+            .expect("sum 7 != 8 must fail");
+        assert!(err.to_string().contains("disagrees"), "unexpected: {err}");
+        // equal_ep_bands refuses non-divisible expert count and zero world.
+        assert!(equal_ep_bands(7, 2).is_err());
+        assert!(equal_ep_bands(8, 0).is_err());
+        assert!(equal_ep_bands(0, 2).is_err());
     }
 }

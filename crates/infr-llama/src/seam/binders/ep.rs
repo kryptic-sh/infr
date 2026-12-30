@@ -22,22 +22,189 @@ fn is_expert_scale_bank(name: &str) -> bool {
 }
 
 /// Per-expert bias tables (`gpt-oss`: `[n_ff_exp, n_expert]` / `[n_embd, n_expert]`), split by
-/// expert alongside the expert banks so each rank indexes its local band `0..n_expert/W`. The
-/// router bias (`ffn_gate_inp.bias`) is intentionally excluded: routing runs over the full
-/// `n_expert` on every rank, so it stays replicated.
+/// expert alongside the expert banks so each rank indexes its local band `0..count`. The router
+/// bias (`ffn_gate_inp.bias`) is intentionally excluded: routing runs over the full `n_expert` on
+/// every rank, so it stays replicated.
 fn is_expert_bias_bank(name: &str) -> bool {
     name.ends_with("ffn_gate_exps.bias")
         || name.ends_with("ffn_up_exps.bias")
         || name.ends_with("ffn_down_exps.bias")
 }
 
+/// Compute the per-rank byte ranges `[start * stride .. (start + count) * stride)` for a stacked
+/// expert weight, `.scale`, or `.bias` bank across `bands`.
+fn expert_band_byte_ranges(
+    total_bytes: usize,
+    n_expert: usize,
+    bands: &[(usize, usize)],
+    name: &str,
+) -> AResult<Vec<std::ops::Range<usize>>> {
+    if n_expert == 0 {
+        return Err(anyhow!("ep: n_expert must be >= 1 for '{name}'"));
+    }
+    if !total_bytes.is_multiple_of(n_expert) {
+        return Err(anyhow!(
+            "ep: expert bank '{name}' {total_bytes} bytes not divisible by n_expert={n_expert}"
+        ));
+    }
+    let total_covered =
+        infr_vulkan::validate_ep_bands(bands, bands.len()).map_err(|e| anyhow!("{e}"))?;
+    if total_covered != n_expert {
+        return Err(anyhow!(
+            "ep: band total {total_covered} does not match n_expert={n_expert} for '{name}'"
+        ));
+    }
+    let stride_bytes = total_bytes / n_expert;
+    Ok(bands
+        .iter()
+        .map(|&(start, count)| (start * stride_bytes)..((start + count) * stride_bytes))
+        .collect())
+}
+
+/// Convert explicit per-rank counts into contiguous `(start, count)` bands covering `0..sum`.
+fn counts_to_bands(counts: &[usize]) -> Vec<(usize, usize)> {
+    let mut bands = Vec::with_capacity(counts.len());
+    let mut start = 0usize;
+    for &count in counts {
+        bands.push((start, count));
+        start += count;
+    }
+    bands
+}
+
+/// Apportion `total` experts across `weights.len()` ranks proportionally to `weights`,
+/// guaranteeing every rank receives at least 1 expert (requires `total >= weights.len()` and
+/// `!weights.is_empty()`).
+fn distribute_proportionally(total: usize, weights: &[u64]) -> Vec<usize> {
+    let n = weights.len();
+    debug_assert!(n > 0 && total >= n);
+    let eff: Vec<u64> = if weights.iter().all(|&w| w == 0) {
+        vec![1u64; n]
+    } else {
+        weights.to_vec()
+    };
+    let sum_w: u128 = eff.iter().map(|&w| u128::from(w)).sum();
+    let mut counts = vec![0usize; n];
+    let mut rems: Vec<(u128, usize)> = Vec::with_capacity(n);
+    let mut assigned = 0usize;
+    for (i, &w) in eff.iter().enumerate() {
+        let num = (total as u128) * u128::from(w);
+        let q = (num / sum_w) as usize;
+        let r = num % sum_w;
+        counts[i] = q;
+        assigned += q;
+        rems.push((r, i));
+    }
+    // Largest-remainder tie-break favors lower rank indices.
+    rems.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    for &(_, idx) in rems.iter().take(total - assigned) {
+        counts[idx] += 1;
+    }
+    // Enforce >= 1 expert per rank by borrowing from the rank with the largest allocation.
+    for i in 0..n {
+        if counts[i] == 0 {
+            let donor = counts
+                .iter()
+                .enumerate()
+                .max_by(|(ai, ac), (bi, bc)| ac.cmp(bc).then_with(|| bi.cmp(ai)))
+                .map(|(idx, _)| idx)
+                .expect("total >= n guarantees a donor with count > 1");
+            counts[donor] -= 1;
+            counts[i] = 1;
+        }
+    }
+    counts
+}
+
+/// Pure planner for `multi.expert_parallel_split = "auto"`:
+/// - On heterogeneous worlds (discrete + integrated GPUs), fills discrete GPU(s) first up to each
+///   device's usable headroom (`free_vram_bytes[r].saturating_sub(dense_and_kv_bytes) /
+///   per_expert_bytes`) and spills remaining overflow experts to the integrated/UMA ranks,
+///   guaranteeing every rank owns at least 1 expert when `world >= 2`.
+/// - On homogeneous worlds (all discrete or all integrated), splits proportionally to usable free
+///   VRAM after reserving `dense_and_kv_bytes`, guaranteeing every rank owns at least 1 expert.
+pub fn plan_auto_ep_bands(
+    n_expert: usize,
+    free_vram_bytes: &[u64],
+    is_discrete: &[bool],
+    dense_and_kv_bytes: u64,
+    per_expert_bytes: u64,
+) -> AResult<Vec<(usize, usize)>> {
+    let world = free_vram_bytes.len();
+    if world == 0 {
+        return Err(anyhow!("ep auto-split: needs at least one device"));
+    }
+    if is_discrete.len() != world {
+        return Err(anyhow!(
+            "ep auto-split: free_vram_bytes ({world}) and is_discrete ({}) length mismatch",
+            is_discrete.len()
+        ));
+    }
+    if n_expert < world {
+        return Err(anyhow!(
+            "ep auto-split: n_expert={n_expert} is smaller than world={world} (each rank must \
+             own at least 1 expert)"
+        ));
+    }
+    if world == 1 {
+        return Ok(vec![(0, n_expert)]);
+    }
+
+    let usable: Vec<u64> = free_vram_bytes
+        .iter()
+        .map(|&v| v.saturating_sub(dense_and_kv_bytes))
+        .collect();
+
+    let discrete_ranks: Vec<usize> = (0..world).filter(|&r| is_discrete[r]).collect();
+    let igpu_ranks: Vec<usize> = (0..world).filter(|&r| !is_discrete[r]).collect();
+
+    let counts = if !discrete_ranks.is_empty() && !igpu_ranks.is_empty() && per_expert_bytes > 0 {
+        let mut counts = vec![0usize; world];
+        let max_discrete_total = n_expert - igpu_ranks.len();
+        let discrete_caps: Vec<usize> = discrete_ranks
+            .iter()
+            .map(|&r| {
+                ((usable[r] / per_expert_bytes).min(max_discrete_total as u64) as usize).max(1)
+            })
+            .collect();
+        let discrete_cap_sum: usize = discrete_caps
+            .iter()
+            .copied()
+            .fold(0usize, usize::saturating_add);
+
+        let discrete_assigned = if discrete_cap_sum <= max_discrete_total {
+            discrete_caps
+        } else {
+            let weights: Vec<u64> = discrete_ranks.iter().map(|&r| usable[r]).collect();
+            distribute_proportionally(max_discrete_total, &weights)
+        };
+        let mut discrete_total = 0usize;
+        for (&r, c) in discrete_ranks.iter().zip(discrete_assigned) {
+            counts[r] = c;
+            discrete_total += c;
+        }
+
+        let overflow = n_expert - discrete_total;
+        let igpu_weights: Vec<u64> = igpu_ranks.iter().map(|&r| usable[r]).collect();
+        let igpu_assigned = distribute_proportionally(overflow, &igpu_weights);
+        for (&r, c) in igpu_ranks.iter().zip(igpu_assigned) {
+            counts[r] = c;
+        }
+        counts
+    } else {
+        distribute_proportionally(n_expert, &usable)
+    };
+
+    Ok(counts_to_bands(&counts))
+}
+
 /// A device-aware [`BindWeight`] for Expert Parallelism: the stacked expert banks
 /// (`ffn_{gate,up,down}_exps`), their per-expert `.scale` tables, and their per-expert `.bias`
-/// tables are split by EXPERT — rank `r` of `world` gets the contiguous band `[r·E/W, (r+1)·E/W)`
-/// (each per-expert slice is `nbytes/n_expert`, block-aligned, so a whole-band cut never splits a
-/// quant block) and uploads ONLY that band; every other weight (router, router bias, attention,
-/// attention sinks, norms, embeddings, the LM head) is REPLICATED to every rank. Each
-/// slice/replica is padded to u32 alignment and uploaded to its rank's device, returned as an
+/// tables are split by EXPERT — rank `r` of `world` gets its contiguous band `[start, start+count)`
+/// from `ep.bands()` (each per-expert slice is `nbytes/n_expert`, block-aligned, so a whole-band
+/// cut never splits a quant block) and uploads ONLY that band; every other weight (router, router
+/// bias, attention, attention sinks, norms, embeddings, the LM head) is REPLICATED to every rank.
+/// Each slice/replica is padded to u32 alignment and uploaded to its rank's device, returned as an
 /// `infr_vulkan::EpBuffer`.
 pub fn expert_parallel_binder<'a>(
     ep: &'a infr_vulkan::ExpertParallelBackend,
@@ -48,29 +215,17 @@ pub fn expert_parallel_binder<'a>(
     let n_expert = cfg.moe.as_ref().map_or(0, |m| m.n_expert).max(1);
     Box::new(move |name: &str, tb: WBytes, dt: DType, numel: usize| {
         if is_expert_bank(name) || is_expert_scale_bank(name) || is_expert_bias_bank(name) {
-            // Split the bank by expert. The stacked bank is `n_expert` contiguous per-expert slices
-            // (the arena kernels index `arena + expert·stride`), so band `[r·nl, (r+1)·nl)` is a
-            // contiguous byte range and its per-expert element cap is `numel/n_expert`.
-            let total = tb.len();
-            if !total.is_multiple_of(n_expert) {
-                return Err(anyhow!(
-                    "ep: expert bank '{name}' {total} bytes not divisible by n_expert={n_expert}"
-                ));
-            }
-            let stride_bytes = total / n_expert;
-            if !n_expert.is_multiple_of(world) {
-                return Err(anyhow!(
-                    "ep: n_expert={n_expert} not divisible by world {world}"
-                ));
-            }
-            let nl = n_expert / world;
+            // Split the bank by expert according to `ep.bands()`. The stacked bank is `n_expert`
+            // contiguous per-expert slices (the arena kernels index `arena + expert·stride`), so
+            // band `[start, start+count)` is a contiguous byte range and its per-expert element
+            // cap is `numel/n_expert`.
+            let ranges = expert_band_byte_ranges(tb.len(), n_expert, ep.bands(), name)?;
             check_bda_element_cap(name, "per-expert slice", numel / n_expert)?;
             // Each rank uploads its own band of the bank, so the bytes are needed here.
             let tb = tb.materialize();
             let mut bufs = Vec::with_capacity(world);
-            for r in 0..world {
-                let start = r * nl * stride_bytes;
-                let slice = &tb[start..start + nl * stride_bytes];
+            for (r, range) in ranges.into_iter().enumerate() {
+                let slice = &tb[range];
                 let padded = infr_vulkan::linear::pad_to_u32_align(slice);
                 let buf = ep
                     .rank(r)
@@ -149,11 +304,13 @@ pub fn expert_parallel_guard(cfg: &Config) -> AResult<&crate::MoeConfig> {
     Ok(moe)
 }
 
-/// Open a multi-GPU [`infr_vulkan::ExpertParallelBackend`] for `devices`, checking EP guards and
-/// logging the expert band split. Shared by [`generate_moe_vulkan_ep`] and
+/// Open a multi-GPU [`infr_vulkan::ExpertParallelBackend`] for `devices`, checking EP guards,
+/// resolving `multi.expert_parallel_split`, and logging the expert band split. Shared by
+/// [`generate_moe_vulkan_ep`], [`crate::SeamModel::vulkan_multi_session`], and
 /// [`crate::SeamModel::bench_vulkan_multi`].
 pub fn open_ep_backend(
     devices: &[usize],
+    g: &Gguf,
     cfg: &Config,
     ec: &EngineConfig,
 ) -> AResult<infr_vulkan::ExpertParallelBackend> {
@@ -166,23 +323,86 @@ pub fn open_ep_backend(
             b.capabilities().name
         })
         .collect::<Vec<_>>();
+    let bands = match &ec.multi.expert_parallel_split {
+        infr_core::config::ExpertParallelSplit::Equal => {
+            infr_vulkan::equal_ep_bands(moe.n_expert, backends.len()).map_err(|e| anyhow!("{e}"))?
+        }
+        infr_core::config::ExpertParallelSplit::Counts(counts) => {
+            if counts.len() != backends.len() {
+                return Err(anyhow!(
+                    "ep: multi.expert_parallel_split has {} counts ({counts:?}) for {} devices",
+                    counts.len(),
+                    backends.len()
+                ));
+            }
+            if let Some(bad) = counts.iter().position(|&c| c == 0) {
+                return Err(anyhow!(
+                    "ep: multi.expert_parallel_split rank {bad} count must be >= 1"
+                ));
+            }
+            let sum = counts
+                .iter()
+                .try_fold(0usize, |acc, &c| acc.checked_add(c))
+                .ok_or_else(|| {
+                    anyhow!(
+                        "ep: multi.expert_parallel_split counts {counts:?} overflow total expert \
+                         count"
+                    )
+                })?;
+            if sum != moe.n_expert {
+                return Err(anyhow!(
+                    "ep: multi.expert_parallel_split counts {counts:?} sum to {sum}, expected \
+                     n_expert={}",
+                    moe.n_expert
+                ));
+            }
+            counts_to_bands(counts)
+        }
+        infr_core::config::ExpertParallelSplit::Auto => {
+            use infr_core::backend::Backend;
+            let free_vram: Vec<u64> = backends.iter().map(|b| b.vram().alloc_room()).collect();
+            let is_discrete: Vec<bool> = backends
+                .iter()
+                .map(|b| !b.capabilities().integrated)
+                .collect();
+            let fp = crate::weights::weight_footprint_for_backend(g, &backends[0]);
+            let per_expert_bytes = fp.expert / (moe.n_expert.max(1) as u64);
+            let want_ctx = crate::chat::cfg_ctx(ec, cfg.n_ctx_train)
+                .unwrap_or_else(|| cfg.n_ctx_train.min(4096));
+            let (kv_bytes, act_bytes) =
+                moe_kv_and_act_at(cfg, ec, want_ctx, ubatch_rows(ec), KvAlign::NONE);
+            let dense_and_kv_bytes = fp
+                .dense
+                .saturating_add(kv_bytes)
+                .saturating_add(act_bytes)
+                .saturating_add(backends[0].vram().post_kv_reserve);
+            plan_auto_ep_bands(
+                moe.n_expert,
+                &free_vram,
+                &is_discrete,
+                dense_and_kv_bytes,
+                per_expert_bytes,
+            )?
+        }
+    };
     // `multi.ep_p2p` (`INFR_EP_P2P`): P2P unless turned off.
     let use_p2p = ec.multi.ep_p2p;
-    let ep = infr_vulkan::ExpertParallelBackend::new(backends, moe.n_expert, use_p2p)
+    let ep = infr_vulkan::ExpertParallelBackend::new_with_bands(backends, bands, use_p2p)
         .map_err(|e| anyhow!("{e}"))?;
-    let nl = ep.experts_per_device();
+    let counts: Vec<usize> = ep.bands().iter().map(|&(_, c)| c).collect();
     tracing::info!(
-        "expert-parallel: {}-way expert split ({} experts, {} used/token → {nl} experts/device):",
+        "expert-parallel: {}-way expert split ({} experts, {} used/token → bands {:?}):",
         devices.len(),
         moe.n_expert,
         moe.n_used,
+        counts,
     );
-    for (di, &idx) in devices.iter().enumerate() {
+    for (di, (&idx, &(start, count))) in devices.iter().zip(ep.bands()).enumerate() {
         tracing::info!(
-            "  Vulkan{idx} ({}): rank {di} — experts [{}..{}) ({nl} of {})",
+            "  Vulkan{idx} ({}): rank {di} — experts [{}..{}) ({count} of {})",
             names[di],
-            di * nl,
-            (di + 1) * nl,
+            start,
+            start + count,
             moe.n_expert,
         );
     }
@@ -190,7 +410,7 @@ pub fn open_ep_backend(
 }
 
 /// Multi-GPU EXPERT-PARALLEL (MoE) generation — the model's experts are split across the `devices`
-/// (rank `r` owns experts `[r·E/W, (r+1)·E/W)`), the router + attention + norms run replicated on
+/// (equally or by `multi.expert_parallel_split`), the router + attention + norms run replicated on
 /// every rank, each rank computes only its band's experts, and one P2P all-reduce per MoE layer
 /// combines the partial expert outputs. The output equals the single-device MoE to reduction-order
 /// tolerance (token-identical greedy). qwen3moe (split gate/up, softmax, no shared expert) in v1.
@@ -210,7 +430,7 @@ pub fn generate_moe_vulkan_ep(
     max_new: usize,
     on_token: impl FnMut(u32),
 ) -> AResult<(Vec<u32>, GenStats)> {
-    let ep = open_ep_backend(devices, cfg, ec)?;
+    let ep = open_ep_backend(devices, g, cfg, ec)?;
     let bind = expert_parallel_binder(&ep, g, cfg);
     run_dense_oneshot(
         &ep, &*bind, g, cfg, ec, token_embd, ple, prompt, max_new, on_token,
@@ -244,5 +464,91 @@ mod tests {
                 "{name} must stay replicated across EP ranks"
             );
         }
+    }
+
+    #[test]
+    fn asymmetric_band_byte_ranges_slice_weights_scales_and_biases_at_exact_offsets() {
+        let bands = vec![(0usize, 6usize), (6, 2)];
+        // Stacked expert weight bank: 8 experts × 64 bytes = 512 bytes.
+        let w_ranges = expert_band_byte_ranges(512, 8, &bands, "blk.0.ffn_gate_exps.weight")
+            .expect("weight bank ranges");
+        assert_eq!(w_ranges, vec![0..384, 384..512]);
+        // Per-expert `.scale` bank: 8 experts × 4 bytes (f32) = 32 bytes.
+        let s_ranges = expert_band_byte_ranges(32, 8, &bands, "blk.0.ffn_down_exps.scale")
+            .expect("scale bank ranges");
+        assert_eq!(s_ranges, vec![0..24, 24..32]);
+        // Per-expert `.bias` bank: 8 experts × 16 bytes = 128 bytes.
+        let b_ranges = expert_band_byte_ranges(128, 8, &bands, "blk.0.ffn_up_exps.bias")
+            .expect("bias bank ranges");
+        assert_eq!(b_ranges, vec![0..96, 96..128]);
+        // Rejects non-divisible byte length or mismatched band sum.
+        assert!(expert_band_byte_ranges(510, 8, &bands, "blk.0.ffn_gate_exps.weight").is_err());
+        assert!(expert_band_byte_ranges(512, 8, &[(0, 5), (5, 2)], "w").is_err());
+    }
+
+    #[test]
+    fn auto_ep_bands_fills_discrete_gpu_first_and_spills_overflow_to_igpu() {
+        let gib = 1024u64 * 1024 * 1024;
+        // dGPU has 16 GiB free, iGPU has 48 GiB UMA; dense+KV = 4 GiB -> dGPU usable = 12 GiB.
+        // At 0.5 GiB per expert, 24 experts fit on dGPU and the remaining 8 spill to iGPU.
+        let bands = plan_auto_ep_bands(32, &[16 * gib, 48 * gib], &[true, false], 4 * gib, gib / 2)
+            .expect("dgpu + igpu auto plan");
+        assert_eq!(bands, vec![(0, 24), (24, 8)]);
+    }
+
+    #[test]
+    fn auto_ep_bands_guarantees_at_least_one_expert_per_rank() {
+        let gib = 1024u64 * 1024 * 1024;
+        // dGPU can fit all 32 experts easily, yet rank 1 (iGPU) must still receive >= 1 expert.
+        let bands = plan_auto_ep_bands(32, &[48 * gib, 48 * gib], &[true, false], 4 * gib, gib / 2)
+            .expect("dgpu huge vram auto plan");
+        assert_eq!(bands, vec![(0, 31), (31, 1)]);
+
+        // dGPU has almost no headroom after dense+KV, yet rank 0 must still receive >= 1 expert.
+        let bands = plan_auto_ep_bands(32, &[4 * gib, 48 * gib], &[true, false], 4 * gib, gib / 2)
+            .expect("dgpu tight vram auto plan");
+        assert_eq!(bands, vec![(0, 1), (1, 31)]);
+    }
+
+    #[test]
+    fn auto_ep_bands_splits_proportionally_for_same_class_gpus() {
+        let gib = 1024u64 * 1024 * 1024;
+        // Two equal-VRAM discrete GPUs -> exact equal split.
+        let eq = plan_auto_ep_bands(8, &[24 * gib, 24 * gib], &[true, true], 4 * gib, gib / 2)
+            .expect("equal discrete auto plan");
+        assert_eq!(eq, vec![(0, 4), (4, 4)]);
+
+        // Two unequal-VRAM discrete GPUs: usable [16 GiB, 8 GiB] (2:1) on 12 experts -> [8, 4].
+        let prop = plan_auto_ep_bands(12, &[20 * gib, 12 * gib], &[true, true], 4 * gib, gib / 2)
+            .expect("proportional discrete auto plan");
+        assert_eq!(prop, vec![(0, 8), (8, 4)]);
+
+        // Non-divisible n_expert = 7 on equal GPUs -> [4, 3].
+        let odd = plan_auto_ep_bands(7, &[16 * gib, 16 * gib], &[true, true], 4 * gib, gib / 2)
+            .expect("odd n_expert auto plan");
+        assert_eq!(odd, vec![(0, 4), (4, 3)]);
+    }
+
+    #[test]
+    fn auto_ep_bands_handles_u64_max_vram_without_overflow() {
+        let bands = plan_auto_ep_bands(
+            32,
+            &[u64::MAX, u64::MAX, u64::MAX],
+            &[true, true, false],
+            0,
+            1,
+        )
+        .expect("u64::MAX VRAM with tiny per_expert_bytes must not overflow");
+        assert_eq!(bands.len(), 3);
+        assert_eq!(bands.iter().map(|&(_, c)| c).sum::<usize>(), 32);
+        assert!(bands.iter().all(|&(_, c)| c >= 1));
+        assert_eq!(bands[2].1, 1);
+    }
+
+    #[test]
+    fn auto_ep_bands_rejects_invalid_inputs() {
+        assert!(plan_auto_ep_bands(8, &[], &[], 0, 1).is_err());
+        assert!(plan_auto_ep_bands(8, &[100, 100], &[true], 0, 1).is_err());
+        assert!(plan_auto_ep_bands(1, &[100, 100], &[true, false], 0, 1).is_err());
     }
 }

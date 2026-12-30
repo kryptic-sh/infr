@@ -63,8 +63,8 @@ mod tests;
 pub use chat::{ChatCfg, PartialChatCfg};
 pub use cli::ConfigOverrides;
 pub use device::{
-    AllReduceDType, DeviceCfg, MultiCfg, PartialDeviceCfg, PartialMultiCfg, parse_device_spec,
-    resolve_vulkan_dev_index, vulkan_dev_spec,
+    AllReduceDType, DeviceCfg, ExpertParallelSplit, MultiCfg, PartialDeviceCfg, PartialMultiCfg,
+    parse_device_spec, resolve_vulkan_dev_index, vulkan_dev_spec,
 };
 pub use diagnostics::{DebugCfg, MetalDeviceTime, PartialDebugCfg, PartialProfCfg, ProfCfg};
 pub use error::ConfigError;

@@ -418,6 +418,14 @@ fn multi(get: Get, p: &mut PartialMultiCfg) -> Result<(), ConfigError> {
     p.pipeline = device_list(get, "INFR_PIPELINE", 2)?;
     p.tensor_parallel = device_list(get, "INFR_TENSOR_PARALLEL", 2)?;
     p.expert_parallel = device_list(get, "INFR_EXPERT_PARALLEL", 1)?;
+    if let Some(v) = get("INFR_MULTI_EP_SPLIT") {
+        p.expert_parallel_split = Some(v.parse::<super::ExpertParallelSplit>().map_err(
+            |message| ConfigError::Env {
+                key: "INFR_MULTI_EP_SPLIT",
+                message,
+            },
+        )?);
+    }
     p.pipeline_p2p = switch(get, "INFR_PIPELINE_P2P")?;
     p.tp_p2p = switch(get, "INFR_TP_P2P")?;
     p.ep_p2p = switch(get, "INFR_EP_P2P")?;

@@ -104,7 +104,7 @@ impl SeamModel {
                 crate::seam::open_tp_backend(&multi.devices, &self.cfg, &self.ecfg)?,
             ),
             BenchMultiMode::ExpertParallel => MultiGpuBackend::ExpertParallel(
-                crate::seam::open_ep_backend(&multi.devices, &self.cfg, &self.ecfg)?,
+                crate::seam::open_ep_backend(&multi.devices, &self.gguf, &self.cfg, &self.ecfg)?,
             ),
         };
         let device_name = be.device_name();
@@ -363,7 +363,12 @@ impl SeamModel {
                 )
             }
             BenchMultiMode::ExpertParallel => {
-                let ep = crate::seam::open_ep_backend(&multi.devices, &self.cfg, &self.ecfg)?;
+                let ep = crate::seam::open_ep_backend(
+                    &multi.devices,
+                    &self.gguf,
+                    &self.cfg,
+                    &self.ecfg,
+                )?;
                 let bind = crate::seam::expert_parallel_binder(&ep, &self.gguf, &self.cfg);
                 let ranks: Vec<&infr_vulkan::VulkanBackend> =
                     (0..ep.world()).map(|r| ep.rank(r)).collect();

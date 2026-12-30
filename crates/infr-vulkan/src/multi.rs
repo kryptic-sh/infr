@@ -167,6 +167,31 @@ pub fn conservative_capabilities(ranks: &[VulkanBackend]) -> Capabilities {
     merge_conservative(ranks.iter().map(|b| b.capabilities()))
 }
 
+/// Capabilities for an [`ExpertParallelBackend`](crate::ExpertParallelBackend) in primary-offload
+/// mode: rank 0 owns all attention, KV cache, norms, dense layers, embeddings, and the LM head, so
+/// rank 0's capabilities (including its discrete `default_ubatch` and `integrated` class) are
+/// preserved without clamping to offload ranks. `i8_dot` is intersected across all ranks because
+/// offload ranks still execute `Op::MoeFfn`, and EXL3 remains refused across ranks.
+pub fn primary_offload_capabilities(ranks: &[VulkanBackend]) -> Capabilities {
+    sanitize_primary_offload_capabilities(ranks.iter().map(|b| b.capabilities()))
+}
+
+/// Pure helper for [`primary_offload_capabilities`], testable without opening Vulkan devices.
+pub fn sanitize_primary_offload_capabilities(
+    mut caps: impl Iterator<Item = Capabilities>,
+) -> Capabilities {
+    let mut c = caps
+        .next()
+        .expect("a multi-device backend has at least one rank");
+    for o in caps {
+        // Offload ranks still execute `Op::MoeFfn`: if any rank lacks `i8_dot`, its MoE prefill
+        // takes the small-batch expert path and bounds the world's chunk.
+        c.i8_dot &= o.i8_dot;
+    }
+    c.exl3 = infr_core::Exl3Weights::Refused;
+    c
+}
+
 /// [`conservative_capabilities`] over plain values, so the merge is testable without opening
 /// several devices. Panics on an empty iterator (every wrapper refuses an empty world at `new`).
 fn merge_conservative(mut caps: impl Iterator<Item = Capabilities>) -> Capabilities {

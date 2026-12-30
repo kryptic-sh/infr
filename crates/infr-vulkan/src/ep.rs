@@ -53,6 +53,8 @@
 //! replay, embed-gather, GPU sampling, argmax) stay ON; only `gpu_penalties` stays OFF because
 //! the LM-head tail segment sits after the last `Op::MoeFfn` cut without RoPE/Attention.
 
+mod primary_offload;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -61,18 +63,43 @@ use infr_core::error::Result;
 use infr_core::graph::{Graph, Op, TensorKind};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 
+use self::primary_offload::{PreparedPrimaryOffload, PrimaryOffloadCache, PrimarySegment};
 use crate::tp_allreduce::{AllReduce, AllReduceCache};
 use crate::{VulkanBackend, be};
 
+/// Execution mode for [`ExpertParallelBackend`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EpMode {
+    /// Every rank runs the full model (replicated attention, KV, norms, dense, LM head) and
+    /// computes its own expert band in each `Op::MoeFfn`, followed by an all-reduce across ranks.
+    Symmetric,
+    /// Rank 0 (primary dGPU) owns all KV caches and executes all non-MoE ops (embeddings,
+    /// attention, norms, dense, residual adds, LM head, sampling). Ranks `1..world` (MoE-only
+    /// offload ranks, e.g. UMA iGPU) compile and run ONLY `Op::MoeFfn`: rank 0 dispatches the
+    /// `[m, hidden]` MoE input to offload ranks, all ranks run their expert bands concurrently,
+    /// and offload ranks' partials are reduced into rank 0's `dst`.
+    PrimaryOffload,
+}
+
+/// How an [`EpBuffer`]'s inner per-rank buffers relate to the logical tensor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EpBufKind {
+    /// Identical copy of the whole tensor on every rank `0..world`.
+    Replicated,
+    /// Disjoint per-rank expert bands covering the logical bank.
+    Sharded,
+    /// Allocated ONLY on rank 0 (primary); offload ranks `1..world` hold no allocation.
+    PrimaryOnly,
+}
+
 /// A buffer owned by an [`ExpertParallelBackend`]: `bufs[r]` is rank `r`'s buffer. A replica holds
-/// identical bytes on every rank (dense weights, router, norms, embeddings, KV, the residual/IO,
-/// logits); an expert-bank shard holds each rank's own expert band (different bytes, same per-expert
-/// layout). The executor always unwraps to the per-rank inner `VkBuffer` before it reaches a
-/// sub-backend.
+/// identical bytes on every rank; an expert-bank shard holds each rank's own expert band; a
+/// primary-only buffer (KV cache, readback, and dense/attention/norm/LM-head weights in
+/// `PrimaryOffload` mode) lives solely on rank 0. The executor always unwraps to the per-rank
+/// inner `VkBuffer` before it reaches a sub-backend.
 pub struct EpBuffer {
     bufs: Vec<Box<dyn Buffer>>,
-    /// `bufs` are disjoint bands of one logical tensor (an expert bank), not copies of it.
-    sharded: bool,
+    kind: EpBufKind,
 }
 
 impl EpBuffer {
@@ -80,7 +107,7 @@ impl EpBuffer {
     pub fn wrap(bufs: Vec<Box<dyn Buffer>>) -> Box<dyn Buffer> {
         Box::new(Self {
             bufs,
-            sharded: false,
+            kind: EpBufKind::Replicated,
         })
     }
 
@@ -89,11 +116,37 @@ impl EpBuffer {
     pub fn shard(bufs: Vec<Box<dyn Buffer>>) -> Box<dyn Buffer> {
         Box::new(Self {
             bufs,
-            sharded: true,
+            kind: EpBufKind::Sharded,
         })
     }
 
+    /// Wrap a PRIMARY-ONLY buffer resident solely on rank 0 (zero memory on offload ranks).
+    pub fn primary_only(buf: Box<dyn Buffer>) -> Box<dyn Buffer> {
+        Box::new(Self {
+            bufs: vec![buf],
+            kind: EpBufKind::PrimaryOnly,
+        })
+    }
+
+    /// Whether this buffer is resident only on rank 0 (no allocation on offload ranks).
+    pub fn is_primary_only(&self) -> bool {
+        self.kind == EpBufKind::PrimaryOnly
+    }
+
+    /// Whether this buffer holds an allocation on rank `r`.
+    pub fn has_rank(&self, r: usize) -> bool {
+        match self.kind {
+            EpBufKind::PrimaryOnly => r == 0 && !self.bufs.is_empty(),
+            EpBufKind::Replicated | EpBufKind::Sharded => r < self.bufs.len(),
+        }
+    }
+
     fn on(&self, r: usize) -> Result<&dyn Buffer> {
+        if self.kind == EpBufKind::PrimaryOnly && r != 0 {
+            return Err(be(format!(
+                "ep: primary-only buffer has no allocation on offload rank {r}"
+            )));
+        }
         self.bufs
             .get(r)
             .map(|b| b.as_ref())
@@ -102,13 +155,12 @@ impl EpBuffer {
 }
 
 impl Buffer for EpBuffer {
-    /// The LOGICAL tensor size (see [`Buffer::len_bytes`]): a replica's per-rank buffer is the
-    /// whole tensor, while a sharded bank reports the sum of its bands.
+    /// The LOGICAL tensor size (see [`Buffer::len_bytes`]): a replica or primary-only buffer is
+    /// the whole tensor, while a sharded bank reports the sum of its bands.
     fn len_bytes(&self) -> usize {
-        if self.sharded {
-            self.bufs.iter().map(|b| b.len_bytes()).sum()
-        } else {
-            self.bufs[0].len_bytes()
+        match self.kind {
+            EpBufKind::Sharded => self.bufs.iter().map(|b| b.len_bytes()).sum(),
+            EpBufKind::Replicated | EpBufKind::PrimaryOnly => self.bufs[0].len_bytes(),
         }
     }
     fn as_any(&self) -> &dyn std::any::Any {
@@ -144,8 +196,8 @@ struct Segment {
     pos_dep: bool,
 }
 
-/// The lowered + partitioned form of a graph, built once per plan on first execute.
-struct Prepared {
+/// The lowered + partitioned form of a symmetric EP graph, built once per plan on first execute.
+struct PreparedSymmetric {
     /// The base lowered graph (with cross-cut boundary tensors promoted to `TensorKind::Input`;
     /// per-rank expert-bank shrinking and `ep_band` stamping live in [`LoweredEp::rank_graphs`]).
     /// Kept for `desc()` lookups on boundary/all-reduce tensors.
@@ -161,6 +213,12 @@ struct Prepared {
     /// The cross-device all-reduce transport, over the (single, reused) MoE `dst` size. Shared
     /// from the backend's [`AllReduceCache`] so per-token plans never re-allocate or re-probe P2P.
     allreduce: Arc<AllReduce>,
+}
+
+/// The lowered + partitioned form of an [`EpPlan`], specialized by [`EpMode`].
+enum Prepared {
+    Symmetric(PreparedSymmetric),
+    PrimaryOffload(PreparedPrimaryOffload),
 }
 
 /// An [`ExpertParallelBackend`] plan: the full graph + its lazily-built lowering.
@@ -226,41 +284,45 @@ pub fn validate_ep_bands(bands: &[(usize, usize)], world: usize) -> Result<usize
     Ok(cursor)
 }
 
+/// Whether an allocation of `usage` under `mode` should live ONLY on rank 0 (primary) rather than
+/// being replicated across all ranks.
+fn alloc_is_primary_only(mode: EpMode, usage: BufferUsage) -> bool {
+    match mode {
+        EpMode::Symmetric => false,
+        EpMode::PrimaryOffload => matches!(
+            usage,
+            BufferUsage::KvCache
+                | BufferUsage::Readback
+                | BufferUsage::Staging
+                | BufferUsage::Activations
+        ),
+    }
+}
+
 /// Multi-device expert-parallel (MoE) backend. Owns `W` real Vulkan devices (ranks) and presents one
 /// [`Backend`] to the runner; each MoE layer's experts are split across the ranks (equally or by
-/// explicit asymmetric bands) with a P2P all-reduce per `Op::MoeFfn`.
+/// explicit asymmetric bands). Supports both symmetric EP (replicated attention/KV across all
+/// ranks) and primary-offload EP (rank 0 runs all attention/KV/dense/LM-head ops while ranks
+/// `1..W` compile and run only `Op::MoeFfn`).
 pub struct ExpertParallelBackend {
     ranks: Vec<VulkanBackend>,
     n_expert: usize,
     /// Per-rank contiguous expert bands `(start, count)` covering `0..n_expert`.
     bands: Vec<(usize, usize)>,
-    /// Cached per-(bytes, dtype) all-reduce transports + latched P2P availability.
+    mode: EpMode,
+    /// Cached per-(bytes, dtype) all-reduce transports + latched P2P availability (Symmetric mode).
     allreduce_cache: AllReduceCache,
+    /// Cached per-boundary dispatch + reduce-to-primary transports + latched P2P availability
+    /// (PrimaryOffload mode).
+    primary_offload_cache: PrimaryOffloadCache,
 }
 
-/// Pure (device-free) result of lowering an EP graph: base lowered graph (with promoted boundary
-/// kinds), per-rank expert-bank-sharded graphs (with each rank's shrunk expert decls and
-/// `ep_band`), segment end indices with each segment's all-reduce boundary, deterministic boundary
-/// list, and validated uniform boundary `(bytes, dtype)`.
-struct LoweredEp {
-    lowered: Graph,
-    rank_graphs: Vec<Graph>,
-    segments: Vec<(usize, Option<TensorId>)>,
-    boundary: Vec<TensorId>,
-    reduce_bytes: usize,
-    reduce_dtype: DType,
-}
-
-/// Pure (device-free) EP graph lowering, extracted so every validation and segmentation rule
-/// (asymmetric bands, trailing MoE, sharded scales/biases, boundary size/dtype uniformity) is
-/// unit-tested on CPU without a GPU.
-fn lower_ep_graph(full: &Graph, bands: &[(usize, usize)]) -> Result<LoweredEp> {
-    let expected_n_expert = validate_ep_bands(bands, bands.len())?;
-    let n_ops = full.ops.len();
-    let mut lowered = full.clone();
-
-    // ── validate expert-bank, per-expert scale, and per-expert bias tensor decls (`router_b`
-    //    stays replicated across all ranks for global top-k) ────────────────────────────────────
+/// Validate every `Op::MoeFfn` in `full` against `expected_n_expert` and return the per-expert
+/// element count and dtype for every sharded expert weight, scale, and bias tensor.
+fn collect_moe_bank_info(
+    full: &Graph,
+    expected_n_expert: usize,
+) -> Result<Vec<(TensorId, usize, DType)>> {
     let mut bank_tids: HashSet<TensorId> = HashSet::new();
     let mut scale_tids: HashSet<TensorId> = HashSet::new();
     let mut bias_tids: HashSet<TensorId> = HashSet::new();
@@ -309,7 +371,7 @@ fn lower_ep_graph(full: &Graph, bands: &[(usize, usize)]) -> Result<LoweredEp> {
     let mut per_expert_numel: Vec<(TensorId, usize, DType)> =
         Vec::with_capacity(bank_tids.len() + scale_tids.len() + bias_tids.len());
     for &tid in &bank_tids {
-        let decl = &lowered.tensors[tid.0 as usize];
+        let decl = &full.tensors[tid.0 as usize];
         let n = decl.desc.numel();
         if !n.is_multiple_of(expected_n_expert) {
             return Err(be(format!(
@@ -320,7 +382,7 @@ fn lower_ep_graph(full: &Graph, bands: &[(usize, usize)]) -> Result<LoweredEp> {
         per_expert_numel.push((tid, n / expected_n_expert, decl.desc.dtype));
     }
     for &tid in &scale_tids {
-        let decl = &lowered.tensors[tid.0 as usize];
+        let decl = &full.tensors[tid.0 as usize];
         let n = decl.desc.numel();
         if n != expected_n_expert {
             return Err(be(format!(
@@ -331,7 +393,7 @@ fn lower_ep_graph(full: &Graph, bands: &[(usize, usize)]) -> Result<LoweredEp> {
         per_expert_numel.push((tid, 1, decl.desc.dtype));
     }
     for &tid in &bias_tids {
-        let decl = &lowered.tensors[tid.0 as usize];
+        let decl = &full.tensors[tid.0 as usize];
         let n = decl.desc.numel();
         if !n.is_multiple_of(expected_n_expert) {
             return Err(be(format!(
@@ -341,6 +403,30 @@ fn lower_ep_graph(full: &Graph, bands: &[(usize, usize)]) -> Result<LoweredEp> {
         }
         per_expert_numel.push((tid, n / expected_n_expert, decl.desc.dtype));
     }
+    Ok(per_expert_numel)
+}
+
+/// Pure (device-free) result of lowering a symmetric EP graph: base lowered graph (with promoted
+/// boundary kinds), per-rank expert-bank-sharded graphs (with each rank's shrunk expert decls and
+/// `ep_band`), segment end indices with each segment's all-reduce boundary, deterministic boundary
+/// list, and validated uniform boundary `(bytes, dtype)`.
+struct LoweredEp {
+    lowered: Graph,
+    rank_graphs: Vec<Graph>,
+    segments: Vec<(usize, Option<TensorId>)>,
+    boundary: Vec<TensorId>,
+    reduce_bytes: usize,
+    reduce_dtype: DType,
+}
+
+/// Pure (device-free) EP graph lowering, extracted so every validation and segmentation rule
+/// (asymmetric bands, trailing MoE, sharded scales/biases, boundary size/dtype uniformity) is
+/// unit-tested on CPU without a GPU.
+fn lower_ep_graph(full: &Graph, bands: &[(usize, usize)]) -> Result<LoweredEp> {
+    let expected_n_expert = validate_ep_bands(bands, bands.len())?;
+    let n_ops = full.ops.len();
+    let mut lowered = full.clone();
+    let per_expert_numel = collect_moe_bank_info(full, expected_n_expert)?;
 
     // ── segment cuts: after each Op::MoeFfn (its dst partial is all-reduced) ───────────────────
     let cuts: Vec<usize> = (0..n_ops)
@@ -458,14 +544,43 @@ impl ExpertParallelBackend {
         bands: Vec<(usize, usize)>,
         use_p2p: bool,
     ) -> Result<Self> {
+        Self::build(ranks, bands, use_p2p, EpMode::Symmetric)
+    }
+
+    /// Build a `W`-way expert-parallel backend in **primary-offload** mode: rank 0 (primary dGPU)
+    /// owns all KV caches, attention, norms, dense layers, embeddings, and the LM head, while
+    /// ranks `1..W` (e.g. UMA iGPU) compile and execute ONLY `Op::MoeFfn` for their overflow
+    /// expert bands.
+    pub fn new_primary_offload(
+        ranks: Vec<VulkanBackend>,
+        bands: Vec<(usize, usize)>,
+        use_p2p: bool,
+    ) -> Result<Self> {
+        Self::build(ranks, bands, use_p2p, EpMode::PrimaryOffload)
+    }
+
+    fn build(
+        ranks: Vec<VulkanBackend>,
+        bands: Vec<(usize, usize)>,
+        use_p2p: bool,
+        mode: EpMode,
+    ) -> Result<Self> {
         let n_expert = validate_ep_bands(&bands, ranks.len())?;
         let wire_dtype = ranks[0].cfg().multi.allreduce_dtype;
         Ok(Self {
             ranks,
             n_expert,
             bands,
+            mode,
             allreduce_cache: AllReduceCache::new(use_p2p, wire_dtype),
+            primary_offload_cache: PrimaryOffloadCache::new(use_p2p),
         })
+    }
+
+    /// Whether this backend runs in primary-offload mode (rank 0 owns all non-MoE ops + KV; ranks
+    /// `1..world` run only `Op::MoeFfn`).
+    pub fn is_primary_offload(&self) -> bool {
+        self.mode == EpMode::PrimaryOffload
     }
 
     pub fn world(&self) -> usize {
@@ -512,10 +627,19 @@ impl ExpertParallelBackend {
         Ok(EpBuffer::wrap(bufs))
     }
 
+    fn prepare(&self, full: &Graph) -> Result<Prepared> {
+        match self.mode {
+            EpMode::Symmetric => self.prepare_symmetric(full).map(Prepared::Symmetric),
+            EpMode::PrimaryOffload => self
+                .prepare_primary_offload(full)
+                .map(Prepared::PrimaryOffload),
+        }
+    }
+
     /// Lower `full` (the runner's global-dim graph) into per-rank segments + the all-reduce transport.
     /// Called once per plan (the first execute). Only [`Op::MoeFfn`] ops are sharded (their `dst`
     /// becomes a per-rank partial reduced right after); everything else runs replicated + identical.
-    fn prepare(&self, full: &Graph) -> Result<Prepared> {
+    fn prepare_symmetric(&self, full: &Graph) -> Result<PreparedSymmetric> {
         let w = self.world();
         let LoweredEp {
             lowered,
@@ -571,12 +695,55 @@ impl ExpertParallelBackend {
         let allreduce =
             self.allreduce_cache
                 .get_or_init(&self.ranks, reduce_bytes, reduce_dtype)?;
-        Ok(Prepared {
+        Ok(PreparedSymmetric {
             lowered,
             segments,
             boundary: boundary_bufs,
             allreduce,
         })
+    }
+
+    fn execute_symmetric(&self, prep: &PreparedSymmetric, bindings: &Bindings) -> Result<()> {
+        let w = self.world();
+        for seg in &prep.segments {
+            // Run this segment on every rank (independent devices) concurrently.
+            crate::multi::run_ranks_parallel(w, |r| {
+                let mut sub = Bindings::new();
+                for &t in &seg.needed {
+                    if let Some(bufs) = prep.boundary.get(&t) {
+                        // A promoted MoE `dst` boundary: this backend owns its per-rank buffer.
+                        sub.bind(t, bufs[r].as_ref());
+                    } else if let Some(buf) = bindings.get(t) {
+                        sub.bind(t, as_ep(buf)?.on(r)?);
+                    }
+                    // (unbound = an Internal scratch the rank allocates itself)
+                }
+                self.ranks[r].execute(seg.plans[r].as_ref(), &sub)
+            })?;
+            // All-reduce the MoE `dst` partial across ranks (sum) → the full weighted top-k output,
+            // identical on every rank, so the following residual Add (or the caller reading a graph
+            // Output written by a trailing `Op::MoeFfn`) reads the same value everywhere.
+            if let Some(tid) = seg.reduce {
+                let bufs: &[Box<dyn Buffer>] = if let Some(b) = prep.boundary.get(&tid) {
+                    b
+                } else {
+                    let bound = bindings
+                        .get(tid)
+                        .ok_or_else(|| be("ep: reduce tensor has no boundary or bound buffer"))?;
+                    let ep_buf = as_ep(bound)?;
+                    if ep_buf.kind != EpBufKind::Replicated {
+                        return Err(be(
+                            "ep: reduce boundary must be a replicated EpBuffer, not a sharded \
+                             expert bank or primary-only buffer",
+                        ));
+                    }
+                    &ep_buf.bufs
+                };
+                let elems = prep.lowered.desc(tid).numel();
+                prep.allreduce.reduce(&self.ranks, bufs, elems)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -586,14 +753,16 @@ impl Backend for ExpertParallelBackend {
     }
 
     fn capabilities(&self) -> Capabilities {
-        // The ranks' most conservative caps (see `crate::multi::conservative_capabilities`) with
-        // the GPU-resident decode fast paths (decode_replay, embed_gather, gpu_sample,
-        // gpu_sample_full_vocab, argmax_rows, argmax_prob) LEFT ON. `gpu_penalties` stays OFF
-        // because the LM-head tail segment sits after the last `Op::MoeFfn` cut with no
-        // RoPE/Attention to drive `penalties_dyn` + `hist_log` under decode replay. The attention
-        // qkv/dense fuses are LEFT ON — attention is replicated (not sharded) under EP, so fused
-        // projections run identically on every rank.
-        let mut c = crate::multi::conservative_capabilities(&self.ranks);
+        // In symmetric mode, report the ranks' most conservative caps so an integrated rank's
+        // hang watchdog bounds prefill chunks. In primary-offload mode, rank 0 owns all attention,
+        // KV, dense, and LM-head ops, so preserve rank 0's capabilities without clamping its
+        // `default_ubatch` to an offload iGPU (while intersecting `i8_dot` across offload ranks
+        // because they still run `Op::MoeFfn`). `gpu_penalties` stays OFF because the LM-head tail
+        // segment sits after the last `Op::MoeFfn` cut with no RoPE/Attention under decode replay.
+        let mut c = match self.mode {
+            EpMode::Symmetric => crate::multi::conservative_capabilities(&self.ranks),
+            EpMode::PrimaryOffload => crate::multi::primary_offload_capabilities(&self.ranks),
+        };
         c.gpu_penalties = false;
         // The segment executor hands `hidden` between ranks through its own buffers; the caller's
         // is only read at the start of a step.
@@ -622,53 +791,78 @@ impl Backend for ExpertParallelBackend {
         qk_nope_dim: u32,
         v_head_dim: u32,
     ) -> bool {
-        self.ranks
-            .iter()
-            .all(|b| b.mla_native_q8_weights(n_head, kv_lora_rank, qk_nope_dim, v_head_dim))
+        match self.mode {
+            EpMode::Symmetric => self
+                .ranks
+                .iter()
+                .all(|b| b.mla_native_q8_weights(n_head, kv_lora_rank, qk_nope_dim, v_head_dim)),
+            EpMode::PrimaryOffload => {
+                self.ranks[0].mla_native_q8_weights(n_head, kv_lora_rank, qk_nope_dim, v_head_dim)
+            }
+        }
     }
 
     fn alloc(&self, bytes: usize, usage: BufferUsage) -> Result<Box<dyn Buffer>> {
-        // Every allocation is REPLICATED to every rank: KV (each rank keeps the full KV — attention
-        // is replicated, not head-sharded like TP), the Staging hidden/positions, Activations
-        // (incl. the MoE `dst` partial buffer, same full [tokens, n_embd] size on every rank),
-        // Readback logits, and the weightless ones/rope buffers. Expert banks bypass alloc via the
-        // binder.
+        if alloc_is_primary_only(self.mode, usage) {
+            return Ok(EpBuffer::primary_only(self.ranks[0].alloc(bytes, usage)?));
+        }
+        // Symmetric mode (and `Weights` in primary-offload mode, e.g. router weights or test
+        // fixtures): replicated to every rank. Model weights bypass alloc via the binder.
         self.replicate(|b| b.alloc(bytes, usage))
     }
 
+    fn alloc_kv(&self, bytes: usize, _layer: usize) -> Result<Box<dyn Buffer>> {
+        self.alloc(bytes, BufferUsage::KvCache)
+    }
+
     fn alloc_uninit(&self, bytes: usize, usage: BufferUsage) -> Result<Box<dyn Buffer>> {
+        if alloc_is_primary_only(self.mode, usage) {
+            return Ok(EpBuffer::primary_only(
+                self.ranks[0].alloc_uninit(bytes, usage)?,
+            ));
+        }
         self.replicate(|b| b.alloc_uninit(bytes, usage))
     }
 
     fn upload(&self, dst: &dyn Buffer, src: &[u8]) -> Result<()> {
         let ep = as_ep(dst)?;
-        // Replica / IO: the same bytes to every rank. (Expert shards are uploaded by the binder
-        // straight to each rank's backend, never through this whole-EpBuffer path.)
-        for (b, buf) in self.ranks.iter().zip(&ep.bufs) {
-            b.upload(buf.as_ref(), src)?;
+        match ep.kind {
+            EpBufKind::PrimaryOnly => self.ranks[0].upload(ep.on(0)?, src),
+            EpBufKind::Replicated | EpBufKind::Sharded => {
+                // Replica / IO: the same bytes to every rank. (Expert shards are uploaded by the
+                // binder straight to each rank's backend, never through this whole-EpBuffer path.)
+                for (b, buf) in self.ranks.iter().zip(&ep.bufs) {
+                    b.upload(buf.as_ref(), src)?;
+                }
+                Ok(())
+            }
         }
-        Ok(())
     }
 
     fn download(&self, src: &dyn Buffer, dst: &mut [u8]) -> Result<()> {
-        // Replicated buffers (logits) are identical on every rank — read rank 0.
+        // Replicated and primary-only buffers (logits) live on rank 0 — read rank 0.
         self.ranks[0].download(as_ep(src)?.on(0)?, dst)
     }
 
     fn copy_buffer(&self, src: &dyn Buffer, dst: &dyn Buffer, bytes: usize) -> Result<()> {
         let (s, d) = (as_ep(src)?, as_ep(dst)?);
-        if s.bufs.len() != d.bufs.len() {
+        if s.kind != d.kind || s.bufs.len() != d.bufs.len() {
             return Err(be("ep: copy_buffer between mismatched EpBuffers"));
         }
-        // Same-layout copy on every rank (KV fork/seed within a rank, replica→replica).
-        for (i, b) in self.ranks.iter().enumerate() {
-            b.copy_buffer(s.on(i)?, d.on(i)?, bytes)?;
+        match s.kind {
+            EpBufKind::PrimaryOnly => self.ranks[0].copy_buffer(s.on(0)?, d.on(0)?, bytes),
+            EpBufKind::Replicated | EpBufKind::Sharded => {
+                // Same-layout copy on every rank (KV fork/seed within a rank, replica→replica).
+                for (i, b) in self.ranks.iter().enumerate() {
+                    b.copy_buffer(s.on(i)?, d.on(i)?, bytes)?;
+                }
+                Ok(())
+            }
         }
-        Ok(())
     }
 
-    /// Same-layout seed on every rank, each through its own [`VulkanBackend::copy_kv_prefix`] so
-    /// the planar Q8_0 layout is handled where it lives.
+    /// Same-layout seed on every owning rank, each through its own
+    /// [`VulkanBackend::copy_kv_prefix`] so the planar Q8_0 layout is handled where it lives.
     fn copy_kv_prefix(
         &self,
         src: &dyn Buffer,
@@ -678,13 +872,20 @@ impl Backend for ExpertParallelBackend {
         cap: usize,
     ) -> Result<()> {
         let (s, d) = (as_ep(src)?, as_ep(dst)?);
-        if s.bufs.len() != d.bufs.len() {
+        if s.kind != d.kind || s.bufs.len() != d.bufs.len() {
             return Err(be("ep: copy_kv_prefix between mismatched EpBuffers"));
         }
-        for (i, b) in self.ranks.iter().enumerate() {
-            b.copy_kv_prefix(s.on(i)?, d.on(i)?, dtype, elems, cap)?;
+        match s.kind {
+            EpBufKind::PrimaryOnly => {
+                self.ranks[0].copy_kv_prefix(s.on(0)?, d.on(0)?, dtype, elems, cap)
+            }
+            EpBufKind::Replicated | EpBufKind::Sharded => {
+                for (i, b) in self.ranks.iter().enumerate() {
+                    b.copy_kv_prefix(s.on(i)?, d.on(i)?, dtype, elems, cap)?;
+                }
+                Ok(())
+            }
         }
-        Ok(())
     }
 
     fn compile(&self, graph: &Graph) -> Result<Box<dyn Plan>> {
@@ -704,48 +905,10 @@ impl Backend for ExpertParallelBackend {
         if guard.is_none() {
             *guard = Some(self.prepare(&ep.graph)?);
         }
-        let prep = guard.as_ref().expect("prepared just set");
-        let w = self.world();
-
-        for seg in &prep.segments {
-            // Run this segment on every rank (independent devices) concurrently.
-            crate::multi::run_ranks_parallel(w, |r| {
-                let mut sub = Bindings::new();
-                for &t in &seg.needed {
-                    if let Some(bufs) = prep.boundary.get(&t) {
-                        // A promoted MoE `dst` boundary: this backend owns its per-rank buffer.
-                        sub.bind(t, bufs[r].as_ref());
-                    } else if let Some(buf) = bindings.get(t) {
-                        sub.bind(t, as_ep(buf)?.on(r)?);
-                    }
-                    // (unbound = an Internal scratch the rank allocates itself)
-                }
-                self.ranks[r].execute(seg.plans[r].as_ref(), &sub)
-            })?;
-            // All-reduce the MoE `dst` partial across ranks (sum) → the full weighted top-k output,
-            // identical on every rank, so the following residual Add (or the caller reading a graph
-            // Output written by a trailing `Op::MoeFfn`) reads the same value everywhere.
-            if let Some(tid) = seg.reduce {
-                let bufs: &[Box<dyn Buffer>] = if let Some(b) = prep.boundary.get(&tid) {
-                    b
-                } else {
-                    let bound = bindings
-                        .get(tid)
-                        .ok_or_else(|| be("ep: reduce tensor has no boundary or bound buffer"))?;
-                    let ep_buf = as_ep(bound)?;
-                    if ep_buf.sharded {
-                        return Err(be(
-                            "ep: reduce boundary must be a replicated EpBuffer, not a sharded \
-                             expert bank",
-                        ));
-                    }
-                    &ep_buf.bufs
-                };
-                let elems = prep.lowered.desc(tid).numel();
-                prep.allreduce.reduce(&self.ranks, bufs, elems)?;
-            }
+        match guard.as_ref().expect("prepared just set") {
+            Prepared::Symmetric(prep) => self.execute_symmetric(prep, bindings),
+            Prepared::PrimaryOffload(prep) => self.execute_primary_offload(prep, bindings),
         }
-        Ok(())
     }
 
     fn max_decode_chain(&self) -> usize {
@@ -768,15 +931,37 @@ impl Backend for ExpertParallelBackend {
                 Err(_) => return false,
             }
         }
-        let prep = guard.as_ref().expect("prepared just set");
         let empty = Bindings::new();
-        prep.segments.iter().any(|s| s.pos_dep)
-            && prep.segments.iter().filter(|s| s.pos_dep).all(|s| {
-                s.plans
-                    .iter()
-                    .enumerate()
-                    .all(|(r, p)| self.ranks[r].decode_replay_ready(p.as_ref(), &empty))
-            })
+        match guard.as_ref().expect("prepared just set") {
+            Prepared::Symmetric(prep) => {
+                prep.segments.iter().any(|s| s.pos_dep)
+                    && prep.segments.iter().filter(|s| s.pos_dep).all(|s| {
+                        s.plans
+                            .iter()
+                            .enumerate()
+                            .all(|(r, p)| self.ranks[r].decode_replay_ready(p.as_ref(), &empty))
+                    })
+            }
+            Prepared::PrimaryOffload(prep) => {
+                // Only rank 0 has position-dependent segments (attention/RoPE/KV); offload ranks
+                // run only position-independent `Op::MoeFfn`.
+                let mut any_pos_dep = false;
+                for seg in &prep.segments {
+                    if let PrimarySegment::PrimaryOnly {
+                        plan,
+                        pos_dep: true,
+                        ..
+                    } = seg
+                    {
+                        any_pos_dep = true;
+                        if !self.ranks[0].decode_replay_ready(plan.as_ref(), &empty) {
+                            return false;
+                        }
+                    }
+                }
+                any_pos_dep
+            }
+        }
     }
 
     fn sync(&self) -> Result<()> {
@@ -787,12 +972,16 @@ impl Backend for ExpertParallelBackend {
     }
 
     fn kv_overflow_report(&self) {
-        infr_core::backend::kv_overflow_report_each(&self.ranks);
+        match self.mode {
+            EpMode::Symmetric => infr_core::backend::kv_overflow_report_each(&self.ranks),
+            EpMode::PrimaryOffload => self.ranks[0].kv_overflow_report(),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::primary_offload::{PrimarySegmentSpec, lower_ep_primary_offload};
     use super::*;
     use infr_core::graph::{Activation, MoeGating};
 
@@ -1285,5 +1474,389 @@ mod tests {
         assert!(equal_ep_bands(7, 2).is_err());
         assert!(equal_ep_bands(8, 0).is_err());
         assert!(equal_ep_bands(0, 2).is_err());
+    }
+
+    #[test]
+    fn ep_buffer_primary_only_allocates_only_on_rank_0() {
+        let buf = EpBuffer::primary_only(Box::new(Len(4096)));
+        assert_eq!(buf.len_bytes(), 4096);
+        let ep = as_ep(buf.as_ref()).expect("EpBuffer downcast");
+        assert!(ep.is_primary_only());
+        assert!(ep.has_rank(0));
+        assert!(!ep.has_rank(1));
+        assert!(ep.on(0).is_ok());
+        assert!(ep.on(1).is_err());
+    }
+
+    #[test]
+    fn primary_offload_alloc_kv_routes_only_to_rank_0() {
+        assert!(alloc_is_primary_only(
+            EpMode::PrimaryOffload,
+            BufferUsage::KvCache
+        ));
+        assert!(alloc_is_primary_only(
+            EpMode::PrimaryOffload,
+            BufferUsage::Readback
+        ));
+        assert!(alloc_is_primary_only(
+            EpMode::PrimaryOffload,
+            BufferUsage::Staging
+        ));
+        assert!(alloc_is_primary_only(
+            EpMode::PrimaryOffload,
+            BufferUsage::Activations
+        ));
+        assert!(!alloc_is_primary_only(
+            EpMode::PrimaryOffload,
+            BufferUsage::Weights
+        ));
+        assert!(!alloc_is_primary_only(
+            EpMode::Symmetric,
+            BufferUsage::KvCache
+        ));
+    }
+
+    #[test]
+    fn primary_offload_lowering_emits_only_moe_ops_on_offload_ranks() {
+        let (ne, n_expert, nff, vocab, nh, nkv, hd) =
+            (32usize, 8usize, 32usize, 64usize, 2usize, 1usize, 16usize);
+        let mut g = Graph::new();
+        let tok_ids = g.input(TensorDesc::new(vec![1], DType::I32));
+        let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+        let w_embd = g.weight(TensorDesc::new(vec![vocab, ne], DType::Q8_0));
+        let w_norm = g.weight(TensorDesc::new(vec![ne], DType::F32));
+        let w_qnorm = g.weight(TensorDesc::new(vec![hd], DType::F32));
+        let k_cache = g.input(TensorDesc::new(vec![4 * nkv * hd], DType::F16));
+        let v_cache = g.input(TensorDesc::new(vec![4 * nkv * hd], DType::F16));
+        let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::Q8_0));
+        let gate = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
+        let down = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q8_0));
+        let w_lm = g.weight(TensorDesc::new(vec![vocab, ne], DType::F32));
+        let u_in = g.input(TensorDesc::new(vec![1], DType::F32));
+
+        let hidden = g.internal(TensorDesc::new(vec![1, ne], DType::F32));
+        let normed = g.internal(TensorDesc::new(vec![1, ne], DType::F32));
+        let qa = g.internal(TensorDesc::new(vec![1, nh * hd], DType::F32));
+        let ao = g.internal(TensorDesc::new(vec![1, nh * hd], DType::F32));
+        let moe = g.internal(TensorDesc::new(vec![1, ne], DType::F32));
+        let logits = g.output(TensorDesc::new(vec![1, vocab], DType::F32));
+        let argmax_id = g.output(TensorDesc::new(vec![1], DType::F32));
+        let sample_id = g.output(TensorDesc::new(vec![1], DType::F32));
+
+        g.push(Op::EmbedGather {
+            ids: tok_ids,
+            table: w_embd,
+            dst: hidden,
+            rows: 1,
+            ne: ne as u32,
+            scale: 1.0,
+        });
+        g.push(Op::RmsNorm {
+            x: hidden,
+            weight: w_norm,
+            dst: normed,
+            rows: 1,
+            dim: ne as u32,
+            eps: 1e-6,
+        });
+        g.push(Op::QkNormRope {
+            x: normed,
+            weight: w_qnorm,
+            positions: pos,
+            dst: qa,
+            rows: 1,
+            n_head: nh as u32,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 1e6,
+            eps: 1e-6,
+            freq_factors: None,
+            x_stride: 0,
+            x_off: 0,
+            x_head_stride: 0,
+        });
+        g.push(Op::Attention {
+            q: qa,
+            k_cache,
+            v_cache,
+            dst: ao,
+            rows: 1,
+            kv_len: 1,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask: infr_core::graph::AttnMask::Causal,
+            pos: 0,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        g.push(Op::Add {
+            a: hidden,
+            b: ao,
+            dst: hidden,
+            n: ne as u32,
+        });
+        g.push(Op::RmsNorm {
+            x: hidden,
+            weight: w_norm,
+            dst: normed,
+            rows: 1,
+            dim: ne as u32,
+            eps: 1e-6,
+        });
+        g.push(Op::MoeFfn {
+            x: normed,
+            router_x: normed,
+            router,
+            gate_exps: gate,
+            up_exps: gate,
+            down_exps: down,
+            in_scale: None,
+            down_scale: None,
+            fused_gate_up: false,
+            dst: moe,
+            ne: ne as u32,
+            n_expert: n_expert as u32,
+            n_used: 2,
+            n_ff_exp: nff as u32,
+            scale: 1.0,
+            act: Activation::Silu,
+            gating: MoeGating::Softmax,
+            norm_w: true,
+            weight_before: false,
+            ep_band: None,
+            exp_probs_b: None,
+            router_b: None,
+            gate_exps_b: None,
+            up_exps_b: None,
+            down_exps_b: None,
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+            swiglu_clamp: None,
+            expert_ids: None,
+            ungated: false,
+            router_ne: 0,
+        });
+        g.push(Op::Add {
+            a: hidden,
+            b: moe,
+            dst: hidden,
+            n: ne as u32,
+        });
+        g.push(Op::Linear {
+            x: hidden,
+            weight: w_lm,
+            dst: logits,
+            m: 1,
+            in_f: ne as u32,
+            out_f: vocab as u32,
+            w_off: 0,
+        });
+        g.push(Op::Argmax {
+            x: logits,
+            dst: argmax_id,
+            n: vocab as u32,
+            rows: 1,
+        });
+        g.push(Op::Sample {
+            x: logits,
+            u: u_in,
+            dst: sample_id,
+            n: vocab as u32,
+            top_k: 4,
+            temp: 0.8,
+            top_p: 0.9,
+            min_p: 0.05,
+        });
+
+        let bands = vec![(0usize, 6usize), (6, 2)];
+        let lowered = lower_ep_primary_offload(&g, &bands)
+            .expect("primary-offload lowering must accept full transformer MoE graph");
+
+        // Segments: PrimaryOnly(0..6), Moe(op 6), PrimaryOnly(7..11).
+        assert_eq!(lowered.segments.len(), 3);
+        assert_eq!(
+            lowered.segments[0],
+            PrimarySegmentSpec::PrimaryOnly { lo: 0, hi: 6 }
+        );
+        assert_eq!(
+            lowered.segments[1],
+            PrimarySegmentSpec::Moe {
+                op_idx: 6,
+                moe_idx: 0,
+                inputs: vec![normed],
+                dst: moe,
+            }
+        );
+        assert_eq!(
+            lowered.segments[2],
+            PrimarySegmentSpec::PrimaryOnly { lo: 7, hi: 11 }
+        );
+
+        // Offload rank 1 compiles ONLY a single-op Op::MoeFfn graph: zero attention, KV, norm,
+        // embedding, add, LM-head, argmax, or sample ops!
+        assert_eq!(lowered.offload_segments.len(), 1);
+        assert_eq!(lowered.offload_segments[0].len(), 1);
+        let offload_g = &lowered.offload_segments[0][0];
+        assert_eq!(offload_g.ops.len(), 1);
+        let Op::MoeFfn {
+            ep_band,
+            gate_exps,
+            down_exps,
+            ..
+        } = offload_g.ops[0]
+        else {
+            panic!("offload rank must contain only Op::MoeFfn");
+        };
+        assert_eq!(ep_band, Some((6, 2)));
+        assert_eq!(offload_g.desc(gate_exps).numel(), 2 * nff * ne);
+        assert_eq!(offload_g.desc(down_exps).numel(), 2 * ne * nff);
+
+        // Rank 0's graph keeps its [0..6) band and promotes cross-cut internal tensors.
+        let Op::MoeFfn {
+            ep_band: primary_band,
+            ..
+        } = lowered.primary_graph.ops[6]
+        else {
+            unreachable!();
+        };
+        assert_eq!(primary_band, Some((0, 6)));
+        assert!(lowered.primary_boundary.contains(&hidden));
+        assert!(lowered.primary_boundary.contains(&normed));
+        assert!(lowered.primary_boundary.contains(&moe));
+        assert_eq!(lowered.offload_input_tids, vec![normed]);
+    }
+
+    #[test]
+    fn primary_offload_lowering_dispatches_distinct_router_x_and_supports_trailing_moe() {
+        let (ne, n_expert, nff) = (32usize, 8usize, 32usize);
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![1, ne], DType::F32));
+        let rx = g.input(TensorDesc::new(vec![1, ne], DType::F32));
+        let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::Q8_0));
+        let gate = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
+        let down = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q8_0));
+        let y = g.output(TensorDesc::new(vec![1, ne], DType::F32));
+        g.push(Op::MoeFfn {
+            x,
+            router_x: rx,
+            router,
+            gate_exps: gate,
+            up_exps: gate,
+            down_exps: down,
+            in_scale: None,
+            down_scale: None,
+            fused_gate_up: false,
+            dst: y,
+            ne: ne as u32,
+            n_expert: n_expert as u32,
+            n_used: 2,
+            n_ff_exp: nff as u32,
+            scale: 1.0,
+            act: Activation::Silu,
+            gating: MoeGating::Softmax,
+            norm_w: true,
+            weight_before: false,
+            ep_band: None,
+            exp_probs_b: None,
+            router_b: None,
+            gate_exps_b: None,
+            up_exps_b: None,
+            down_exps_b: None,
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+            swiglu_clamp: None,
+            expert_ids: None,
+            ungated: false,
+            router_ne: 0,
+        });
+
+        let lowered = lower_ep_primary_offload(&g, &[(0, 6), (6, 2)])
+            .expect("trailing MoeFfn with distinct router_x must lower cleanly");
+        assert_eq!(
+            lowered.segments,
+            vec![PrimarySegmentSpec::Moe {
+                op_idx: 0,
+                moe_idx: 0,
+                inputs: vec![x, rx],
+                dst: y,
+            }]
+        );
+        assert_eq!(lowered.offload_input_tids, vec![x, rx]);
+        assert!(lowered.primary_boundary.is_empty());
+        assert_eq!(lowered.offload_segments[0][0].ops.len(), 1);
+    }
+
+    #[test]
+    fn primary_offload_capabilities_preserve_discrete_rank_0_without_clamping_to_igpu() {
+        let discrete_rank0 = Capabilities {
+            integrated: false,
+            compute_units: 96,
+            default_ubatch: Some(1024),
+            max_shared_memory_bytes: 65536,
+            unified_memory: false,
+            kv_swa_ring: true,
+            i8_dot: true,
+            decode_replay: true,
+            embed_gather: true,
+            gpu_sample: true,
+            combined_gu: true,
+            exl3: infr_core::Exl3Weights::DenseF16Unpadded,
+            ..Default::default()
+        };
+        let igpu_with_dot = Capabilities {
+            integrated: true,
+            compute_units: 2,
+            default_ubatch: Some(128),
+            max_shared_memory_bytes: 32768,
+            unified_memory: true,
+            i8_dot: true,
+            decode_replay: false,
+            embed_gather: false,
+            gpu_sample: false,
+            combined_gu: false,
+            ..Default::default()
+        };
+        let c = crate::multi::sanitize_primary_offload_capabilities(
+            [discrete_rank0.clone(), igpu_with_dot.clone()].into_iter(),
+        );
+        assert!(
+            !c.integrated,
+            "primary-offload must not mark discrete rank 0 as integrated"
+        );
+        assert_eq!(c.compute_units, 96);
+        assert_eq!(
+            c.default_ubatch,
+            Some(1024),
+            "primary-offload must preserve rank 0's discrete default_ubatch"
+        );
+        assert!(c.i8_dot);
+        assert!(c.decode_replay && c.embed_gather && c.gpu_sample && c.combined_gu);
+        assert_eq!(c.exl3, infr_core::Exl3Weights::Refused);
+
+        // When an offload rank lacks `i8_dot`, `i8_dot` is intersected to `false` while rank 0's
+        // discrete `default_ubatch`, `integrated`, `compute_units`, and fast-path flags stay intact.
+        let igpu_no_dot = Capabilities {
+            i8_dot: false,
+            ..igpu_with_dot
+        };
+        let c_no_dot = crate::multi::sanitize_primary_offload_capabilities(
+            [discrete_rank0, igpu_no_dot].into_iter(),
+        );
+        assert!(
+            !c_no_dot.i8_dot,
+            "primary-offload must intersect i8_dot across offload ranks"
+        );
+        assert!(!c_no_dot.integrated);
+        assert_eq!(c_no_dot.compute_units, 96);
+        assert_eq!(c_no_dot.default_ubatch, Some(1024));
+        assert!(
+            c_no_dot.decode_replay
+                && c_no_dot.embed_gather
+                && c_no_dot.gpu_sample
+                && c_no_dot.combined_gu
+        );
     }
 }

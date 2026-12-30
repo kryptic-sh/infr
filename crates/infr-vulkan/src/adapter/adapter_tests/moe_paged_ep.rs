@@ -1464,3 +1464,189 @@ fn ep_asymmetric_bands_2_ranks_on_one_device_matches_1_rank() {
         );
     }
 }
+
+/// Primary-offload EP (`ExpertParallelBackend::new_primary_offload`) with asymmetric bands
+/// `[6, 2]` matches a single-rank `[8]` reference within `< 1e-3` across both single-token decode
+/// (`rows = 1`) and batched prefill (`rows = 16`), while allocating ZERO KV buffers on rank 1.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn ep_primary_offload_asymmetric_bands_matches_single_rank() {
+    let Some(devs) = crate::test_gpus() else {
+        return; // no Vulkan GPU — self-skip
+    };
+    let d0 = devs[0].index;
+    let d1 = if devs.len() >= 2 { devs[1].index } else { d0 };
+    let (ne, n_expert, n_used, nff) = (64usize, 8usize, 2usize, 64usize);
+    let f = |i: usize, s: f32| (i as f32 * s).sin() * 0.5;
+    let router: Vec<f32> = (0..n_expert * ne).map(|i| f(i, 0.031)).collect();
+    let gate: Vec<f32> = (0..n_expert * nff * ne).map(|i| f(i, 0.017)).collect();
+    let up: Vec<f32> = (0..n_expert * nff * ne).map(|i| f(i, 0.023)).collect();
+    let down: Vec<f32> = (0..n_expert * ne * nff).map(|i| f(i, 0.029)).collect();
+    let (rq, gq, uq, dq) = (q8_0(&router), q8_0(&gate), q8_0(&up), q8_0(&down));
+
+    let run_ep = |world_devs: &[usize],
+                  bands: &[(usize, usize)],
+                  primary_offload: bool,
+                  x: &[f32],
+                  rows: usize| {
+        let ranks: Vec<VulkanBackend> = world_devs
+            .iter()
+            .map(|&idx| VulkanBackend::new_on(idx).expect("open Vulkan device"))
+            .collect();
+        let ep = if primary_offload {
+            crate::ep::ExpertParallelBackend::new_primary_offload(ranks, bands.to_vec(), true)
+                .expect("primary-offload ep")
+        } else {
+            crate::ep::ExpertParallelBackend::new_with_bands(ranks, bands.to_vec(), true)
+                .expect("symmetric ep")
+        };
+
+        if primary_offload {
+            assert!(ep.is_primary_offload());
+            // Verify zero KV allocation on offload rank 1 via both `alloc_kv` and `alloc(KvCache)`.
+            let kv0 = ep.alloc_kv(4096, 0).expect("alloc_kv");
+            let kv0_ep = kv0
+                .as_any()
+                .downcast_ref::<crate::ep::EpBuffer>()
+                .expect("EpBuffer");
+            assert!(kv0_ep.is_primary_only());
+            assert!(kv0_ep.has_rank(0));
+            assert!(!kv0_ep.has_rank(1), "offload rank 1 must allocate zero KV");
+
+            let kv1 = ep
+                .alloc(4096, BufferUsage::KvCache)
+                .expect("alloc(KvCache)");
+            let kv1_ep = kv1
+                .as_any()
+                .downcast_ref::<crate::ep::EpBuffer>()
+                .expect("EpBuffer");
+            assert!(kv1_ep.is_primary_only());
+            assert!(!kv1_ep.has_rank(1), "offload rank 1 must allocate zero KV");
+        }
+
+        // Prefix Scale (primary-only) -> MoeFfn (parallel across ranks) -> residual Add (primary-only)
+        let mut g = Graph::new();
+        let xi = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+        let ri = g.weight(TensorDesc::new(vec![n_expert, ne], DType::Q8_0));
+        let gi = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
+        let ui = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
+        let di = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q8_0));
+        let h0 = g.internal(TensorDesc::new(vec![rows, ne], DType::F32));
+        let moe_out = g.internal(TensorDesc::new(vec![rows, ne], DType::F32));
+        let yi = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+        g.push(Op::Scale {
+            x: xi,
+            dst: h0,
+            s: 1.25,
+            n: (rows * ne) as u32,
+        });
+        g.push(Op::MoeFfn {
+            x: h0,
+            router_x: h0,
+            router: ri,
+            gate_exps: gi,
+            up_exps: ui,
+            down_exps: di,
+            in_scale: None,
+            down_scale: None,
+            fused_gate_up: false,
+            dst: moe_out,
+            ne: ne as u32,
+            n_expert: n_expert as u32,
+            n_used: n_used as u32,
+            n_ff_exp: nff as u32,
+            scale: 1.0,
+            act: Activation::Silu,
+            gating: infr_core::graph::MoeGating::Softmax,
+            norm_w: true,
+            weight_before: false,
+            ep_band: None,
+            exp_probs_b: None,
+            router_b: None,
+            gate_exps_b: None,
+            up_exps_b: None,
+            down_exps_b: None,
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+            swiglu_clamp: None,
+            expert_ids: None,
+            ungated: false,
+            router_ne: 0,
+        });
+        g.push(Op::Add {
+            a: h0,
+            b: moe_out,
+            dst: yi,
+            n: (rows * ne) as u32,
+        });
+
+        let upload = |bytes: &[u8], usage| {
+            let b = ep.alloc(bytes.len(), usage).unwrap();
+            ep.upload(b.as_ref(), bytes).unwrap();
+            b
+        };
+        let upload_shard = |bytes: &[u8]| {
+            let stride = bytes.len() / n_expert;
+            let bufs: Vec<Box<dyn Buffer>> = ep
+                .bands()
+                .iter()
+                .enumerate()
+                .map(|(r, &(start, count))| {
+                    let s = &bytes[start * stride..(start + count) * stride];
+                    let b = ep
+                        .rank(r)
+                        .alloc_uninit(s.len(), BufferUsage::Weights)
+                        .unwrap();
+                    ep.rank(r).upload(b.as_ref(), s).unwrap();
+                    b
+                })
+                .collect();
+            crate::ep::EpBuffer::shard(bufs)
+        };
+
+        let xb = upload(bytemuck::cast_slice(x), BufferUsage::Activations);
+        let rb = upload(&rq, BufferUsage::Weights);
+        let gb = upload_shard(&gq);
+        let ub = upload_shard(&uq);
+        let db = upload_shard(&dq);
+        let yb = ep.alloc(rows * ne * 4, BufferUsage::Readback).unwrap();
+
+        let plan = ep.compile(&g).unwrap();
+        let mut bind = Bindings::new();
+        bind.bind(xi, xb.as_ref());
+        bind.bind(ri, rb.as_ref());
+        bind.bind(gi, gb.as_ref());
+        bind.bind(ui, ub.as_ref());
+        bind.bind(di, db.as_ref());
+        bind.bind(yi, yb.as_ref());
+        ep.execute(plan.as_ref(), &bind).unwrap();
+        let mut y = vec![0f32; rows * ne];
+        ep.download(yb.as_ref(), bytemuck::cast_slice_mut(&mut y))
+            .unwrap();
+        y
+    };
+
+    for rows in [1usize, 16usize] {
+        let x: Vec<f32> = (0..rows * ne).map(|i| f(i, 0.13)).collect();
+        let got1 = run_ep(&[d0], &[(0, 8)], false, &x, rows);
+        let got2 = run_ep(&[d0, d1], &[(0, 6), (6, 2)], true, &x, rows);
+
+        let mut max_diff = 0.0f32;
+        for i in 0..rows * ne {
+            assert!(
+                got2[i].is_finite(),
+                "primary-offload ep [6, 2] (rows={rows}) non-finite at {i}: {}",
+                got2[i]
+            );
+            max_diff = max_diff.max((got2[i] - got1[i]).abs());
+        }
+        assert!(
+            max_diff < 1e-3,
+            "primary-offload ep [6, 2] vs [8] (rows={rows}) diverged: max |diff|={max_diff:e}"
+        );
+        eprintln!(
+            "[ep-primary-offload] Vulkan{d0}+Vulkan{d1} rows={rows}: [6, 2] matches [8] \
+             (max |Δ|={max_diff:.2e}, zero KV on rank 1)"
+        );
+    }
+}

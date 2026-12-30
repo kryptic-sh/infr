@@ -113,6 +113,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Primary-only dense/attention/KV execution with MoE offload ranks (Asymmetric
+  EP Slice S2)** — added `ExpertParallelBackend::new_primary_offload` and
+  `EpBuffer::primary_only` (`crates/infr-vulkan/src/ep/primary_offload.rs`),
+  running dense, attention, KV cache, norm, embedding, and LM-head ops solely on
+  rank 0 while offload ranks compile and execute only their sharded `Op::MoeFfn`
+  bands over `dma-buf` P2P / host-bounce with zero KV allocated on offload
+  ranks, auto-enabled when `multi.expert_parallel_split = "auto"` pairs a
+  discrete rank 0 with integrated offload ranks.
 - **Vulkan joint two-code `mmq_wide` tiles (`gemm.mmq_joint_lo`)** — added
   single-pass joint two-code quantized prefill MMQ tiles across `Q4_1`, `Q4_K`,
   `Q5_0`, `Q5_1`, `Q5_K`, `Q6_K`, and `Q8_0` with emulated precision bounds

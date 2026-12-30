@@ -31,6 +31,30 @@ fn is_expert_bias_bank(name: &str) -> bool {
         || name.ends_with("ffn_down_exps.bias")
 }
 
+/// Weights read by `Op::MoeFfn` on every rank (including MoE-only offload ranks in primary-offload
+/// mode) to run replicated global top-k routing over all `n_expert` experts.
+fn is_router_weight(name: &str) -> bool {
+    name.ends_with("ffn_gate_inp.weight")
+        || name.ends_with("ffn_gate_inp.bias")
+        || name.ends_with("exp_probs_b.bias")
+        || name.ends_with(".exp_probs_b")
+        || name == "exp_probs_b"
+        || name.ends_with("exp_probs_b_vl.bias")
+}
+
+/// Whether `open_ep_backend` should automatically enable primary-offload mode:
+/// `expert_parallel_split == Auto`, at least 2 devices, rank 0 is discrete, and ranks `1..` are
+/// integrated (UMA iGPU).
+fn should_auto_primary_offload(
+    split: &infr_core::config::ExpertParallelSplit,
+    is_discrete: &[bool],
+) -> bool {
+    matches!(split, infr_core::config::ExpertParallelSplit::Auto)
+        && is_discrete.len() >= 2
+        && is_discrete[0]
+        && is_discrete[1..].iter().all(|&d| !d)
+}
+
 /// Compute the per-rank byte ranges `[start * stride .. (start + count) * stride)` for a stacked
 /// expert weight, `.scale`, or `.bias` bank across `bands`.
 fn expert_band_byte_ranges(
@@ -202,10 +226,13 @@ pub fn plan_auto_ep_bands(
 /// (`ffn_{gate,up,down}_exps`), their per-expert `.scale` tables, and their per-expert `.bias`
 /// tables are split by EXPERT — rank `r` of `world` gets its contiguous band `[start, start+count)`
 /// from `ep.bands()` (each per-expert slice is `nbytes/n_expert`, block-aligned, so a whole-band
-/// cut never splits a quant block) and uploads ONLY that band; every other weight (router, router
-/// bias, attention, attention sinks, norms, embeddings, the LM head) is REPLICATED to every rank.
-/// Each slice/replica is padded to u32 alignment and uploaded to its rank's device, returned as an
-/// `infr_vulkan::EpBuffer`.
+/// cut never splits a quant block) and uploads ONLY that band. In symmetric mode, every other
+/// weight (router, router bias, attention, attention sinks, norms, embeddings, the LM head) is
+/// replicated to every rank; in primary-offload mode (`ep.is_primary_offload()`), only router
+/// weights (`ffn_gate_inp.weight`, `ffn_gate_inp.bias`, `exp_probs_b*`) are replicated across
+/// ranks while dense, attention, norm, embedding, and LM-head weights upload solely to rank 0
+/// (`infr_vulkan::EpBuffer::primary_only`). Each slice/replica is padded to u32 alignment and
+/// uploaded to its owning rank(s), returned as an `infr_vulkan::EpBuffer`.
 pub fn expert_parallel_binder<'a>(
     ep: &'a infr_vulkan::ExpertParallelBackend,
     g: &'a Gguf,
@@ -252,18 +279,31 @@ pub fn expert_parallel_binder<'a>(
             }
             let bytes = tb.materialize();
             let padded = infr_vulkan::linear::pad_to_u32_align(&bytes);
-            let mut bufs = Vec::with_capacity(world);
-            for r in 0..world {
+            if ep.is_primary_offload() && !is_router_weight(name) {
+                // Primary-offload mode: dense, attention, norm, embedding, and LM-head weights
+                // execute solely on rank 0, so upload only to rank 0.
                 let buf = ep
-                    .rank(r)
+                    .rank(0)
                     .alloc_uninit(padded.len(), BufferUsage::Weights)
                     .map_err(|e| anyhow!("{e}"))?;
-                ep.rank(r)
+                ep.rank(0)
                     .upload(buf.as_ref(), &padded)
                     .map_err(|e| anyhow!("{e}"))?;
-                bufs.push(buf);
+                Ok((infr_vulkan::EpBuffer::primary_only(buf), dt))
+            } else {
+                let mut bufs = Vec::with_capacity(world);
+                for r in 0..world {
+                    let buf = ep
+                        .rank(r)
+                        .alloc_uninit(padded.len(), BufferUsage::Weights)
+                        .map_err(|e| anyhow!("{e}"))?;
+                    ep.rank(r)
+                        .upload(buf.as_ref(), &padded)
+                        .map_err(|e| anyhow!("{e}"))?;
+                    bufs.push(buf);
+                }
+                Ok((infr_vulkan::EpBuffer::wrap(bufs), dt))
             }
-            Ok((infr_vulkan::EpBuffer::wrap(bufs), dt))
         }
     })
 }
@@ -323,6 +363,13 @@ pub fn open_ep_backend(
             b.capabilities().name
         })
         .collect::<Vec<_>>();
+    let is_discrete: Vec<bool> = backends
+        .iter()
+        .map(|b| {
+            use infr_core::backend::Backend;
+            !b.capabilities().integrated
+        })
+        .collect();
     let bands = match &ec.multi.expert_parallel_split {
         infr_core::config::ExpertParallelSplit::Equal => {
             infr_vulkan::equal_ep_bands(moe.n_expert, backends.len()).map_err(|e| anyhow!("{e}"))?
@@ -359,12 +406,7 @@ pub fn open_ep_backend(
             counts_to_bands(counts)
         }
         infr_core::config::ExpertParallelSplit::Auto => {
-            use infr_core::backend::Backend;
             let free_vram: Vec<u64> = backends.iter().map(|b| b.vram().alloc_room()).collect();
-            let is_discrete: Vec<bool> = backends
-                .iter()
-                .map(|b| !b.capabilities().integrated)
-                .collect();
             let fp = crate::weights::weight_footprint_for_backend(g, &backends[0]);
             let per_expert_bytes = fp.expert / (moe.n_expert.max(1) as u64);
             let want_ctx = crate::chat::cfg_ctx(ec, cfg.n_ctx_train)
@@ -387,19 +429,39 @@ pub fn open_ep_backend(
     };
     // `multi.ep_p2p` (`INFR_EP_P2P`): P2P unless turned off.
     let use_p2p = ec.multi.ep_p2p;
-    let ep = infr_vulkan::ExpertParallelBackend::new_with_bands(backends, bands, use_p2p)
-        .map_err(|e| anyhow!("{e}"))?;
+    let primary_offload =
+        should_auto_primary_offload(&ec.multi.expert_parallel_split, &is_discrete);
+    let ep = if primary_offload {
+        infr_vulkan::ExpertParallelBackend::new_primary_offload(backends, bands, use_p2p)
+    } else {
+        infr_vulkan::ExpertParallelBackend::new_with_bands(backends, bands, use_p2p)
+    }
+    .map_err(|e| anyhow!("{e}"))?;
     let counts: Vec<usize> = ep.bands().iter().map(|&(_, c)| c).collect();
+    let mode_tag = if ep.is_primary_offload() {
+        " [primary-offload]"
+    } else {
+        ""
+    };
     tracing::info!(
-        "expert-parallel: {}-way expert split ({} experts, {} used/token → bands {:?}):",
+        "expert-parallel{mode_tag}: {}-way expert split ({} experts, {} used/token → bands {:?}):",
         devices.len(),
         moe.n_expert,
         moe.n_used,
         counts,
     );
     for (di, (&idx, &(start, count))) in devices.iter().zip(ep.bands()).enumerate() {
+        let role = if ep.is_primary_offload() {
+            if di == 0 {
+                " [primary]"
+            } else {
+                " [MoE offload]"
+            }
+        } else {
+            ""
+        };
         tracing::info!(
-            "  Vulkan{idx} ({}): rank {di} — experts [{}..{}) ({count} of {})",
+            "  Vulkan{idx} ({}): rank {di}{role} — experts [{}..{}) ({count} of {})",
             names[di],
             start,
             start + count,
@@ -550,5 +612,74 @@ mod tests {
         assert!(plan_auto_ep_bands(8, &[], &[], 0, 1).is_err());
         assert!(plan_auto_ep_bands(8, &[100, 100], &[true], 0, 1).is_err());
         assert!(plan_auto_ep_bands(1, &[100, 100], &[true, false], 0, 1).is_err());
+    }
+
+    #[test]
+    fn primary_offload_replicates_only_router_weights_and_keeps_dense_on_rank_0() {
+        for name in [
+            "blk.0.ffn_gate_inp.weight",
+            "blk.2.ffn_gate_inp.bias",
+            "blk.4.exp_probs_b.bias",
+            "blk.1.exp_probs_b",
+            "blk.3.exp_probs_b_vl.bias",
+        ] {
+            assert!(
+                is_router_weight(name),
+                "{name} must replicate to offload ranks for global routing"
+            );
+        }
+        for name in [
+            "token_embd.weight",
+            "output.weight",
+            "output_norm.weight",
+            "blk.0.attn_q.weight",
+            "blk.0.attn_norm.weight",
+            "blk.0.ffn_norm.weight",
+            "blk.0.ffn_gate_inp.scale",
+            "blk.0.ffn_gate_exps.weight",
+        ] {
+            assert!(
+                !is_router_weight(name),
+                "{name} must not replicate as a router weight"
+            );
+        }
+    }
+
+    #[test]
+    fn auto_primary_offload_enables_only_for_auto_split_with_discrete_rank_0_and_igpu_offload() {
+        use infr_core::config::ExpertParallelSplit;
+
+        assert!(should_auto_primary_offload(
+            &ExpertParallelSplit::Auto,
+            &[true, false]
+        ));
+        assert!(should_auto_primary_offload(
+            &ExpertParallelSplit::Auto,
+            &[true, false, false]
+        ));
+        // Homogeneous dGPUs stay symmetric.
+        assert!(!should_auto_primary_offload(
+            &ExpertParallelSplit::Auto,
+            &[true, true]
+        ));
+        // Integrated rank 0 does not enable primary-offload.
+        assert!(!should_auto_primary_offload(
+            &ExpertParallelSplit::Auto,
+            &[false, true]
+        ));
+        // Single device has no offload ranks.
+        assert!(!should_auto_primary_offload(
+            &ExpertParallelSplit::Auto,
+            &[true]
+        ));
+        // Non-Auto splits stay symmetric unless explicitly constructed with `new_primary_offload`.
+        assert!(!should_auto_primary_offload(
+            &ExpertParallelSplit::Equal,
+            &[true, false]
+        ));
+        assert!(!should_auto_primary_offload(
+            &ExpertParallelSplit::Counts(vec![6, 2]),
+            &[true, false]
+        ));
     }
 }

@@ -65,7 +65,7 @@ or shared system-memory `dma-buf` / host-bounce otherwise).
   Vulkan GPU parity test with asymmetric bands (`[6, 2]` matching `[8]` within
   `< 1e-3`).
 
-### S2 — Primary-only dense/attention execution with MoE-only offload ranks
+### S2 — Primary-only dense/attention execution with MoE-only offload ranks (implemented)
 
 - **Code:**
   - Add an asymmetric execution mode on `ExpertParallelBackend` (activated when

@@ -465,9 +465,28 @@ fn synth_dir() -> PathBuf {
     })
 }
 
+/// Replace characters that are not ASCII alphanumeric, `'-'`, `'_'`, or `'.'` with `'-'` so tags
+/// containing Windows-forbidden filename characters (e.g. `:`, `/`, `\`, `<`, `>`, `|`, `?`,
+/// `*`, `"`) or whitespace produce valid paths across platforms.
+fn sanitize_tag(tag: &str) -> String {
+    tag.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
 impl TempGguf {
     pub fn write(tag: &str, model: &SyntheticModel) -> Self {
-        let path = unique_path(&synth_dir(), &format!("infr-synth-{tag}"), ".gguf");
+        let path = unique_path(
+            &synth_dir(),
+            &format!("infr-synth-{}", sanitize_tag(tag)),
+            ".gguf",
+        );
         std::fs::write(&path, model.to_gguf_bytes()).expect("write synthetic GGUF");
         Self(path)
     }
@@ -475,7 +494,7 @@ impl TempGguf {
     /// An edited copy of a model file, its whole `bytes`, written into `dir` — for a test that
     /// plants a bug in a real model, too large for a memory-backed temporary directory.
     pub fn write_copy(dir: &Path, tag: &str, bytes: &[u8]) -> Self {
-        let path = unique_path(dir, &format!("infr-copy-{tag}"), ".gguf");
+        let path = unique_path(dir, &format!("infr-copy-{}", sanitize_tag(tag)), ".gguf");
         std::fs::write(&path, bytes).expect("write the edited GGUF copy");
         Self(path)
     }
@@ -509,6 +528,41 @@ mod tests {
         let path = tmp.path().to_path_buf();
         drop(tmp);
         assert!(!path.exists(), "dropping the file removes it");
+    }
+
+    #[test]
+    fn temp_gguf_sanitizes_windows_forbidden_tag_characters() {
+        let raw_tag = "a:b/c\\d<e>f|g?h*i\"j k";
+        let sanitized = sanitize_tag(raw_tag);
+        assert_eq!(sanitized, "a-b-c-d-e-f-g-h-i-j-k");
+        assert_eq!(sanitize_tag("keep_09-ok.v1"), "keep_09-ok.v1");
+
+        let model = SyntheticModel {
+            meta: Vec::new(),
+            tensors: Vec::new(),
+        };
+        let forbidden = [':', '/', '\\', '<', '>', '|', '?', '*', '"', ' '];
+
+        let synth = TempGguf::write(raw_tag, &model);
+        assert!(synth.path().is_file());
+        let synth_name = synth
+            .path()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("UTF-8 file name");
+        assert!(synth_name.starts_with(&format!("infr-synth-{sanitized}-")));
+        assert!(!synth_name.chars().any(|c| forbidden.contains(&c)));
+
+        let dir = synth.path().parent().expect("parent directory");
+        let copy = TempGguf::write_copy(dir, raw_tag, b"gguf");
+        assert!(copy.path().is_file());
+        let copy_name = copy
+            .path()
+            .file_name()
+            .and_then(|n| n.to_str())
+            .expect("UTF-8 file name");
+        assert!(copy_name.starts_with(&format!("infr-copy-{sanitized}-")));
+        assert!(!copy_name.chars().any(|c| forbidden.contains(&c)));
     }
 
     #[test]

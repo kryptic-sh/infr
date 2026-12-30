@@ -630,6 +630,12 @@ impl SeamModel {
         &self.gguf
     }
 
+    /// Watch this model's weight files through the open descriptors `Gguf::open` kept when
+    /// loading it ([`crate::WeightWatch::for_model`]), with no second open of the path.
+    pub fn weight_watch(&self) -> Result<crate::WeightWatch> {
+        Ok(crate::WeightWatch::for_model(&self.gguf)?)
+    }
+
     /// The host f32 token-embedding table (`token_embd.weight`), dequantized ONCE on first call
     /// and cached — MTP (issue #33) gathers embedding rows from this on the host,
     /// mirroring every other embed-gather call site on this seam (see
@@ -883,3 +889,7 @@ mod explicit_ctx_tests;
 #[cfg(test)]
 #[path = "model/bench_placement_tests.rs"]
 pub(crate) mod bench_placement_tests;
+
+#[cfg(test)]
+#[path = "model/weight_watch_tests.rs"]
+mod weight_watch_tests;

@@ -100,9 +100,6 @@ pub fn cmd_bench(
     );
     cfg.rope.yarn_opt_in().map_err(anyhow::Error::msg)?;
     let (gguf, tok) = resolve(model, cfg)?;
-    // Stamped before the model loads and checked before any arm reports, so the timed window is
-    // covered end to end. Each sub-bench arm below stamps its own for the same reason.
-    let watch = infr_llama::WeightWatch::open_model(&gguf)?;
     // diffusion-gemma (docs/models/diffusion-gemma.md): llama-bench has no diffusion mode, so
     // `infr bench` measures infr's OWN decode shape (block prefill + canvas denoise, see
     // `cmd_bench_diffusion_gemma`'s doc) instead of routing through the AR pp/tg arms below.
@@ -176,12 +173,15 @@ pub fn cmd_bench(
     // (`-u`/`device.ubatch`) rides the same config. Nothing to set here — straight to the seam.
     #[cfg(target_os = "macos")]
     {
-        let _ = (watch, rep_pause);
+        let _ = rep_pause;
         Err(vulkan_unavailable())
     }
     #[cfg(not(target_os = "macos"))]
     {
         let model = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), cfg.clone())?;
+        // Stamped from the loaded model's own descriptors and checked before reporting, so the
+        // whole timed window is covered.
+        let watch = model.weight_watch()?;
         let workload = workload_arg.load(&model)?;
         let (samples, placement, device) =
             model.bench_vulkan(&workload, n_prompt, n_gen, depth, pg, reps, rep_pause)?;
@@ -399,8 +399,8 @@ fn cmd_bench_metal(
     }
     #[cfg(target_os = "macos")]
     {
-        let watch = infr_llama::WeightWatch::open_model(gguf)?;
         let model = infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?;
+        let watch = model.weight_watch()?;
         let workload = workload.load(&model)?;
         let shape = metal_bench_shape(n_prompt, n_gen, depth, pg);
         // ONE session for warmup + every rep: backend, uploaded weights, compiled pipelines and
@@ -500,8 +500,8 @@ fn cmd_bench_cpu(
     workload: &WorkloadArg,
     cfg: &Arc<Config>,
 ) -> anyhow::Result<()> {
-    let watch = infr_llama::WeightWatch::open_model(gguf)?;
     let model = infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?;
+    let watch = model.weight_watch()?;
     let workload = workload.load(&model)?;
     let measure_tg = pg.is_none() && n_gen > 0;
     // Each rep warms the KV to `depth` untimed and times only what follows; `bench_cpu` runs one

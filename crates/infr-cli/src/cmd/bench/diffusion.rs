@@ -78,10 +78,10 @@ pub fn dg_bench_run(
     ecfg: &Arc<Config>,
 ) -> anyhow::Result<DgBenchResult> {
     use infr_llama::diffusion::{EbConfig, diffusion_generate};
-    // Stamped before the model loads and checked before any figure is returned, so both callers
-    // report only what was measured against an unchanged file.
-    let watch = infr_llama::WeightWatch::open_model(gguf)?;
     let model = infr_llama::SeamModel::load_with(gguf, tok, ecfg.clone())?;
+    // Stamped from the loaded model's own descriptors and checked before any figure is returned,
+    // so both callers report only what was measured against an unchanged file.
+    let watch = model.weight_watch()?;
     let cfg = model.config();
     let canvas_len = cfg.canvas_length.max(1);
     let vocab = cfg.vocab;

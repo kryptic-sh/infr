@@ -160,9 +160,6 @@ pub fn cmd_run(
         infr_chat::load_template_file(path)?;
     }
     let (gguf, tok) = resolve(model, cfg)?;
-    // Stamped next to the mapping it guards; every generation below, one-shot or a chat turn, is
-    // checked before and after.
-    let watch = infr_llama::WeightWatch::open_model(&gguf)?;
     // diffusion-gemma (block text-diffusion, docs/models/diffusion-gemma.md): a cheap arch peek (no
     // full SeamModel load) so the default token budget below and the ChatModel selection further
     // down can both branch on it. -n/max_new drives `blocks = ceil(n_predict / canvas_length)`
@@ -255,6 +252,7 @@ pub fn cmd_run(
             }
             let cfg = apply_model_sampling_defaults(cfg, specified, &gguf);
             let loaded = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), cfg)?;
+            let watch = loaded.weight_watch()?;
             let rendered = loaded.render_chat(msg)?;
             let (out, stats) =
                 checked_one_shot(&watch, || generate(&loaded, devices, &rendered, max_new))?;
@@ -274,6 +272,7 @@ pub fn cmd_run(
     // user `--temp`/`--top-k`/`--top-p` already in the env wins).
     let cfg = apply_model_sampling_defaults(cfg, specified, &gguf);
     let mut model = build_chat_model(&gguf, tok.as_deref(), is_dg, &cfg)?;
+    let watch = model.weight_watch()?;
     // Compile the lazily-built pipelines NOW (like `serve` does before its first request) so the
     // first turn's reported prefill rate measures prefill, not one-time pipeline builds — a cold
     // diffusion-gemma prefill measured 26 t/s vs 1424 t/s warm, all compile.

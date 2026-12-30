@@ -431,6 +431,11 @@ impl ParallelSeam {
         &self.model
     }
 
+    /// Watch the loaded model's weight files through its own open descriptors.
+    pub fn weight_watch(&self) -> Result<crate::WeightWatch> {
+        self.model.weight_watch()
+    }
+
     /// The warning logged at startup when the forked slots placed part of their KV cache in
     /// system RAM (`None` when they did not).
     #[cfg(test)]

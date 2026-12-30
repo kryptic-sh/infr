@@ -20,17 +20,3 @@ ends. Open:
   new file between the two, as a second infr loading it does, makes that reopen
   fail, and `infr pull` then reports a failure although the new file is in
   place. A load that meets the writing handle is refused.
-
-- **The CLI's watches are still a second open of the model.** Since 2026-11-25
-  `WeightWatch::for_model(&Gguf)` watches a loaded model's own descriptors
-  against the stamps `Gguf::open` took before mapping (`Gguf::shard_handles`),
-  and the pager's reader is built from the same handles
-  (`FileBlockIo::from_handles`). But every `infr-cli` caller (`run_chat`,
-  `SeamGenerator`, `ParallelGenerator`, the bench arms) still calls
-  `WeightWatch::open_model(path)`, which maps the model a second time, because
-  the model's own `Gguf` lives inside `SeamModel` (and the DiffusionGemma, Metal
-  and `ParallelSeam` paths) and none of them hands it out. So a rename landing
-  between the CLI's watch and the model's load leaves the two on different
-  inodes — a missed detection, never a false one. Closing it means exposing a
-  `WeightWatch` built from the loaded model (e.g. a `SeamModel` method) and
-  threading it through each of those paths in `infr-cli`.

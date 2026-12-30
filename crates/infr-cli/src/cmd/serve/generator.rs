@@ -63,7 +63,7 @@ impl SeamGenerator {
             Some(infr_llama::PoolingType::None | infr_llama::PoolingType::Rank)
         );
         let renderer = infr_llama::chat::OaiRenderer::open_with_tokenizer(gguf_path, tok, cfg)?;
-        let watch = infr_llama::WeightWatch::open_model(gguf_path)?;
+        let watch = model.weight_watch()?;
         let mut out = Self::from_parts(model, renderer, watch, backend, vocab);
         out.embeds &= pooling_ok;
         out.embd_dim = Some(embd_dim);
@@ -164,13 +164,14 @@ impl ParallelGenerator {
                 model_cfg.pooling_type,
                 Some(infr_llama::PoolingType::None | infr_llama::PoolingType::Rank)
             );
+        let watch = engine.weight_watch()?;
         Ok(Self {
             vocab,
             embeds,
             embd_dim,
             engine,
             renderer: infr_llama::chat::OaiRenderer::open_with_tokenizer(gguf_path, tok, cfg)?,
-            watch: infr_llama::WeightWatch::open_model(gguf_path)?,
+            watch,
         })
     }
 }

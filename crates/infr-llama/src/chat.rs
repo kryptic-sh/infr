@@ -88,6 +88,11 @@ pub trait ChatModel {
         unreachable!("ChatModel::render_model must be implemented when using the default render()")
     }
 
+    /// Watch this backend's loaded weight files through [`SeamModel::weight_watch`].
+    fn weight_watch(&self) -> Result<crate::WeightWatch> {
+        self.render_model().weight_watch()
+    }
+
     /// Render a conversation `(role, content)` into a prompt string via the model's embedded chat
     /// template. All backends funnel to `infr_chat::render_chat_jinja` (the single prompt renderer).
     /// The provided default routes through [`render_model`](Self::render_model) —

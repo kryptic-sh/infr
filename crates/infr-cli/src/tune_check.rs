@@ -386,9 +386,6 @@ pub fn run(model: &str, json: bool, cfg: &Arc<Config>) -> anyhow::Result<()> {
                 .map_or_default(|d| format!("Vulkan{} ", d.index));
             (format!("{index}{}", report.device.name), report.hash())
         };
-        // Stamped before the first load and checked before the verdict is reported: a file that
-        // changes in between would be scored as a device out of tolerance, or as one within it.
-        let watch = infr_llama::WeightWatch::open_model(&gguf)?;
         // The GGUF's own vocabulary, never a `tokenizer.json` beside it: the rows were measured on
         // the prompts as the embedded tokenizer splits them. The reference is loaded under the
         // shipped defaults, so nothing this invocation sets (a KV format, say) moves it; the device
@@ -397,7 +394,12 @@ pub fn run(model: &str, json: bool, cfg: &Arc<Config>) -> anyhow::Result<()> {
             gate::Case::of_model(infr_llama::SeamModel::load_with(&gguf, None, ecfg)?)
         };
         let reference = load(Arc::new(Config::default()))?;
+        // Stamped from the loaded model's own descriptors and checked before the verdict is
+        // reported: a file that changes in between would be scored as a device out of tolerance, or
+        // as one within it.
+        let watch = reference.model.weight_watch()?;
         let case = load(Arc::clone(cfg))?;
+        let case_watch = case.model.weight_watch()?;
         let identity = FileIdentity::of(&case.model);
         gate::check_file(table, &identity).map_err(|e| {
             anyhow!(
@@ -435,6 +437,7 @@ pub fn run(model: &str, json: bool, cfg: &Arc<Config>) -> anyhow::Result<()> {
             Event::Values(_) => tracing::debug!("{e}"),
         })?;
         watch.check()?;
+        case_watch.check()?;
         let class = |c: PathClass| format!("{c:?}");
         report.runs = verdict
             .forced

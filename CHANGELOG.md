@@ -892,6 +892,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Optimized `native_mmv_q2_warp` and enabled `mmv_mw.q2_warp = "nr2"` on
+  discrete RDNA3 RADV** — added precomputed activation sub-block sums (`sum_a`)
+  with unsigned 2-bit unpack (`mmv_unpack_q2_u`), switched `-DK16`
+  `Q2_0`/`PQ2_0` to branchless 1-lane-per-64-element `NW4`+`NW` loads, and added
+  `radv-rdna3-mmv-q2-warp`. On RX 7900 XTX, `tg128@d0` rises `+16.5%`
+  (`Bonsai-1.7B-Q1_0`), `+10.0%` (`2-2B-Q2_0`), `+8.2%` (`2-2B-PQ2_0`), `+6.2%`
+  (`27B-PQ2_0`), and `+4.9%` (`2-2B-PTQ1_0`).
 - **Split `moe.coopmat_mxfp4` off from `moe.coopmat_experts` and enabled
   `Q4_K`/`Q6_K` coopmat experts on discrete RDNA3 RADV** — added
   `moe.coopmat_mxfp4` (`bool`, default `false`) so

@@ -6,6 +6,7 @@ use super::*;
 // Qwen2/2.5 add a learned bias to the q/k/v projections (Qwen3 dropped them) — the new `AddBias`
 // seam op. The 0.5B-Instruct also ties its output embedding, so this exercises the tied lm-head
 // path too. Gated: needs a Qwen2.5 GGUF in the HF cache, or `INFR_TEST_QWEN2=/path/to.gguf`.
+#[cfg(not(target_os = "macos"))]
 fn qwen2_05b() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("INFR_TEST_QWEN2") {
         return Some(PathBuf::from(p));

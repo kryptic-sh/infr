@@ -22,7 +22,9 @@ const MAX_DIFFERENCE: f32 = 0.55;
 /// `docs/models/bitnet.md`. Wider than the pre-ActQuant float-input bounds because 120 per-layer
 /// 8-bit `round_ties_even` boundaries amplify upstream 1-ULP differences by a full quantization
 /// step (`±amax/127`); `Op::ActQuant` itself is bit-identical between CPU and Vulkan.
+#[cfg(not(target_os = "macos"))]
 const GPU_MIN_COSINE: f64 = 0.997;
+#[cfg(not(target_os = "macos"))]
 const GPU_MAX_DIFFERENCE: f32 = 0.70;
 
 /// One prompt of [`REFERENCE`] and the reference's logits of the sampled vocabulary ids.

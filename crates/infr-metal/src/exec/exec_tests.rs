@@ -141,12 +141,15 @@ fn replay_gpu_decode_op_eligibility() {
     let uniform = g.input(TensorDesc::new(vec![64], DType::F32));
     let ids = g.input(TensorDesc::new(vec![2], DType::I32));
     let q4k = g.weight(TensorDesc::new(vec![8, 256], DType::Q4K));
-    // A quantization with a `Linear` kernel and, so far, no gather kernel.
-    let ungathered = NATIVE_QUANT_KERNELS
-        .iter()
-        .map(|&(dt, ..)| dt)
-        .find(|&dt| metal_embed_gather_kern(dt).is_none())
-        .expect("every natively read quantization has a gather kernel; pick another refused dtype");
+    // Every natively read quantization now has a gather kernel; pick a dtype with none.
+    for &(dt, ..) in NATIVE_QUANT_KERNELS {
+        assert!(
+            metal_embed_gather_kern(dt).is_some(),
+            "{dt:?} has a native Linear kernel but no gather kernel"
+        );
+    }
+    let ungathered = DType::I2S;
+    assert!(metal_embed_gather_kern(ungathered).is_none());
     let [q2k, q3k, q5k, ungathered] = [DType::Q2K, DType::Q3K, DType::Q5K, ungathered]
         .map(|dt| g.weight(TensorDesc::new(vec![8, 256], dt)));
     let token = g.output(TensorDesc::new(vec![1], DType::F32));
@@ -255,8 +258,8 @@ fn embed_gather_msl_reads_raw_i32_ids() {
     let src = include_str!("../../shaders/embed_gather.metal");
     assert_eq!(
         src.matches("device const int*").count(),
-        3,
-        "quant, f16, and bf16 gather entry points must share the raw-i32 ID ABI",
+        4,
+        "quant, f16, bf16, and f32 gather entry points must share the raw-i32 ID ABI",
     );
     assert!(
         !src.contains("device const float*  ids"),
@@ -292,7 +295,7 @@ fn sample_stage1_tracks_selected_logits_per_lane() {
 #[test]
 fn qknormrope_uses_combined_sincos() {
     let src = include_str!("../../shaders/rope_ffn.metal");
-    assert_eq!(src.matches("sincos(ang, c)").count(), 2);
+    assert_eq!(src.matches("rope_sincos(ang)").count(), 3);
 }
 
 #[test]
@@ -576,18 +579,40 @@ fn replay_base_graph() -> Graph {
     g
 }
 
-/// Append a single-row Q4_K `MoeFfn` the device arm runs, unless `fused_gate_up`,
-/// `down_scale` or a separate router input (`own_router_x`) send it to the host.
-fn push_moe(g: &mut Graph, fused_gate_up: bool, down_scale: bool, own_router_x: bool) {
+struct MoeCase {
+    exp_dtype: DType,
+    n_expert: u32,
+    fused_gate_up: bool,
+    in_scale: bool,
+    down_scale: bool,
+    own_router_x: bool,
+}
+
+impl Default for MoeCase {
+    fn default() -> Self {
+        Self {
+            exp_dtype: DType::Q4K,
+            n_expert: 2,
+            fused_gate_up: false,
+            in_scale: false,
+            down_scale: false,
+            own_router_x: false,
+        }
+    }
+}
+
+/// Append a single-row `MoeFfn` whose device-path eligibility is controlled by `c`.
+fn push_moe(g: &mut Graph, c: MoeCase) {
     let x = g.internal(TensorDesc::new(vec![1, 256], DType::F32));
-    let router_x = if own_router_x {
+    let router_x = if c.own_router_x {
         g.internal(TensorDesc::new(vec![1, 256], DType::F32))
     } else {
         x
     };
-    let router = g.weight(TensorDesc::new(vec![2, 256], DType::F32));
-    let exps = g.weight(TensorDesc::new(vec![2, 256, 256], DType::Q4K));
-    let scale = g.weight(TensorDesc::new(vec![2], DType::F32));
+    let ne = c.n_expert as usize;
+    let router = g.weight(TensorDesc::new(vec![ne, 256], DType::F32));
+    let exps = g.weight(TensorDesc::new(vec![ne, 256, 256], c.exp_dtype));
+    let scale = g.weight(TensorDesc::new(vec![ne], DType::F32));
     let dst = g.internal(TensorDesc::new(vec![1, 256], DType::F32));
     g.push(Op::MoeFfn {
         x,
@@ -596,11 +621,11 @@ fn push_moe(g: &mut Graph, fused_gate_up: bool, down_scale: bool, own_router_x: 
         gate_exps: exps,
         up_exps: exps,
         down_exps: exps,
-        in_scale: None,
-        down_scale: down_scale.then_some(scale),
+        in_scale: c.in_scale.then_some(scale),
+        down_scale: c.down_scale.then_some(scale),
         dst,
         ne: 256,
-        n_expert: 2,
+        n_expert: c.n_expert,
         n_used: 2,
         n_ff_exp: 256,
         scale: 1.0,
@@ -608,7 +633,7 @@ fn push_moe(g: &mut Graph, fused_gate_up: bool, down_scale: bool, own_router_x: 
         gating: infr_core::graph::MoeGating::Softmax,
         norm_w: true,
         weight_before: false,
-        fused_gate_up,
+        fused_gate_up: c.fused_gate_up,
         ungated: false,
         router_ne: 0,
         ep_band: None,
@@ -626,9 +651,10 @@ fn push_moe(g: &mut Graph, fused_gate_up: bool, down_scale: bool, own_router_x: 
 
 /// Replay admission must refuse every graph holding an op whose arm computes on the
 /// host, since the tape records only device dispatches and would replay without the op.
-/// `RmsNormAdd` runs on the GPU now and replays; a `MoeFfn` the arm sends to the host for a
-/// fused gate/up bank or a down scale, a host `EbSample`, and a graph that opted out of replay
-/// are refused.
+/// `RmsNormAdd` and device-path `MoeFfn` (including `fused_gate_up`, `down_scale`, and
+/// `router_x != x`) run on the GPU and replay; a `MoeFfn` sent to the host (`in_scale`,
+/// `F32` expert banks, `n_expert > 1024`, or `kernels.metal.moe=false`), a host `EbSample`,
+/// and a graph that opted out of replay are refused.
 #[test]
 fn replay_refuses_graphs_with_host_computed_ops() {
     let mut cfg = infr_core::config::Config::default();
@@ -639,9 +665,37 @@ fn replay_refuses_graphs_with_host_computed_ops() {
         replay_shape(&replay_base_graph(), &b, m),
         "the base graph replays"
     );
-    let mut g = replay_base_graph();
-    push_moe(&mut g, false, false, false);
-    assert!(replay_shape(&g, &b, m), "a device-path MoE replays");
+    for (label, case) in [
+        ("default device path", MoeCase::default()),
+        (
+            "fused_gate_up",
+            MoeCase {
+                fused_gate_up: true,
+                ..Default::default()
+            },
+        ),
+        (
+            "down_scale",
+            MoeCase {
+                down_scale: true,
+                ..Default::default()
+            },
+        ),
+        (
+            "router_x != x",
+            MoeCase {
+                own_router_x: true,
+                ..Default::default()
+            },
+        ),
+    ] {
+        let mut g = replay_base_graph();
+        push_moe(&mut g, case);
+        assert!(
+            replay_shape(&g, &b, m),
+            "{label} MoE runs on device and replays"
+        );
+    }
 
     let mut g = replay_base_graph();
     let x = g.internal(TensorDesc::new(vec![1, 64], DType::F32));
@@ -675,19 +729,42 @@ fn replay_refuses_graphs_with_host_computed_ops() {
     });
     assert!(!replay_shape(&g, &b, m), "EbSample runs on the host");
 
-    for (fused, scaled, own_router_x) in [
-        (true, false, false),
-        (false, true, false),
-        (false, false, true),
+    for (label, case) in [
+        (
+            "in_scale",
+            MoeCase {
+                in_scale: true,
+                ..Default::default()
+            },
+        ),
+        (
+            "F32 expert banks",
+            MoeCase {
+                exp_dtype: DType::F32,
+                ..Default::default()
+            },
+        ),
+        (
+            "n_expert > 1024",
+            MoeCase {
+                n_expert: 1025,
+                ..Default::default()
+            },
+        ),
     ] {
         let mut g = replay_base_graph();
-        push_moe(&mut g, fused, scaled, own_router_x);
-        assert!(
-            !replay_shape(&g, &b, m),
-            "MoeFfn fused_gate_up={fused} down_scale={scaled} router_x!=x={own_router_x} \
-             runs on the host"
-        );
+        push_moe(&mut g, case);
+        assert!(!replay_shape(&g, &b, m), "MoeFfn {label} runs on the host");
     }
+
+    let mut host_moe = cfg.kernels.metal.clone();
+    host_moe.moe = false;
+    let mut g = replay_base_graph();
+    push_moe(&mut g, MoeCase::default());
+    assert!(
+        !replay_shape(&g, &b, &host_moe),
+        "MoeFfn with kernels.metal.moe=false runs on the host"
+    );
 
     let mut g = replay_base_graph();
     g.no_decode_replay = true;

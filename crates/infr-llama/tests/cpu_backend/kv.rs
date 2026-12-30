@@ -533,6 +533,7 @@ fn gpu_seam_kv_formats_track_cpu() {
 /// KV) against the CPU reference on the KV-format test's prompt and prefixes. Measured worst
 /// 0.9984 on the 7900 XTX (2026-11-15; 0.9996 with the GEMM pinned to f16 activations); a
 /// prefill whose GEMM misreads its weights measures far below.
+#[cfg(not(target_os = "macos"))]
 const VULKAN_INT8_PREFILL_COSINE_MIN: f64 = 0.995;
 
 /// The shipped Vulkan prefill — the int8 coopmat K-quant GEMM where the device runs it, f16 KV —

@@ -355,6 +355,7 @@ fn failed_turn_line(e: &anyhow::Error) -> String {
 /// Run a one-shot generation between two checks of the weight files, as [`run_chat_turn`] does
 /// around a turn: its output is returned only if both pass, so a reply that may have been read out
 /// of a mapping that no longer matches its file is an error and is never printed.
+#[cfg(any(test, not(target_os = "macos")))]
 fn checked_one_shot<T>(
     watch: &infr_llama::WeightWatch,
     generate: impl FnOnce() -> anyhow::Result<T>,

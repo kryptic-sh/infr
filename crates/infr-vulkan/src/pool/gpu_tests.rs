@@ -2314,3 +2314,268 @@ fn a_trim_frees_the_empty_blocks_and_keeps_the_pool_tally_exact() {
     assert_eq!(sub(&left.live), sub(&live_after) - kept_bytes);
     assert_pool_consistent(&be, "after the buffers kept live were freed");
 }
+
+/// Host-visible pooled blocks (`BufferUsage::Staging` / `CpuToGpu` and `BufferUsage::Readback` /
+/// `GpuToCpu`): even with `memory.retain_mib` set, host-visible types do not keep multiple empty
+/// blocks — emptying earlier blocks while another stays active destroys them immediately and keeps
+/// the active block across `Pool::trim`, freeing the last block drops it to a single retained
+/// empty block (reused on the next allocation), and `Pool::trim` / `release_reclaimable` destroys
+/// that retained block while preserving live GPU work and exact `prof.vram` tallies.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_host_visible_block_follows_retention_and_trims_cleanly() {
+    let mut cfg = retaining_config(1024);
+    cfg.prof.vram = true;
+    let be = VulkanBackend::new_with(Arc::new(cfg)).expect("VulkanBackend");
+    let pool = &be.shared.pool;
+    let size = (MIN_HOST_BLOCK / 4 * 3) as usize;
+    let payload: Vec<u8> = (0..64 * 1024)
+        .map(|i| ((i * 31 + 7) & 0xff) as u8)
+        .collect();
+    let sorted_live = |b: Breakdown| {
+        let mut live = b.live;
+        live.sort_by_key(|&(ty, kind, bytes)| (ty, format!("{kind:?}"), bytes));
+        live
+    };
+
+    for usage in [BufferUsage::Staging, BufferUsage::Readback] {
+        // Start each pass with zero pre-existing empty blocks.
+        pool.trim();
+        assert_pool_consistent(&be, "before host-visible pass");
+
+        let first = be
+            .make_alloc(size, usage)
+            .expect("first host-visible pooled buffer");
+        let ty = match &first.backing {
+            Backing::Pooled(alloc, ptr) => {
+                assert_eq!(alloc.kind(), AllocationKind::Shared);
+                assert!(ptr.is_some(), "{usage:?}: host-visible buffer is mapped");
+                assert!(
+                    host_mappable(pool.memory_flags(alloc)),
+                    "{usage:?}: memory type is host-visible and coherent"
+                );
+                alloc.memory_type()
+            }
+            _ => panic!("{usage:?}: expected a pooled buffer"),
+        };
+        let stats = || pool.inspect(|heap| heap.type_stats(ty));
+        let start = stats();
+        assert_eq!(
+            (start.shared_blocks, start.empty_blocks),
+            (1, 0),
+            "{usage:?}: first allocation opens one active shared block"
+        );
+
+        // Grow through at least 3 shared blocks (4, 8, 16, 32 MiB on standard heaps).
+        let mut live = vec![first];
+        for i in 1..10 {
+            let buf = be
+                .make_alloc(size, usage)
+                .expect("host-visible pooled buffer");
+            let Backing::Pooled(alloc, _) = &buf.backing else {
+                panic!("{usage:?}: expected a pooled buffer");
+            };
+            assert_eq!(alloc.kind(), AllocationKind::Shared);
+            assert_eq!(alloc.memory_type(), ty);
+            live.push(buf);
+            assert_pool_consistent(&be, &format!("{usage:?}: after {} buffers", i + 1));
+        }
+        let grown = stats();
+        assert!(
+            grown.shared_blocks >= 3 && grown.empty_blocks == 0,
+            "{usage:?}: host-visible type grew through multiple active blocks: {grown:?}"
+        );
+
+        // Keep one block active and drop all buffers from the other blocks. Because host-visible
+        // types are excluded from `memory.retain_mib` retention, emptied earlier blocks are
+        // destroyed immediately while the active block stays open.
+        let active = live.pop().expect("active buffer in newest block");
+        let (active_mem, active_block_bytes) = match &active.backing {
+            Backing::Pooled(alloc, _) => (
+                vk::Handle::as_raw(pool.memory(alloc)),
+                pool.block_size(alloc),
+            ),
+            _ => unreachable!(),
+        };
+        let mut in_active_block = vec![active];
+        for buf in live {
+            let mem = match &buf.backing {
+                Backing::Pooled(alloc, _) => vk::Handle::as_raw(pool.memory(alloc)),
+                _ => unreachable!(),
+            };
+            if mem == active_mem {
+                in_active_block.push(buf);
+            } else {
+                drop(buf);
+            }
+        }
+        assert_pool_consistent(&be, &format!("{usage:?}: after dropping earlier blocks"));
+        let retained_active = stats();
+        assert_eq!(
+            (
+                retained_active.shared_blocks,
+                retained_active.empty_blocks,
+                retained_active.shared_bytes,
+            ),
+            (1, 0, active_block_bytes),
+            "{usage:?}: earlier empty host-visible blocks were not kept by retain_mib; only \
+             the active block remains"
+        );
+
+        // `Pool::trim` must leave the active host-visible block intact and preserve `prof.vram`
+        // live tallies.
+        let before_trim_blocks = pool.blocks();
+        let live_before_trim = sorted_live(pool.breakdown().expect("prof.vram is on"));
+        assert_eq!(
+            pool.trim(),
+            0,
+            "{usage:?}: trim frees nothing while the host-visible block is active"
+        );
+        assert_eq!(pool.blocks(), before_trim_blocks);
+        assert_eq!(
+            sorted_live(pool.breakdown().expect("prof.vram is on")),
+            live_before_trim
+        );
+
+        // Exercise live GPU execution with the active host-visible buffer before freeing it.
+        let dev = be
+            .make_alloc(payload.len(), BufferUsage::Activations)
+            .expect("device-local activation buffer");
+        let active_buf = &in_active_block[0];
+        match usage {
+            BufferUsage::Staging => {
+                be.upload(active_buf, &payload).expect("upload to staging");
+                be.copy_buffer(active_buf, &dev, payload.len())
+                    .expect("GPU copy from host-visible staging to device");
+                let mut check = vec![0u8; payload.len()];
+                be.download(&dev, &mut check).expect("download from device");
+                assert_eq!(check, payload, "GPU copy from active CpuToGpu block");
+            }
+            BufferUsage::Readback => {
+                be.upload(&dev, &payload).expect("upload to device");
+                be.copy_buffer(&dev, active_buf, payload.len())
+                    .expect("GPU copy from device to host-visible readback");
+                let mut check = vec![0u8; payload.len()];
+                be.download(active_buf, &mut check)
+                    .expect("read from active GpuToCpu block");
+                assert_eq!(check, payload, "GPU copy to active GpuToCpu block");
+            }
+            _ => unreachable!(),
+        }
+        drop(dev);
+        pool.trim();
+
+        // Free all active buffers in the host-visible block: only that single last empty block
+        // (`open_blocks == 1`) is retained.
+        drop(in_active_block);
+        assert_pool_consistent(&be, &format!("{usage:?}: after freeing all buffers"));
+        let kept = stats();
+        assert_eq!(
+            (kept.shared_blocks, kept.empty_blocks, kept.shared_bytes),
+            (1, 1, active_block_bytes),
+            "{usage:?}: only the last empty host-visible block is retained"
+        );
+        let is_device_local = pool.inspect(|heap| {
+            heap.backend().memory_properties().memory_types[ty as usize]
+                .property_flags
+                .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
+        });
+        assert_eq!(
+            pool.empty_bytes(),
+            if is_device_local {
+                active_block_bytes
+            } else {
+                0
+            },
+            "{usage:?}: Pool::empty_bytes reflects DEVICE_LOCAL flag on host-visible block"
+        );
+
+        // The retained empty block is reused without opening a new VkDeviceMemory.
+        let opens_before_reuse = pool.opens();
+        let reused = be
+            .make_alloc(size, usage)
+            .expect("reuse retained host-visible block");
+        assert_eq!(
+            pool.opens(),
+            opens_before_reuse,
+            "{usage:?}: retained host-visible block was reused"
+        );
+        assert_eq!(stats().empty_blocks, 0);
+        drop(reused);
+        assert_eq!(stats().empty_blocks, 1);
+
+        // `Pool::trim` destroys the retained empty host-visible block and updates tallies cleanly.
+        let blocks_before_trim = pool.blocks();
+        let opens_before_trim = pool.opens();
+        let reserved_before_trim = pool.breakdown().expect("prof.vram is on").reserved;
+        let freed = pool.trim();
+        assert_eq!(
+            freed, active_block_bytes,
+            "{usage:?}: trim destroys the retained empty host-visible block"
+        );
+        assert_eq!(pool.blocks(), blocks_before_trim - 1);
+        assert_eq!(pool.opens(), opens_before_trim);
+        assert_eq!(
+            pool.breakdown().expect("prof.vram is on").reserved,
+            reserved_before_trim - freed
+        );
+        assert_eq!(
+            (
+                stats().shared_blocks,
+                stats().empty_blocks,
+                stats().shared_bytes
+            ),
+            (0, 0, 0)
+        );
+        assert_pool_consistent(
+            &be,
+            &format!("{usage:?}: after trimming host-visible block"),
+        );
+
+        // Re-allocating after `trim` opens a fresh block, executes live GPU work, and
+        // `release_reclaimable` also destroys the retained block when freed.
+        let fresh = be
+            .make_alloc(size, usage)
+            .expect("re-allocate host-visible buffer after trim");
+        let dev2 = be
+            .make_alloc(payload.len(), BufferUsage::Activations)
+            .expect("second device-local buffer");
+        match usage {
+            BufferUsage::Staging => {
+                be.upload(&fresh, &payload).expect("upload after trim");
+                be.copy_buffer(&fresh, &dev2, payload.len())
+                    .expect("GPU copy after trim");
+                let mut check = vec![0u8; payload.len()];
+                be.download(&dev2, &mut check).expect("download after trim");
+                assert_eq!(check, payload, "GPU execution after trim (CpuToGpu)");
+            }
+            BufferUsage::Readback => {
+                be.upload(&dev2, &payload).expect("upload after trim");
+                be.copy_buffer(&dev2, &fresh, payload.len())
+                    .expect("GPU copy after trim");
+                let mut check = vec![0u8; payload.len()];
+                be.download(&fresh, &mut check).expect("read after trim");
+                assert_eq!(check, payload, "GPU execution after trim (GpuToCpu)");
+            }
+            _ => unreachable!(),
+        }
+        drop(dev2);
+        drop(fresh);
+        assert_eq!(stats().empty_blocks, 1);
+        let released = be.shared.release_reclaimable();
+        assert!(
+            released > 0,
+            "{usage:?}: release_reclaimable frees retained host block"
+        );
+        assert_eq!(
+            (
+                stats().shared_blocks,
+                stats().empty_blocks,
+                stats().shared_bytes
+            ),
+            (0, 0, 0),
+            "{usage:?}: release_reclaimable destroyed the retained host-visible block"
+        );
+        assert_pool_consistent(&be, &format!("{usage:?}: after release_reclaimable"));
+    }
+}

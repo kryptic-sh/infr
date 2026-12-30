@@ -94,9 +94,9 @@ mod unsupported;
 pub use infr_chat::ToolChoice;
 pub use logprobs::{ChatLogprobs, ChatTokenLogprob, ChatTokenLogprobAlt, LogprobStops, TokenText};
 pub use manager::{
-    LoadedModel, ManagedModel, ManagerPolicy, ModelLoader, ModelManager, ModelPolicy,
-    ModelResidencySnapshot, ModelState, ModelStateSnapshot, ParkReason, ReplicaGroup,
-    ResidentEngine, WaitModelError, idle_sweeper,
+    DeviceStatusSnapshot, LoadedModel, ManagedModel, ManagerPolicy, ModelLoader, ModelManager,
+    ModelPolicy, ModelResidencySnapshot, ModelState, ModelStateSnapshot, ParkReason,
+    PlacementFingerprint, ReplicaGroup, ResidentEngine, WaitModelError, idle_sweeper,
 };
 pub use oai::{
     AssistantMessage, ChatCompletionChunk, ChatCompletionResponse, ChatMessageDto, ChunkChoice,

@@ -13,9 +13,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::Serialize;
-use std::sync::atomic::Ordering;
+use std::{collections::BTreeMap, sync::atomic::Ordering};
 
-use crate::{AppState, ServeStats, auth_gate, openai_response};
+use crate::{AppState, DeviceStatusSnapshot, ServeStats, auth_gate, openai_response};
 
 /// Where a generator runs and how much room it has there, as [`crate::ChatGenerator::status`]
 /// reports it.
@@ -62,6 +62,7 @@ struct StatusResponse {
     version: &'static str,
     uptime_seconds: f64,
     requests: Requests,
+    devices: BTreeMap<String, DeviceStatusSnapshot>,
     models: Vec<ModelStatus>,
 }
 
@@ -149,6 +150,7 @@ pub async fn status_handler(State(state): State<AppState>, headers: HeaderMap) -
     if let Some(denied) = auth_gate(&state.cfg, &headers) {
         return openai_response(&denied);
     }
+    let devices = state.manager.device_status();
     let models = state.manager.models();
     let multi = models.len() > 1;
     Json(StatusResponse {
@@ -158,6 +160,7 @@ pub async fn status_handler(State(state): State<AppState>, headers: HeaderMap) -
             running: state.stats.active.load(Ordering::Relaxed),
             waiting: state.stats.queued.load(Ordering::Relaxed),
         },
+        devices,
         models: models
             .iter()
             .map(|m| {

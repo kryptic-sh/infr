@@ -10,6 +10,7 @@ use std::{
 
 use super::{
     ManagedModel, ModelManager, ModelResidencySnapshot, ModelState, ParkReason, ResidentEngine,
+    ledger,
 };
 use crate::ChatGenerator;
 
@@ -68,6 +69,7 @@ impl ManagedModel {
     }
 
     pub(crate) fn residency_snapshot_at(&self, now: Instant) -> ModelResidencySnapshot {
+        self.sync_poisoned();
         let guard = self.lock_state();
         let last_used_secs_ago = guard
             .last_used
@@ -87,6 +89,63 @@ impl ManagedModel {
             last_error: guard.last_error.clone(),
             waiting_model: self.waiting_model(),
         }
+    }
+
+    /// Check whether this model's resident engine reports `poisoned() == true`, and if so
+    /// transition it to [`ModelState::Failed`], leak its charged bytes in the device ledger, and
+    /// mark its device `suspect`.
+    pub(super) fn sync_poisoned(&self) -> bool {
+        let engine_poisoned = {
+            let guard = self.lock_state();
+            if guard.poisoned {
+                return true;
+            }
+            guard.resident.as_ref().map(ResidentEngine::clone_generator)
+        };
+        if engine_poisoned.is_some_and(|e| e.poisoned()) {
+            self.mark_poisoned("resident backend is poisoned");
+            return true;
+        }
+        false
+    }
+
+    /// Mark this model replica as poisoned: transition to [`ModelState::Failed`], retain its
+    /// charged bytes as permanently leaked in its device ledger, and mark that device `suspect`.
+    pub fn mark_poisoned(&self, reason: impl Into<String>) {
+        let reason = reason.into();
+        let (newly_poisoned, leaked, detached) = {
+            let mut guard = self.lock_state();
+            if guard.poisoned {
+                return;
+            }
+            guard.poisoned = true;
+            let leaked = if guard.charged_bytes > 0 {
+                guard.charged_bytes
+            } else if guard.resident.is_some() {
+                self.share_bytes.unwrap_or(0)
+            } else {
+                0
+            };
+            let detached = guard.resident.take();
+            guard.lifecycle = ModelState::Failed(reason.clone());
+            guard.last_error = Some(reason.clone());
+            guard.last_failed_at = Some(Instant::now());
+            guard.max_ctx = None;
+            guard.charged_bytes = 0;
+            self.state_epoch.send_modify(|e| *e = e.wrapping_add(1));
+            (true, leaked, detached)
+        };
+        if newly_poisoned {
+            self.ctx.mark_device_suspect(self.device_key(), leaked);
+            tracing::error!(
+                model = &*self.id,
+                device = self.device_key(),
+                leaked_bytes = leaked,
+                error = %reason,
+                "resident model poisoned; leaking charge and marking device suspect"
+            );
+        }
+        drop(detached);
     }
 
     /// Record that this model is being used right now (updates `last_used`).
@@ -109,8 +168,10 @@ impl ManagedModel {
         &self,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<Arc<dyn ChatGenerator>, WaitModelError> {
-        // Fast path: already resident, avoid touching `waiting_model` or subscribing to watch.
-        if let Some(engine) = self.resident_engine() {
+        // Fast path: already resident and healthy, avoid touching `waiting_model` or watch.
+        if !self.sync_poisoned()
+            && let Some(engine) = self.resident_engine()
+        {
             self.touch_last_used();
             return Ok(engine);
         }
@@ -146,7 +207,7 @@ impl ManagedModel {
                             waited_for_load = true;
                         }
                         ModelState::Failed(msg) => {
-                            if waited_for_load {
+                            if guard.poisoned || waited_for_load {
                                 return Err(WaitModelError::LoadFailed(msg.clone()));
                             }
                             if infr_core::shutdown::shutdown_requested() {
@@ -195,7 +256,7 @@ impl ManagedModel {
     fn spawn_load_task(&self) {
         let model = self.clone();
         tokio::spawn(async move {
-            let _gate = model.load_gate.lock().await;
+            let _gate = model.ctx.load_gate.lock().await;
 
             if infr_core::shutdown::shutdown_requested() {
                 let mut guard = model.lock_state();
@@ -215,6 +276,26 @@ impl ManagedModel {
                 return;
             };
 
+            // Enforce device health, exclusive-device rules, `max_resident`, and `budget_bytes`,
+            // evicting LRU unpinned idle siblings on the same device before invoking the loader.
+            if let Err(msg) = ledger::prepare_device_for_load(&model).await {
+                tracing::error!(
+                    model = &*model.id,
+                    device = model.device_key(),
+                    error = %msg,
+                    "refused model load before invoking loader"
+                );
+                let mut guard = model.lock_state();
+                guard.lifecycle = ModelState::Failed(msg.clone());
+                guard.resident = None;
+                guard.max_ctx = None;
+                guard.charged_bytes = 0;
+                guard.last_error = Some(msg);
+                guard.last_failed_at = Some(Instant::now());
+                model.state_epoch.send_modify(|e| *e = e.wrapping_add(1));
+                return;
+            }
+
             let started = Instant::now();
             let result = tokio::task::spawn_blocking(move || loader.load()).await;
             let elapsed = started.elapsed().as_secs_f64();
@@ -229,13 +310,68 @@ impl ManagedModel {
                 Err(join_err) => Err(format!("model load task panicked: {join_err}")),
             };
 
-            let mut guard = model.lock_state();
             match outcome {
                 Ok((loaded, max_ctx)) => {
+                    // Reject reloads whose placement drifted from the first successful load (or
+                    // failed to report a placement fingerprint when one was previously recorded),
+                    // dropping the newly loaded engine outside the state mutex.
+                    let expected_placement = model.lock_state().recorded_placement.clone();
+                    let placement_drift =
+                        match (expected_placement.as_ref(), loaded.placement.as_ref()) {
+                            (Some(expected), Some(actual)) => expected.drift_reason(actual),
+                            (Some(_), None) => {
+                                Some("reload did not report a placement fingerprint".to_string())
+                            }
+                            (None, _) => None,
+                        };
+                    if let Some(diff) = placement_drift {
+                        let msg = format!(
+                            "refusing reload of `{}`: placement drifted ({diff})",
+                            model.id
+                        );
+                        tracing::error!(
+                            model = &*model.id,
+                            device = model.device_key(),
+                            error = %msg,
+                            "refused reload after placement drift"
+                        );
+                        let _ = tokio::task::spawn_blocking(move || drop(loaded)).await;
+                        let mut guard = model.lock_state();
+                        guard.lifecycle = ModelState::Failed(msg.clone());
+                        guard.resident = None;
+                        guard.max_ctx = None;
+                        guard.charged_bytes = 0;
+                        guard.last_error = Some(msg);
+                        guard.last_failed_at = Some(Instant::now());
+                        model.state_epoch.send_modify(|e| *e = e.wrapping_add(1));
+                        return;
+                    }
+
+                    let effective_charged = if loaded.charged_bytes > 0 {
+                        loaded.charged_bytes
+                    } else {
+                        model.share_bytes.unwrap_or(0)
+                    };
+                    if let Some(share) = model.share_bytes
+                        && effective_charged > share
+                    {
+                        tracing::warn!(
+                            model = &*model.id,
+                            device = model.device_key(),
+                            charged_bytes = effective_charged,
+                            share_bytes = share,
+                            "loaded model exceeded its configured device memory share"
+                        );
+                    }
+
+                    let mut guard = model.lock_state();
                     guard.lifecycle = ModelState::Resident;
                     guard.resident = Some(ResidentEngine::new(loaded.engine));
                     guard.max_ctx = max_ctx;
-                    guard.charged_bytes = loaded.charged_bytes;
+                    guard.charged_bytes = effective_charged;
+                    if guard.recorded_placement.is_none() {
+                        guard.recorded_placement = loaded.placement;
+                    }
                     guard.loads_total += 1;
                     guard.load_seconds_total += elapsed;
                     guard.last_load_seconds = Some(elapsed);
@@ -244,13 +380,16 @@ impl ManagedModel {
                     guard.last_failed_at = None;
                     tracing::info!(
                         model = &*model.id,
+                        device = model.device_key(),
                         load_seconds = format_args!("{elapsed:.3}"),
                         loads = guard.loads_total,
+                        charged_bytes = effective_charged,
                         "model loaded"
                     );
                 }
                 Err(msg) => {
                     tracing::error!(model = &*model.id, error = %msg, "model load failed");
+                    let mut guard = model.lock_state();
                     guard.lifecycle = ModelState::Failed(msg.clone());
                     guard.resident = None;
                     guard.max_ctx = None;
@@ -284,6 +423,43 @@ impl ManagedModel {
         };
 
         self.finish_park(permits, reason, None).await
+    }
+
+    /// Wait until any in-flight engine teardown (`parking == true`) on this model finishes.
+    ///
+    /// Never holds the state mutex across `.await`.
+    pub(super) async fn wait_while_parking(&self) {
+        let mut rx = self.state_epoch.subscribe();
+        loop {
+            {
+                let guard = self.lock_state();
+                let _ = *rx.borrow_and_update();
+                if !guard.parking {
+                    return;
+                }
+            }
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Non-blocking eviction park used by the device ledger: never blocks on leased slots, and
+    /// waits for the engine teardown (`ParkingGuard`) to complete before returning `true`.
+    pub(super) async fn try_park_evict(&self) -> bool {
+        if self.pinned || self.waiting_model() > 0 || self.busy() > 0 {
+            return false;
+        }
+        if !matches!(self.lock_state().lifecycle, ModelState::Resident) {
+            return false;
+        }
+
+        let capacity = u32::try_from(self.slot_capacity).expect("slot capacity fits in u32");
+        let Ok(permits) = self.slots.clone().try_acquire_many_owned(capacity) else {
+            return false;
+        };
+
+        self.finish_park(permits, ParkReason::Evict, None).await
     }
 
     /// Non-blocking idle park used by [`ModelManager::park_idle_models`]: never blocks on leased
@@ -322,7 +498,7 @@ impl ManagedModel {
         reason: ParkReason,
         idle_check: Option<(Instant, Duration)>,
     ) -> bool {
-        let engine = {
+        let (engine, charged_before_park) = {
             let mut guard = self.lock_state();
             if self.pinned
                 || self.waiting_model() > 0
@@ -338,6 +514,11 @@ impl ManagedModel {
             {
                 return false;
             }
+            let charged_before_park = if guard.charged_bytes > 0 {
+                guard.charged_bytes
+            } else {
+                self.share_bytes.unwrap_or(0)
+            };
             let engine = guard.resident.take();
             if engine.is_some() {
                 guard.parking = true;
@@ -345,26 +526,62 @@ impl ManagedModel {
             guard.lifecycle = ModelState::Parked;
             guard.max_ctx = None;
             guard.charged_bytes = 0;
-            match reason {
-                ParkReason::Idle => guard.parks_idle += 1,
-                ParkReason::Evict => guard.parks_evict += 1,
-            }
             self.state_epoch.send_modify(|e| *e = e.wrapping_add(1));
-            engine
+            (engine, charged_before_park)
         };
 
         // Drop the engine outside the manager mutex on the blocking pool so GPU teardown never
         // blocks the async runtime, while still holding every slot permit and keeping `parking`
-        // latched until the drop completes.
+        // latched until the drop completes (or `park_timeout` expires).
         if let Some(engine) = engine {
             let model_for_drop = self.clone();
-            let _ = tokio::task::spawn_blocking(move || {
+            let drop_handle = tokio::task::spawn_blocking(move || {
                 let _parking = ParkingGuard {
                     model: model_for_drop,
                 };
                 drop(engine);
-            })
-            .await;
+            });
+            let park_timeout = self.park_timeout.or_else(|| self.ctx.policy().park_timeout);
+            match park_timeout {
+                Some(timeout) => {
+                    if tokio::time::timeout(timeout, drop_handle).await.is_err() {
+                        let msg = format!(
+                            "parking model `{}` timed out after {:.3}s; device `{}` marked suspect",
+                            self.id,
+                            timeout.as_secs_f64(),
+                            self.device_key()
+                        );
+                        tracing::error!(
+                            model = &*self.id,
+                            device = self.device_key(),
+                            timeout_secs = timeout.as_secs_f64(),
+                            leaked_bytes = charged_before_park,
+                            "model park timed out; leaking charge and marking device suspect"
+                        );
+                        self.ctx
+                            .mark_device_suspect(self.device_key(), charged_before_park);
+                        let mut guard = self.lock_state();
+                        guard.parking = false;
+                        guard.poisoned = true;
+                        guard.lifecycle = ModelState::Failed(msg.clone());
+                        guard.last_error = Some(msg);
+                        guard.last_failed_at = Some(Instant::now());
+                        self.state_epoch.send_modify(|e| *e = e.wrapping_add(1));
+                        drop(permits);
+                        return false;
+                    }
+                }
+                None => {
+                    let _ = drop_handle.await;
+                }
+            }
+        }
+        {
+            let mut guard = self.lock_state();
+            match reason {
+                ParkReason::Idle => guard.parks_idle += 1,
+                ParkReason::Evict => guard.parks_evict += 1,
+            }
         }
         drop(permits);
         tracing::info!(model = &*self.id, reason = reason.as_str(), "model parked");

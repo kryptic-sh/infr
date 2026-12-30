@@ -148,6 +148,7 @@ fn model_config_and_policy_apply_per_model_overrides() {
     let fast_cfg = model_config(&base, fast);
     assert_eq!(fast_cfg.device.dev.as_deref(), Some("Vulkan1"));
     assert_eq!(fast_cfg.device.ctx, Some(SizeSpec::Bytes(32_768)));
+    assert_eq!(fast_cfg.kernels.vulkan.max_vram, None);
     let fast_policy = model_policy(fast);
     assert!(!fast_policy.pin);
     assert_eq!(fast_policy.idle_timeout, Some(Duration::from_secs(300)));
@@ -159,6 +160,7 @@ fn model_config_and_policy_apply_per_model_overrides() {
     let pinned_cfg = model_config(&base, pinned);
     assert_eq!(pinned_cfg.device.dev.as_deref(), Some("Vulkan0"));
     assert_eq!(pinned_cfg.device.ctx, Some(SizeSpec::Bytes(8192)));
+    assert_eq!(pinned_cfg.kernels.vulkan.max_vram, None);
     let pinned_policy = model_policy(pinned);
     assert!(pinned_policy.pin);
     assert_eq!(pinned_policy.idle_timeout, None);

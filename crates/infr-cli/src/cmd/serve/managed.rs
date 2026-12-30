@@ -138,6 +138,10 @@ pub(super) fn build_managed_specs(
 }
 
 /// Build the per-model [`Config`] overlay from the shared base config and a [`ManagedModelSpec`].
+///
+/// Leaves `kernels.vulkan.max_vram` untouched as the device-wide ceiling: per-model
+/// `serve.models.<id>.vram` shares are enforced by [`infr_server::ModelManager`]'s per-device
+/// ledger rather than by overriding `max_vram` (which subtracts device-wide usage from its limit).
 pub(super) fn model_config(base: &Config, spec: &ManagedModelSpec) -> Arc<Config> {
     let mut cfg = base.clone();
     if let Some(dev) = &spec.dev {
@@ -151,8 +155,9 @@ pub(super) fn model_config(base: &Config, spec: &ManagedModelSpec) -> Arc<Config
 
 /// Map a [`ManagedModelSpec`] onto `infr-server`'s [`infr_server::ModelPolicy`].
 ///
-/// Percentage `vram` shares (`SizeSpec::Percent`) leave `share_bytes` unset until M3 resolves
-/// percentages against the target device's total memory.
+/// Explicit byte `vram` shares (`SizeSpec::Bytes`) populate `ModelPolicy::share_bytes` for the
+/// manager's per-device ledger; percentage shares (`SizeSpec::Percent`) leave `share_bytes` unset
+/// until resolved against the target device's total memory.
 pub(super) fn model_policy(spec: &ManagedModelSpec) -> infr_server::ModelPolicy {
     let share_bytes = match spec.vram {
         Some(SizeSpec::Bytes(bytes)) => Some(bytes),
@@ -163,6 +168,17 @@ pub(super) fn model_policy(spec: &ManagedModelSpec) -> infr_server::ModelPolicy 
         idle_timeout: (spec.idle_secs > 0).then(|| Duration::from_secs(spec.idle_secs)),
         share_bytes,
         retry_backoff: Duration::ZERO,
+        park_timeout: None,
+    }
+}
+
+/// Format the resolved KV format label for placement fingerprinting, if configured.
+fn kv_format_label(cfg: &Config) -> Option<String> {
+    match (cfg.kv.type_k, cfg.kv.type_v) {
+        (Some(k), Some(v)) => Some(format!("{k:?}/{v:?}")),
+        (Some(k), None) => Some(format!("{k:?}/default")),
+        (None, Some(v)) => Some(format!("default/{v:?}")),
+        (None, None) => None,
     }
 }
 
@@ -221,9 +237,16 @@ fn load_resolved_model(
             t0.elapsed().as_secs_f32()
         );
         let max_ctx = engine.max_ctx();
+        let placement = infr_server::PlacementFingerprint {
+            max_ctx,
+            prefill_chunk: cfg.device.ubatch,
+            kv_format: kv_format_label(cfg),
+        };
         let generator: Arc<dyn infr_server::ChatGenerator> =
             Arc::new(ParallelGenerator::new(gguf, tok, engine, cfg.clone())?);
-        return Ok(infr_server::LoadedModel::new(generator).with_max_ctx(Some(max_ctx)));
+        return Ok(infr_server::LoadedModel::new(generator)
+            .with_max_ctx(Some(max_ctx))
+            .with_placement(Some(placement)));
     }
 
     if let Some(n) = parallel_explicit.filter(|&n| n > 1) {
@@ -248,7 +271,14 @@ fn load_resolved_model(
     );
     let generator: Arc<dyn infr_server::ChatGenerator> =
         Arc::new(SeamGenerator::new(gguf, tok, m, backend, cfg.clone())?);
-    Ok(infr_server::LoadedModel::new(generator))
+    let placement = generator
+        .context_length()
+        .map(|max_ctx| infr_server::PlacementFingerprint {
+            max_ctx,
+            prefill_chunk: cfg.device.ubatch,
+            kv_format: kv_format_label(cfg),
+        });
+    Ok(infr_server::LoadedModel::new(generator).with_placement(placement))
 }
 
 /// Slot capacity for a declared model before it loads: `spec.parallel` on the Vulkan concurrent
@@ -324,15 +354,23 @@ pub(super) fn cmd_serve_managed(
             )
         });
 
+        let device_key = spec
+            .dev
+            .clone()
+            .or_else(|| model_cfg.device.dev.clone())
+            .unwrap_or_else(|| "default".to_string());
+
         let (entry, max_ctx) = if spec.pin {
             let loaded = loader.load()?;
             let max_ctx = loaded.max_ctx;
             let entry = infr_server::ManagedModel::resident_with_loader(
                 &model_id, loaded, n_slots, policy, loader,
-            );
+            )
+            .with_device_key(device_key);
             (entry, max_ctx)
         } else {
-            let entry = infr_server::ManagedModel::declared(&model_id, n_slots, policy, loader);
+            let entry = infr_server::ManagedModel::declared(&model_id, n_slots, policy, loader)
+                .with_device_key(device_key);
             (entry, None)
         };
 

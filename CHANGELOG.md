@@ -113,6 +113,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Per-device residency ledger, shares, placement verification, and failure
+  paths (Model Manager Slice M3)** — added per-device residency tracking
+  (`crates/infr-server/src/manager/ledger.rs`) with `share_bytes` co-residency
+  vs. whole-device exclusive LRU eviction (awaiting in-flight sibling teardown
+  via `wait_while_parking`), recorded `PlacementFingerprint` reload verification
+  refusing drifted reloads, poisoned/park-timeout `suspect` device isolation
+  with permanent `leaked_bytes` accounting, and per-device `devices` reporting
+  on `GET /status`.
 - **Asymmetric EP `<= 4` CU offload guardrail and dGPU + iGPU docs (Slice S3)**
   — added a startup warning in `open_ep_backend` when primary-offload mode
   targets an integrated offload GPU with `1..=4` CUs (noting CPU AVX-512/VNNI

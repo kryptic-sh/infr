@@ -318,7 +318,9 @@ exposes per-model counters, histograms and gauges labelled by `model`
 `infr_model_time_to_first_token_seconds`, `infr_model_request_duration_seconds`,
 `infr_model_requests_running`, `infr_model_requests_waiting`); a request whose
 body fails to parse before a model is routed counts only in the server-wide
-totals. `GET /status` returns the same picture as JSON — each model's backend,
+totals. `GET /status` returns the same picture as JSON — a `devices` map keyed
+by device (`suspect`, `budget_bytes`, `charged_bytes`, `leaked_bytes` from the
+model manager's per-device ledger), and each model's residency state, backend,
 device, context per slot, slots and device memory (`total_bytes` and
 `available_bytes` for the budget in force, plus `device_total_bytes` and
 `limit_bytes` for `INFR_MAX_VRAM`, `null` when unset), plus per-model `stats`

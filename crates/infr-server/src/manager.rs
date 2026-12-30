@@ -4,7 +4,7 @@
 
 use std::{
     cmp::Reverse,
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicUsize, Ordering},
@@ -16,8 +16,11 @@ use tokio::sync::{Semaphore, watch};
 
 use crate::{ChatGenerator, ServeStats};
 
+mod ledger;
 mod lifecycle;
 
+use ledger::ManagerContext;
+pub use ledger::{DeviceStatusSnapshot, PlacementFingerprint};
 pub use lifecycle::{WaitModelError, idle_sweeper};
 
 /// Lifecycle state of a managed model entry.
@@ -78,6 +81,10 @@ pub struct ModelPolicy {
     pub share_bytes: Option<u64>,
     /// Minimum delay before a subsequent request retries after a load failure.
     pub retry_backoff: Duration,
+    /// Optional timeout bounding engine teardown when parking (`None` = wait indefinitely).
+    /// When exceeded, the model's charged bytes remain leaked in the device ledger and the
+    /// device is marked `suspect`.
+    pub park_timeout: Option<Duration>,
 }
 
 /// Result of loading a managed model onto its device.
@@ -88,6 +95,8 @@ pub struct LoadedModel {
     pub max_ctx: Option<usize>,
     /// Bytes charged to the device ledger for this resident model.
     pub charged_bytes: u64,
+    /// Placement fingerprint captured at load time, used to refuse reloads whose placement drifts.
+    pub placement: Option<PlacementFingerprint>,
 }
 
 impl LoadedModel {
@@ -98,6 +107,7 @@ impl LoadedModel {
             engine,
             max_ctx,
             charged_bytes: 0,
+            placement: None,
         }
     }
 
@@ -112,6 +122,13 @@ impl LoadedModel {
     #[must_use]
     pub const fn with_charged_bytes(mut self, charged_bytes: u64) -> Self {
         self.charged_bytes = charged_bytes;
+        self
+    }
+
+    /// Attach the placement fingerprint captured during this load.
+    #[must_use]
+    pub fn with_placement(mut self, placement: Option<PlacementFingerprint>) -> Self {
+        self.placement = placement;
         self
     }
 }
@@ -212,8 +229,10 @@ struct ManagedState {
     lifecycle: ModelState,
     resident: Option<ResidentEngine>,
     parking: bool,
+    poisoned: bool,
     max_ctx: Option<usize>,
     charged_bytes: u64,
+    recorded_placement: Option<PlacementFingerprint>,
     last_used: Option<Instant>,
     loads_total: u64,
     parks_idle: u64,
@@ -236,8 +255,10 @@ impl ManagedState {
             lifecycle,
             resident,
             parking: false,
+            poisoned: false,
             max_ctx,
             charged_bytes,
+            recorded_placement: None,
             last_used,
             loads_total: 0,
             parks_idle: 0,
@@ -263,10 +284,12 @@ impl ManagedState {
 #[derive(Clone)]
 pub struct ManagedModel {
     pub(crate) id: Arc<str>,
+    device_key: Arc<str>,
     pinned: bool,
     idle_timeout: Option<Duration>,
     share_bytes: Option<u64>,
     retry_backoff: Duration,
+    park_timeout: Option<Duration>,
     loader: Option<Arc<dyn ModelLoader>>,
     pub(crate) slots: Arc<Semaphore>,
     /// Admission to [`ChatGenerator::prepare`], with as many permits as `slots`. Preparation —
@@ -289,8 +312,8 @@ pub struct ManagedModel {
     state_epoch: Arc<watch::Sender<u64>>,
     /// Requests currently waiting for this model to finish loading.
     waiting_model: Arc<AtomicUsize>,
-    /// Process/manager-wide load serialization gate (one load at a time).
-    load_gate: Arc<tokio::sync::Mutex<()>>,
+    /// Manager-wide load serialization gate, policy, and per-device residency ledger.
+    ctx: Arc<ManagerContext>,
 }
 
 impl ManagedModel {
@@ -326,14 +349,27 @@ impl ManagedModel {
         loader: Arc<dyn ModelLoader>,
     ) -> Self {
         let max_ctx = loaded.max_ctx.or_else(|| loaded.engine.context_length());
-        let state = ManagedState::new(
+        let charged = if loaded.charged_bytes > 0 {
+            loaded.charged_bytes
+        } else {
+            policy.share_bytes.unwrap_or(0)
+        };
+        let mut state = ManagedState::new(
             ModelState::Resident,
             Some(ResidentEngine::new(loaded.engine)),
             max_ctx,
-            loaded.charged_bytes,
+            charged,
             Some(Instant::now()),
         );
+        state.recorded_placement = loaded.placement;
         Self::from_parts(id, n_parallel, policy, Some(loader), state)
+    }
+
+    /// Assign a device key for per-device ledger accounting and eviction (defaults to `"default"`).
+    #[must_use]
+    pub fn with_device_key(mut self, device_key: impl Into<String>) -> Self {
+        self.device_key = Arc::from(device_key.into());
+        self
     }
 
     pub(crate) fn new(id: &str, engine: Option<Arc<dyn ChatGenerator>>, n_parallel: usize) -> Self {
@@ -342,6 +378,7 @@ impl ManagedModel {
             idle_timeout: None,
             share_bytes: None,
             retry_backoff: Duration::ZERO,
+            park_timeout: None,
         };
         let state = match engine {
             Some(engine) => {
@@ -370,10 +407,12 @@ impl ManagedModel {
         let (state_epoch, _) = watch::channel(0u64);
         Self {
             id: Arc::from(id),
+            device_key: Arc::from("default"),
             pinned: policy.pin,
             idle_timeout: policy.idle_timeout,
             share_bytes: policy.share_bytes,
             retry_backoff: policy.retry_backoff,
+            park_timeout: policy.park_timeout,
             loader,
             slots: Arc::new(Semaphore::new(slot_capacity)),
             prepares: Arc::new(Semaphore::new(slot_capacity)),
@@ -383,7 +422,7 @@ impl ManagedModel {
             state: Arc::new(Mutex::new(state)),
             state_epoch: Arc::new(state_epoch),
             waiting_model: Arc::new(AtomicUsize::new(0)),
-            load_gate: Arc::new(tokio::sync::Mutex::new(())),
+            ctx: Arc::new(ManagerContext::new()),
         }
     }
 
@@ -394,6 +433,34 @@ impl ManagedModel {
     /// Wire model identifier.
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    /// Device key used for per-device ledger accounting and eviction.
+    pub fn device_key(&self) -> &str {
+        &self.device_key
+    }
+
+    pub(super) fn same_entry(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.state, &other.state)
+    }
+
+    pub(super) fn resident_eviction_info(&self) -> (bool, Option<Instant>) {
+        let guard = self.lock_state();
+        let is_resident = matches!(guard.lifecycle, ModelState::Resident) && !guard.parking;
+        (is_resident, guard.last_used)
+    }
+
+    pub(super) fn resident_ledger_info(&self) -> Option<(Option<Instant>, u64)> {
+        let guard = self.lock_state();
+        if !matches!(guard.lifecycle, ModelState::Resident) || guard.parking {
+            return None;
+        }
+        let charged = if guard.charged_bytes > 0 {
+            guard.charged_bytes
+        } else {
+            self.share_bytes.unwrap_or(0)
+        };
+        Some((guard.last_used, charged))
     }
 
     /// Whether this model is pinned against demotion or parking.
@@ -513,8 +580,11 @@ impl ManagedModel {
     }
 
     /// Whether this entry's resident backend is poisoned (see [`ChatGenerator::poisoned`]).
+    ///
+    /// Detecting a poisoned resident transitions the model to [`ModelState::Failed`], retains its
+    /// charged bytes as permanently leaked in the device ledger, and marks its device `suspect`.
     pub fn is_poisoned(&self) -> bool {
-        self.resident_engine().is_some_and(|e| e.poisoned())
+        self.sync_poisoned()
     }
 }
 
@@ -586,6 +656,8 @@ pub struct ManagerPolicy {
     pub min_resident: Duration,
     /// Batching hold duration before switching to another waiting model.
     pub switch_hold: Duration,
+    /// Default timeout bounding engine teardown during a park (`None` = wait indefinitely).
+    pub park_timeout: Option<Duration>,
 }
 
 impl ManagerPolicy {
@@ -595,6 +667,7 @@ impl ManagerPolicy {
             max_resident: cfg.serve.max_resident,
             min_resident: Duration::from_secs(cfg.serve.min_resident_secs),
             switch_hold: Duration::from_secs(cfg.serve.switch_hold_secs),
+            park_timeout: None,
         }
     }
 }
@@ -607,34 +680,103 @@ pub struct ModelManager {
     models: Arc<Vec<ManagedModel>>,
     groups: Arc<Vec<ReplicaGroup>>,
     policy: ManagerPolicy,
+    ctx: Arc<ManagerContext>,
 }
 
 impl ModelManager {
     /// Build a manager over a non-empty list of managed models, attaching a single shared load
-    /// gate across all entries so loads are serialized one at a time.
+    /// gate and per-device ledger across all entries so loads are serialized one at a time.
     ///
     /// # Panics
     ///
     /// If `models` is empty.
     pub fn new(mut models: Vec<ManagedModel>) -> Self {
         assert!(!models.is_empty(), "ModelManager needs at least one model");
-        let load_gate = Arc::new(tokio::sync::Mutex::new(()));
+        let ctx = Arc::new(ManagerContext::new());
         for model in &mut models {
-            model.load_gate = load_gate.clone();
+            model.ctx = ctx.clone();
+            ctx.ensure_device(model.device_key());
         }
         let groups = build_groups(&models);
+        let models = Arc::new(models);
+        ctx.set_models(&models);
         Self {
-            models: Arc::new(models),
+            models,
             groups,
             policy: ManagerPolicy::default(),
+            ctx,
         }
     }
 
     /// Attach a server-wide [`ManagerPolicy`] to this manager.
     #[must_use]
-    pub const fn with_policy(mut self, policy: ManagerPolicy) -> Self {
+    pub fn with_policy(mut self, policy: ManagerPolicy) -> Self {
         self.policy = policy;
+        self.ctx.set_policy(policy);
         self
+    }
+
+    /// Configure the byte budget for `device_key` in the per-device residency ledger.
+    #[must_use]
+    pub fn with_device_budget(
+        self,
+        device_key: impl Into<String>,
+        budget_bytes: Option<u64>,
+    ) -> Self {
+        self.ctx.set_device_budget(device_key.into(), budget_bytes);
+        self
+    }
+
+    /// Mark every replica of `id` as poisoned with `reason`: transitions the model to
+    /// [`ModelState::Failed`], retains its charged bytes as permanently leaked in its device
+    /// ledger, and marks that device `suspect`.
+    ///
+    /// Returns `true` if `id` matched a hosted model group.
+    pub fn mark_poisoned(&self, id: &str, reason: impl Into<String>) -> bool {
+        let Some(group) = self.group(id) else {
+            return false;
+        };
+        let reason = reason.into();
+        for &idx in &group.replicas {
+            self.models[idx].mark_poisoned(reason.clone());
+        }
+        true
+    }
+
+    /// Point-in-time snapshot of every device ledger, exposed on `/status`.
+    pub fn device_status(&self) -> BTreeMap<String, DeviceStatusSnapshot> {
+        for model in self.models.iter() {
+            model.sync_poisoned();
+        }
+        let ledger = self.ctx.ledger_snapshot();
+        let mut out: BTreeMap<String, DeviceStatusSnapshot> = ledger
+            .into_iter()
+            .map(|(dev, entry)| {
+                (
+                    dev,
+                    DeviceStatusSnapshot {
+                        suspect: entry.suspect,
+                        budget_bytes: entry.budget_bytes,
+                        charged_bytes: entry.leaked_bytes,
+                        leaked_bytes: entry.leaked_bytes,
+                    },
+                )
+            })
+            .collect();
+        for model in self.models.iter() {
+            let entry = out
+                .entry(model.device_key().to_string())
+                .or_insert(DeviceStatusSnapshot {
+                    suspect: false,
+                    budget_bytes: None,
+                    charged_bytes: 0,
+                    leaked_bytes: 0,
+                });
+            if let Some((_, charged)) = model.resident_ledger_info() {
+                entry.charged_bytes = entry.charged_bytes.saturating_add(charged);
+            }
+        }
+        out
     }
 
     /// Server-wide residency policy (`serve.max_resident`, `serve.min_resident_secs`,

@@ -350,6 +350,7 @@ async fn lazy_load_transitions_declared_to_resident_and_coalesces_concurrent_wai
             idle_timeout: None,
             share_bytes: Some(4 << 30),
             retry_backoff: Duration::ZERO,
+            ..Default::default()
         },
         Arc::new(move || {
             calls_cl.fetch_add(1, Ordering::SeqCst);
@@ -620,6 +621,7 @@ async fn load_failure_respects_retry_backoff_before_retrying() {
             idle_timeout: None,
             share_bytes: None,
             retry_backoff: Duration::from_secs(60),
+            ..Default::default()
         },
         Arc::new(move || {
             attempts_cl.fetch_add(1, Ordering::SeqCst);
@@ -649,6 +651,7 @@ async fn park_invariant_waits_for_held_slot_then_parks_and_reloads_on_next_reque
             idle_timeout: None,
             share_bytes: Some(3 << 30),
             retry_backoff: Duration::ZERO,
+            ..Default::default()
         },
         Arc::new(move || {
             calls_cl.fetch_add(1, Ordering::SeqCst);
@@ -752,6 +755,7 @@ async fn pinned_model_is_never_parked_and_idle_sweep_only_parks_unpinned_idle_un
             idle_timeout: Some(Duration::from_secs(10)),
             share_bytes: None,
             retry_backoff: Duration::ZERO,
+            ..Default::default()
         },
         make_loader("pinned"),
     );
@@ -767,6 +771,7 @@ async fn pinned_model_is_never_parked_and_idle_sweep_only_parks_unpinned_idle_un
             idle_timeout: Some(Duration::from_secs(10)),
             share_bytes: None,
             retry_backoff: Duration::ZERO,
+            ..Default::default()
         },
         make_loader("idle-target"),
     );
@@ -782,6 +787,7 @@ async fn pinned_model_is_never_parked_and_idle_sweep_only_parks_unpinned_idle_un
             idle_timeout: Some(Duration::from_secs(10)),
             share_bytes: None,
             retry_backoff: Duration::ZERO,
+            ..Default::default()
         },
         make_loader("leased"),
     );
@@ -797,6 +803,7 @@ async fn pinned_model_is_never_parked_and_idle_sweep_only_parks_unpinned_idle_un
             idle_timeout: Some(Duration::from_secs(60)),
             share_bytes: None,
             retry_backoff: Duration::ZERO,
+            ..Default::default()
         },
         make_loader("fresh"),
     );
@@ -848,7 +855,8 @@ async fn pinned_model_is_never_parked_and_idle_sweep_only_parks_unpinned_idle_un
 
 #[tokio::test]
 async fn models_status_and_metrics_endpoints_reflect_declared_resident_and_parked_states() {
-    let default_resident = ManagedModel::resident("default-a", Arc::new(EchoGen("default-a")), 1);
+    let default_resident = ManagedModel::resident("default-a", Arc::new(EchoGen("default-a")), 1)
+        .with_device_key("dev-a");
     let lazy_loads = Arc::new(AtomicUsize::new(0));
     let lazy_loads_cl = lazy_loads.clone();
     let lazy_b = ManagedModel::declared(
@@ -859,6 +867,7 @@ async fn models_status_and_metrics_endpoints_reflect_declared_resident_and_parke
             idle_timeout: Some(Duration::from_secs(30)),
             share_bytes: Some(5 << 30),
             retry_backoff: Duration::ZERO,
+            ..Default::default()
         },
         Arc::new(move || {
             lazy_loads_cl.fetch_add(1, Ordering::SeqCst);
@@ -868,7 +877,8 @@ async fn models_status_and_metrics_endpoints_reflect_declared_resident_and_parke
             }))
             .with_charged_bytes(3 << 30))
         }),
-    );
+    )
+    .with_device_key("dev-b");
 
     let manager = ModelManager::new(vec![default_resident, lazy_b]);
     let state = AppState::from_manager(manager.clone(), Arc::new(Config::default()));
@@ -989,6 +999,7 @@ async fn loads_across_different_models_are_serialized_one_at_a_time() {
                 Ok(LoadedModel::new(Arc::new(EchoGen(id))))
             }),
         )
+        .with_device_key(id)
     };
 
     let manager = ModelManager::new(vec![make_model("ser-a"), make_model("ser-b")]);
@@ -1066,6 +1077,7 @@ async fn reload_waits_for_in_flight_engine_drop_before_invoking_loader() {
             idle_timeout: None,
             share_bytes: None,
             retry_backoff: Duration::ZERO,
+            ..Default::default()
         },
         Arc::new(move || {
             calls_cl.fetch_add(1, Ordering::SeqCst);
@@ -1156,6 +1168,7 @@ async fn idle_timeout_runs_from_generation_end_not_start() {
             idle_timeout: Some(idle_timeout),
             share_bytes: None,
             retry_backoff: Duration::ZERO,
+            ..Default::default()
         },
         Arc::new(|| Ok(LoadedModel::new(Arc::new(EchoGen("slow-gen"))))),
     );

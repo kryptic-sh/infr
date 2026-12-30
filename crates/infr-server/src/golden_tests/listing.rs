@@ -124,6 +124,8 @@ async fn status_reports_each_model_with_its_device_and_slots() {
         format!(
             "200\ncontent-length: LEN\ncontent-type: application/json\n\n\
              {{\"version\":\"{}\",{marker}0,\"requests\":{{\"running\":0,\"waiting\":0}},\
+             \"devices\":{{\"default\":{{\"suspect\":false,\"budget_bytes\":null,\
+             \"charged_bytes\":0,\"leaked_bytes\":0}}}},\
              \"models\":[{},{}]}}",
             env!("CARGO_PKG_VERSION"),
             model("alpha", 2),

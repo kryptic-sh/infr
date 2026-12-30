@@ -44,6 +44,14 @@ INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 ./target/release/infr bench --dev Vulkan0 
 | device time per step                        | ~99.7 ms, ~1,230 dispatches           |
 | llama.cpp fork `dg-step` ratio              | not measured (fork binary not set up) |
 
+Re-measured 2026-12-31 on `61c38b7cb` (same machine, same two commands,
+`gatr perf`, `-r 1`): steady step 104 ms (`exec` 94 ms + `dl` 9 ms), gen128 19.6
+t/s (stage run) and 19.9 t/s (ops run), in-step parallel 1884.8 and 1910.5 t/s,
+whole-run device time 4.76 s over 58,895 dispatches, `sc_embT` build 1.03 s,
+step 0 `sc` 0.429 s. The numbers match this table, as they should: nothing
+between `739fa2f95` and `61c38b7cb` touched the Vulkan path (S4e and the Metal
+counters labels live in `infr-metal`; the rest is docs).
+
 The headline baseline is the steady step (104 ms, ~2460 t/s in-step parallel).
 The 1.43 s of one-time session setup was inside the timed decode at this commit
 (22% of it at `-r 1`), so the gen128 and whole-run in-step figures understate

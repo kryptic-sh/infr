@@ -24,7 +24,7 @@ use backend::{
     Backend, dev_spec_of, metal_unavailable, parse_dev_spec, selected_backend, vulkan_unavailable,
 };
 use chat_model::build_chat_model;
-use cli::{Against, Cli, Cmd, TuneCmd, WorkloadArg};
+use cli::{Cli, Cmd, TuneCmd, WorkloadArg};
 use cmd::bench::{DgBenchResult, MTP_SENTENCE, cmd_bench, dg_bench_run};
 use cmd::devices::cmd_devices;
 use cmd::launch::{LaunchExit, cmd_launch};

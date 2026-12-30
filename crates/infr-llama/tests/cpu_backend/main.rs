@@ -22,7 +22,6 @@ mod row_identity;
 #[path = "../support/vram_settle.rs"]
 mod vram_settle;
 
-#[cfg(not(target_os = "macos"))]
 use infr_core::WeightSource;
 use std::path::PathBuf;
 

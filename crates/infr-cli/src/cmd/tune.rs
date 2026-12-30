@@ -56,7 +56,7 @@ pub fn cmd_tune(action: &TuneCmd, cfg: &Arc<Config>) -> anyhow::Result<()> {
         }
         TuneCmd::Check {
             model,
-            against: Against::CpuReference,
+            against: crate::cli::Against::CpuReference,
             json,
             ..
         } => tune_check::run(model, *json, cfg),

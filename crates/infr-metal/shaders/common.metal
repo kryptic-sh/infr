@@ -130,7 +130,7 @@ inline float exact_div(float a, float b) {
     uint sign = (ua ^ ub) & EXACT_DIV_SIGN;
     uint xa = ua & ~EXACT_DIV_SIGN;
     uint xb = ub & ~EXACT_DIV_SIGN;
-    constant constexpr uint QNAN = 0x7fc00000u;
+    constexpr uint QNAN = 0x7fc00000u;
     if (xa > EXACT_DIV_INF || xb > EXACT_DIV_INF) {
         return as_type<float>(QNAN);
     }
@@ -199,9 +199,9 @@ inline float2 rope_two_prod(float a, float b) {
 }
 
 inline float rope_pio2_rem(float x, float k) {
-    constant constexpr float PIO2_1 = 1.5707963705062866f;   // 0x3fc90fdbu
-    constant constexpr float PIO2_2 = -4.371138828673793e-8f; // 0xb33bbd2eu
-    constant constexpr float PIO2_3 = -2.747864166865242e-15f; // 0xa6f72cedu
+    constexpr float PIO2_1 = 1.5707963705062866f;   // 0x3fc90fdbu
+    constexpr float PIO2_2 = -4.371138828673793e-8f; // 0xb33bbd2eu
+    constexpr float PIO2_3 = -2.747864166865242e-15f; // 0xa6f72cedu
     float2 p1 = rope_two_prod(k, PIO2_1);
     float2 p2 = rope_two_prod(k, PIO2_2);
     return (((x - p1.x) - p1.y) - p2.x) - (p2.y + k * PIO2_3);

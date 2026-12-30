@@ -128,6 +128,9 @@ pub(super) fn prepare_server(
     // `--parallel` was EXPLICITLY set iff `Some`; the concurrent-path slot count defaults to
     // `default_slots`.
     let parallel_explicit = parallel;
+    #[cfg(target_os = "macos")]
+    let _ = default_slots;
+    #[cfg(not(target_os = "macos"))]
     let parallel = parallel.unwrap_or(default_slots).max(1);
 
     // `--ctx` is the PER-SLOT context. `DeviceOpts::overrides` already validated it into
@@ -136,6 +139,7 @@ pub(super) fn prepare_server(
     // fit divided among the slots. One grammar, one meaning
     // (`infr_core::parse_size`, which is also what the `INFR_CTX` env layer parses).
     let is_dg = infr_llama::diffusion::is_diffusion_gemma(&gguf)?;
+    #[cfg(not(target_os = "macos"))]
     let is_text_diff = infr_llama::diffusion::is_text_diffusion(&gguf)?;
     #[cfg(not(target_os = "macos"))]
     let is_vulkan = !is_dg

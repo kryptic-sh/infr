@@ -1021,6 +1021,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Bounded host publish-fence wait and poisoning in Vulkan TP `AllReduce`** —
+  `AllReduce` now waits for every rank's publish fence on the host in 1 ms
+  slices up to the configured GPU wait bound before submitting gathers,
+  preventing pending cross-device waits from hanging healthy ranks or teardown
+  on a lost GPU, poisoning the world (`AllReduce::poisoned`) and every failing
+  rank with an error naming the offending rank, and failing subsequent calls
+  fast.
 - **Vulkan `Recorder` drop cleanup** — implemented `Drop` for `Recorder` so
   dropping an unfinished recording (for example after an op refusal or early
   error return) drains rolled-over segments and destroys its timestamp query

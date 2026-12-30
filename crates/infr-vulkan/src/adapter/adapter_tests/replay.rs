@@ -50,6 +50,63 @@ fn a_resident_early_submit_cuts_once_and_never_again() {
     assert_eq!(off.threshold(1), 0);
 }
 
+/// A replay binding mismatch returns `false` on every mismatched call, emits one
+/// `tracing::debug!` on the first mismatch for a backend, and stays silent on later mismatches.
+#[test]
+fn replay_binding_mismatch_logs_once_per_session() {
+    use std::sync::atomic::AtomicBool;
+
+    struct StubBuf(usize);
+    impl Buffer for StubBuf {
+        fn len_bytes(&self) -> usize {
+            self.0
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    let (buf_a, buf_b) = (StubBuf(64), StubBuf(65));
+    assert!(bound_id(&buf_a) != bound_id(&buf_b));
+    let tid = TensorId(0);
+    let recorded = vec![(tid, bound_id(&buf_a))];
+
+    let mut same = Bindings::new();
+    same.bind(tid, &buf_a);
+    let mut rebound = Bindings::new();
+    rebound.bind(tid, &buf_b);
+
+    let logged = AtomicBool::new(false);
+    let (_, events) = infr_testkit::log_capture::capture(|| {
+        assert!(replay_bindings_match(&recorded, &same, &logged, "execute"));
+        assert!(!replay_bindings_match(
+            &recorded,
+            &rebound,
+            &logged,
+            "execute_chain"
+        ));
+        assert!(!replay_bindings_match(
+            &recorded, &rebound, &logged, "execute"
+        ));
+    });
+
+    let debug_msgs: Vec<&str> = events
+        .iter()
+        .filter(|e| e.level == tracing::Level::DEBUG)
+        .map(|e| e.message.as_str())
+        .collect();
+    assert_eq!(
+        debug_msgs.len(),
+        1,
+        "expected exactly one debug log for repeated binding mismatches: {debug_msgs:?}"
+    );
+    assert!(
+        debug_msgs[0].contains("execute_chain") && debug_msgs[0].contains("dropping replay tape"),
+        "unexpected debug message: {}",
+        debug_msgs[0]
+    );
+}
+
 /// A one-row decode of a RoPE and the attention it feeds, over KV tensors of `kv_rows` rows, and
 /// the ids of its tensors.
 pub(super) struct RopeAttention {

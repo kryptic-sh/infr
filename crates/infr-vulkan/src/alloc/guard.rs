@@ -125,7 +125,8 @@ impl VulkanBackend {
     }
 
     /// The device memory snapshot the guard decides against, with the bytes it counts as used
-    /// (the live figure, or this backend's own tally without a live budget) and the budget that
+    /// (the live figure, or this backend's own tally without a live budget — adding
+    /// `spilled_used` on unified memory where `total` counts every heap) and the budget that
     /// `used` is charged against ([`budget_snapshot_of`](Self::budget_snapshot_of)).
     ///
     /// Runs under the pool's lock (the admit closure), so it reads the device as it is, held
@@ -134,20 +135,29 @@ impl VulkanBackend {
         Self::budget_snapshot_of(
             vram_info(&self.shared, true),
             self.shared.device_used.load(Ordering::Relaxed),
+            self.shared.spilled_used.load(Ordering::Relaxed),
         )
     }
 
     /// [`budget_snapshot`](Self::budget_snapshot)'s arithmetic over a snapshot and this backend's
-    /// own byte tally, pure so it is testable without a device.
+    /// own byte tallies, pure so it is testable without a device.
     ///
     /// The budget is the snapshot's [`alloc_room`](VramInfo::alloc_room) spelled as a whole figure
     /// for [`pool::fits_budget`]: a live `used` is measured from the same free figure the headroom
     /// is taken off, so it is added back on; without a live budget `used` is this backend's own
-    /// tally, which `fits_budget` subtracts from the ceiling itself. Either way the headroom is
-    /// subtracted exactly once, from the value the snapshot carries.
-    pub(crate) fn budget_snapshot_of(v: VramInfo, tracked_used: u64) -> (VramInfo, u64, u64) {
+    /// tally (`tracked_used`, plus `spilled_used` on unified memory because `v.total` counts every
+    /// heap there including the overflow heap), which `fits_budget` subtracts from the ceiling
+    /// itself. Either way the headroom is subtracted exactly once, from the value the snapshot
+    /// carries.
+    pub(crate) fn budget_snapshot_of(
+        v: VramInfo,
+        tracked_used: u64,
+        spilled_used: u64,
+    ) -> (VramInfo, u64, u64) {
         let used = if v.live {
             v.total.saturating_sub(v.available)
+        } else if v.uma {
+            tracked_used.saturating_add(spilled_used)
         } else {
             tracked_used
         };

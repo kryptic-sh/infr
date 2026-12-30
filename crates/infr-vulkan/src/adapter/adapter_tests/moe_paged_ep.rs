@@ -402,7 +402,7 @@ fn promoting_every_paged_layer_drops_the_pager_and_restores_decode_replay() {
             "the recording is not stamped with the live alias revision"
         );
     }
-    // The same buffers bound again: `bindings_unchanged` holds, so this is the replay.
+    // The same buffers bound again: `replay_bindings_match` holds, so this is the replay.
     let (got0, got1) = run(pw);
     let (d0, d1) = (first_diff(&got0, &want0), first_diff(&got1, &want1));
     assert_eq!(

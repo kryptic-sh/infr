@@ -521,16 +521,21 @@ impl Drop for VkBuffer {
                 }
                 // A dedicated block from `alloc_vram_mapped` (`MappedUse`): the UMA overflow
                 // spill, a host KV buffer and a system-memory upload staging slot are all
-                // `spilled: true`, off the device-local heap and never counted there. Only
-                // `MappedUse::Device` (`spilled: false`: a counted mapped buffer, such as the
-                // staging ring on unified memory) is charged to `device_used` at allocation, so
-                // balance that same charge here. The heap unmaps and frees the block.
+                // `spilled: true`, off the device-local heap and charged to `spilled_used` instead
+                // of `device_used`. Only `MappedUse::Device` (`spilled: false`: a counted mapped
+                // buffer, such as the staging ring on unified memory) is charged to `device_used`
+                // at allocation. Balance whichever counter was charged here. The heap unmaps and
+                // frees the block.
                 Backing::Vram { alloc, spilled, .. } => {
                     let alloc = ManuallyDrop::take(alloc);
                     self.shared
                         .memory_plan
                         .release(alloc.memory_type(), alloc.size());
-                    if !*spilled {
+                    if *spilled {
+                        self.shared
+                            .spilled_used
+                            .fetch_sub(self.mem_size, Ordering::Relaxed);
+                    } else {
                         self.shared
                             .device_used
                             .fetch_sub(self.mem_size, Ordering::Relaxed);

@@ -85,13 +85,18 @@ impl VulkanBackend {
             return Err(be(format!("bind_buffer_memory (mapped, type {ty}): {e}")));
         }
 
-        // Charge per-heap accounting for every mapped allocation, and the device-local budget
-        // tally UNLESS this is a UMA/host spill, which lives off the device-local heap and must
-        // not count against it (balanced in `VkBuffer::drop`).
+        // Charge per-heap accounting for every mapped allocation, and `device_used` UNLESS this is a
+        // UMA/host spill, which lives off the device-local heap so `device_local_room` must not
+        // see it — instead charge `spilled_used` so unified-memory budget fallback without
+        // `VK_EXT_memory_budget` still accounts for it (both balanced in `VkBuffer::drop`).
         self.shared
             .memory_plan
             .charge(alloc.memory_type(), alloc.size());
-        if !spilled {
+        if spilled {
+            self.shared
+                .spilled_used
+                .fetch_add(requirements.size, Ordering::Relaxed);
+        } else {
             self.shared
                 .device_used
                 .fetch_add(requirements.size, Ordering::Relaxed);

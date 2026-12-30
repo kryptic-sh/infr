@@ -176,6 +176,12 @@ pub struct VulkanShared {
     /// VK_EXT_memory_budget is absent — the live per-heap budget is preferred when present
     /// (it also sees other processes' VRAM).
     pub(crate) device_used: AtomicU64,
+    /// Cumulative bytes currently held in dedicated mapped spill/staging allocations
+    /// (`Backing::Vram { spilled: true, .. }`: UMA overflow spill, `kv.overflow` host KV,
+    /// system-placed host staging). Excluded from `device_used` so `device_local_room` sees the
+    /// device-local heap alone, and added to `device_used` by [`VulkanBackend::budget_snapshot`]
+    /// on unified-memory devices without `VK_EXT_memory_budget`, where `total` counts every heap.
+    pub(crate) spilled_used: AtomicU64,
     /// Concurrently-live [`BufferUsage::Activations`] bytes, and the high-water mark that figure
     /// has reached since this backend was built (`DeviceMemory::activation_peak`).
     ///
@@ -192,6 +198,9 @@ pub struct VulkanShared {
     /// Record-once decode recordings made since this backend was built
     /// ([`VulkanBackend::decode_recordings`]).
     pub(crate) decode_recordings: AtomicU64,
+    /// Whether the replay binding-mismatch debug notice has already been emitted for this
+    /// backend, so an alternating caller logs once per session rather than on every token.
+    pub(crate) replay_rebound_logged: AtomicBool,
     /// [`VulkanBackend::decode_refusal`].
     pub(crate) decode_refusal: Mutex<Option<&'static str>>,
     /// What each dispatch computed in, once a caller asks for it

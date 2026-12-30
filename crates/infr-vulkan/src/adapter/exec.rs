@@ -1,6 +1,8 @@
 //! The adapter's executors: `execute` and its replay-or-record choice, the replay guards, the
 //! chained replay, and the static per-execute recording with its early-submit cadence.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use super::*;
 
 /// Settle `device.llc_bytes` before this forward records a decode attention that reads it, while
@@ -36,13 +38,29 @@ fn gqa_current(be_: &VulkanBackend, replay: &DecodeReplay, kv_len: usize) -> boo
     })
 }
 
-/// Whether `bindings` still binds every tensor `replay` recorded to the same buffer. Allocates
-/// nothing: it runs before every replayed token.
-fn bindings_unchanged(replay: &DecodeReplay, bindings: &Bindings) -> bool {
-    replay
-        .bound
+/// Whether `bindings` still binds every tensor `bound` recorded to the same buffer. Allocates
+/// nothing: it runs before every replayed token. On the first mismatch for a backend, emits a
+/// one-time `tracing::debug!` so an alternating caller is visible instead of silently
+/// re-recording every token.
+pub(super) fn replay_bindings_match(
+    bound: &[(TensorId, BoundId)],
+    bindings: &Bindings,
+    logged: &AtomicBool,
+    caller: &str,
+) -> bool {
+    if bound
         .iter()
         .all(|&(id, want)| bindings.get(id).map(bound_id) == Some(want))
+    {
+        return true;
+    }
+    if !logged.swap(true, Ordering::Relaxed) {
+        tracing::debug!(
+            "[infr] vulkan: {caller}: bound buffer changed since decode replay was recorded; \
+             dropping replay tape (further mismatches are not logged)"
+        );
+    }
+    false
 }
 
 /// Whether the decode dispatch cap a tape was recorded under still holds (`0` = unlimited): if
@@ -70,7 +88,7 @@ fn replays(be_: &VulkanBackend, plan: &VkDecodePlan) -> bool {
         return false;
     }
     // A promoted bank moves one layer's weights to a buffer the tape's descriptors were
-    // not recorded from, and the bound handles do not move, so `bindings_unchanged` cannot see it.
+    // not recorded from, and the bound handles do not move, so `replay_bindings_match` cannot see it.
     // Aliases are versioned instead: a recording carries the revision it resolved them at, and an
     // install bumps the map's revision. Only the current revision replays — a tape from another
     // one baked a buffer an install has since replaced, so it can never be replayed. Drop it here
@@ -179,10 +197,14 @@ fn execute_plan(be_: &VulkanBackend, plan: &VkDecodePlan, bindings: &Bindings) -
         *guard = None;
     }
     // A rebound buffer makes the recording stale: rebuild it, exactly as a first execute would.
-    if guard
-        .as_ref()
-        .is_some_and(|replay| !bindings_unchanged(replay, bindings))
-    {
+    if guard.as_ref().is_some_and(|replay| {
+        !replay_bindings_match(
+            &replay.bound,
+            bindings,
+            &be_.shared.replay_rebound_logged,
+            "execute",
+        )
+    }) {
         *guard = None;
     }
     // A tighter dispatch cap from `observe_forward` invalidates a tape cut under the looser cap:
@@ -292,10 +314,14 @@ pub fn execute_chain(
     }
     // A rebound buffer makes the recording stale. Decline (no step runs) and drop it, so the
     // caller's per-token `execute` rebuilds it against the new bindings.
-    if guard
-        .as_ref()
-        .is_some_and(|replay| !bindings_unchanged(replay, bindings))
-    {
+    if guard.as_ref().is_some_and(|replay| {
+        !replay_bindings_match(
+            &replay.bound,
+            bindings,
+            &be_.shared.replay_rebound_logged,
+            "execute_chain",
+        )
+    }) {
         *guard = None;
         return Ok(None);
     }

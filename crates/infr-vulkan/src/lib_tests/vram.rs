@@ -396,7 +396,7 @@ fn the_guard_and_the_kv_placement_read_one_budget() {
         // This backend's own tally, where it has no live budget; below the ceiling so the
         // room stays positive.
         let tracked = GIB;
-        let (_, used, budget) = VulkanBackend::budget_snapshot_of(v, tracked);
+        let (_, used, budget) = VulkanBackend::budget_snapshot_of(v, tracked, 0);
         assert_eq!(
             v.alloc_room(),
             v.available - HEADROOM,
@@ -495,4 +495,58 @@ fn held_blocks_are_not_room_a_plan_may_count() {
         !pool::admits(pool::Commit::Own(counting_held), || (used, budget)),
         "…and the guard refuses it, which is the failure this pins"
     );
+}
+
+/// On a unified-memory device without `VK_EXT_memory_budget`, `budget_snapshot_of` adds
+/// `spilled_used` to `device_used` because `total` counts every heap (including the overflow
+/// heap); on a discrete device without `VK_EXT_memory_budget`, `spilled_used` lives in host RAM
+/// and is left out; and with a live budget, driver usage already includes it.
+#[test]
+fn uma_fallback_budget_counts_spilled_bytes_while_discrete_ignores_them() {
+    const GIB: u64 = 1 << 30;
+    const MIB: u64 = 1 << 20;
+    const HEADROOM: u64 = 40 << 20;
+    let tracked = GIB;
+    let spilled = 512 * MIB;
+
+    let uma_no_budget = VramInfo {
+        total: 2 * GIB,
+        available: 2 * GIB,
+        live: false,
+        uma: true,
+        guard_headroom: HEADROOM,
+        ..VramInfo::default()
+    };
+    let (_, used, budget) = VulkanBackend::budget_snapshot_of(uma_no_budget, tracked, spilled);
+    assert_eq!(used, tracked + spilled);
+    assert_eq!(budget, 2 * GIB - HEADROOM);
+    let room = budget - used;
+    assert_eq!(room, 2 * GIB - HEADROOM - tracked - spilled);
+    assert!(pool::admits(pool::Commit::Own(room), || (used, budget)));
+    assert!(!pool::admits(pool::Commit::Own(room + 1), || (
+        used, budget
+    )));
+
+    // Discrete without VK_EXT_memory_budget: host-spilled bytes must not charge device-local VRAM.
+    let discrete_no_budget = VramInfo {
+        uma: false,
+        ..uma_no_budget
+    };
+    let (_, d_used, d_budget) =
+        VulkanBackend::budget_snapshot_of(discrete_no_budget, tracked, spilled);
+    assert_eq!(d_used, tracked);
+    assert_eq!(d_budget - d_used, 2 * GIB - HEADROOM - tracked);
+
+    // UMA with VK_EXT_memory_budget: live usage already covers every heap; no double-counting.
+    let uma_live = VramInfo {
+        total: 2 * GIB,
+        available: GIB / 2,
+        live: true,
+        uma: true,
+        guard_headroom: HEADROOM,
+        ..VramInfo::default()
+    };
+    let (_, l_used, l_budget) = VulkanBackend::budget_snapshot_of(uma_live, tracked, spilled);
+    assert_eq!(l_used, 2 * GIB - GIB / 2);
+    assert_eq!(l_budget - l_used, GIB / 2 - HEADROOM);
 }

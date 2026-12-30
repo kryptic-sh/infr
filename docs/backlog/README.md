@@ -397,7 +397,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [A resident placement clamps a bench or automatic context that streaming would hold](resident-fit-clamps-context.md)
 - [Which prefill chunk a session with a spilled KV cache should use](spilled-kv-prefill-chunk.md)
 - [A tensor larger than a tier's whole budget](stream-a-tensor-larger-than-the-arena.md)
-- [Stream every per-layer projection, not only the llama-shaped ones](stream-every-projection.md)
 - [Stream weights that are rewritten at load](stream-weights-rewritten-at-load.md)
 - [Streamed VRAM fit: charge KV cache before the block cache](streamed-fit-kv-before-blocks.md)
 - [Unverified paths of the streamed-spill, PR 113-116 and `mmv_mw.moe_float` slices](streamed-spill-gaps.md)

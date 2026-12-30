@@ -141,11 +141,22 @@ quants that bump a subset of layers' banks to a wider K-quant, one arena pool
 per (role, byte size)).
 
 **Dense layer streaming.** A dense model bigger than VRAM streams its per-layer
-projection weights (attn q/k/v/o and FFN gate/up/down, as the same fused
-qkv/gate_up groups the loader uploads) through the same paged VRAM machinery,
-but schedule-driven instead of LRU: a dense forward visits layers in one fixed
-order, so residency follows the cyclic-sweep policy of `Pager::schedule` (§1)
-and nothing is read back. Every miss is known in advance and rides a recorded
+`Op::Linear` projection weights whose bytes upload unmodified from the mmap —
+classic attention (`attn_q/k/v`, `attn_qkv`, `attn_output`, `attn_gate`, QSA/MSA
+`indexer.{q,k}_proj`, as the same fused qkv/gate_up groups the loader uploads),
+MLA (`attn_q_a`, `attn_q_b` / `attn_q`, `attn_kv_a_mqa`, `attn_output`,
+`attn_gate`, indexer projections), Qwen3.5 DeltaNet (`attn_qkv`, `attn_gate`,
+`ssm_beta`, `ssm_alpha`, `ssm_out`), KDA, Mamba-2, LFM short-conv
+(`shortconv.in_proj`, `shortconv.out_proj`), dense FFN (`ffn_gate`, `ffn_up`,
+`ffn_down`), and Gemma 4 per-layer input projections (`inp_gate`, `proj`) —
+through the same paged VRAM machinery, but schedule-driven instead of LRU: a
+dense forward visits layers in one fixed order, so residency follows the
+cyclic-sweep policy of `Pager::schedule` (§1) and nothing is read back. Weights
+rewritten at load (NEOX-permuted `attn_q`/`attn_k`/`attn_qkv`, `bailingmoe3` VL
+M-RoPE MLA projections, `qwen3next` split `ssm_in`/`ssm_ba`) or consumed by
+non-`Op::Linear` ops (`attn_k_b`/`attn_v_b` via `Op::Mla`, `shortconv.conv`,
+`ssm_conv1d`, `indexer_compressor_ape`), along with embeddings, `lm_head`, norms
+and biases, stay resident. Every miss is known in advance and rides a recorded
 ring-to-arena copy on the pipelined, fenced-half staging ring the MoE path uses,
 so the host's memcpys for later layers overlap the GPU's execution of earlier
 ones. Streamed dispatches are the ordinary dense kernels reading the pool arena

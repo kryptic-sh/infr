@@ -640,3 +640,128 @@ fn synthetic_hy_v4_regenerate_llama_cpp_fixtures() {
         }
     }
 }
+
+/// Dense `hy_v4` MLA fixture (all layers dense, no MoE experts) with optional DSA indexer.
+fn hy_v4_dense_model(with_dsa: bool) -> SyntheticModel {
+    let mut m = hy_v4_model(with_dsa);
+    for (k, v) in &mut m.meta {
+        if k == "hy_v4.leading_dense_block_count" {
+            *v = Meta::U32(N_LAYER as u32);
+        } else if k == "hy_v4.expert_shared_count" {
+            *v = Meta::U32(0);
+        }
+    }
+    m.meta.retain(|(k, _)| {
+        ![
+            "hy_v4.expert_count",
+            "hy_v4.expert_used_count",
+            "hy_v4.expert_feed_forward_length",
+            "hy_v4.expert_weights_norm",
+            "hy_v4.expert_weights_scale",
+            "hy_v4.expert_gating_func",
+            "hy_v4.swiglu_clamp_exp",
+        ]
+        .contains(&k.as_str())
+    });
+    m.tensors.retain(|t| {
+        ![".ffn_gate_inp.", ".exp_probs_b.", "_exps.", "_shexp."]
+            .iter()
+            .any(|pat| t.name.contains(pat))
+    });
+    for l in DENSE_LEAD..N_LAYER {
+        for (role, shape, fill) in [
+            ("ffn_gate", vec![NE, NFF], Fill::Rand(0.4)),
+            ("ffn_up", vec![NE, NFF], Fill::Rand(0.4)),
+            ("ffn_down", vec![NFF, NE], Fill::Rand(0.25)),
+        ] {
+            m.tensors.push(TensorSpec::new(
+                format!("blk.{l}.{role}.weight"),
+                shape,
+                fill,
+            ));
+        }
+    }
+    m
+}
+
+#[test]
+fn synthetic_hy_v4_dense_mla_runs_cpu() {
+    for with_dsa in [false, true] {
+        let model = hy_v4_dense_model(with_dsa);
+        let tmp = TempGguf::write(&format!("hyv4-dense-mla-cpu-{with_dsa}"), &model);
+        let loaded = load(&tmp, ORACLE_KV).expect("dense MLA load");
+        assert!(loaded.config().moe.is_none());
+        let logits = loaded
+            .prefill_logits_cpu(LONG_PROMPT)
+            .expect("dense MLA cpu prefill");
+        assert_eq!(logits.len(), VOCAB);
+        assert!(logits.iter().all(|v| v.is_finite()));
+    }
+}
+
+/// Dense MLA (`attn_q_a`, `attn_q_b`, `attn_kv_a_mqa`, `attn_output`, `attn_gate`, plus DSA
+/// indexer `indexer.{attn_k,attn_q_b,proj}`) streams under a tight `paging.cache` budget while
+/// keeping `attn_k_b`/`attn_v_b` resident, and matches the all-resident Vulkan run.
+#[cfg(not(target_os = "macos"))]
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn synthetic_hy_v4_dense_mla_vulkan_streams_under_tight_budget_and_matches_resident() {
+    use infr_core::Backend;
+    let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let combined_gu = vk.capabilities().combined_gu;
+    let gate_up_groups = if combined_gu { 1 } else { 2 };
+    for with_dsa in [false, true] {
+        let model = hy_v4_dense_model(with_dsa);
+        let tmp = TempGguf::write(&format!("hyv4-dense-mla-vk-{with_dsa}"), &model);
+        let expected_groups = N_LAYER * (5 + gate_up_groups + 1) + if with_dsa { 2 * 3 } else { 0 };
+        let load_with_cfg = |stream: bool| {
+            let mut ec = kv_config("f16");
+            if stream {
+                ec.kernels
+                    .vulkan
+                    .tune
+                    .pin("memory.placement", "device_local");
+                ec.paging.cache = Some(infr_core::SizeSpec::Bytes(64 * 1024));
+                ec.paging.dram = Some(infr_core::SizeSpec::Bytes(0));
+            }
+            infr_llama::SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(ec))
+                .expect("dense MLA load")
+        };
+        let resident = load_with_cfg(false);
+        let streamed = load_with_cfg(true);
+        let want = resident
+            .prefill_logits_vulkan(LONG_PROMPT)
+            .expect("resident dense MLA vulkan prefill");
+        let got = streamed
+            .prefill_logits_vulkan(LONG_PROMPT)
+            .expect("streamed dense MLA vulkan prefill");
+        assert_eq!(
+            want.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            "with_dsa={with_dsa}: streamed prefill logits diverged from resident"
+        );
+
+        let mut res_sess = resident.vulkan_session(128).expect("resident session");
+        let mut res_ids = Vec::new();
+        resident
+            .generate_vulkan_session_ids(&mut res_sess, LONG_PROMPT, 6, |id| res_ids.push(id))
+            .expect("resident dense MLA vulkan gen");
+
+        let mut st_sess = streamed.vulkan_session(128).expect("streamed session");
+        let mut st_ids = Vec::new();
+        streamed
+            .generate_vulkan_session_ids(&mut st_sess, LONG_PROMPT, 6, |id| st_ids.push(id))
+            .expect("streamed dense MLA vulkan gen");
+        let totals = st_sess
+            .dense_pager_totals()
+            .expect("dense MLA streamed session must report dense pager totals");
+        assert_eq!(totals.groups, expected_groups, "with_dsa={with_dsa}");
+        assert!(
+            totals.vram.evictions > 0,
+            "with_dsa={with_dsa}: tight budget must evict ({totals:?})"
+        );
+        assert_eq!(st_ids, res_ids, "with_dsa={with_dsa}");
+    }
+}

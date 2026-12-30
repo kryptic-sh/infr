@@ -46,6 +46,8 @@ mod sc;
 mod session_state;
 #[cfg(not(target_os = "macos"))]
 mod stream_fit;
+#[cfg(not(target_os = "macos"))]
+mod stream_groups;
 mod verify;
 mod weights;
 pub(crate) mod wshape;

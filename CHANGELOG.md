@@ -881,6 +881,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Expanded dense per-layer weight streaming to all eligible linear
+  projections** — `dense_stream_groups` (now in `seam/stream_groups.rs`) now
+  streams LFM3 short-conv (`shortconv.{in_proj,out_proj}`), Qwen3.5 DeltaNet /
+  KDA / Mamba-2 linear projections, Gemma 4 per-layer input (`inp_gate`,
+  `proj`), and MLA + indexer linear projections (while keeping load-time
+  rewritten and non-`Linear` tensors resident).
 - **Migrated `infr-metal` from legacy `metal` (`0.33`) and `objc` (`0.2`) to
   `objc2-metal`** — switched to minimal-feature `objc2` (`0.6.5`), `objc2-metal`
   (`0.3.2`), and `objc2-foundation` (`0.3.2`) matching `crcbl-mtl`, eliminating

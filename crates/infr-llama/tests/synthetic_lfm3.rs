@@ -460,6 +460,86 @@ fn synthetic_lfm3_vulkan_reads_an_f16_conv_kernel() {
     assert!(err < 2e-2, "Vulkan misses the CPU by {err}");
 }
 
+/// LFM3's `shortconv.in_proj`, `shortconv.out_proj`, and `attn_gate` stream under a tight
+/// `paging.cache` budget (evicting between layers) and produce identical logits and generated tokens
+/// to the all-resident Vulkan run.
+#[cfg(not(target_os = "macos"))]
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn synthetic_lfm3_vulkan_streams_under_tight_budget_and_matches_resident() {
+    use infr_core::Backend;
+    let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let combined_gu = vk.capabilities().combined_gu;
+    let gate_up_groups = if combined_gu { 1 } else { 2 };
+    // 2 shortconv layers (in_proj, out_proj + FFN) + 2 attention layers (q, k, v, out, attn_gate + FFN).
+    let expected_groups = 2 * (2 + gate_up_groups + 1) + 2 * (5 + gate_up_groups + 1);
+    for (tag, model) in [
+        ("lfm3-stream-f32", lfm3_model()),
+        ("lfm3-stream-quant", lfm3_model_with(256, true)),
+    ] {
+        let tmp = TempGguf::write(tag, &model);
+        let load_with_cfg = |stream: bool| {
+            let mut cfg = infr_testkit::env_device_config();
+            if stream {
+                cfg.kernels
+                    .vulkan
+                    .tune
+                    .pin("memory.placement", "device_local");
+                cfg.paging.cache = Some(infr_core::SizeSpec::Bytes(64 * 1024));
+                cfg.paging.dram = Some(infr_core::SizeSpec::Bytes(0));
+            }
+            infr_llama::SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(cfg))
+                .expect("synthetic lfm3 load")
+        };
+        let resident_model = load_with_cfg(false);
+        let streamed_model = load_with_cfg(true);
+        let resident_logits = resident_model
+            .prefill_logits_vulkan(PROMPT)
+            .expect("resident vulkan prefill");
+        let streamed_logits = streamed_model
+            .prefill_logits_vulkan(PROMPT)
+            .expect("streamed vulkan prefill");
+        assert_eq!(
+            resident_logits
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            streamed_logits
+                .iter()
+                .map(|v| v.to_bits())
+                .collect::<Vec<_>>(),
+            "{tag}: streamed prefill logits diverged from resident"
+        );
+
+        let mut res_sess = resident_model.vulkan_session(64).expect("resident session");
+        let mut res_ids = Vec::new();
+        resident_model
+            .generate_vulkan_session_ids(&mut res_sess, PROMPT, 6, |id| res_ids.push(id))
+            .expect("resident vulkan gen");
+        assert!(res_sess.dense_pager_totals().is_none());
+
+        let mut st_sess = streamed_model.vulkan_session(64).expect("streamed session");
+        let mut st_ids = Vec::new();
+        streamed_model
+            .generate_vulkan_session_ids(&mut st_sess, PROMPT, 6, |id| st_ids.push(id))
+            .expect("streamed vulkan gen");
+        let totals = st_sess
+            .dense_pager_totals()
+            .expect("lfm3 streamed session must report dense pager totals");
+        assert_eq!(totals.groups, expected_groups, "{tag}: streamed groups");
+        assert!(
+            totals.vram.evictions > 0,
+            "{tag}: tight budget must evict ({totals:?})"
+        );
+        assert_eq!(
+            st_ids, res_ids,
+            "{tag}: streamed tokens diverged from resident"
+        );
+    }
+}
+
 /// The fixture's token ids and logits: `# tokens:` names the ids, every other non-`#` line is one
 /// logit.
 fn read_oracle_fixture() -> (Vec<u32>, Vec<f32>) {

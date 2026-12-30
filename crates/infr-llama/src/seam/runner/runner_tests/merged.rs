@@ -248,3 +248,78 @@ fn a_scale_on_a_merged_weight_applies_like_split_parts() {
         }
     }
 }
+
+/// Dense Qwen3.5 DeltaNet (`attn_qkv`, `attn_gate`, `ssm_beta`, `ssm_alpha`, `ssm_out` plus
+/// full-attention and FFN projections) streams under a tight `paging.cache` budget (split and
+/// merged) and matches the all-resident Vulkan logits bit-for-bit.
+#[cfg(not(target_os = "macos"))]
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn qwen35_deltanet_vulkan_streams_under_tight_budget_and_matches_resident() {
+    use infr_core::backend::Backend as _;
+    let res_ec = EngineConfig::default();
+    let Some(res_vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new_with(
+        std::sync::Arc::new(res_ec.clone()),
+    )) else {
+        return;
+    };
+    let combined = res_vk.capabilities().combined_gu;
+    let mut stream_ec = EngineConfig::default();
+    stream_ec
+        .kernels
+        .vulkan
+        .tune
+        .pin("memory.placement", "device_local");
+    stream_ec.paging.cache = Some(infr_core::SizeSpec::Bytes(64 * 1024));
+    stream_ec.paging.dram = Some(infr_core::SizeSpec::Bytes(0));
+
+    for (tag, model) in [
+        ("q35-stream-f32", split_model("qwen35", DType::F32)),
+        ("q35-stream-q8", split_model("qwen35", DType::Q8_0)),
+        ("q35-stream-merged-q8", merged_model("qwen35", DType::Q8_0)),
+    ] {
+        let mut want = Vec::new();
+        with_vulkan_run(
+            &res_vk,
+            &format!("{tag}-res"),
+            &model,
+            res_ec.clone(),
+            32,
+            |_| {},
+            |vk, run| {
+                run(vk, &Q35_FIRST, 1, &mut None, None, Some(&mut want));
+                assert!(vk.dense_pager_totals().is_none());
+            },
+        );
+        let stream_vk =
+            infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(stream_ec.clone()))
+                .expect("streamed vulkan device");
+        let (g, cfg) = open_synthetic(&format!("{tag}-groups"), &model);
+        let expected_groups = dense_stream_groups(&g, &cfg, &stream_ec, combined).len();
+        let mut got = Vec::new();
+        with_vulkan_run(
+            &stream_vk,
+            &format!("{tag}-st"),
+            &model,
+            stream_ec.clone(),
+            32,
+            |_| {},
+            |vk, run| {
+                run(vk, &Q35_FIRST, 1, &mut None, None, Some(&mut got));
+                let totals = vk
+                    .dense_pager_totals()
+                    .expect("qwen35 streamed run must install dense pager");
+                assert_eq!(totals.groups, expected_groups, "{tag}: streamed groups");
+                assert!(
+                    totals.vram.evictions > 0,
+                    "{tag}: tight budget must evict ({totals:?})"
+                );
+            },
+        );
+        assert_eq!(
+            bits(&got),
+            bits(&want),
+            "{tag}: streamed logits diverged from resident"
+        );
+    }
+}

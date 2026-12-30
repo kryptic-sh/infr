@@ -1,4 +1,4 @@
-//! `ln`, `ln_1p`, and the natural-log core they share with `powf`.
+//! `ln`, `ln_1p`, `ln_f64`, and the natural-log core they share with `powf`.
 //!
 //! **Method** (Tang's table-driven logarithm, ACM TOMS 16, 1990, with CORE-MATH's
 //! fast-then-accurate structure): for a positive binary64 `u` with at most 33 significant bits,
@@ -20,10 +20,14 @@
 //! **Accurate path.** The same decomposition in double-double, `ln(1 + z)` to degree 17
 //! (remainder below `2^-118` relative): relative error below `2^-100`. `ln x` is irrational for
 //! binary32 `x != 1` (Lindemann), so no input is an exact rounding boundary.
+//!
+//! **`ln_f64`.** Accepts arbitrary positive binary64 inputs (scaling subnormals into the normal
+//! range) and evaluates the same decomposition in double-double using `two_prod` so full
+//! 53-bit significands and 11-bit exponents keep ~100 bits before rounding once to binary64.
 
-use super::NAN;
 use super::dd::{Dd, dd_to_f32, exp2i, horner, horner_dd, round_if_clear, two_prod, two_sum};
 use super::tables::{LN2_1, LN2_2, LN2_3, LOG_L, LOG_R, LOG1P_C};
+use super::{NAN, NAN_F64};
 
 /// The fast paths' relative error allowance.
 pub(super) const LN_EPS: f64 = exp2i(-49);
@@ -203,4 +207,140 @@ fn ln_1p_accurate(x: f32) -> f32 {
 #[inline]
 pub(super) fn abs(v: f64) -> f64 {
     f64::from_bits(v.to_bits() & !(1u64 << 63))
+}
+
+/// `ln(x)` for binary64 `x`: [`NAN_F64`] for NaN and negative `x`, `-inf` at `±0`, `+inf` at
+/// `+inf`, `+0` at `1`.
+///
+/// Uses only deterministic IEEE 754 binary64 `+ - * /` and bit operations (no platform `libm`, no
+/// `mul_add`), reducing `x` with `LOG_R` and `LOG_L` in double-double arithmetic via Dekker's
+/// `two_prod` so full 53-bit inputs evaluate to ~100 bits before rounding once to binary64.
+pub fn ln_f64(x: f64) -> f64 {
+    if x.is_nan() || x < 0.0 {
+        return NAN_F64;
+    }
+    if x == 0.0 {
+        return f64::NEG_INFINITY;
+    }
+    if x == f64::INFINITY {
+        return x;
+    }
+    if x == 1.0 {
+        return 0.0;
+    }
+    let mut u = x;
+    let mut e_adj = 0i32;
+    if (u.to_bits() >> 52) & 0x7ff == 0 {
+        // Subnormal binary64: scale into the normal range before extracting exponent and interval.
+        u *= exp2i(54);
+        e_adj = -54;
+    }
+    let bits = u.to_bits();
+    let mut e = ((bits >> 52) & 0x7ff) as i32 - 1023 + e_adj;
+    let i = ((bits >> 45) & 127) as usize;
+    let mut m = f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000);
+    if i >= 64 {
+        m *= 0.5;
+        e += 1;
+    }
+    // `m * LOG_R[i]` is exact as a double-double (`0.75 <= m < 1.5`, `LOG_R[i]` in `(0.66, 1.34)`),
+    // and `p.hi - 1.0` is exact by Sterbenz's lemma (`0.99 < p.hi < 1.01`).
+    let p = two_prod(m, LOG_R[i]);
+    let zd = two_sum(p.hi - 1.0, p.lo);
+    let poly = zd.mul(horner_dd(zd, &LOG1P_C[1..18]));
+    let ef = e as f64;
+    // `|ef| <= 1074` (11 bits) and `LN2_1` has 44 significant bits, so `two_prod` keeps the
+    // product exact across the entire binary64 exponent range.
+    let eln2 = two_prod(ef, LN2_1)
+        .add(two_prod(ef, LN2_2))
+        .add_f(ef * LN2_3);
+    let d = eln2.add(Dd::from_pair(LOG_L[i])).add(poly);
+    d.hi + d.lo
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ln_f64_matches_reference_and_handles_edge_cases() {
+        // Exact identity at 1.0 (+0.0, not -0.0).
+        assert_eq!(ln_f64(1.0).to_bits(), 0.0f64.to_bits());
+
+        // Zeros and +inf.
+        assert_eq!(ln_f64(0.0).to_bits(), f64::NEG_INFINITY.to_bits());
+        assert_eq!(ln_f64(-0.0).to_bits(), f64::NEG_INFINITY.to_bits());
+        assert_eq!(ln_f64(f64::INFINITY).to_bits(), f64::INFINITY.to_bits());
+
+        // Negative values and all NaN flavors return the canonical binary64 NaN.
+        let canon_nan = NAN_F64.to_bits();
+        for bad in [
+            -1.0,
+            -f64::MIN_POSITIVE,
+            -f64::from_bits(1),
+            f64::NEG_INFINITY,
+            f64::NAN,
+            -f64::NAN,
+            f64::from_bits(0x7ff0_0000_0000_0001),
+            f64::from_bits(0xfff1_2345_6789_abcd),
+        ] {
+            assert_eq!(ln_f64(bad).to_bits(), canon_nan, "bad input {bad:?}");
+        }
+
+        // Exact e -> 1.0 within < 1e-15.
+        assert!((ln_f64(std::f64::consts::E) - 1.0).abs() < 1e-15);
+
+        // All powers of 2 across the full binary64 exponent range (subnormals included).
+        for exp in -1074i32..=1023 {
+            let x = if exp < -1022 {
+                f64::from_bits(1u64 << (exp + 1074))
+            } else {
+                f64::from_bits(((exp + 1023) as u64) << 52)
+            };
+            let got = ln_f64(x);
+            let want = (exp as f64) * std::f64::consts::LN_2;
+            let tol = if exp == 0 { 0.0 } else { 1e-14 * want.abs() };
+            assert!((got - want).abs() <= tol, "2^{exp}: got {got}, want {want}");
+        }
+
+        // Large/small positives, near-1 boundaries, and dense sweep across magnitudes.
+        let mut samples = vec![
+            f64::from_bits(1),
+            f64::from_bits(0x000f_ffff_ffff_ffff),
+            f64::MIN_POSITIVE,
+            f64::MAX,
+            1.0 - f64::EPSILON * 0.5,
+            1.0 + f64::EPSILON,
+            1.0 + 1.0 / 128.0,
+            1.5 - f64::EPSILON,
+            0.75 - f64::EPSILON * 0.5,
+            0.75,
+            1.5,
+            10.0,
+            1e-100,
+            1e100,
+            1e-300,
+            1e300,
+        ];
+        let mut rng = rngr::XorShift64::new(0x9E37_79B9_7F4A_7C15);
+        for _ in 0..10_000 {
+            // Random finite positive binary64 across all normal and subnormal exponents.
+            let raw = rng.next_u64() & 0x7fff_ffff_ffff_ffff;
+            let v = f64::from_bits(raw);
+            if v > 0.0 && v.is_finite() && v != 1.0 {
+                samples.push(v);
+            }
+        }
+        for x in samples {
+            let got = ln_f64(x);
+            let want = x.ln();
+            let err = (got - want).abs();
+            let tol = 1e-14 * want.abs();
+            assert!(
+                err <= tol,
+                "x={x:e} ({:016x}): got={got}, want={want}, err={err:e}",
+                x.to_bits()
+            );
+        }
+    }
 }

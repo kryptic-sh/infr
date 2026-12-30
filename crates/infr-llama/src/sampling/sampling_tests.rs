@@ -99,8 +99,7 @@ fn token_logprob_ignores_temperature() {
 /// reported value by the same amount.
 #[test]
 fn token_logprob_is_the_log_softmax_of_a_vocabulary_sized_row() {
-    /// The report's own roundings: the binary32 logarithm of the normalizer and the final
-    /// binary32 value, each half an ulp of a number below 32.
+    /// The report's final binary32 rounding (half an ulp of a number below 32), with margin.
     const BOUND: f64 = 1e-5;
     let mut rng = rngr::Lcg64::new(0x9E37_79B9_7F4A_7C15);
     let logits: Vec<f32> = (0..151_936)
@@ -133,6 +132,24 @@ fn token_logprob_is_the_log_softmax_of_a_vocabulary_sized_row() {
         }
     }
     eprintln!("worst error {worst:e} against the bound {BOUND:e}");
+}
+
+/// With a binary64 logarithm on the normalizer (`math::ln_f64`), a large normalizer no longer
+/// shifts the log-probability by a few `1e-7`: here the old binary32 `math::ln(sum as f32)`
+/// gave an error of ~9.3e-7 against the `f64` reference, while binary64 stays well below `1e-7`.
+#[test]
+fn token_logprob_normalizer_avoids_binary32_logarithm_error() {
+    let tail = f32::from_bits(0xbf1b_7a78); // -0.607337474822998
+    let mut logits = vec![0.0f32; 12_000];
+    logits.push(tail);
+    let lse = (12_000.0f64 + f64::from(tail).exp()).ln();
+    let want = f64::from(tail) - lse;
+    let lp = token_logprob(&logits, 12_000, 1);
+    let err = (f64::from(lp.logprob) - want).abs();
+    assert!(err < 5e-8, "got {}, want {want}, err {err:e}", lp.logprob);
+    assert_eq!(lp.logprob, want as f32);
+    let top_want = -lse;
+    assert_eq!(lp.top[0].logprob, top_want as f32);
 }
 
 #[test]

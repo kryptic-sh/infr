@@ -81,7 +81,7 @@ mod fast_path_tests;
 
 pub use erf::{erf, gelu_erf};
 pub use exp::{exp, expm1, tanh};
-pub use log::{ln, ln_1p};
+pub use log::{ln, ln_1p, ln_f64};
 pub use pow::powf;
 pub use rope::{ROPE_ANGLE_MAX, rope_freqs, rope_sin_cos};
 pub use slices::{
@@ -92,8 +92,11 @@ pub use trig::{cos, sin, sin_cos};
 
 use exp::{exp_lane, tanh_lane};
 
-/// The one NaN every function here returns: the positive quiet NaN with an empty payload.
+/// The one NaN every binary32 function here returns: the positive quiet NaN with an empty payload.
 pub const NAN: f32 = f32::from_bits(0x7fc0_0000);
+
+/// The one NaN every binary64 function here returns: the positive quiet NaN with an empty payload.
+pub const NAN_F64: f64 = f64::from_bits(0x7ff8_0000_0000_0000);
 
 /// `v`, or [`NAN`] if `v` is any NaN.
 #[inline(always)]

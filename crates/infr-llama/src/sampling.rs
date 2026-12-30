@@ -436,12 +436,12 @@ pub(crate) fn token_logprob(
     // of a normalized probability, so a token whose probability underflows binary32 still gets
     // its finite value. The normalizer is summed in binary64, because a binary32 running sum over
     // a whole vocabulary accumulates a rounding error per term and shifts every reported value by
-    // the same amount. Its logarithm is binary32 (`math::ln`, correctly rounded): platform `ln`
-    // is barred here because its last bits differ across platforms (`tests/no_platform_libm.rs`
-    // in `infr-core`), and `infr_core::math` has no binary64 logarithm.
+    // the same amount. Its logarithm is binary64 (`math::ln_f64`, deterministic pure-Rust):
+    // platform `ln` is barred here because its last bits differ across platforms
+    // (`tests/no_platform_libm.rs` in `infr-core`).
     let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let sum: f64 = logits.iter().map(|&l| f64::from(math::exp(l - max))).sum();
-    let norm = f64::from(max) + f64::from(math::ln(sum as f32));
+    let norm = f64::from(max) + math::ln_f64(sum);
     // A `-inf` logit, or a value past binary32's range, has no finite report: clamped, as below.
     let logprob_of = |l: f32| ((f64::from(l) - norm) as f32).max(LOGPROB_FLOOR);
     let logprob = logits

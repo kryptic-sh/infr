@@ -20,13 +20,14 @@ allowlist.
 
 ## What it guarantees
 
-| Function                                   | Correct rounding                     | Verified by                                |
-| ------------------------------------------ | ------------------------------------ | ------------------------------------------ |
-| `exp`, `ln`, `ln_1p`, `tanh`               | every binary32 input                 | exhaustive test, all 2^32 inputs           |
-| `sin`, `cos`, `sin_cos`                    | every binary32 input                 | exhaustive test, all 2^32 inputs           |
-| `powf`                                     | every input tested, not proven       | known answers, grid hash, review (below)   |
-| `sigmoid`, `silu`, `gelu_tanh`, `softplus` | not correctly rounded: deterministic | the call sites' own expressions, see below |
-| the slice functions                        | equal to the scalar function         | exhaustive identity test, all 2^32 inputs  |
+| Function                                   | Correct rounding                                                                                 | Verified by                                              |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------ | -------------------------------------------------------- |
+| `exp`, `ln`, `ln_1p`, `tanh`               | every binary32 input                                                                             | exhaustive test, all 2^32 inputs                         |
+| `sin`, `cos`, `sin_cos`                    | every binary32 input                                                                             | exhaustive test, all 2^32 inputs                         |
+| `powf`                                     | every input tested, not proven                                                                   | known answers, grid hash, review (below)                 |
+| `ln_f64`                                   | deterministic binary64 (~100-bit double-double, not proven correctly rounded on all 2^64 inputs) | unit test across powers of 2, subnormals, and edge cases |
+| `sigmoid`, `silu`, `gelu_tanh`, `softplus` | not correctly rounded: deterministic                                                             | the call sites' own expressions, see below               |
+| the slice functions                        | equal to the scalar function                                                                     | exhaustive identity test, all 2^32 inputs                |
 
 **Platforms.** The bits depend on nothing but IEEE 754 arithmetic, so they
 should be the same everywhere. What has been run: Windows (MSVC) and Linux
@@ -57,19 +58,21 @@ platform function was wrong.
 
 ## Special values and NaN
 
-**One NaN.** Every function, scalar and slice, returns exactly `math::NAN`
-(`0x7fc00000`, the positive quiet NaN with no payload) whenever its result is
-NaN: for any NaN input — quiet or signalling, any payload, either sign — and for
-an invalid operation. The code selects it explicitly instead of leaving it to
-the hardware, because x86 and AArch64 differ: x86 generates `0xffc00000` for an
-invalid operation and propagates input payloads, AArch64's default NaN is
-`0x7fc00000`. The grid hashes hash the real result bits, NaN inputs of each kind
-included, so a NaN that slipped through would change them.
+**One NaN.** Every binary32 function, scalar and slice, returns exactly
+`math::NAN` (`0x7fc00000`, the positive quiet NaN with no payload) — and
+binary64 `ln_f64` returns `math::NAN_F64` (`0x7ff8_0000_0000_0000`) — whenever
+its result is NaN: for any NaN input — quiet or signalling, any payload, either
+sign — and for an invalid operation. The code selects it explicitly instead of
+leaving it to the hardware, because x86 and AArch64 differ: x86 generates
+`0xffc00000` for an invalid operation and propagates input payloads, AArch64's
+default NaN is `0x7fc00000`. The grid hashes hash the real result bits, NaN
+inputs of each kind included, so a NaN that slipped through would change them.
 
 | Function    | Special results                                                                                                                                            |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `exp`       | `exp(±0) = 1`; `+inf` from about 88.72 up and at `+inf`; `+0` from about -103.97 down and at `-inf`                                                        |
 | `ln`        | `-inf` at `±0`, NaN for `x < 0` (`-inf` included), `+inf` at `+inf`, `+0` at 1                                                                             |
+| `ln_f64`    | `-inf` at `±0`, `NAN_F64` for `x < 0` (`-inf` included) and any NaN, `+inf` at `+inf`, `+0` at 1                                                           |
 | `ln_1p`     | `±0` at `±0`, `-inf` at -1, NaN below -1, `+inf` at `+inf`                                                                                                 |
 | `tanh`      | `±0` at `±0`, `±1` beyond about 9.01 and at `±inf`                                                                                                         |
 | `sin`       | `±0` at `±0`, NaN at `±inf`                                                                                                                                |
@@ -600,13 +603,15 @@ f32).
 
 ## How it works
 
-`infr_core::math`: `exp`, `ln`, `ln_1p`, `tanh`, `sin_cos`, `powf` for f32, and
-thin `sigmoid`, `silu`, `gelu_tanh`, `softplus` built on them. Chosen over a
-pure-Rust libm dependency (a new dependency, not correctly rounded, with
-arch-specific paths to audit **[I]**) and over simple polynomials (accurate to a
-ULP or two, so test expectations would encode the implementation). (From the CPU
-bit-identity plan §2, last present at `90540239`; **[I]** is that plan's tag for
-inferred.)
+`infr_core::math`: `exp`, `ln`, `ln_1p`, `tanh`, `sin_cos`, `powf` for f32,
+`ln_f64` for f64 (used by the logprobs normalizer; evaluates Tang's reduction in
+double-double with `two_prod` to ~100 bits and rounds once to binary64, without
+proving correct rounding over all 2^64 inputs), and thin `sigmoid`, `silu`,
+`gelu_tanh`, `softplus` built on the f32 functions. Chosen over a pure-Rust libm
+dependency (a new dependency, not correctly rounded, with arch-specific paths to
+audit **[I]**) and over simple polynomials (accurate to a ULP or two, so test
+expectations would encode the implementation). (From the CPU bit-identity plan
+§2, last present at `90540239`; **[I]** is that plan's tag for inferred.)
 
 CORE-MATH's design for binary32: evaluate in binary64 with a proven error bound;
 when every real number within that bound rounds to the same binary32, that is
@@ -631,14 +636,14 @@ there. For the others the check stays; over all 2^32 inputs:
 
 Each source file states its algorithm, its sources and its error bounds:
 
-| File        | Functions             | Reduction                                                   |
-| ----------- | --------------------- | ----------------------------------------------------------- |
-| `exp.rs`    | `exp`, `tanh`         | `x = k ln2/N + r`, table of `2^(j/N)`, `N` 256 (`exp`), 64  |
-| `log.rs`    | `ln`, `ln_1p`         | 128-entry reciprocal table on the significand               |
-| `trig.rs`   | `sin`, `cos`          | Cody–Waite below `2^22`, Payne–Hanek (bits of `2/pi`) above |
-| `pow.rs`    | `powf`                | `exp(y ln x)` in double-double, exact cases by integers     |
-| `dd.rs`     | double-double         | error-free transformations, rounding to binary32            |
-| `tables.rs` | constants (generated) |                                                             |
+| File        | Functions               | Reduction                                                   |
+| ----------- | ----------------------- | ----------------------------------------------------------- |
+| `exp.rs`    | `exp`, `tanh`           | `x = k ln2/N + r`, table of `2^(j/N)`, `N` 256 (`exp`), 64  |
+| `log.rs`    | `ln`, `ln_1p`, `ln_f64` | 128-entry reciprocal table on the significand               |
+| `trig.rs`   | `sin`, `cos`            | Cody–Waite below `2^22`, Payne–Hanek (bits of `2/pi`) above |
+| `pow.rs`    | `powf`                  | `exp(y ln x)` in double-double, exact cases by integers     |
+| `dd.rs`     | double-double           | error-free transformations, rounding to binary32            |
+| `tables.rs` | constants (generated)   |                                                             |
 
 ## Tests
 

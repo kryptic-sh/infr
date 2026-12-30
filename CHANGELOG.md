@@ -124,14 +124,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   now group into one logical model with least-loaded + round-robin request
   routing (deprioritizing poisoned replicas), deduplicated `/v1/models`, and
   aggregated Prometheus `/metrics` without duplicate label series.
-- **Vulkan multi-GPU performance optimizations (`multi-gpu-perf` S1–S4)** —
+- **Vulkan multi-GPU performance optimizations (`multi-gpu-perf` S1–S5)** —
   parallelized per-rank segment and all-reduce execution across GPUs in TP and
   EP (`multi::run_ranks_parallel`), consolidated P2P gather copies + ascending
   peer-order `f32` Add reduction into one command buffer/submit/fence wait per
   rank (plus parallelized host-bounce transfers), enabled GPU-resident decode
   fast paths (`decode_replay`, `gpu_sample`, `argmax_rows`, `embed_gather` on
-  TP/EP, `gpu_penalties` on Pipeline), and sharded fused QKV and Gate+Up
-  projections (`WBytes::Concat` and flat fused weights) in TP.
+  TP/EP, `gpu_penalties` on Pipeline), sharded fused QKV and Gate+Up projections
+  (`WBytes::Concat` and flat fused weights) in TP, and added opt-in
+  `multi.allreduce_dtype` (`INFR_MULTI_ALLREDUCE_DTYPE`, default `f32`, opt-in
+  `f16`/`bf16`) half-precision wire transport with `f32` accumulation.
 - **Multi-GPU (`[multi]`) support in `infr bench`** — wired `multi.pipeline`,
   `multi.tensor_parallel`, and `multi.expert_parallel` (with `*_p2p` flags and
   `infr run` precedence/validation rules) into `infr bench`, uploading weights

@@ -761,15 +761,19 @@ pub fn kv_fit_ctx_in_budget(
 /// - f32/bf16 need only a backend that reads them (Vulkan converts both to an f16 scratch for its
 ///   f16 attention, so there an f32 cache yields the f16 cache's numerics).
 ///
-/// Every one of those runs on cpu, vulkan and metal only. A side left unset, named with a word
-/// nothing parses, or gated out falls to f16: the KV precision is never lowered on its own. The
-/// `*_specified` flags play no part here: an unparsed name allocates f16.
+/// Every one of those runs on cpu, vulkan (single-device and multi-GPU `vulkan-*` wrappers:
+/// `vulkan-pipeline`, `vulkan-tensor-parallel`, `vulkan-expert-parallel`) and metal only. A side
+/// left unset, named with a word nothing parses, or gated out falls to f16: the KV precision is
+/// never lowered on its own. The `*_specified` flags play no part here: an unparsed name allocates
+/// f16.
 ///
 /// deepseek4's V side follows K ([`kv_v_fmt`]). Metal's q8 and f32 attention reads BOTH sides as
 /// one dtype, so there a mixed pair with either on one side is coupled to f16; the prepass formats
 /// expand each side to its own f16 scratch and compose freely.
 pub fn kv_ladder_fmts(cfg: &Config, ec: &EngineConfig, backend: &str) -> (DType, DType) {
-    let backend_ok = matches!(backend, "cpu" | "vulkan" | "metal");
+    // Multi-device Vulkan wrappers are named `vulkan-<scheme>` (see `seam::exl3`).
+    let backend_ok =
+        matches!(backend, "cpu" | "vulkan" | "metal") || backend.starts_with("vulkan-");
     let align_ok = kv_row_align_ok(cfg);
     let blk_ok = backend_ok && align_ok;
     let turbo_ok = backend_ok && kv_turbo_align_ok(cfg);

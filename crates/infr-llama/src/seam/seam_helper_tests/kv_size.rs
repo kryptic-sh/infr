@@ -234,6 +234,82 @@ fn kv_ladder_never_picks_q8_for_an_unset_pair() {
     }
 }
 
+/// Multi-GPU Vulkan wrappers (`vulkan-pipeline`, `vulkan-tensor-parallel`,
+/// `vulkan-expert-parallel`) honor named KV formats identically to single-device `"vulkan"`,
+/// while an unknown backend still falls back to f16 and `"cpu"` keeps honoring them.
+#[test]
+fn kv_ladder_honors_named_formats_on_multi_gpu_vulkan_backends() {
+    let cfg = kv_geometry(2, 128);
+    let unset = EngineConfig::default();
+    let cases = [
+        (DType::Q8_0, DType::Q8_0),
+        (DType::Q4_0, DType::Q4_0),
+        (DType::Iq4Nl, DType::Iq4Nl),
+        (DType::Turbo3, DType::Turbo3),
+        (DType::Bf16, DType::Bf16),
+        (DType::F32, DType::F32),
+        (DType::Q8_0, DType::F16),
+        (DType::F16, DType::Q8_0),
+        (DType::Q8_0, DType::Q4_0),
+    ];
+
+    for be in [
+        "vulkan",
+        "vulkan-pipeline",
+        "vulkan-tensor-parallel",
+        "vulkan-expert-parallel",
+        "cpu",
+    ] {
+        assert_eq!(
+            super::kv_ladder_fmts(&cfg, &unset, be),
+            (DType::F16, DType::F16),
+            "{be}: unset"
+        );
+        for (k, v) in cases {
+            let ec = kv_ec(Some(k), Some(v));
+            assert_eq!(
+                super::kv_ladder_fmts(&cfg, &ec, be),
+                (k, v),
+                "{be}: named {k:?}/{v:?}"
+            );
+            assert_eq!(
+                super::kv_session_fmts(&cfg, &ec, be).expect("non-MLA session"),
+                (k, v),
+                "{be}: session {k:?}/{v:?}"
+            );
+        }
+    }
+
+    // An unknown backend still falls back to f16 for every named format.
+    for (k, v) in cases {
+        let ec = kv_ec(Some(k), Some(v));
+        assert_eq!(
+            super::kv_ladder_fmts(&cfg, &ec, "unknown"),
+            (DType::F16, DType::F16),
+            "unknown: named {k:?}/{v:?} must fall back to f16"
+        );
+    }
+
+    // Multi-GPU Vulkan wrappers still enforce the GPU MLA f16-only rule in `kv_session_fmts`.
+    let mla = deepseek_v2_lite_kv();
+    let q8 = kv_ec(Some(DType::Q8_0), Some(DType::Q8_0));
+    for be in [
+        "vulkan-pipeline",
+        "vulkan-tensor-parallel",
+        "vulkan-expert-parallel",
+    ] {
+        assert_eq!(
+            super::kv_session_fmts(&mla, &unset, be).expect("unset MLA forced to f16"),
+            (DType::F16, DType::F16),
+            "{be}: MLA unset"
+        );
+        assert!(
+            super::kv_session_fmts(&mla, &q8, be).is_err(),
+            "{be}: MLA must refuse named non-f16"
+        );
+    }
+}
+
 // ── MLA (deepseek2) KV geometry + dtype gate ──────────────────────────────────────────────
 
 /// The KV-geometry fields of DeepSeek-V2-Lite-Chat, as `cpu_deepseek2_config` prints them off

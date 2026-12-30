@@ -995,6 +995,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Mistral tool-call ID normalization** — client-minted tool-call IDs
+  (`call_…`, `toolu_…`, etc.) are now deterministically normalized 1-to-1 to
+  nine-character ASCII alphanumeric IDs when rendering Mistral chat templates
+  that require them, keeping already-valid IDs and non-Mistral templates
+  unchanged.
 - **CLI weight watches now track the loaded model's own handles** — exposed
   `SeamModel::weight_watch`, `ParallelSeam::weight_watch`, and
   `ChatModel::weight_watch` (backed by `WeightWatch::for_model`) and threaded

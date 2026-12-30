@@ -2352,13 +2352,13 @@ fn attn_flash_coopmat_bda_parity() {
 /// match the host reference. A key inside that group's own causal span still multiplies
 /// its V by P = 0 (docs/backlog/masked-v-nan-left.md). Every build is forced through the
 /// knobs: each tile of the direct-read kernels and their `-DKV_COOPMAT_BDA` twins, the
-/// staged f16 and dequant builds, the register-O kernel, `attn_flash_sg` and the hd=256
-/// `attn_flash_own_bm16_hd256`, with `attn_flash.sg_rows` also on for builds it has no twin
-/// of (hd 64, BDA, staged, dequant, the non-warp partial), which must keep their own
-/// kernel; the `attn_flash.fresh_acc` twins of the direct-read builds run the same planted
-/// inputs. Each case asserts the build
-/// routing really made, which on a device short of shared memory is the small tile
-/// ([`flash_routed_build`]); a build the device cannot hold is listed, not run.
+/// staged f16 and dequant builds, the register-O kernel, `attn_flash_sg`, `attn_flash_sg_hd64`
+/// and the hd=256 `attn_flash_own_bm16_hd256`, with `attn_flash.sg_rows` also on for builds it
+/// has no twin of (hd 64 with `attn_flash.warp` off, BDA, staged, dequant, the non-warp
+/// partial), which must keep their own kernel; the `attn_flash.fresh_acc` twins of the
+/// direct-read builds run the same planted inputs. Each case asserts the build routing really
+/// made, which on a device short of shared memory is the small tile ([`flash_routed_build`]);
+/// a build the device cannot hold is listed, not run.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn attention_prefill_flash_masked_nonfinite_v() {
@@ -2522,6 +2522,12 @@ fn attention_prefill_flash_masked_nonfinite_v() {
             128,
             flash(off, false),
         ),
+        (
+            "attn_flash_sg_hd64_fa",
+            be_sg_fa("1", false, true),
+            64,
+            flash(off, false),
+        ),
         // `attn_flash.fresh_acc` on where a build has no twin: the staged build keeps its own.
         (
             "attn_flash_partial_stage",
@@ -2541,8 +2547,19 @@ fn attention_prefill_flash_masked_nonfinite_v() {
             128,
             flash(off, false),
         ),
+        (
+            "attn_flash_sg_hd64",
+            be_sg("1", false, true),
+            64,
+            flash(off, false),
+        ),
         // `attn_flash.sg_rows` on where attn_flash_sg has no build: the other knobs' pick.
-        ("attn_flash", be_sg("1", false, true), 64, flash(off, false)),
+        (
+            "attn_flash",
+            be_sg("1", false, false),
+            64,
+            flash(off, false),
+        ),
         (
             "attn_flash_warp_bda",
             be_sg("2", false, true),
@@ -2776,7 +2793,7 @@ fn flash_build_shared_bytes(name: &str) -> u32 {
     let name = name.strip_suffix("_fa").unwrap_or(name);
     if name.starts_with("attn_flash_reg") {
         flash_reg_tile_shared_bytes(if name.contains("_br64") { 64 } else { 128 })
-    } else if name == "attn_flash_sg" {
+    } else if name == "attn_flash_sg" || name == "attn_flash_sg_hd64" {
         FLASH_SG_SHARED_BYTES
     } else if name.starts_with("attn_flash_own") {
         let bm = if name.contains("_bm16") {

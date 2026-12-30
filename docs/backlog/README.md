@@ -252,7 +252,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [The fp32 decode of a streamed model is unmeasured past 4k](mx550-streamed-fp32-depth.md)
 - [The `mmv_mrow.untiled_int8` row for the MX550 is held: one prefill cell goes from 28.9% to 92.4% of its bound](mx550-untiled-int8-margin.md)
 - [The 32 MiB reserve row was removed after a deep fill; the reserve is unsized](mx550-vram-reserves.md)
-- [Other shaders that test for NaN/Inf, and two masked-V tests that skip on both GPUs](nonfinite-bit-tests.md)
+- [Other shaders that test for NaN/Inf](nonfinite-bit-tests.md)
 - [`VK_NV_cooperative_matrix2` is gated and has kernels; no device here reaches them](nvidia-coopmat2-unrun.md)
 - [Qwen3.5-0.8B prefill mixes F32 `native_q8_0` with int8 on the MX550](qwen35-mx550-mixed-prefill.md)
 - [Intel Xe1: register spills not yet audited](xe-anv-register-spills.md)

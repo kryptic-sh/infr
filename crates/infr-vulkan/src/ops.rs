@@ -444,6 +444,75 @@ pub mod tests {
         }
     }
 
+    fn run_rope_angle_test(be: &VulkanBackend, mode: u32, n: usize, x: &[f32]) -> Vec<f32> {
+        let spv = crate::kernels::spv_words(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/rope_angle_test.spv"
+        )));
+        let k = be.kernel("rope_angle_test", &spv, 2, 8);
+        let mut push = [0u8; 8];
+        push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&mode.to_ne_bytes());
+        let out_len = if mode == 0 { 2 * n } else { n };
+        be.run_kernel(k, &[x], out_len, &push, (n as u32).div_ceil(64))
+            .unwrap()
+    }
+
+    /// `exact_div.glsl` routes non-finite (quiet/signaling NaN, `+Inf`, `-Inf`) and signed zero
+    /// operands identically to the host's binary32 `a / b`, including sign bits of zeros and
+    /// infinities.
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn exact_div_routes_nonfinite_and_zero_operands_like_cpu() {
+        let be = VulkanBackend::new().unwrap();
+        let vals = [
+            0.0f32,
+            -0.0,
+            1e-40,
+            -3e-41,
+            1.0,
+            -1.0,
+            3.0,
+            -3.0,
+            1e38,
+            -3.4e38,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            f32::from_bits(0xffc0_0000),
+            f32::from_bits(0x7f80_0001),
+            f32::from_bits(0xff80_0001),
+            f32::from_bits(0x7fff_ffff),
+        ];
+        let pairs: Vec<f32> = vals
+            .iter()
+            .flat_map(|&a| vals.iter().flat_map(move |&b| [a, b]))
+            .collect();
+        let n = pairs.len() / 2;
+        let got = run_rope_angle_test(&be, 1, n, &pairs);
+        for (&[a, b], &g) in pairs.as_chunks::<2>().0.iter().zip(&got) {
+            let want = a / b;
+            let ok = if want.is_nan() {
+                g.is_nan()
+            } else {
+                g.to_bits() == want.to_bits()
+            };
+            assert!(
+                ok,
+                "exact_div({:#010x} [{}], {:#010x} [{}]) = {:#010x} [{}], expected {:#010x} [{}]",
+                a.to_bits(),
+                a,
+                b.to_bits(),
+                b,
+                g.to_bits(),
+                g,
+                want.to_bits(),
+                want
+            );
+        }
+        println!("exact_div nonfinite+zero: {n} pairs match CPU bits");
+    }
+
     /// rope_angle.glsl, which every RoPE shader takes its angle from, against the host: `sin`
     /// and `cos` against f64 over the RoPE domain (to its 2^24 limit, densely around the odd
     /// multiples of pi/4, plus tiny and negative angles, and NaN past the limit), and the divide
@@ -461,19 +530,8 @@ pub mod tests {
     #[ignore = "requires a Vulkan GPU"]
     fn rope_angle_matches_f64() {
         let be = VulkanBackend::new().unwrap();
-        let spv = crate::kernels::spv_words(include_bytes!(concat!(
-            env!("OUT_DIR"),
-            "/rope_angle_test.spv"
-        )));
-        let run = |mode: u32, n: usize, x: &[f32]| -> Vec<f32> {
-            let k = be.kernel("rope_angle_test", &spv, 2, 8);
-            let mut push = [0u8; 8];
-            push[0..4].copy_from_slice(&(n as u32).to_ne_bytes());
-            push[4..8].copy_from_slice(&mode.to_ne_bytes());
-            let out_len = if mode == 0 { 2 * n } else { n };
-            be.run_kernel(k, &[x], out_len, &push, (n as u32).div_ceil(64))
-                .unwrap()
-        };
+        let run =
+            |mode: u32, n: usize, x: &[f32]| -> Vec<f32> { run_rope_angle_test(&be, mode, n, x) };
 
         // The divide, against binary32 `/`: RoPE's own angle-by-divisor quotients and a spread
         // of operand magnitudes.

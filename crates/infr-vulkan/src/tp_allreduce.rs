@@ -31,7 +31,8 @@
 //! reads `W-1` peers into `W-1` scratches, an all-to-all-ish exchange of `O(W²)` total bandwidth).
 //! A ring/tree schedule (`O(W)` bandwidth) is the >2-device throughput optimization, deferred.
 
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use ash::vk;
@@ -132,6 +133,90 @@ pub(crate) fn uniform_boundary_dtype(dtypes: &[DType]) -> Result<DType> {
     Ok(first)
 }
 
+/// Maximum number of distinct `(bytes, dtype)` all-reduce transports kept cached per multi-GPU
+/// backend. Decode always hits a single `(batch=1)` entry while prefill adds at most one or two
+/// chunk sizes; bounding the cache prevents unbounded VRAM growth over long server sessions with
+/// varied prompt lengths.
+const ALLREDUCE_CACHE_CAPACITY: usize = 4;
+
+/// Bounded MRU cache of [`AllReduce`] transports keyed by `(bytes, dtype)`, with a latched P2P
+/// availability bit.
+///
+/// Multi-GPU TP/EP backends disable `decode_replay`, so the decode loop compiles a fresh plan
+/// per token. Caching the [`AllReduce`] transport on the backend itself ensures P2P export/import,
+/// fence creation, scratch allocation, and reduce-plan compilation happen once per boundary shape
+/// instead of once per token — and once a driver rejects P2P (falling back to
+/// [`AllReduceMode::Host`]), `p2p_enabled` latches `false` so later size transitions (e.g.
+/// prefill → decode) never re-probe the rejected path.
+pub(crate) struct AllReduceCache {
+    inner: TransportCache<AllReduce>,
+}
+
+impl AllReduceCache {
+    pub(crate) fn new(use_p2p: bool) -> Self {
+        Self {
+            inner: TransportCache::new(use_p2p, ALLREDUCE_CACHE_CAPACITY),
+        }
+    }
+
+    pub(crate) fn get_or_init(
+        &self,
+        ranks: &[VulkanBackend],
+        bytes: usize,
+        dtype: DType,
+    ) -> Result<Arc<AllReduce>> {
+        self.inner.get_or_init(bytes, dtype, |try_p2p| {
+            let ar = AllReduce::new(ranks, bytes, dtype, try_p2p)?;
+            let mode = ar.mode();
+            Ok((ar, mode))
+        })
+    }
+}
+
+type CacheKey = (usize, DType);
+type CacheEntry<T> = (CacheKey, Arc<T>);
+
+/// Generic core of [`AllReduceCache`] so multi-step decode reuse, P2P-rejection latching across
+/// prefill/decode size changes, and bounded MRU eviction are unit-tested on CPU without GPUs.
+struct TransportCache<T> {
+    p2p_enabled: AtomicBool,
+    capacity: usize,
+    entries: Mutex<Vec<CacheEntry<T>>>,
+}
+
+impl<T> TransportCache<T> {
+    fn new(use_p2p: bool, capacity: usize) -> Self {
+        Self {
+            p2p_enabled: AtomicBool::new(use_p2p),
+            capacity: capacity.max(1),
+            entries: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn get_or_init<F>(&self, bytes: usize, dtype: DType, build: F) -> Result<Arc<T>>
+    where
+        F: FnOnce(bool) -> Result<(T, AllReduceMode)>,
+    {
+        let key = (bytes, dtype);
+        let mut entries = self.entries.lock().expect("allreduce cache poisoned");
+        if let Some(idx) = entries.iter().position(|(k, _)| *k == key) {
+            entries[..=idx].rotate_right(1);
+            return Ok(Arc::clone(&entries[0].1));
+        }
+        let try_p2p = self.p2p_enabled.load(Ordering::Relaxed);
+        let (transport, mode) = build(try_p2p)?;
+        if try_p2p && mode == AllReduceMode::Host {
+            self.p2p_enabled.store(false, Ordering::Relaxed);
+        }
+        let arc = Arc::new(transport);
+        entries.insert(0, (key, Arc::clone(&arc)));
+        if entries.len() > self.capacity {
+            entries.pop();
+        }
+        Ok(arc)
+    }
+}
+
 /// The per-rank all-reduce transport for ONE boundary size, set up once and reused every layer.
 pub struct AllReduce {
     mode: AllReduceMode,
@@ -159,6 +244,10 @@ pub struct AllReduce {
     /// downloaded ONCE into `host_bufs[p]` then uploaded to every peer's scratch, instead of
     /// re-downloading the same producer `W-1` times (the dominant PCIe read otherwise multiplied).
     host_bufs: std::sync::Mutex<Vec<Vec<u8>>>,
+    /// Serializes concurrent `reduce` calls when multiple `TpPlan` / `EpPlan` instances share this
+    /// transport via `AllReduceCache`, protecting the reusable per-rank fences, export/import
+    /// buffers, and scratch buffers from concurrent Vulkan access.
+    reduce_lock: Mutex<()>,
     /// First fatal failure that poisoned this all-reduce world. Set once; every later call fails
     /// fast with this error without touching any rank.
     poison: OnceLock<String>,
@@ -314,6 +403,7 @@ impl AllReduce {
             sub_tid,
             scratch_tids,
             host_bufs: std::sync::Mutex::new((0..w).map(|_| vec![0u8; bytes]).collect()),
+            reduce_lock: Mutex::new(()),
             poison: OnceLock::new(),
         })
     }
@@ -327,6 +417,10 @@ impl AllReduce {
         bufs: &[Box<dyn Buffer>],
         elems: usize,
     ) -> Result<()> {
+        let _guard = self
+            .reduce_lock
+            .lock()
+            .expect("allreduce reduce lock poisoned");
         self.live()?;
         if elems != self.elems {
             return Err(be(format!(
@@ -831,6 +925,7 @@ mod tests {
                 sub_tid: TensorId(0),
                 scratch_tids: Vec::new(),
                 host_bufs: std::sync::Mutex::new(Vec::new()),
+                reduce_lock: Mutex::new(()),
                 poison: OnceLock::new(),
             }
         }
@@ -1324,5 +1419,78 @@ mod tests {
         drop(ar);
         drop(world);
         assert!(t0.elapsed() < Duration::from_millis(50));
+    }
+
+    #[test]
+    fn transport_cache_reuses_decode_and_latches_rejected_p2p() {
+        let cache: TransportCache<usize> = TransportCache::new(true, ALLREDUCE_CACHE_CAPACITY);
+        let mut init_calls: Vec<(usize, bool)> = Vec::new();
+
+        // Step 0: prefill (16 tokens = 131_072 bytes). P2P is probed and rejected → Host mode.
+        let prefill = cache
+            .get_or_init(131_072, DType::F32, |try_p2p| {
+                let id = init_calls.len();
+                init_calls.push((131_072, try_p2p));
+                Ok((id, AllReduceMode::Host))
+            })
+            .expect("prefill init");
+        assert_eq!(*prefill, 0);
+        assert_eq!(init_calls, vec![(131_072, true)]);
+
+        // Steps 1..=97: decode (1 token = 8192 bytes). Must initialize ONCE (with try_p2p=false
+        // because prefill already latched P2P rejection) and hit the cache on all 96 later tokens.
+        let mut first_decode = None;
+        for _ in 0..97 {
+            let dec = cache
+                .get_or_init(8192, DType::F32, |try_p2p| {
+                    let id = init_calls.len();
+                    init_calls.push((8192, try_p2p));
+                    Ok((id, AllReduceMode::Host))
+                })
+                .expect("decode init");
+            if let Some(ref prev) = first_decode {
+                assert!(
+                    Arc::ptr_eq(prev, &dec),
+                    "decode must reuse cached transport"
+                );
+            } else {
+                first_decode = Some(dec);
+            }
+        }
+        assert_eq!(
+            init_calls,
+            vec![(131_072, true), (8192, false)],
+            "decode must init once and never re-probe a rejected P2P path"
+        );
+    }
+
+    #[test]
+    fn transport_cache_evicts_lru_while_keeping_hot_decode_entry() {
+        let cache: TransportCache<usize> = TransportCache::new(false, 2);
+        let inits = std::sync::atomic::AtomicUsize::new(0);
+        let get = |bytes: usize| {
+            cache
+                .get_or_init(bytes, DType::F32, |try_p2p| {
+                    assert!(!try_p2p);
+                    let id = inits.fetch_add(1, Ordering::Relaxed) + 1;
+                    Ok((id, AllReduceMode::Host))
+                })
+                .expect("init")
+        };
+
+        let dec = get(8192);
+        let _pf1 = get(65_536);
+        assert_eq!(inits.load(Ordering::Relaxed), 2);
+
+        // Touch decode so it becomes MRU, then insert a new prefill size → evicts 65_536, keeps 8192.
+        assert!(Arc::ptr_eq(&dec, &get(8192)));
+        let _pf2 = get(131_072);
+        assert_eq!(inits.load(Ordering::Relaxed), 3);
+        assert!(Arc::ptr_eq(&dec, &get(8192)));
+        assert_eq!(inits.load(Ordering::Relaxed), 3);
+
+        // 65_536 was evicted so requesting it again rebuilds it.
+        let _pf1_again = get(65_536);
+        assert_eq!(inits.load(Ordering::Relaxed), 4);
     }
 }

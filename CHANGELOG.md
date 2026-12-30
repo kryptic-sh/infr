@@ -1100,6 +1100,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Vulkan multi-GPU (`[multi]`) TP/EP all-reduce caching, Gemma-4 MoE EP grid
+  sizing, and `dma-buf` P2P import** — cached `Arc<AllReduce>` across plans on
+  `TensorParallelBackend` and `ExpertParallelBackend` (latching host-bounce on
+  P2P refusal and serializing `reduce` via `reduce_lock`, fixing the ~120 ms/tok
+  per-forward re-initialization), sized batched MoE expert M-tile grids by
+  `n_pairs = rows * n_used` when `ep_band` is active (fixing blank EP decode
+  output on `gemma-4-26B-A4B`), and iterated all `vkGetMemoryFdPropertiesKHR`
+  memory-type bits in `p2p_import` for `DmaBuf` handles (#219).
 - **Removed ~2.74 GiB activation over-reserve on `hd=256` flash and `act_arena`
   MoE/DeltaNet models** — `dense_act_reserve_for_kv` now skips the dense
   `nonfa_s` score matrix when `Backend::attn_flash_hd256` is active (pricing the

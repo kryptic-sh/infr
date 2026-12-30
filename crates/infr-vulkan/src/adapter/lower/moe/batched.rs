@@ -485,6 +485,12 @@ fn run_bucketed_experts(
     let i8cm_xp_ok = |dt: infr_core::DType, k: usize, n: usize, has_hi: bool| {
         !has_hi && i8cm_xp_stage_ok(ffn.be_, dt, k, n)
     };
+    // Under EP, `moe_ep_band_remap` maps every out-of-band `(token, slot)` onto local expert 0
+    // with weight 0, so local expert 0's bucket can hold up to `n_pairs = rows * n_used` rows
+    // rather than at most `rows`. Size the expert GEMM M-tile grid for `n_pairs` under EP so no
+    // bucket row past `rows.div_ceil(bm) * bm` is left uncomputed (uninitialized VRAM → NaN/garbage
+    // in `moe_scatter_reduce`).
+    let expert_grid_rows = if ffn.ep_band.is_some() { n_pairs } else { rows };
     match *act_scratch {
         ExpertActScratch::Float { xa } => {
             rec.gather_rows(
@@ -512,7 +518,7 @@ fn run_bucketed_experts(
                 counts,
                 offsets,
                 pool[&ge].as_ref(),
-                rows,
+                expert_grid_rows,
                 ne,
                 gu_width,
                 n_expert_local,
@@ -530,7 +536,7 @@ fn run_bucketed_experts(
                     counts,
                     offsets,
                     pool[&ue].as_ref(),
-                    rows,
+                    expert_grid_rows,
                     ne,
                     nff,
                     n_expert_local,
@@ -568,7 +574,7 @@ fn run_bucketed_experts(
                     counts,
                     offsets,
                     pool[&ge].as_ref(),
-                    rows,
+                    expert_grid_rows,
                     ne,
                     gu_width,
                     n_expert_local,
@@ -588,7 +594,7 @@ fn run_bucketed_experts(
                     counts,
                     offsets,
                     pool[&ge].as_ref(),
-                    rows,
+                    expert_grid_rows,
                     ne,
                     gu_width,
                     n_expert_local,
@@ -613,7 +619,7 @@ fn run_bucketed_experts(
                         counts,
                         offsets,
                         pool[&ue].as_ref(),
-                        rows,
+                        expert_grid_rows,
                         ne,
                         nff,
                         n_expert_local,
@@ -633,7 +639,7 @@ fn run_bucketed_experts(
                         counts,
                         offsets,
                         pool[&ue].as_ref(),
-                        rows,
+                        expert_grid_rows,
                         ne,
                         nff,
                         n_expert_local,
@@ -979,7 +985,7 @@ fn run_bucketed_experts(
                 counts,
                 offsets,
                 pool[&ye].as_ref(),
-                rows,
+                expert_grid_rows,
                 nff,
                 ne,
                 n_expert_local,
@@ -999,7 +1005,7 @@ fn run_bucketed_experts(
                 counts,
                 offsets,
                 pool[&ye].as_ref(),
-                rows,
+                expert_grid_rows,
                 nff,
                 ne,
                 n_expert_local,
@@ -1017,7 +1023,7 @@ fn run_bucketed_experts(
             counts,
             offsets,
             pool[&ye].as_ref(),
-            rows,
+            expert_grid_rows,
             nff,
             ne,
             n_expert_local,

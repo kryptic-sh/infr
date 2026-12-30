@@ -54,14 +54,14 @@
 //! deferred (v1 does an all-to-all-ish exchange).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Capabilities, Plan};
 use infr_core::error::Result;
 use infr_core::graph::{Graph, Op, TensorKind};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 
-use crate::tp_allreduce::AllReduce;
+use crate::tp_allreduce::{AllReduce, AllReduceCache};
 use crate::{VulkanBackend, be};
 
 mod buffer;
@@ -93,8 +93,9 @@ struct Prepared {
     /// Boundary tensors promoted to bound Inputs: `tid -> per-rank persistent buffer`.
     boundary: HashMap<TensorId, Vec<Box<dyn Buffer>>>,
     /// The cross-device all-reduce transport, set up over the (single) boundary tensor size;
-    /// `None` when the graph has no row-parallel projection, hence no boundary.
-    allreduce: Option<AllReduce>,
+    /// `None` when the graph has no row-parallel projection, hence no boundary. Shared from the
+    /// backend's [`AllReduceCache`] so per-token plans never re-allocate or re-probe P2P.
+    allreduce: Option<Arc<AllReduce>>,
 }
 
 /// A [`TensorParallelBackend`] plan: the full graph + its lazily-built lowering.
@@ -114,8 +115,8 @@ impl Plan for TpPlan {
 /// P2P all-reduce per attention + per FFN.
 pub struct TensorParallelBackend {
     ranks: Vec<VulkanBackend>,
-    /// Try the host-less external-memory (dma-buf) all-reduce transport; falls back per pair.
-    use_p2p: bool,
+    /// Cached per-(bytes, dtype) all-reduce transports + latched P2P availability.
+    allreduce_cache: AllReduceCache,
 }
 
 impl TensorParallelBackend {
@@ -141,7 +142,10 @@ impl TensorParallelBackend {
                 )));
             }
         }
-        Ok(Self { ranks, use_p2p })
+        Ok(Self {
+            ranks,
+            allreduce_cache: AllReduceCache::new(use_p2p),
+        })
     }
 
     pub fn world(&self) -> usize {
@@ -268,11 +272,10 @@ impl TensorParallelBackend {
         // A graph with no row-parallel projection (every op replicated) has nothing to reduce.
         let allreduce = match reduce_spec {
             None => None,
-            Some((reduce_bytes, reduce_dtype)) => Some(AllReduce::new(
+            Some((reduce_bytes, reduce_dtype)) => Some(self.allreduce_cache.get_or_init(
                 &self.ranks,
                 reduce_bytes,
                 reduce_dtype,
-                self.use_p2p,
             )?),
         };
 

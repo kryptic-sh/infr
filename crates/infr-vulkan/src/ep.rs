@@ -53,14 +53,14 @@
 //! segment executor hands through) — the same lever pipeline/TP use.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Capabilities, Plan};
 use infr_core::error::Result;
 use infr_core::graph::{Graph, Op, TensorKind};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 
-use crate::tp_allreduce::AllReduce;
+use crate::tp_allreduce::{AllReduce, AllReduceCache};
 use crate::{VulkanBackend, be};
 
 /// A buffer owned by an [`ExpertParallelBackend`]: `bufs[r]` is rank `r`'s buffer. A replica holds
@@ -153,8 +153,9 @@ struct Prepared {
     /// row-parallel boundary. Every layer's MoE `dst` is the same reused scratch tid, so one per-rank
     /// buffer set serves them all.
     boundary: HashMap<TensorId, Vec<Box<dyn Buffer>>>,
-    /// The cross-device all-reduce transport, over the (single, reused) MoE `dst` size.
-    allreduce: AllReduce,
+    /// The cross-device all-reduce transport, over the (single, reused) MoE `dst` size. Shared
+    /// from the backend's [`AllReduceCache`] so per-token plans never re-allocate or re-probe P2P.
+    allreduce: Arc<AllReduce>,
 }
 
 /// An [`ExpertParallelBackend`] plan: the full graph + its lazily-built lowering.
@@ -175,8 +176,8 @@ impl Plan for EpPlan {
 pub struct ExpertParallelBackend {
     ranks: Vec<VulkanBackend>,
     n_expert: usize,
-    /// Try the host-less external-memory (dma-buf) all-reduce transport; falls back per pair.
-    use_p2p: bool,
+    /// Cached per-(bytes, dtype) all-reduce transports + latched P2P availability.
+    allreduce_cache: AllReduceCache,
 }
 
 /// Pure (device-free) result of lowering an EP graph: expert-bank-sharded graph, segment end
@@ -356,7 +357,7 @@ impl ExpertParallelBackend {
         Ok(Self {
             ranks,
             n_expert,
-            use_p2p,
+            allreduce_cache: AllReduceCache::new(use_p2p),
         })
     }
 
@@ -452,7 +453,9 @@ impl ExpertParallelBackend {
             boundary_bufs.insert(tid, bufs);
         }
 
-        let allreduce = AllReduce::new(&self.ranks, reduce_bytes, reduce_dtype, self.use_p2p)?;
+        let allreduce =
+            self.allreduce_cache
+                .get_or_init(&self.ranks, reduce_bytes, reduce_dtype)?;
         Ok(Prepared {
             lowered,
             segments,

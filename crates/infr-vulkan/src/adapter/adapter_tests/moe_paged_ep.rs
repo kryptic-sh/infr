@@ -1010,3 +1010,151 @@ fn ep_dual_ffn_with_scale_tables_2_ranks_on_one_device_matches_1_rank() {
         }
     }
 }
+
+/// Gemma-4 MoE batched EP (`n_used = 8`, `rows = 16`, `n_pairs = 128`): under 2-way EP,
+/// `moe_ep_band_remap` maps every out-of-band `(token, slot)` assignment onto local expert 0
+/// with weight 0, so `counts[0]` exceeds `rows.div_ceil(bm) * bm` (`> 32`). The batched expert
+/// GEMM M-tile grid must cover all `n_pairs` rows so no local-expert-0 bucket row is left
+/// uncomputed (uninitialized VRAM / NaN in `moe_scatter_reduce`).
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn ep_batched_gemma4_moe_with_high_n_used_matches_single_rank() {
+    let Some(devs) = crate::test_gpus() else {
+        return;
+    };
+    let d0 = devs[0].index;
+    let (ne, n_expert, n_used, nff, rows) = (128usize, 16usize, 8usize, 128usize, 16usize);
+    let f = |i: usize, s: f32| (i as f32 * s).sin() * 0.25;
+    // Bias expert 0 (in rank 0's band [0..8)) AND experts 8..15 (in rank 1's band [8..16)) so
+    // every token selects expert 0 plus 7 out-of-band experts on rank 0: counts[0] = 128 >> 32.
+    let router: Vec<f32> = (0..n_expert * ne)
+        .map(|i| {
+            let e = i / ne;
+            let bias = if e == 0 || e >= 8 { 2.0 } else { -2.0 };
+            f(i, 0.037) + bias
+        })
+        .collect();
+    let gate_up: Vec<f32> = (0..n_expert * 2 * nff * ne).map(|i| f(i, 0.017)).collect();
+    let down: Vec<f32> = (0..n_expert * ne * nff).map(|i| f(i, 0.029)).collect();
+    let down_scale: Vec<f32> = (0..n_expert).map(|e| 0.7 + e as f32 * 0.05).collect();
+    let (rq, guq, dq) = (q8_0(&router), q8_0(&gate_up), q8_0(&down));
+    let x: Vec<f32> = (0..rows * ne).map(|i| f(i, 0.11) + 0.05).collect();
+
+    let run_ep = |devices: &[usize]| -> Vec<f32> {
+        let w = devices.len();
+        let nl = n_expert / w;
+        let backends: Vec<VulkanBackend> = devices
+            .iter()
+            .map(|&idx| VulkanBackend::new_on(idx).expect("vulkan new_on"))
+            .collect();
+        let ep =
+            crate::ep::ExpertParallelBackend::new(backends, n_expert, false).expect("ep backend");
+
+        let mut g = Graph::new();
+        let xi = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+        let ri = g.weight(TensorDesc::new(vec![n_expert, ne], DType::Q8_0));
+        let gui = g.weight(TensorDesc::new(vec![n_expert, 2 * nff, ne], DType::Q8_0));
+        let di = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q8_0));
+        let dsi = g.weight(TensorDesc::new(vec![n_expert], DType::F32));
+        let d_out = g.internal(TensorDesc::new(vec![rows, ne], DType::F32));
+        let moe_out = g.internal(TensorDesc::new(vec![rows, ne], DType::F32));
+        let yi = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+        g.push(Op::Scale {
+            x: xi,
+            dst: d_out,
+            s: 1.25,
+            n: (rows * ne) as u32,
+        });
+        g.push(Op::MoeFfn {
+            x: xi,
+            router_x: xi,
+            router: ri,
+            gate_exps: gui,
+            up_exps: gui,
+            down_exps: di,
+            in_scale: None,
+            down_scale: Some(dsi),
+            fused_gate_up: true,
+            dst: moe_out,
+            ne: ne as u32,
+            n_expert: n_expert as u32,
+            n_used: n_used as u32,
+            n_ff_exp: nff as u32,
+            scale: 1.0,
+            act: Activation::Gelu,
+            gating: infr_core::graph::MoeGating::Softmax,
+            norm_w: true,
+            weight_before: false,
+            ep_band: None,
+            exp_probs_b: None,
+            router_b: None,
+            gate_exps_b: None,
+            up_exps_b: None,
+            down_exps_b: None,
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+            swiglu_clamp: None,
+            expert_ids: None,
+            ungated: false,
+            router_ne: 0,
+        });
+        g.push(Op::Add {
+            a: d_out,
+            b: moe_out,
+            dst: yi,
+            n: (rows * ne) as u32,
+        });
+
+        let upload_rep = |bytes: &[u8], usage| {
+            let b = ep.alloc(bytes.len(), usage).unwrap();
+            ep.upload(b.as_ref(), bytes).unwrap();
+            b
+        };
+        let upload_shard = |bytes: &[u8]| {
+            let stride = bytes.len() / n_expert;
+            let bufs: Vec<Box<dyn Buffer>> = (0..w)
+                .map(|r| {
+                    let s = &bytes[r * nl * stride..(r + 1) * nl * stride];
+                    let b = ep
+                        .rank(r)
+                        .alloc_uninit(s.len(), BufferUsage::Weights)
+                        .unwrap();
+                    ep.rank(r).upload(b.as_ref(), s).unwrap();
+                    b
+                })
+                .collect();
+            crate::ep::EpBuffer::shard(bufs)
+        };
+        let xb = upload_rep(bytemuck::cast_slice(&x), BufferUsage::Activations);
+        let rb = upload_rep(&rq, BufferUsage::Weights);
+        let gub = upload_shard(&guq);
+        let db = upload_shard(&dq);
+        let dsb = upload_shard(bytemuck::cast_slice(&down_scale));
+        let yb = ep.alloc(rows * ne * 4, BufferUsage::Activations).unwrap();
+
+        let plan = ep.compile(&g).unwrap();
+        let mut bind = Bindings::new();
+        bind.bind(xi, xb.as_ref());
+        bind.bind(ri, rb.as_ref());
+        bind.bind(gui, gub.as_ref());
+        bind.bind(di, db.as_ref());
+        bind.bind(dsi, dsb.as_ref());
+        bind.bind(yi, yb.as_ref());
+        ep.execute(plan.as_ref(), &bind).unwrap();
+        let mut y = vec![0f32; rows * ne];
+        ep.download(yb.as_ref(), bytemuck::cast_slice_mut(&mut y))
+            .unwrap();
+        y
+    };
+
+    let got1 = run_ep(&[d0]);
+    let got2 = run_ep(&[d0, d0]);
+    for i in 0..rows * ne {
+        assert!(
+            got2[i].is_finite() && (got2[i] - got1[i]).abs() < 3e-3,
+            "ep batched gemma4 MoE (n_used={n_used}, rows={rows}) idx {i}: 2-rank {} vs 1-rank {}",
+            got2[i],
+            got1[i]
+        );
+    }
+}

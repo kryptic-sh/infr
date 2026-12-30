@@ -392,41 +392,55 @@ impl VulkanBackend {
                 export.handle_type, req.memory_type_bits
             )));
         }
-        // Prefer the EXPORTER's memory-type index when it is among the allowed set (it names the type
-        // the memory actually lives on — required to match for a same-driver import); otherwise fall
-        // back to the lowest allowed bit. Picking the lowest bit unconditionally can select a type
-        // the exporter never used and spuriously reject the import.
-        let ty = if export.mem_type < 32 && (allowed & (1u32 << export.mem_type)) != 0 {
-            export.mem_type
-        } else {
-            allowed.trailing_zeros()
-        };
+        // Order candidate memory types from `allowed`: try the exporter's type first when it is
+        // allowed (required to match for `OpaqueFd` and preferred on RADV/NVIDIA), then for
+        // `DmaBuf` try every remaining set bit in `allowed` — Mesa ANV (`xe` KMD) reports multiple
+        // bits in `vkGetMemoryFdPropertiesKHR::memory_type_bits` and can reject `memory_type_index
+        // = 0` (`DEVICE_LOCAL` VRAM) with `ERROR_INVALID_EXTERNAL_HANDLE` while accepting another
+        // compatible memory type.
+        let candidates =
+            import_memory_type_candidates(allowed, export.mem_type, export.handle_type);
 
         // ── import + bind ────────────────────────────────────────────────────────────────────
-        let mut import_info = vk::ImportMemoryFdInfoKHR::default()
-            .handle_type(ht)
-            .fd(dup_fd);
-        let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(buffer);
-        let alloc_ci = vk::MemoryAllocateInfo::default()
-            .allocation_size(export.mem_size)
-            .memory_type_index(ty)
-            .push_next(&mut import_info)
-            .push_next(&mut dedicated);
-        // SAFETY: `alloc_ci` and what it chains are locals. The descriptor is a duplicate of an
-        // export on the same driver (`import_same_driver`), the size the exporter's. For an opaque
-        // descriptor the spec also asks for the same physical device, which nothing here checks.
-        let memory = match unsafe { device.allocate_memory(&alloc_ci, None) } {
-            Ok(m) => m,
-            Err(e) => {
-                // SAFETY: `buffer` was made above and nothing uses it.
-                unsafe { device.destroy_buffer(buffer, None) };
-                close_dup();
-                return Err(be(format!(
-                    "p2p_import allocate_memory (import {:?} fd): {e} — the driver refused to import \
-                     the fd into memory type {ty}",
-                    export.handle_type
-                )));
+        let mut imported_mem: Option<vk::DeviceMemory> = None;
+        let mut last_err: Option<(u32, vk::Result)> = None;
+        for &ty in &candidates {
+            let mut import_info = vk::ImportMemoryFdInfoKHR::default()
+                .handle_type(ht)
+                .fd(dup_fd);
+            let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().buffer(buffer);
+            let alloc_ci = vk::MemoryAllocateInfo::default()
+                .allocation_size(export.mem_size)
+                .memory_type_index(ty)
+                .push_next(&mut import_info)
+                .push_next(&mut dedicated);
+            // SAFETY: `alloc_ci` and what it chains are locals. The descriptor is a duplicate of an
+            // export on the same driver (`import_same_driver`), the size the exporter's. Per the
+            // Vulkan spec for `VK_KHR_external_memory_fd`, ownership of `dup_fd` transfers to
+            // Vulkan ONLY on `VK_SUCCESS`; on error the application retains ownership and may
+            // retry another memory type or close it. For an opaque descriptor the spec also asks
+            // for the same physical device, which nothing here checks.
+            match unsafe { device.allocate_memory(&alloc_ci, None) } {
+                Ok(m) => {
+                    imported_mem = Some(m);
+                    break;
+                }
+                Err(e) => {
+                    last_err = Some((ty, e));
+                }
             }
+        }
+        let Some(memory) = imported_mem else {
+            // SAFETY: `buffer` was made above and nothing uses it.
+            unsafe { device.destroy_buffer(buffer, None) };
+            close_dup();
+            let (last_ty, e) = last_err.expect("allowed != 0 implies at least one candidate");
+            return Err(be(format!(
+                "p2p_import allocate_memory (import {:?} fd): {e} — the driver refused to \
+                 import the fd into any allowed memory type (tried {candidates:?}, \
+                 allowed={allowed:#x}, last type {last_ty})",
+                export.handle_type
+            )));
         };
         // From here Vulkan OWNS `dup_fd` (consumed by the successful import); do NOT close it.
 
@@ -508,10 +522,78 @@ fn import_fits(required: u64, exported: u64) -> Result<()> {
     Ok(())
 }
 
+/// Ordered candidate memory-type indices to try in `vkAllocateMemory` for an external-memory fd
+/// import. Starts with `exporter_mem_type` when it is present in `allowed`; for `DmaBuf`, appends
+/// every remaining set bit in `allowed` so a driver that reports multiple types in
+/// `vkGetMemoryFdPropertiesKHR::memory_type_bits` but refuses one (e.g. Mesa ANV on `xe` KMD
+/// rejecting `DEVICE_LOCAL` type 0 for a foreign dma-buf) can still succeed on another allowed type.
+fn import_memory_type_candidates(
+    allowed: u32,
+    exporter_mem_type: u32,
+    handle_type: P2pHandleType,
+) -> Vec<u32> {
+    if allowed == 0 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let preferred = (exporter_mem_type < 32 && (allowed & (1u32 << exporter_mem_type)) != 0)
+        .then_some(exporter_mem_type);
+    if let Some(ty) = preferred {
+        out.push(ty);
+    }
+    match handle_type {
+        P2pHandleType::DmaBuf => {
+            for ty in 0..32u32 {
+                if (allowed & (1u32 << ty)) != 0 && Some(ty) != preferred {
+                    out.push(ty);
+                }
+            }
+        }
+        P2pHandleType::OpaqueFd => {
+            if out.is_empty() {
+                out.push(allowed.trailing_zeros());
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{import_fits, import_same_driver};
+    use super::{P2pHandleType, import_fits, import_memory_type_candidates, import_same_driver};
     use ash::vk::DriverId;
+
+    #[test]
+    fn dmabuf_import_tries_exporter_type_then_remaining_allowed_bits() {
+        assert_eq!(
+            import_memory_type_candidates(0, 0, P2pHandleType::DmaBuf),
+            Vec::<u32>::new()
+        );
+        // ANV/xe case: exporter used type 0, importer reports types 0, 1, 2 allowed.
+        assert_eq!(
+            import_memory_type_candidates(0b111, 0, P2pHandleType::DmaBuf),
+            vec![0, 1, 2]
+        );
+        // Exporter type 0 not in allowed set: try the allowed types in ascending order.
+        assert_eq!(
+            import_memory_type_candidates(0b110, 0, P2pHandleType::DmaBuf),
+            vec![1, 2]
+        );
+        // Non-zero exporter type in allowed set goes first, then the rest.
+        assert_eq!(
+            import_memory_type_candidates(0b1011, 3, P2pHandleType::DmaBuf),
+            vec![3, 0, 1]
+        );
+        // OpaqueFd keeps only the single preferred/fallback type.
+        assert_eq!(
+            import_memory_type_candidates(0b111, 1, P2pHandleType::OpaqueFd),
+            vec![1]
+        );
+        assert_eq!(
+            import_memory_type_candidates(0b110, 0, P2pHandleType::OpaqueFd),
+            vec![1]
+        );
+    }
 
     #[test]
     fn an_import_across_drivers_is_refused() {

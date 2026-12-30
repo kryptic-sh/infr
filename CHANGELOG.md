@@ -1059,6 +1059,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Removed ~2.74 GiB activation over-reserve on `hd=256` flash and `act_arena`
+  MoE/DeltaNet models** — `dense_act_reserve_for_kv` now skips the dense
+  `nonfa_s` score matrix when `Backend::attn_flash_hd256` is active (pricing the
+  flash-fold + split-K shortfall instead) and keeps `add_op_local` MoE routing
+  and DeltaNet split-scan scratch to one live layer inside `phase_peak` under
+  `act_arena = true`. Keeps `Qwen3.6-35B-A3B-UD-Q4_K_M` fully resident (`0/40`
+  experts paged, `ubatch 1024`) through `d32k` on 24 GiB RX 7900 XTX, lifting
+  `pp512@d32768` from `564` to `2,895.8 t/s` (`5.13×`) and `pp32768@d0` from
+  `1,117` to `3,865.9 t/s` (`3.46×`).
 - **Vulkan `rmsnorm_q8` / `add_rmsnorm_q8` wide-build gate aligned with
   `rmsnorm.wide_min_dim`** — gated both fused wide builds and all four adapter
   Q8 fusion predicates on `dim >= rmsnorm.wide_min_dim`, keeping

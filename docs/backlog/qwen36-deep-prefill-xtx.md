@@ -45,7 +45,16 @@ with `INFR_PROF_OPS=1 INFR_PROF_VRAM=1`:
   2.7×–4.2× on resident `hd == 256` (`Qwen3.5-4B` `pp4@d16k` `138.5 -> 329.8`,
   `pp8@d16k` `336.6 -> 518.9`, `pp16@d16k` `577.6 -> 765.5 t/s`).
 
-**Remaining open work:** close the 40/40 MoE expert paging gap at `d16k–d32k`
-(why `Qwen3.6-35B-A3B` falls into paging at 19.1 GiB / 24 GiB VRAM and how to
-overlap/reduce paging stalls during `pp512@d32k` and `pp32k@d0`), and re-measure
-`pp32k@d0` and `tg256@d32k` on a quiet box.
+- **40/40 MoE paging fit fixed (2026-12-30):** `dense_act_reserve_for_kv` had
+  charged a `nonfa_s` score tile even with `attn_flash.hd256` active
+  (`Tier::Flash`) and stacked `30x` DeltaNet + `40x` MoE op-local arena scratch
+  (`~2.74 GiB` over-reserve at `ubatch 1024`, `ctx 33536`), forcing `ubatch`
+  shrinkage or 40/40 paging on 24 GiB cards. Exempting `flash_hd256` no-window
+  models from `nonfa_s` and keeping 1-layer op-local `act_arena` scratch keeps
+  all 40/40 layers resident at `ubatch 1024` (`0/40` paged) on `Vulkan0`:
+  `pp512@d16384` `3454.4 t/s`, `pp512@d32768` `2895.8 t/s`, `pp32768@d0`
+  `3865.9 t/s` (`230.9 MiB` reserved vs `201.0 MiB` peak).
+
+**Remaining open work:** re-sweep `pp32k@d0`, `d16k`, `d32k`, short turns
+(`pp2..pp16@d0`), and `tg256@d32k` on a quiet box, and close any remaining gap
+on short turns and `tg256@d32k`.

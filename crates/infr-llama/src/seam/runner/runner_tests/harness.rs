@@ -380,6 +380,9 @@ impl<H: VkHooks> infr_core::backend::Backend for Hooked<H> {
     fn attn_score_tile(&self) -> bool {
         self.0.vk().attn_score_tile()
     }
+    fn attn_flash_hd256(&self) -> bool {
+        self.0.vk().attn_flash_hd256()
+    }
     fn kv_row_align(&self) -> infr_core::KvRowAlign {
         self.0.vk().kv_row_align()
     }

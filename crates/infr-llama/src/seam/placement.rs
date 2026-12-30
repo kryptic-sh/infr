@@ -46,8 +46,11 @@ pub use layer_major::{
 ///   every layer of a chunk shares one kv_len, so one size is live at a time. A tile past one
 ///   descriptor binding is not allocated at 4 bytes a score (the adapter takes split-K, or the
 ///   2-byte tile, which is no larger), so the term stops at [`NONFA_TILE_BIND_MAX_BYTES`] a chunk.
-///   Uniform-hd-128 no-SWA models (llama/qwen3) ride the single-pass flash tier: no score
-///   tiles, only the (negligible) flash_pm/pl partials — term skipped.
+///   Uniform-hd-128 no-SWA models (llama/qwen3), and causal non-SWA hd-256 models without a
+///   lightning indexer when the backend enables `attn_flash.hd256` ([`Backend::attn_flash_hd256`]),
+///   ride the single-pass flash tier: no score tiles, only the (negligible) flash_pm/pl partials
+///   — term skipped (with any short-turn split/fold shortfall beyond `attn_pv_extra` priced
+///   directly).
 ///   A backend that cannot use the tile's room ([`Backend::attn_score_tile`]) is charged the
 ///   split-K partials of a short turn instead (`short_turn_split_bytes`), at every chunk height.
 ///   Below the 256-row rung a head-128 model with a sliding window is charged the part beyond its
@@ -123,8 +126,8 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
 
 /// [`dense_act_reserve_with_kv`] for an explicit `act_arena` setting: when `false`, the
 /// separate-buffer baseline; when `true`, the analytical planned-arena peak (cross-layer live
-/// streams plus the peak over non-overlapping SSA per-layer phases and op-scoped `ExtraScratch`)
-/// plus un-arena'd transients (batched MoE routing/bucket buffers and DeltaNet split-scan scratch)
+/// streams plus the peak over non-overlapping SSA per-layer phases and op-scoped `ExtraScratch`,
+/// including one layer's op-local MoE routing/bucket buffers and DeltaNet split-scan scratch)
 /// scaled by [`ACT_ARENA_RESERVE_PAD`], plus the unpadded non-flash score tile (or what stands in
 /// for it, see [`dense_act_reserve_with_kv`] and [`Backend::attn_score_tile`]),
 /// [`logits_row_bytes`], the fused residuals' `n_embd`-wide padded GEMM destination
@@ -158,8 +161,17 @@ pub fn dense_act_reserve_for_kv(
         want_ctx
     };
     let head128_no_window = cfg.swa_window == 0 && cfg.max_head_dim() == 128;
+    let hd256_flash_no_window = cfg.swa_window == 0
+        && cfg.max_head_dim() == 256
+        && !cfg.non_causal
+        && !cfg.diffusion_gemma
+        && cfg.indexer_top_k == 0
+        && cfg.canvas_length == 0
+        && !cfg.has_mla()
+        && with_placement_pins(|p| p.flash_hd256);
+    let flash_no_window = head128_no_window || hd256_flash_no_window;
     let head128_with_window = cfg.swa_window > 0 && cfg.max_head_dim() == 128;
-    let mut attn_s = if head128_no_window {
+    let mut attn_s = if flash_no_window {
         0
     } else {
         (4 * cfg.n_head * kv_span.next_multiple_of(256))
@@ -171,9 +183,9 @@ pub fn dense_act_reserve_for_kv(
     // than a short turn's, which stay below `SPLIT_K_END_ROWS`.
     let score_tile =
         with_placement_pins(|p| p.score_tile) || cfg.indexer_top_k > 0 || cfg.canvas_length > 0;
-    // The non-FA `pv` room the base carries; windowed head-128 models below the 256-row rung and
-    // no-window head-128 models at any chunk height where `head128_split_bound` exceeds it are
-    // charged the shortfall beyond it.
+    // The non-FA `pv` room the base carries; windowed head-128 models below the 256-row rung, and
+    // head-128 or `flash_hd256` head-256 no-window models at any chunk height where their split-K
+    // (or GQA-fold) bound exceeds it, are charged the shortfall beyond it.
     let attn_pv_extra = rows.saturating_mul(
         32u64
             .saturating_mul(cfg.n_head as u64)
@@ -256,6 +268,21 @@ pub fn dense_act_reserve_for_kv(
     let split_shortfall = if !score_tile && head128_no_window {
         head128_split_bound(cfg, want_ctx, ubatch.min(want_ctx).max(1))
             .saturating_sub(attn_pv_extra)
+    } else if hd256_flash_no_window {
+        // `flash_fold_plan` only runs below 64 rows at deep context, padded to 64 rows, across
+        // up to `ATTN_FLASH_FOLD_MAX_SPLITS` splits of `(flash_po, flash_pm, flash_pl)`.
+        let fold_bound = if want_ctx >= ATTN_NC_FA_MIN_KV_DEEP {
+            ATTN_FLASH_FOLD_MAX_SPLITS
+                .saturating_mul(64)
+                .saturating_mul(cfg.n_head as u64)
+                .saturating_mul(cfg.max_head_dim() as u64 + 2)
+                .saturating_mul(4)
+        } else {
+            0
+        };
+        hd256_split_bound(cfg, want_ctx, ubatch.min(want_ctx).max(1))
+            .max(fold_bound)
+            .saturating_sub(attn_pv_extra)
     } else {
         0
     };
@@ -337,7 +364,7 @@ pub fn dense_act_reserve_for_kv(
     } else {
         0
     };
-    let attn_s_total = if head128_no_window {
+    let attn_s_total = if flash_no_window {
         split_shortfall
     } else if !score_tile {
         split_bytes
@@ -348,7 +375,7 @@ pub fn dense_act_reserve_for_kv(
             .saturating_mul(kv_pad)
             .min(NONFA_TILE_BIND_MAX_BYTES)
     };
-    let (moe_phase, moe_routing) = cfg.moe.as_ref().map_or((0, 0), |m| {
+    let moe_phase = cfg.moe.as_ref().map_or(0, |m| {
         let n_used = m.n_used as u64;
         let n_ff_exp = m.n_ff_exp as u64;
         let npad = (rows.saturating_mul(n_used).saturating_add(63) & !63).saturating_add(64);
@@ -364,14 +391,41 @@ pub fn dense_act_reserve_for_kv(
         } else {
             8u64.saturating_mul(n_embd)
         });
-        let n_moe = (0..cfg.n_layer).filter(|&l| cfg.is_moe_layer(l)).count() as u64;
-        let routing = n_moe.saturating_mul(4).saturating_mul(
+        // Op-local MoE routing/bucket buffers (`add_op_local` in `arena_scratch/moe.rs`): one
+        // layer lives in the arena at a time.
+        let routing = 4u64.saturating_mul(
             rows.saturating_mul(m.n_expert as u64)
                 .saturating_add(3u64.saturating_mul(m.n_expert as u64))
                 .saturating_add(5u64.saturating_mul(rows).saturating_mul(n_used)),
         );
-        (moe_internals.saturating_add(extra), routing)
+        moe_internals.saturating_add(extra).saturating_add(routing)
     });
+    // Op-local DeltaNet split-scan scratch (`add_op_local` in `arena_scratch.rs`): one layer
+    // lives in the arena at a time inside `dn_phase`.
+    let dn_op_scratch = if cfg.has_deltanet() && rows > 1 {
+        let nk = cfg.q35_num_k_heads() as u64;
+        let kd = cfg.q35_head_k_dim() as u64;
+        let nv = cfg.q35_num_v_heads() as u64;
+        let vd = cfg.q35_head_v_dim() as u64;
+        let nchunk = rows.div_ceil(32);
+        let chunked_extra = if kd == 128 && vd.is_multiple_of(2) {
+            0
+        } else {
+            8192u64
+                .saturating_mul(nchunk)
+                .saturating_mul(nk)
+                .saturating_add(256u64.saturating_mul(nchunk).saturating_mul(nv))
+        };
+        4u64.saturating_mul(rows)
+            .saturating_mul(
+                2u64.saturating_mul(nk)
+                    .saturating_mul(kd)
+                    .saturating_add(2u64.saturating_mul(nv)),
+            )
+            .saturating_add(chunked_extra)
+    } else {
+        0
+    };
     let dn_phase = if cfg.has_deltanet() {
         // DeltaNet mixer internals (excluding `qg`, which belongs to `attn_phase`).
         let dn_mixer = 4u64.saturating_mul(
@@ -381,36 +435,12 @@ pub fn dense_act_reserve_for_kv(
                 + 2 * cfg.q35_num_v_heads() * cfg.q35_head_v_dim()
                 + 2 * cfg.q35_num_v_heads()) as u64,
         );
-        rows.saturating_mul(dn_mixer)
+        rows.saturating_mul(dn_mixer).saturating_add(dn_op_scratch)
     } else {
         0
     };
     let sc_phase = rows.saturating_mul(shortconv as u64);
     let m2_phase = rows.saturating_mul(mamba2 as u64);
-    let dn_transient = if cfg.has_deltanet() && rows > 1 {
-        let n_dn = (0..cfg.n_layer).filter(|&l| cfg.is_delta_layer(l)).count() as u64;
-        let nk = cfg.q35_num_k_heads() as u64;
-        let kd = cfg.q35_head_k_dim() as u64;
-        let nv = cfg.q35_num_v_heads() as u64;
-        let vd = cfg.q35_head_v_dim() as u64;
-        let nchunk = rows.div_ceil(32);
-        let chunked_extra = if kd == 128 && vd.is_multiple_of(2) {
-            0
-        } else {
-            8192u64.saturating_mul(nchunk).saturating_mul(nk)
-        };
-        n_dn.saturating_mul(
-            4u64.saturating_mul(rows)
-                .saturating_mul(
-                    2u64.saturating_mul(nk)
-                        .saturating_mul(kd)
-                        .saturating_add(2u64.saturating_mul(nv)),
-                )
-                .saturating_add(chunked_extra),
-        )
-    } else {
-        0
-    };
     let phase_peak = attn_phase
         .max(dense_ffn_phase)
         .max(moe_phase)
@@ -419,8 +449,6 @@ pub fn dense_act_reserve_for_kv(
         .max(m2_phase);
     let padded = cross_layer
         .saturating_add(phase_peak)
-        .saturating_add(moe_routing)
-        .saturating_add(dn_transient)
         .saturating_mul(ACT_ARENA_RESERVE_PAD.0)
         / ACT_ARENA_RESERVE_PAD.1;
     let kv_deq_arena = kv_deq_scratch_bytes(cfg, want_ctx, ring, ubatch, true, k_fmt, v_fmt);
@@ -521,6 +549,12 @@ const ATTN_MAX_CHUNKS: u64 = 1024;
 /// Ceiling of `attn_nc_fa.min_head_rows` across built-in no-tile Vulkan tuning fixtures.
 const ATTN_NC_FA_MIN_HEAD_ROWS: usize = 24;
 
+/// Default `attn_flash.min_head_rows` floor for coopmat flash prefill (`hd == 256`).
+const ATTN_FLASH_MIN_HEAD_ROWS: usize = 64;
+
+/// Default `attn_flash.fold_max_splits` ceiling for GQA-folded flash prefill (`hd == 256`).
+const ATTN_FLASH_FOLD_MAX_SPLITS: u64 = 32;
+
 /// Default `attn_flash.min_rows` floor shared by `nc_fa_admits`.
 const ATTN_NC_FA_MIN_ROWS: usize = 8;
 
@@ -538,20 +572,27 @@ fn head128_window_split_bound(cfg: &Config) -> u64 {
         .saturating_mul(4)
 }
 
-/// Worst-case split-K partials (`split_pm`, `split_pl`, `split_pacc`) for a head-128 no-window
-/// turn of up to `batch` rows over `span_keys` keys on a device without the score tile:
+/// Worst-case split-K partials (`split_pm`, `split_pl`, `split_pacc`) for a no-window turn of up
+/// to `batch` rows over `span_keys` keys:
 ///
-/// - Below [`ATTN_NC_FA_MIN_KV_DEEP`] (`8192`), `attn_nc_fa` is inactive, so up to
-///   `SPLIT_K_END_ROWS - 1` (`63`) rows take the adaptive per-row grid (`ATTN_SPLIT`: 64-key
-///   chunks up to 2048 keys, then up to 33 chunks; `0` when `span_keys <= 64`, where `span > chunk`
-///   is false and split-K does not run).
-/// - At `span_keys >= ATTN_NC_FA_MIN_KV_DEEP`, `attn_nc_fa` admits `rows >= 8` with
-///   `rows * n_kv >= 24`, so split-K serves at most `max(7, 23 / n_kv)` rows (capped by `batch`),
-///   pricing the larger of the adaptive grid (up to [`ATTN_SPLIT.max_chunk`] = `1024`-key chunks,
-///   up to [`ATTN_MAX_CHUNKS`] chunks) and the rows-batched grid ([`ATTN_MROWS_CHUNK`] = `256`-key
+/// - Below [`ATTN_NC_FA_MIN_KV_DEEP`] (`8192`), the deep flash tier (`attn_nc_fa` or
+///   `attn_flash` at `hd == 256`) is inactive, so up to `SPLIT_K_END_ROWS - 1` (`63`) rows take
+///   the adaptive per-row grid (`ATTN_SPLIT`: 64-key chunks up to 2048 keys, then up to 33 chunks;
+///   `0` when `span_keys <= 64`, where `span > chunk` is false and split-K does not run).
+/// - At `span_keys >= ATTN_NC_FA_MIN_KV_DEEP`, the flash tier admits `rows >= 8` with
+///   `rows * n_kv >= min_head_rows`, so split-K serves at most
+///   `max(7, (min_head_rows - 1) / n_kv)` rows (capped by `batch`), pricing the adaptive grid (up
+///   to [`ATTN_SPLIT.max_chunk`] = `1024`-key chunks, up to [`ATTN_MAX_CHUNKS`] chunks) and, when
+///   `allow_batched` is true (`hd <= 128`), the rows-batched grid ([`ATTN_MROWS_CHUNK`] = `256`-key
 ///   chunks, up to [`ATTN_MAX_CHUNKS`] chunks, `rows >= 2`), floored by the sub-8192 peak so the
 ///   bound never falls as `span_keys` grows.
-pub(super) fn head128_split_bound(cfg: &Config, span_keys: usize, batch: usize) -> u64 {
+fn split_bound_for(
+    cfg: &Config,
+    span_keys: usize,
+    batch: usize,
+    min_head_rows: usize,
+    allow_batched: bool,
+) -> u64 {
     let span = span_keys as u64;
     let adaptive_chunks = if span <= ATTN_SPLIT.min_chunk as u64 {
         0
@@ -567,11 +608,10 @@ pub(super) fn head128_split_bound(cfg: &Config, span_keys: usize, batch: usize) 
         sub_deep_rows.saturating_mul(adaptive_chunks)
     } else {
         let below_deep = sub_deep_rows.saturating_mul(ATTN_SPLIT.target_chunks as u64 + 1);
-        let max_deep_rows = batch
-            .min((ATTN_NC_FA_MIN_ROWS - 1).max((ATTN_NC_FA_MIN_HEAD_ROWS - 1) / cfg.n_kv.max(1)))
-            as u64;
+        let max_deep_rows =
+            batch.min((ATTN_NC_FA_MIN_ROWS - 1).max((min_head_rows - 1) / cfg.n_kv.max(1))) as u64;
         let adaptive_deep = max_deep_rows.saturating_mul(adaptive_chunks);
-        let batched_chunks = if max_deep_rows >= 2 {
+        let batched_chunks = if allow_batched && max_deep_rows >= 2 {
             span.div_ceil(ATTN_MROWS_CHUNK as u64).min(ATTN_MAX_CHUNKS)
         } else {
             0
@@ -583,6 +623,18 @@ pub(super) fn head128_split_bound(cfg: &Config, span_keys: usize, batch: usize) 
         .saturating_mul(cfg.n_head as u64)
         .saturating_mul(cfg.max_head_dim() as u64 + 2)
         .saturating_mul(4)
+}
+
+/// [`split_bound_for`] for head-128 no-window models without the score tile (`attn_nc_fa` floor
+/// `min_head_rows = 24`, rows-batched split-K eligible).
+pub(super) fn head128_split_bound(cfg: &Config, span_keys: usize, batch: usize) -> u64 {
+    split_bound_for(cfg, span_keys, batch, ATTN_NC_FA_MIN_HEAD_ROWS, true)
+}
+
+/// [`split_bound_for`] for `flash_hd256` head-256 no-window models (`attn_flash.min_head_rows = 64`
+/// default floor, rows-batched split-K ineligible above `hd = 128`).
+fn hd256_split_bound(cfg: &Config, span_keys: usize, batch: usize) -> u64 {
+    split_bound_for(cfg, span_keys, batch, ATTN_FLASH_MIN_HEAD_ROWS, false)
 }
 
 /// The key chunk a short turn is priced at under a head wider than 128. This is the price's own
@@ -842,7 +894,8 @@ pub(super) fn backend_chunk_scope(be: &dyn Backend, cfg: &Config) -> PlacementSc
     use std::sync::atomic::Ordering::Relaxed;
     let pins = PlacementPins::for_model(&be.capabilities(), cfg, moe_experts_run_int8(be))
         .with_act_arena(be.act_arena())
-        .with_score_tile(be.attn_score_tile());
+        .with_score_tile(be.attn_score_tile())
+        .with_flash_hd256(be.attn_flash_hd256());
     let rows = pins.default_ubatch;
     with_placement_pins(|cur| {
         let pinned = cur.ubatch.load(Relaxed);
@@ -959,6 +1012,9 @@ pub struct PlacementPins {
     /// Whether [`dense_act_reserve_with_kv`] prices the non-flash score tile
     /// ([`Backend::attn_score_tile`]). `true` where nothing says otherwise.
     pub(super) score_tile: bool,
+    /// Whether the backend routes `head_dim == 256` causal non-SWA prefill through
+    /// FlashAttention-2 ([`Backend::attn_flash_hd256`]).
+    pub(super) flash_hd256: bool,
 }
 
 impl PlacementPins {
@@ -977,6 +1033,7 @@ impl PlacementPins {
             logits_direct: false,
             act_arena: false,
             score_tile: true,
+            flash_hd256: false,
         }
     }
 
@@ -1001,6 +1058,13 @@ impl PlacementPins {
         self
     }
 
+    /// Set whether the session's backend routes `head_dim == 256` causal non-SWA prefill through
+    /// FlashAttention-2 ([`Backend::attn_flash_hd256`]).
+    pub(crate) fn with_flash_hd256(mut self, active: bool) -> Self {
+        self.flash_hd256 = active;
+        self
+    }
+
     /// [`for_caps`](Self::for_caps) for a Vulkan session of the model `cfg` on a backend whose
     /// `moe.int8_experts` fact is `moe_experts_int8` ([`moe_experts_run_int8`]): its prefill chunk
     /// is capped as that model needs ([`moe_small_m_chunk_cap`]).
@@ -1015,13 +1079,14 @@ impl PlacementPins {
     }
 
     /// Session pins for a Vulkan session of `cfg` on `vk`, wiring the decode logits mode,
-    /// planned activation arena, score-tile support, and model chunk cap.
+    /// planned activation arena, score-tile support, hd256 flash prefill, and model chunk cap.
     #[cfg(not(target_os = "macos"))]
     pub(crate) fn for_vulkan_session(vk: &infr_vulkan::VulkanBackend, cfg: &Config) -> Self {
         Self::for_model(&vk.capabilities(), cfg, moe_experts_run_int8(vk))
             .with_decode_logits_of(vk)
             .with_act_arena(vk.act_arena())
             .with_score_tile(vk.attn_score_tile())
+            .with_flash_hd256(vk.attn_flash_hd256())
     }
 
     /// Whether `SeamModel::clamp_default_ctx` admitted this session via `streamed_preload_fit`.
@@ -1109,6 +1174,13 @@ pub fn debug_assert_pins_for(be: &dyn Backend) {
              made for it (`seam::enter_backend_scope`, or a session's own pins)",
             be.name()
         );
+        debug_assert_eq!(
+            with_placement_pins(|p| p.flash_hd256),
+            be.attn_flash_hd256(),
+            "the placement pins in force disagree with `{}` on `attn_flash_hd256`: enter a scope \
+             made for it (`seam::enter_backend_scope`, or a session's own pins)",
+            be.name()
+        );
     }
 }
 
@@ -1135,7 +1207,8 @@ pub fn enter_backend_scope(be: &dyn Backend) -> Option<PlacementScope> {
         Some(PlacementScope::enter(std::sync::Arc::new(
             PlacementPins::for_caps(&be.capabilities())
                 .with_act_arena(be.act_arena())
-                .with_score_tile(be.attn_score_tile()),
+                .with_score_tile(be.attn_score_tile())
+                .with_flash_hd256(be.attn_flash_hd256()),
         )))
     }
 }

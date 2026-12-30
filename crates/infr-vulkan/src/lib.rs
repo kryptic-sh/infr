@@ -473,6 +473,14 @@ fn attn_scratch_grows_with_depth(
     caps.f16_coopmat() || !tuning.attn_nc_fa_enabled || kv_prepass
 }
 
+/// Whether a device reporting `caps` under `tuning` routes causal non-SWA `head_dim == 256`
+/// prefill through the coopmat FlashAttention-2 tile instead of `nonfa_s`.
+fn attn_flash_hd256_active(caps: &Capabilities, tuning: &tuning::Tuning) -> bool {
+    caps.f16_coopmat()
+        && tuning.flash_hd256
+        && caps.max_shared_memory_bytes >= flash_hd256_tile_shared_bytes()
+}
+
 // ── Backend impl ──────────────────────────────────────────────────────────────
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -510,6 +518,10 @@ impl Backend for VulkanBackend {
 
     fn attn_score_tile(&self) -> bool {
         attn_scratch_grows_with_depth(&self.shared.caps, &self.cfg, self.tuning())
+    }
+
+    fn attn_flash_hd256(&self) -> bool {
+        attn_flash_hd256_active(&self.shared.caps, self.tuning())
     }
 
     fn mla_native_q8_weights(

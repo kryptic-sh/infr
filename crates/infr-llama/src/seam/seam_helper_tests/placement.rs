@@ -1461,3 +1461,110 @@ fn act_reserve_prices_swa_ring_and_shared_kv_for_kvdeq() {
         super::dense_act_reserve_for(&mla, ctx, ubatch, true)
     );
 }
+
+/// Causal non-SWA `head_dim == 256` models skip the `nonfa_s` score tile when the backend runs
+/// `attn_flash.hd256`, and under `act_arena = true` MoE routing and DeltaNet split-scan scratch
+/// are priced once inside their layer phase instead of stacked across layers; SWA, indexer,
+/// canvas, and non-causal shapes keep the score tile even when `flash_hd256` is active.
+#[test]
+fn hd256_flash_no_window_skips_score_tile_and_act_arena_keeps_one_layer_of_op_scratch() {
+    const MIB: u64 = 1 << 20;
+    let qwen36 = Config {
+        n_layer: 40,
+        n_head: 16,
+        n_kv: 2,
+        n_kv_swa: 2,
+        head_dim: 256,
+        head_dim_swa: 256,
+        n_embd: 2048,
+        n_ff: 6144,
+        vocab: 248_320,
+        qwen35: true,
+        full_attn_interval: 4,
+        ssm_d_conv: 4,
+        ssm_d_inner: 4096,
+        ssm_d_state: 128,
+        ssm_n_group: 16,
+        ssm_dt_rank: 32,
+        moe: Some(test_moe(256, 8, 512)),
+        ..Default::default()
+    };
+    let reserve_with = |cfg: &Config, ctx: usize, ub: usize, flash_hd256: bool| {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(
+            PlacementPins::default()
+                .with_act_arena(true)
+                .with_flash_hd256(flash_hd256),
+        ));
+        super::dense_act_reserve_for(cfg, ctx, ub, true)
+    };
+
+    let without_flash = reserve_with(&qwen36, 33_536, 1024, false);
+    let with_flash = reserve_with(&qwen36, 33_536, 1024, true);
+    assert!(
+        without_flash > 2000 * MIB,
+        "without flash_hd256 the 32k score tile dominates: {without_flash}"
+    );
+    assert!(
+        with_flash < 260 * MIB,
+        "with flash_hd256 and 1-layer arena op scratch, Qwen3.6 reserve must stay under 260 MiB: \
+         got {with_flash}"
+    );
+    // At 1024 rows `attn_pv_extra` (135.3 MB) exceeds `split_shortfall` through 270k context, so
+    // the reserve does not grow with depth across 4k..33k.
+    assert_eq!(
+        reserve_with(&qwen36, 33_536, 1024, true),
+        reserve_with(&qwen36, 4096, 1024, true)
+    );
+    // Below 64 rows at deep context, `fold_bound` covers 32 splits x 64 padded rows of
+    // `(flash_po, flash_pm, flash_pl)` (`head_dim + 2` floats per head), surpassing both
+    // `hd256_split_bound` and `attn_pv_extra`.
+    let fold_with_pm_pl = 32u64 * 64 * qwen36.n_head as u64 * (qwen36.head_dim as u64 + 2) * 4;
+    let pv_64 = 64u64 * (32 * qwen36.n_head as u64 * qwen36.head_dim as u64 + 64 * 16);
+    assert_eq!(
+        reserve_with(&qwen36, 8192, 32, true) - reserve_with(&qwen36, 64, 32, true),
+        fold_with_pm_pl - pv_64
+    );
+    // At 128 rows and 33k context, `hd256_split_bound`'s sub-deep floor (63 rows x 33 chunks)
+    // beats `fold_bound`, adding its exact shortfall above `attn_pv_extra`.
+    let split_128 = 63u64 * 33 * qwen36.n_head as u64 * (qwen36.head_dim as u64 + 2) * 4;
+    let pv_128 = 128u64 * (32 * qwen36.n_head as u64 * qwen36.head_dim as u64 + 64 * 16);
+    assert_eq!(
+        reserve_with(&qwen36, 33_536, 128, true) - reserve_with(&qwen36, 128, 128, true),
+        split_128 - pv_128
+    );
+    // Past 262,144 keys (`ATTN_MROWS_CHUNK * ATTN_MAX_CHUNKS`), `hd256_split_bound` uses
+    // `attn_flash.min_head_rows = 64` (up to 31 rows when `n_kv = 2`) with no batched cap,
+    // beating both `head128_split_bound` and 1024-row `attn_pv_extra`.
+    let deep_split_512k = 31u64 * 512 * qwen36.n_head as u64 * (qwen36.head_dim as u64 + 2) * 4;
+    let pv_1024 = 1024u64 * (32 * qwen36.n_head as u64 * qwen36.head_dim as u64 + 64 * 16);
+    assert_eq!(
+        reserve_with(&qwen36, 524_288, 1024, true) - with_flash,
+        deep_split_512k - pv_1024
+    );
+
+    // SWA, indexer, canvas, and non-causal models still price the score tile under `flash_hd256`.
+    let swa = gemma3_12b();
+    assert_eq!(
+        reserve_with(&swa, 32_768, 1024, true),
+        reserve_with(&swa, 32_768, 1024, false)
+    );
+    for blocked in [
+        Config {
+            indexer_top_k: 2048,
+            ..qwen36.clone()
+        },
+        Config {
+            canvas_length: 256,
+            ..qwen36.clone()
+        },
+        Config {
+            non_causal: true,
+            ..qwen36.clone()
+        },
+    ] {
+        assert_eq!(
+            reserve_with(&blocked, 33_536, 1024, true),
+            reserve_with(&blocked, 33_536, 1024, false)
+        );
+    }
+}

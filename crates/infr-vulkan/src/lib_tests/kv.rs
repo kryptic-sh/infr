@@ -508,3 +508,31 @@ fn attention_scratch_grows_with_depth_unless_nc_fa_reads_an_f16_cache() {
         &none, &f16_keys, &tuning
     ));
 }
+
+#[test]
+fn attn_flash_hd256_active_requires_coopmat_tuning_and_shared_memory() {
+    let min_shared = crate::flash_hd256_tile_shared_bytes();
+    let ok_caps = Capabilities {
+        coopmat_f16: Some(infr_core::backend::COOPMAT_TILE_16),
+        max_shared_memory_bytes: min_shared,
+        ..Default::default()
+    };
+    let mut tuning = crate::tuning::tests::fixture_tuning("unknown");
+    assert!(tuning.flash_hd256);
+    assert!(crate::attn_flash_hd256_active(&ok_caps, &tuning));
+
+    let no_coopmat = Capabilities {
+        coopmat_f16: None,
+        ..ok_caps.clone()
+    };
+    assert!(!crate::attn_flash_hd256_active(&no_coopmat, &tuning));
+
+    let small_shared = Capabilities {
+        max_shared_memory_bytes: min_shared - 1,
+        ..ok_caps.clone()
+    };
+    assert!(!crate::attn_flash_hd256_active(&small_shared, &tuning));
+
+    tuning.flash_hd256 = false;
+    assert!(!crate::attn_flash_hd256_active(&ok_caps, &tuning));
+}

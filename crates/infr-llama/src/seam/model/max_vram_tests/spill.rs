@@ -951,7 +951,8 @@ fn room_for_need(
         )
         .with_decode_logits_of(&vk)
         .with_act_arena(vk.act_arena())
-        .with_score_tile(vk.attn_score_tile()),
+        .with_score_tile(vk.attn_score_tile())
+        .with_flash_hd256(vk.attn_flash_hd256()),
     );
     let _scope = crate::seam::PlacementScope::enter(pins);
     let (held, staging) =

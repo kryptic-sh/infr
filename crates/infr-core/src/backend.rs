@@ -216,6 +216,13 @@ pub trait Backend: Send + Sync {
         true
     }
 
+    /// Whether this backend routes `head_dim == 256` causal non-sliding-window attention through
+    /// FlashAttention-2 (`attn_flash.hd256` with enough shared memory and 16x16x16 f16 coopmat),
+    /// so `nonfa_s` score tiles are never allocated for that shape. Defaults to `false`.
+    fn attn_flash_hd256(&self) -> bool {
+        false
+    }
+
     /// Whether this backend's `Op::Mla` accepts native `Q8_0` `wk_b`/`wv_b` matrices for a layer
     /// with the given shape (`n_head`, `kv_lora_rank`, `qk_nope_dim`, `v_head_dim`), rather than
     /// requiring the loader to widen them to `f32`.

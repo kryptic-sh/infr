@@ -113,6 +113,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Vulkan fused two-code `*_q8_lo` producer kernels** — added 15 single-body
+  `-DQ8 -DACT_LO` shader builds (`rmsnorm_q8_lo`, `rmsnorm_gate_q8_lo`,
+  `add_rmsnorm_q8_lo`, and split/fused `silu`/`gelu`/`gelu_erf`/`situ`/
+  `swiglu_oai` gated activations) sharing `f16_ceil.glsl` with `quant_q8.comp`
+  and wired `Q8Consumer.lo_tags` / `mmq_nc_lo` memo separation so
+  `gemm.mmq_lo = true` prefill graphs eliminate standalone `quant_q8_lo`
+  dispatches bit-identically.
 - **Vulkan opt-in `VK_NV_cooperative_matrix2` and quantized/overflow-safe
   `VK_NV_cooperative_vector` builds** — added default-off, `spirv-val`-gated
   `coopmat2` builds for `hd=64`/`256`/`512` and MLA `576/512` flash attention,

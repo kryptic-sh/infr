@@ -120,15 +120,15 @@ build jobs skips a release.
   them from the cache, so on Linux only the cache layout and the GGUF open are
   exercised, not infr's own downloader; and the `macos` job downloads only the
   two CPU-golden models, never the model a Metal test loads.
-- **`metal-check`** cross-lints for `aarch64-apple-darwin` from the Linux
-  runner. It covers the eight pure-Rust crates built for macOS (`infr-vulkan` is
-  compiled out on macOS); `ring` (via rustls → reqwest → infr-hub, used by
-  `infr-cli` and `infr-llama`'s dev-dependencies) is C/assembly and needs an
-  Apple toolchain, which rules out those crates (`infr-chat` and `infr-server`
-  are pure Rust via `tknz`, though `metal-check` still lists the original eight
-  crates). Those are covered by the native jobs. Keeping this job is about
-  latency, not coverage: an arch-conditional problem fails here in about a
-  minute instead of three.
+- **`metal-check`** cross-lints the entire workspace from the Linux runner
+  across `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`, and
+  `x86_64-pc-windows-gnu`. Replacing `ring` (and its C/assembly `cc` build) with
+  pure-Rust `rustls-graviola` means every workspace crate — including
+  `infr-hub`, `infr-llama`, and `infr-cli` — cross-lints on Linux without a
+  macOS SDK or Windows C++ toolchain (`install-glslc` provides `glslc` for
+  `infr-vulkan` on the two Windows targets). Keeping this job is about latency,
+  not coverage: a `cfg`-gated or arch-conditional problem fails here on Linux
+  before spending macOS or Windows runner minutes.
 - **`linux-arm-check`** runs `cargo-zigbuild check` over the whole workspace,
   all targets, for `aarch64-unknown-linux-gnu`, on pull requests and pushes to
   `main` (not tags). `dist` is the only other job that compiles that target, and
@@ -194,12 +194,12 @@ On a pull request each target is compiled by something else, or by nothing.
 `x86_64-apple-darwin` is not a release target: the last release with an Intel
 macOS archive is v0.9.1.
 
-| Target                      | Compiled on a pull request by                                         |
-| --------------------------- | --------------------------------------------------------------------- |
-| `x86_64-unknown-linux-gnu`  | `linux`, `build` (release)                                            |
-| `aarch64-unknown-linux-gnu` | `linux-arm-check` (check only, no link)                               |
-| `x86_64-pc-windows-msvc`    | `windows`, `windows-smoke` (release)                                  |
-| `aarch64-apple-darwin`      | the `macos` job on `macos-15`; `metal-check` cross-lints eight crates |
+| Target                      | Compiled on a pull request by                                                 |
+| --------------------------- | ----------------------------------------------------------------------------- |
+| `x86_64-unknown-linux-gnu`  | `linux`, `build` (release)                                                    |
+| `aarch64-unknown-linux-gnu` | `linux-arm-check` (check only, no link)                                       |
+| `x86_64-pc-windows-msvc`    | `windows`, `windows-smoke` (release); `metal-check` cross-lints the workspace |
+| `aarch64-apple-darwin`      | the `macos` job on `macos-15`; `metal-check` cross-lints the workspace        |
 
 What only a push exercises: a release-profile build for aarch64 Linux and the
 macOS target, `CARGO_PROFILE_RELEASE_STRIP=debuginfo`, the glibc 2.28 link
@@ -240,14 +240,11 @@ replaces `.cargo/config.toml`'s `target-cpu=native` (see below).
   `RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu` in its job `env` alongside
   `rust-checks`'s `toolchain` input so `cargo` overrides `rust-toolchain.toml`'s
   bare `channel = "stable"` (which otherwise selects MSVC on the Windows
-  runner). The nine pure-Rust crates (`infr-plat`, `infr-prof`, `infr-prof-rt`,
-  `infr-core`, `infr-gguf`, `infr-cpu`, `infr-vulkan`, `infr-metal`,
-  `infr-testkit`) cross-lint directly on `x86_64-pc-windows-msvc` from Linux
-  (`AGENTS.md`), while the `infr-hub` dependents (`infr-llama` dev-dependencies,
-  `infr-cli`) pull `ring` (C/assembly), which needs `lib.exe` on `msvc` and
-  stays covered by the native `windows` job (`infr-chat` and `infr-server` are
-  pure Rust via `tknz`). A local cross-lint is therefore a fast pre-check and
-  not a substitute for the runner.
+  runner). With `ring` replaced by pure-Rust `rustls-graviola`, all workspace
+  crates cross-lint directly on both `x86_64-pc-windows-msvc` and
+  `x86_64-pc-windows-gnu` from Linux (`metal-check`). A local cross-lint is
+  still a fast pre-check (no linking or tests) and not a substitute for the
+  native runners.
 - **`dist`'s only matrix value is `target`, and its name is the static
   `Package, dry run on main and release on tags`.** GitHub names each leg
   `Package, dry run on main and release on tags (<target>)` from that. A name

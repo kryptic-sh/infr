@@ -553,7 +553,7 @@ Perf work is only real if the output stays within its accuracy bounds.
   touched rather than running `cargo fmt --all` repo-wide).
 - `infr-metal` is macOS-gated: Linux native builds pass silently when you change
   a shared type (`Op` fields, trait signatures). Patch its sources _and tests_,
-  and cross-clippy the pure-Rust crates (including `infr-metal`) from Linux via
+  and cross-clippy the workspace (including `infr-metal`) from Linux via
   `--target aarch64-apple-darwin` (matching `.github/workflows/ci.yml`'s
   `metal-check` job) before pushing rather than relying solely on macOS CI.
 - Deleting a shader: delete its build/shaders/ entry, its build/accessors.rs

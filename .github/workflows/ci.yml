@@ -462,38 +462,49 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release --workspace --locked
 
-  # Cheap Linux guard for the Apple target: cross-compiling to
-  # aarch64-apple-darwin doesn't link, so no macOS SDK is needed — it just
-  # typechecks and lints what the Linux jobs compile for a different arch, plus
-  # `infr-metal`, which they never build at all (it is `#![cfg(target_os =
-  # "macos")]`). Catches arch-conditional dead code and Op-signature drift in
-  # under a minute, before the `macos` job spends its minutes.
+  # Fast Linux guard for the non-Linux targets: cross-compiling doesn't link, so
+  # no macOS SDK or Windows C++ toolchain is needed — it typechecks and lints
+  # the entire workspace across `aarch64-apple-darwin`,
+  # `x86_64-pc-windows-msvc`, and `x86_64-pc-windows-gnu` in one Linux run
+  # before spending macOS or Windows runner minutes. Replacing `ring` (and its
+  # C/assembly `cc` build) with pure-Rust `rustls-graviola` enables
+  # full-workspace cross-target clippy on Linux, catching `cfg`-gated dead
+  # code, `infr-metal` (`#![cfg(target_os = "macos")]`), and Windows/macOS
+  # lint drift early.
   #
-  # The crate list is the eight pure-Rust crates built for macOS
-  # (`infr-vulkan` is compiled out on macOS and requires no `glslc`). `ring`
-  # (via rustls → reqwest → infr-hub) is C/assembly and needs an Apple
-  # toolchain, which rules out `infr-llama` (dev-deps) and `infr-cli`. Those
-  # are covered natively by the `macos` job.
+  # `infr-vulkan` is compiled out on macOS, but it IS compiled for both Windows
+  # targets and its build script runs `glslc`, so `install-glslc` is required
+  # here just as in `linux` and `build`.
   metal-check:
-    name: cargo clippy (Apple target)
+    name: cargo clippy (macOS + Windows targets)
     needs: [changes]
     if: github.event.action != 'closed' && needs.changes.outputs.metal-check == 'true'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/install-glslc
       - uses: kryptic-sh/actions/rust-setup@501f4ba05ab261fc2d767cca3dc1a9d11c2c7a79 # v0.9.0
         with:
-          targets: aarch64-apple-darwin
+          targets: aarch64-apple-darwin,x86_64-pc-windows-msvc,x86_64-pc-windows-gnu
           components: clippy
           cache: false
           rustflags: -D warnings
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          key: cross-triple
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run:
-          cargo clippy -p infr-plat -p infr-prof -p infr-prof-rt -p infr-core -p
-          infr-gguf -p infr-cpu -p infr-metal -p infr-testkit
-          --all-targets --locked --target aarch64-apple-darwin -- -D warnings
+      - name: clippy (aarch64-apple-darwin)
+        run:
+          cargo clippy --workspace --all-targets --locked --target
+          aarch64-apple-darwin -- -D warnings
+      - name: clippy (x86_64-pc-windows-msvc)
+        run:
+          cargo clippy --workspace --all-targets --locked --target
+          x86_64-pc-windows-msvc -- -D warnings
+      - name: clippy (x86_64-pc-windows-gnu)
+        run:
+          cargo clippy --workspace --all-targets --locked --target
+          x86_64-pc-windows-gnu -- -D warnings
 
   # The whole workspace for the aarch64 Linux release target. Nothing else
   # compiles that target on a pull request, so a break there used to surface

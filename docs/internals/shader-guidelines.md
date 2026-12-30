@@ -14,11 +14,16 @@ found on Metal and Intel; check it for a kernel on any backend.
   across subgroups through a tiny `shared` staging array (`part[NSGMAX]`), or
   use a zero-barrier single-warp workgroup when one subgroup covers the work.
   Avoid full-workgroup tree reductions in shared memory.
-- Include `params.glsl` (defining `P_SG_DEFAULT` and, for multi-subgroup
-  workgroups, `P_WARPS_DEFAULT`) so every subgroup-using kernel compiles and
-  runs natively across subgroup widths 4, 8, 16, 32 and 64 without hardcoding
-  wave32 assumptions (`NSGMAX`, lane/subgroup indexing and cross-subgroup
-  merges).
+- Every new Vulkan compute shader that uses subgroup ops or a tunable workgroup
+  width must include `params.glsl` (`P_SG`, `P_WARPS`, `P_WG_X`, `P_ROWS`,
+  `P_SG_DEFAULT`, and `P_WARPS_DEFAULT` for multi-subgroup workgroups) and
+  specialize at pipeline creation via `kernel_params` rather than hardcoding
+  `local_size_x = 32` / `64` / `256` or baking `-D` width builds (unless the
+  kernel is strictly subgroup-free or fixed by a hardware matrix-tile shape).
+  This lets every subgroup-using kernel compile and run natively across subgroup
+  widths 4, 8, 16, 32 and 64 without hardcoding wave32 assumptions (`NSGMAX`,
+  lane/subgroup indexing and cross-subgroup merges). Classify new stems in
+  `crates/infr-vulkan/src/tuning/classes.rs` and add them to `spec_tests.rs`.
 - Pin the pipeline's required subgroup width whenever two builds of a shader
   must agree bit for bit (for example decode and multi-row verify twins): an
   unpinned floating-point `subgroupAdd` can compile at different widths and

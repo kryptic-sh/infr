@@ -1032,6 +1032,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Binary64 logprobs normalizer (`infr_core::math::ln_f64`)** — added
+  deterministic pure-Rust double-double `ln_f64` (and `NAN_F64`) and switched
+  `token_logprob` from binary32 `math::ln` to `math::ln_f64`, removing ~`1e-7`
+  normalization rounding error.
 - **Vulkan UMA fallback budget and replay binding-mismatch diagnostics** —
   `budget_snapshot` now accounts for spilled/host-backed mapped allocations
   (`spilled_used`) on unified-memory devices without `VK_EXT_memory_budget`

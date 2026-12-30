@@ -51,7 +51,7 @@ toml.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
-infr-hub = { workspace = true, features = ["test-support"] }
+infr-hub = { path = "../infr-hub", features = ["test-support"] }
 infr-testkit.workspace = true
 serde.workspace = true
 

@@ -438,7 +438,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Packages: formats not built and installs not tried](package-channels.md)
 - [Consolidate the performance docs](perf-docs-consolidation.md)
 - [Plan a pipeline cache that survives a shader edit](pipeline-cache-per-shader.md)
-- [The publish job lists its crates by hand](publish-crates-hand-list.md)
 - [Code no review has read](review-coverage-gaps.md)
 - [The row-major split-K builds are not tested above head size 128, nor without the head-size specialization](rows-x-head-size-untested.md)
 - [Compile only the shaders whose inputs changed](shader-incremental-build.md)

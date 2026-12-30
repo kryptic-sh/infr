@@ -29,8 +29,8 @@ workspace = true
 [dev-dependencies]
 # Also a regular dependency on macOS (above): `tests/policy.rs` and `tests/pcache_blob.rs` build
 # off macOS too, where only a dev-dependency reaches them.
-infr-core.workspace = true
-infr-cpu.workspace = true
+infr-core = { path = "../infr-core" }
+infr-cpu = { path = "../infr-cpu" }
 # The shared backend decode-parity harness (`tests/shared_decode_parity.rs`).
 infr-testkit.workspace = true
 rngr.workspace = true

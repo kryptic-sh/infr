@@ -28,5 +28,5 @@ tracing.workspace = true
 infr-gguf.workspace = true
 
 [dev-dependencies]
-infr-plat = { workspace = true, features = ["test-support"] }
+infr-plat = { path = "../infr-plat", features = ["test-support"] }
 tempfile = "3"

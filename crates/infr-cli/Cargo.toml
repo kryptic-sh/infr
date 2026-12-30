@@ -60,6 +60,6 @@ tracing-subscriber.workspace = true
 infr-vulkan.workspace = true
 
 [dev-dependencies]
-infr-hub = { workspace = true, features = ["test-support"] }
-infr-plat = { workspace = true, features = ["test-support"] }
+infr-hub = { path = "../infr-hub", features = ["test-support"] }
+infr-plat = { path = "../infr-plat", features = ["test-support"] }
 infr-testkit.workspace = true

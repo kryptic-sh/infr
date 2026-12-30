@@ -29,7 +29,7 @@ serde.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
-infr-plat = { workspace = true, features = ["test-support"] }
+infr-plat = { path = "../infr-plat", features = ["test-support"] }
 infr-testkit.workspace = true
 rngr.workspace = true
 tempfile = "3"

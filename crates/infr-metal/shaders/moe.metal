@@ -1064,3 +1064,163 @@ HGEMM_KERNEL(linear_iq2s_hmm, DEC16_IQ2S)
 HGEMM_KERNEL(linear_iq2xs_hmm, DEC16_IQ2XS)
 HGEMM_KERNEL(linear_iq1s_hmm, DEC16_IQ1S)
 HGEMM_KERNEL(linear_iq1m_hmm, DEC16_IQ1M)
+
+// Register-tiled small-M matrix multiply (m = 4..16) on 8x8 f32 simdgroup matrices.
+// Each threadgroup covers 16 output rows (NT=2) x (8*RT) token rows with NSG=4 simdgroups
+// splitting K in 64-element chunks; weights are decoded once in registers and dotted
+// across all 8*RT tokens with no threadgroup staging inside the K-loop and one reduction.
+// First use of `simdgroup_float8x8::thread_elements()` in this repo: Apple's MSL spec does
+// not formally document its lane-to-(row, col) layout, so another GPU family with a different
+// layout would silently miscompute; guarded by `smm::linear_smm_matches_dequant_reference`.
+#define SMM_KERNEL(NAME, DEC, RT)                                                                 \
+kernel void NAME(device const float*  x     [[buffer(0)]],                                        \
+                 device const uchar*  codes [[buffer(1)]],                                        \
+                 device const uchar*  scm   [[buffer(2)]],                                        \
+                 device const uchar*  dd    [[buffer(3)]],                                        \
+                 device float*        dst   [[buffer(4)]],                                        \
+                 constant QLinParams& p     [[buffer(5)]],                                        \
+                 uint tgpig [[threadgroup_position_in_grid]],                                     \
+                 uint lane  [[thread_index_in_simdgroup]],                                        \
+                 uint sgid  [[simdgroup_index_in_threadgroup]]) {                                 \
+    uint fm = ((lane >> 2) & 4u) + ((lane >> 1) & 3u);                                            \
+    uint fn = ((lane >> 2) & 2u) * 2u + (lane & 1u) * 2u;                                         \
+    uint ro = tgpig * 16u;                                                                        \
+    if (ro >= p.out_f) return;                                                                    \
+    uint r0[2];                                                                                   \
+    r0[0] = min(ro + fm, p.out_f - 1u);                                                           \
+    r0[1] = min(ro + 8u + fm, p.out_f - 1u);                                                      \
+    device const float4* y[RT][2];                                                                \
+    uint xk_off = 4u * (fm >> 1) + 2u * (fm & 1u);                                                \
+    CMM_UNROLL(uint rt = 0; rt < (RT); rt++) {                                                    \
+        CMM_UNROLL(uint e = 0; e < 2u; e++) {                                                     \
+            uint tok = min(8u * rt + fn + e, p.m - 1u);                                           \
+            y[rt][e] = (device const float4*)(x + (ulong)tok * p.in_f) + xk_off;                  \
+        }                                                                                         \
+    }                                                                                             \
+    simdgroup_float8x8 mc[RT][2];                                                                 \
+    CMM_UNROLL(uint rt = 0; rt < (RT); rt++) {                                                    \
+        mc[rt][0] = simdgroup_float8x8(0.0f);                                                     \
+        mc[rt][1] = simdgroup_float8x8(0.0f);                                                     \
+    }                                                                                             \
+    uint nb16 = p.in_f >> 4;                                                                      \
+    uint nch = p.in_f >> 6;                                                                       \
+    uint blk_k = fn >> 1;                                                                         \
+    for (uint g = sgid; g < nch; g += 4u) {                                                       \
+        simdgroup_float8x8 mb[RT][8];                                                             \
+        CMM_UNROLL(uint rt = 0; rt < (RT); rt++) {                                                \
+            float4 a0 = y[rt][0][16u * g + 0u];                                                   \
+            float4 a1 = y[rt][0][16u * g + 1u];                                                   \
+            float4 b0 = y[rt][1][16u * g + 0u];                                                   \
+            float4 b1 = y[rt][1][16u * g + 1u];                                                   \
+            CMM_UNROLL(uint s = 0; s < 4u; s++) {                                                 \
+                mb[rt][s     ].thread_elements()[0] = a0[s];                                      \
+                mb[rt][s     ].thread_elements()[1] = b0[s];                                      \
+                mb[rt][s + 4u].thread_elements()[0] = a1[s];                                      \
+                mb[rt][s + 4u].thread_elements()[1] = b1[s];                                      \
+            }                                                                                     \
+        }                                                                                         \
+        uint ci = 4u * g + blk_k;                                                                 \
+        CMM_UNROLL(uint t = 0; t < 2u; t++) {                                                     \
+            ulong bi = (ulong)r0[t] * nb16 + (ulong)ci;                                           \
+            float wk[16];                                                                         \
+            DEC(wk)                                                                               \
+            CMM_UNROLL(uint s = 0; s < 8u; s++) {                                                 \
+                simdgroup_float8x8 ma;                                                            \
+                ma.thread_elements()[0] = wk[s];                                                  \
+                ma.thread_elements()[1] = wk[8u + s];                                             \
+                CMM_UNROLL(uint rt = 0; rt < (RT); rt++) {                                        \
+                    simdgroup_multiply_accumulate(mc[rt][t], ma, mb[rt][s], mc[rt][t]);           \
+                }                                                                                 \
+            }                                                                                     \
+        }                                                                                         \
+    }                                                                                             \
+    threadgroup float red[4u * (RT) * 2u * 64u];                                                  \
+    CMM_UNROLL(uint rt = 0; rt < (RT); rt++) {                                                    \
+        CMM_UNROLL(uint t = 0; t < 2u; t++) {                                                     \
+            red[((sgid * (RT) + rt) * 2u + t) * 64u + 2u * lane + 0u] =                           \
+                mc[rt][t].thread_elements()[0];                                                   \
+            red[((sgid * (RT) + rt) * 2u + t) * 64u + 2u * lane + 1u] =                           \
+                mc[rt][t].thread_elements()[1];                                                   \
+        }                                                                                         \
+    }                                                                                             \
+    threadgroup_barrier(mem_flags::mem_threadgroup);                                              \
+    const uint total = (RT) * 2u * 64u;                                                           \
+    for (uint idx = sgid * 32u + lane; idx < total; idx += 128u) {                                \
+        float sum = red[idx] + red[total + idx] + red[2u * total + idx] + red[3u * total + idx];  \
+        uint rt = idx / 128u;                                                                     \
+        uint t  = (idx / 64u) & 1u;                                                               \
+        uint l  = (idx & 63u) >> 1;                                                               \
+        uint e  = idx & 1u;                                                                       \
+        uint lfm = ((l >> 2) & 4u) + ((l >> 1) & 3u);                                             \
+        uint lfn = ((l >> 2) & 2u) * 2u + (l & 1u) * 2u;                                          \
+        uint row = ro + 8u * t + lfm;                                                             \
+        uint tok = 8u * rt + lfn + e;                                                             \
+        if (row < p.out_f && tok < p.m) {                                                         \
+            dst[(ulong)tok * p.out_f + row] = sum;                                                \
+        }                                                                                         \
+    }                                                                                             \
+}
+
+SMM_KERNEL(linear_quik4_smm_rt1, DEC16_K4, 1)
+SMM_KERNEL(linear_quik4_smm_rt2, DEC16_K4, 2)
+SMM_KERNEL(linear_quik6_smm_rt1, DEC16_K6, 1)
+SMM_KERNEL(linear_quik6_smm_rt2, DEC16_K6, 2)
+SMM_KERNEL(linear_quik8_smm_rt1, DEC16_K8, 1)
+SMM_KERNEL(linear_quik8_smm_rt2, DEC16_K8, 2)
+SMM_KERNEL(linear_q4k_smm_rt1, DEC16_Q4K, 1)
+SMM_KERNEL(linear_q4k_smm_rt2, DEC16_Q4K, 2)
+SMM_KERNEL(linear_q5k_smm_rt1, DEC16_Q5K, 1)
+SMM_KERNEL(linear_q5k_smm_rt2, DEC16_Q5K, 2)
+SMM_KERNEL(linear_q6k_smm_rt1, DEC16_Q6K, 1)
+SMM_KERNEL(linear_q6k_smm_rt2, DEC16_Q6K, 2)
+SMM_KERNEL(linear_q2k_smm_rt1, DEC16_Q2K, 1)
+SMM_KERNEL(linear_q2k_smm_rt2, DEC16_Q2K, 2)
+SMM_KERNEL(linear_q3k_smm_rt1, DEC16_Q3K, 1)
+SMM_KERNEL(linear_q3k_smm_rt2, DEC16_Q3K, 2)
+SMM_KERNEL(linear_q8_0_smm_rt1, DEC16_Q8_0, 1)
+SMM_KERNEL(linear_q8_0_smm_rt2, DEC16_Q8_0, 2)
+SMM_KERNEL(linear_q5_0_smm_rt1, DEC16_Q5_0, 1)
+SMM_KERNEL(linear_q5_0_smm_rt2, DEC16_Q5_0, 2)
+SMM_KERNEL(linear_q4_0_smm_rt1, DEC16_Q4_0, 1)
+SMM_KERNEL(linear_q4_0_smm_rt2, DEC16_Q4_0, 2)
+SMM_KERNEL(linear_q5_1_smm_rt1, DEC16_Q5_1, 1)
+SMM_KERNEL(linear_q5_1_smm_rt2, DEC16_Q5_1, 2)
+SMM_KERNEL(linear_q4_1_smm_rt1, DEC16_Q4_1, 1)
+SMM_KERNEL(linear_q4_1_smm_rt2, DEC16_Q4_1, 2)
+SMM_KERNEL(linear_mxfp4_smm_rt1, DEC16_MXFP4, 1)
+SMM_KERNEL(linear_mxfp4_smm_rt2, DEC16_MXFP4, 2)
+SMM_KERNEL(linear_nvfp4_smm_rt1, DEC16_NVFP4, 1)
+SMM_KERNEL(linear_nvfp4_smm_rt2, DEC16_NVFP4, 2)
+SMM_KERNEL(linear_q2_0_smm_rt1, DEC16_Q2_0, 1)
+SMM_KERNEL(linear_q2_0_smm_rt2, DEC16_Q2_0, 2)
+SMM_KERNEL(linear_pq2_0_smm_rt1, DEC16_PQ2_0, 1)
+SMM_KERNEL(linear_pq2_0_smm_rt2, DEC16_PQ2_0, 2)
+SMM_KERNEL(linear_tq2_0_smm_rt1, DEC16_TQ2_0, 1)
+SMM_KERNEL(linear_tq2_0_smm_rt2, DEC16_TQ2_0, 2)
+SMM_KERNEL(linear_tq1_0_smm_rt1, DEC16_TQ1_0, 1)
+SMM_KERNEL(linear_tq1_0_smm_rt2, DEC16_TQ1_0, 2)
+SMM_KERNEL(linear_ptq1_0_smm_rt1, DEC16_PTQ1_0, 1)
+SMM_KERNEL(linear_ptq1_0_smm_rt2, DEC16_PTQ1_0, 2)
+SMM_KERNEL(linear_q1_0_smm_rt1, DEC16_Q1_0, 1)
+SMM_KERNEL(linear_q1_0_smm_rt2, DEC16_Q1_0, 2)
+SMM_KERNEL(linear_pq1_0_smm_rt1, DEC16_PQ1_0, 1)
+SMM_KERNEL(linear_pq1_0_smm_rt2, DEC16_PQ1_0, 2)
+SMM_KERNEL(linear_iq4xs_smm_rt1, DEC16_IQ4XS, 1)
+SMM_KERNEL(linear_iq4xs_smm_rt2, DEC16_IQ4XS, 2)
+SMM_KERNEL(linear_iq4nl_smm_rt1, DEC16_IQ4NL, 1)
+SMM_KERNEL(linear_iq4nl_smm_rt2, DEC16_IQ4NL, 2)
+SMM_KERNEL(linear_iq2xxs_smm_rt1, DEC16_IQ2XXS, 1)
+SMM_KERNEL(linear_iq2xxs_smm_rt2, DEC16_IQ2XXS, 2)
+SMM_KERNEL(linear_iq3xxs_smm_rt1, DEC16_IQ3XXS, 1)
+SMM_KERNEL(linear_iq3xxs_smm_rt2, DEC16_IQ3XXS, 2)
+SMM_KERNEL(linear_iq3s_smm_rt1, DEC16_IQ3S, 1)
+SMM_KERNEL(linear_iq3s_smm_rt2, DEC16_IQ3S, 2)
+SMM_KERNEL(linear_iq2s_smm_rt1, DEC16_IQ2S, 1)
+SMM_KERNEL(linear_iq2s_smm_rt2, DEC16_IQ2S, 2)
+SMM_KERNEL(linear_iq2xs_smm_rt1, DEC16_IQ2XS, 1)
+SMM_KERNEL(linear_iq2xs_smm_rt2, DEC16_IQ2XS, 2)
+SMM_KERNEL(linear_iq1s_smm_rt1, DEC16_IQ1S, 1)
+SMM_KERNEL(linear_iq1s_smm_rt2, DEC16_IQ1S, 2)
+SMM_KERNEL(linear_iq1m_smm_rt1, DEC16_IQ1M, 1)
+SMM_KERNEL(linear_iq1m_smm_rt2, DEC16_IQ1M, 2)
+#undef SMM_KERNEL

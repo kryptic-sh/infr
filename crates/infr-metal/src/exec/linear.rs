@@ -11,6 +11,31 @@ pub(super) fn prefer_q5k_rt(kern: &str, m: usize, enabled: bool) -> bool {
     enabled && kern == "linear_q5k" && m == 4
 }
 
+pub(super) const SMM_MIN_M: usize = 4;
+pub(super) const SMM_RT1_MAX_M: usize = 8;
+pub(super) const SMM_MAX_M: usize = 16;
+pub(super) const SMM_OUT_F_MAX: usize = 65535;
+
+/// Whether a quantized `Linear` takes the register-tiled `simdgroup_float8x8` small-M kernels.
+/// Starts at 4 rows because 4-row-per-simdgroup `_mrv` (`Q8_0`) still beats it at `m = 3`, keeps
+/// `out_f <= 65535` so multi-row `lm_head` stays on `cmm`, and respects the measured `_rt`
+/// exceptions (`IQ4_NL` at `m = 4`, `Q5_K` at `m = 4` when `q5k_rt` is on).
+pub(super) fn prefer_quant_smm(
+    kern: &str,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+    enabled: bool,
+    q5k_rt: bool,
+) -> bool {
+    enabled
+        && (SMM_MIN_M..=SMM_MAX_M).contains(&m)
+        && in_f.is_multiple_of(64)
+        && out_f <= SMM_OUT_F_MAX
+        && !prefer_iq4nl_rt(kern, m)
+        && !prefer_q5k_rt(kern, m, q5k_rt)
+}
+
 /// Token-parallel multi-row GEMV (`*_mrv`) kernel and rows-per-simdgroup for a quantized base.
 pub(super) fn quant_mrv_kern(base: &str) -> Option<(&'static str, usize)> {
     Some(match base {
@@ -53,6 +78,8 @@ pub(super) struct QuiLinearKerns {
     pub(super) cmm: &'static str,
     pub(super) cmm_ks: &'static str,
     pub(super) rt: &'static str,
+    pub(super) smm_rt1: &'static str,
+    pub(super) smm_rt2: &'static str,
 }
 
 pub(super) fn qui_linear_kerns(base: &str) -> Option<QuiLinearKerns> {
@@ -63,6 +90,8 @@ pub(super) fn qui_linear_kerns(base: &str) -> Option<QuiLinearKerns> {
                 cmm: concat!($b, "_cmm"),
                 cmm_ks: concat!($b, "_cmm_ks"),
                 rt: concat!($b, "_rt"),
+                smm_rt1: concat!($b, "_smm_rt1"),
+                smm_rt2: concat!($b, "_smm_rt2"),
             }
         };
     }
@@ -299,6 +328,7 @@ impl MetalBackend {
         } = cx;
         let LinearArgs {
             m,
+            in_f,
             out_f,
             w_off,
             weight,
@@ -335,8 +365,20 @@ impl MetalBackend {
         })?;
         let hmm_kern = kerns.hmm;
         let cmm_kern = kerns.cmm;
-        // Prefer the cooperative 32x64 threadgroup tile; per-simdgroup HGEMM covers
-        // the out_f % 64 != 0 leftovers, and both need the full 128-thread group.
+        let q5k_rt = self.metal().q5k_rt;
+        args.p.extend_from_slice(&qw.dshift.to_ne_bytes());
+        // Register-tiled small-M kernel (`m = 4..=16`, `in_f % 64 == 0`, `out_f <= 65535`),
+        // checked before `cmm`/`hmm` pipeline fetches so pure small-M runs do not build unused
+        // cooperative GEMM pipelines. Respects the measured `IQ4_NL` / `Q5_K` `m = 4` `_rt`
+        // exceptions and leaves multi-row `lm_head` on `cmm`.
+        if prefer_quant_smm(qw.kern, m, in_f, out_f, self.metal().smm, q5k_rt)
+            && self.linear_smm(r, &args, &qw, &off, &kerns)?
+        {
+            return Ok(());
+        }
+        // Prefer the cooperative 32x64 threadgroup tile when SMM is off or inapplicable (including
+        // multi-row `lm_head` above 65535); per-simdgroup HGEMM covers `out_f % 64 != 0` leftovers,
+        // and both need the full 128-thread group.
         // m >= 2 (not 16): small multi-row batches — a chat turn's short suffix
         // prefill, speculative VERIFY's k+1 candidate rows — are weight-stream
         // bound, so the cooperative tile wins even mostly empty (it reads the
@@ -348,11 +390,10 @@ impl MetalBackend {
         // across rows. Gemma 6912x1152 measured 39%/25%/8% faster; CMM wins at m=5.
         // Q5_K is another exception at exactly m=4: RT cuts the affected Qwen3.5
         // profile bucket by 22% and improves pp4 by 6.1%. Other row counts remain on
-        // their existing routes; INFR_METAL_Q5K_RT=0 restores CMM for A/B.
+        // their existing routes; INFR_METAL_Q5K_RT=0 restores SMM/CMM for A/B.
         // Fetch each candidate PSO ONCE (the cap read and the later dispatch share it),
         // preserving the original `?` propagation: `get` only runs — and can only
         // error — when the shape pre-conditions hold, exactly as before.
-        let q5k_rt = self.metal().q5k_rt;
         let cmm_pso = if m >= 2
             && !prefer_iq4nl_rt(qw.kern, m)
             && !prefer_q5k_rt(qw.kern, m, q5k_rt)
@@ -373,7 +414,6 @@ impl MetalBackend {
         let hmm_ok = hmm_pso
             .as_ref()
             .is_some_and(|pl| pl.max_total_threads_per_threadgroup() >= 128);
-        args.p.extend_from_slice(&qw.dshift.to_ne_bytes());
         let q = QuantLinear {
             args: &args,
             qw,
@@ -441,6 +481,63 @@ impl MetalBackend {
         }
         self.encode_tg_w(r, &pso, &[src, srow.as_ref()], 1 << 1, &p, m * 32, 32);
         Ok(srow)
+    }
+
+    /// The register-tiled `simdgroup_float8x8` small-M kernel (`m = 4..=16`).
+    /// Returns `Ok(false)` when the pipeline allows fewer than 128 threads, letting the caller
+    /// fall through to `mrv` / `cmm` / `rt`.
+    fn linear_smm(
+        &self,
+        r: &mut Resident,
+        args: &LinearArgs,
+        qw: &QuiWeight,
+        off: &QuiOffsets,
+        kerns: &QuiLinearKerns,
+    ) -> Result<bool> {
+        let QuiOffsets {
+            codes_off,
+            scm_off,
+            dd_off,
+        } = *off;
+        let LinearArgs {
+            ref bx,
+            ref p,
+            m,
+            out_f,
+            dst,
+            ..
+        } = *args;
+        let sk = if m <= SMM_RT1_MAX_M {
+            kerns.smm_rt1
+        } else {
+            kerns.smm_rt2
+        };
+        let pso = self.pipelines.get(sk)?;
+        if pso.max_total_threads_per_threadgroup() < 128 {
+            return Ok(false);
+        }
+        let bd = self.dev_dst(r, dst, m * out_f)?;
+        if let Some(label) = counter_linear_label(self.counter_set.is_some(), sk) {
+            r.cur_op = label;
+        }
+        let tgs = out_f.div_ceil(16);
+        self.encode_tg_off(
+            r,
+            &pso,
+            &[
+                (bx.as_ref(), 0),
+                (&qw.codes, codes_off),
+                (&qw.scm, scm_off),
+                (&qw.dd, dd_off),
+                (bd.as_ref(), 0),
+            ],
+            1 << 4,
+            p,
+            tgs * 128,
+            128,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(true)
     }
 
     /// The multi-row GEMV `kn`: one simdgroup per (row group of `rpg` rows, token).

@@ -1,6 +1,6 @@
 //! Split-K cooperative GEMM at verify shapes.
 
-use super::linear::check_quant_linear_parity_impl;
+use super::linear::check_quant_linear_parity_no_smm;
 use super::quant_synth::{quantize_q8_0, synth_q4k, synth_q5_0, synth_q6k};
 use super::*;
 
@@ -12,8 +12,8 @@ use super::*;
 // in_f/128) partial planes reduced in fixed order. The shapes below make ks_split collapse to
 // its cap of 8 (out_f/64 threadgroups few, k deep), so the k-partition arithmetic, the f32
 // partial plane, and the fixed-order reduce are all on the tested path — the m=40 coop tests
-// keep ks_split == 1 and never touch them. K-quants at m in 2..=8 route to the multi-row GEMV
-// instead (covered by the multirow tests), so the K-quant cases here use m in 9..15.
+// keep ks_split == 1 and never touch them. With `kernels.metal.smm = false`, K-quants at m in
+// 2..=8 route to `_mrv` instead, so the cases below use m in 9..15 to keep exercising `cmm_ks`.
 //
 // Tolerance 2.5e-3 (not the shallow tests' 1e-3): the reference mirrors the f16 OPERAND
 // rounding but computes f32 products, while the MMA rounds per-product at ~2^-11 relative —
@@ -27,7 +27,7 @@ fn linear_q8_0_splitk_verify_shape_matches_dequant_reference() {
     // m=9 skips the 2..=8 multi-row GEMV route and lands on cmm_ks (m < 16, deep k).
     let (m, in_f, out_f) = (9usize, 2048usize, 256usize);
     let wf = rand_f32(out_f * in_f, 41);
-    check_quant_linear_parity_impl(
+    check_quant_linear_parity_no_smm(
         DType::Q8_0,
         quantize_q8_0(&wf),
         m,
@@ -43,7 +43,7 @@ fn linear_q8_0_splitk_verify_shape_matches_dequant_reference() {
 fn linear_q5_0_splitk_verify_shape_matches_dequant_reference() {
     // m=10 skips the 2..=8 multi-row GEMV route and lands on cmm_ks (m < 16, deep k).
     let (m, in_f, out_f) = (10usize, 2048usize, 256usize);
-    check_quant_linear_parity_impl(
+    check_quant_linear_parity_no_smm(
         DType::Q5_0,
         synth_q5_0(out_f * in_f, 42),
         m,
@@ -59,7 +59,7 @@ fn linear_q5_0_splitk_verify_shape_matches_dequant_reference() {
 fn linear_q4k_splitk_verify_shape_matches_dequant_reference() {
     // m=12 skips the 2..=8 multi-row GEMV route and lands on cmm_ks (m < 16, deep k).
     let (m, in_f, out_f) = (12usize, 4096usize, 512usize);
-    check_quant_linear_parity_impl(
+    check_quant_linear_parity_no_smm(
         DType::Q4K,
         synth_q4k(out_f * in_f, 43),
         m,
@@ -74,7 +74,7 @@ fn linear_q4k_splitk_verify_shape_matches_dequant_reference() {
 #[ignore = "requires a Metal GPU"]
 fn linear_q6k_splitk_verify_shape_matches_dequant_reference() {
     let (m, in_f, out_f) = (9usize, 2048usize, 256usize);
-    check_quant_linear_parity_impl(
+    check_quant_linear_parity_no_smm(
         DType::Q6K,
         synth_q6k(out_f * in_f, 44),
         m,

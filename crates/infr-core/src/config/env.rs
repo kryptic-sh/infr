@@ -356,6 +356,7 @@ fn metal(get: Get, m: &mut PartialMetalCfg) -> Result<(), ConfigError> {
     m.f32_rt = switch(get, "INFR_METAL_F32_RT")?;
     m.kquant_native = switch(get, "INFR_METAL_KQUANT_NATIVE")?;
     m.q5k_rt = switch(get, "INFR_METAL_Q5K_RT")?;
+    m.smm = switch(get, "INFR_METAL_SMM")?;
     m.rmsnorm_vec4 = switch(get, "INFR_METAL_RMSNORM_VEC4")?;
     m.conv1d_par = switch(get, "INFR_METAL_CONV1D_PAR")?;
     m.dn_gate_prep = switch(get, "INFR_METAL_DN_GATE_PREP")?;

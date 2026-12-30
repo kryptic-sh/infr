@@ -21,11 +21,11 @@ pub const FORMAT_VERSION: u16 = 1;
 /// header alone ([`sealed_header`]).
 pub const HEADER_LEN: usize = 28;
 
-/// FNV-1a over the blob — the same hash `infr-vulkan/build/codegen.rs` uses for
-/// `SHADER_SET_FINGERPRINT` (which it must recompute standalone: a build script cannot depend on
-/// the crate graph it builds). Not a cryptographic checksum and not meant to be one: it guards
-/// against truncation/bit-rot on a file only this process family writes, not against an adversary
-/// who can already write to `$HOME`.
+/// FNV-1a-style 64-bit checksum over the blob. Uses the multiplier `0x1000_0000_01b3` rather than
+/// the published 64-bit FNV-1a prime `0x100_0000_01b3` (used by `infr-vulkan/build/codegen.rs` for
+/// `SHADER_SET_FINGERPRINT`); kept as-is for envelope compatibility until [`FORMAT_VERSION`] bumps.
+/// Not a cryptographic checksum and not meant to be one: it guards against truncation/bit-rot on a
+/// file only this process family writes, not against an adversary who can already write to `$HOME`.
 pub fn fnv1a(bytes: &[u8]) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in bytes {

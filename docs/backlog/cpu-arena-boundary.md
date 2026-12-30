@@ -9,9 +9,8 @@
   and the repack cache for the same RAM. Changing it needs a measurement (a
   model that just fits, mmap against arena).
 - **`fnv1a` (`kernel_cache/envelope.rs`) is not FNV-1a.** It multiplies by
-  `0x1000_0000_01b3`; the published 64-bit prime is `0x100_0000_01b3`, which
-  `infr-vulkan/build/codegen.rs` uses, so the doc comment that calls the two the
-  same is wrong. Harmless, as one function writes and checks; the right prime
-  would drop every stored cache. Correct the comment, and the prime when the
-  envelope's version changes anyway (`scripts/refcache-payload-hashes.py` copies
-  it).
+  `0x1000_0000_01b3` rather than the published 64-bit prime `0x100_0000_01b3`
+  used by `infr-vulkan/build/codegen.rs` (the doc comment is now fixed).
+  Harmless, as one function writes and checks; the right prime would drop every
+  stored cache. Switch to the published prime when `FORMAT_VERSION` changes
+  anyway (`scripts/refcache-payload-hashes.py` copies the multiplier).

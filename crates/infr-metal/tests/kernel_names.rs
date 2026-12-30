@@ -13,7 +13,7 @@
 //! compiles the library on a Mac and checks that the text was read as Metal reads it.
 
 mod exec_source;
-use exec_source::{all_src_files, exec_files, exec_src};
+use exec_source::{all_src_files, exec_files, exec_src, strip_inline_test_mod};
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -414,6 +414,32 @@ fn kernel_names(src: &str, library: &BTreeSet<String>) -> BTreeSet<String> {
         .chain(derived_names(src))
         .filter(|name| !NOT_KERNELS.contains(&name.as_str()))
         .collect()
+}
+
+#[test]
+fn inline_test_modules_are_stripped_for_both_lf_and_crlf() {
+    let prod = "pub fn ok() { let _ = \"linear_f16\"; }";
+    let lf = format!(
+        "{prod}\n\n#[cfg(test)]\nmod tests {{\n    const FAKE: &str = \"linear_quik_q4k\";\n}}\n"
+    );
+    let crlf = lf.replace('\n', "\r\n");
+
+    let stripped_lf = strip_inline_test_mod(&lf);
+    assert!(stripped_lf.contains("linear_f16"));
+    assert!(!stripped_lf.contains("linear_quik_q4k"));
+
+    let stripped_crlf = strip_inline_test_mod(&crlf);
+    assert_eq!(stripped_crlf, stripped_lf);
+    assert!(!stripped_crlf.contains("linear_quik_q4k"));
+
+    let no_tests_crlf = format!("{prod}\r\n");
+    assert_eq!(strip_inline_test_mod(&no_tests_crlf), format!("{prod}\n"));
+
+    let line_zero_lf =
+        "#[cfg(test)]\nmod tests {\n    const FAKE: &str = \"linear_quik_q4k\";\n}\n";
+    let line_zero_crlf = line_zero_lf.replace('\n', "\r\n");
+    assert_eq!(strip_inline_test_mod(line_zero_lf), "");
+    assert_eq!(strip_inline_test_mod(&line_zero_crlf), "");
 }
 
 /// A file of the executor that yields no name means the scrape has stopped seeing it: a stray

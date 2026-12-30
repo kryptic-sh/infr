@@ -174,12 +174,16 @@ fn gemma3_1b_q2k() -> Option<PathBuf> {
 // Re-blessed 2026-11-18 for the int8 activation split (`docs/internals/cpu-activations.md`): the knight story's
 // stated tone changed ("melancholic and thoughtful" became "melancholic but ultimately hopeful"); identical
 // natively on Windows and under WSL.
+// Re-blessed 2026-12-30 after 7c4801733 (split outlier 32-element activation blocks in
+// `quantize_q8_32`, which gemma3-1b's Q5_0 and 1152-dim Q8_0 projections take): the knight story's
+// 48-token opening stayed coherent ("The rain in Silverwood always tasted of regret. It clung to
+// the cobblestones, mirroring the greyness"); the France case kept its hash.
 const GEMMA3_GOLDEN: &[(&str, usize, u64)] = &[
     ("The capital of France is", 32, 0xe5a37ab078db3a2c),
     (
         "Tell me a short story about a brave knight.",
         48,
-        0x46bc4897f81235db,
+        0xbb892cd6b92fd322,
     ),
 ];
 

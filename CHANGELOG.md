@@ -113,6 +113,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Per-device residency ledger, budgets, and lease protection (Model Manager
+  Slice T3)** — added `DeviceKey`, `ResidencyBudget`, `DeviceLedger`,
+  `Residency::with_budget` / `with_device_budget` /
+  `with_max_residents_per_device`, `device_ledger`, and `evict_unleased` in
+  `infr_llama::residency`, protecting actively leased residents from eviction
+  and evicting unleased residents in deterministic LRU order outside the lock.
 - **Per-run dispatch config reuse in `infr_llama::residency` (Model Manager
   Slice T2)** — split construction-time config from per-run dispatch knobs via
   `VulkanBackend::set_run_cfg` and `construction_config`, collapsing all 12

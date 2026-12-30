@@ -7,72 +7,7 @@ use std::sync::Arc;
 
 /// Tiny 2-layer synthetic Llama model on a 64-token vocabulary for fast CPU residency tests.
 fn tiny_llama(weights: Fill) -> SyntheticModel {
-    const NE: usize = 64;
-    const NFF: usize = 128;
-    const N_HEAD: usize = 4;
-    const N_KV: usize = 2;
-    const HD: usize = NE / N_HEAD;
-    const VOCAB: usize = 64;
-    let k = |key: &str| format!("llama.{key}");
-    let u = |key: &str, v: usize| (k(key), Meta::U32(v as u32));
-    let meta = vec![
-        (
-            "general.architecture".to_string(),
-            Meta::Str("llama".to_string()),
-        ),
-        u("block_count", 2),
-        u("context_length", 256),
-        u("embedding_length", NE),
-        u("feed_forward_length", NFF),
-        u("attention.head_count", N_HEAD),
-        u("attention.head_count_kv", N_KV),
-        u("rope.dimension_count", HD),
-        (k("rope.freq_base"), Meta::F32(1.0e4)),
-        (k("attention.layer_norm_rms_epsilon"), Meta::F32(1.0e-5)),
-        (
-            "tokenizer.ggml.model".to_string(),
-            Meta::Str("gpt2".to_string()),
-        ),
-        (
-            "tokenizer.ggml.tokens".to_string(),
-            Meta::StrArr(
-                (0..VOCAB)
-                    .map(|i| char::from(b'!' + i as u8).to_string())
-                    .collect(),
-            ),
-        ),
-        (
-            "tokenizer.ggml.merges".to_string(),
-            Meta::StrArr(Vec::new()),
-        ),
-        ("tokenizer.ggml.eos_token_id".to_string(), Meta::U32(0)),
-        (
-            "tokenizer.ggml.add_bos_token".to_string(),
-            Meta::Bool(false),
-        ),
-    ];
-    let w = |name: String, shape: Vec<usize>, amp: f32| match &weights {
-        Fill::Quant(dt) => TensorSpec::new(name, shape, Fill::Quant(*dt)),
-        _ => TensorSpec::new(name, shape, Fill::Rand(amp)),
-    };
-    let mut tensors = vec![
-        TensorSpec::new("token_embd.weight", vec![NE, VOCAB], Fill::Rand(1.0)),
-        TensorSpec::new("output_norm.weight", vec![NE], Fill::Gain),
-        w("output.weight".into(), vec![NE, VOCAB], 0.5),
-    ];
-    for l in 0..2 {
-        let n = |s: &str| format!("blk.{l}.{s}.weight");
-        tensors.push(TensorSpec::new(n("attn_norm"), vec![NE], Fill::Gain));
-        tensors.push(TensorSpec::new(n("ffn_norm"), vec![NE], Fill::Gain));
-        tensors.push(w(n("attn_q"), vec![NE, N_HEAD * HD], 0.3));
-        tensors.push(w(n("attn_k"), vec![NE, N_KV * HD], 0.3));
-        tensors.push(w(n("attn_v"), vec![NE, N_KV * HD], 0.3));
-        tensors.push(w(n("attn_output"), vec![N_HEAD * HD, NE], 0.2));
-        tensors.push(w(n("ffn_gate"), vec![NE, NFF], 0.2));
-        tensors.push(w(n("ffn_up"), vec![NE, NFF], 0.2));
-        tensors.push(w(n("ffn_down"), vec![NFF, NE], 0.1));
-    }
-    SyntheticModel { meta, tensors }
+    tiny_llama_layers(weights, 2)
 }
 
 fn load_tiny(tag: &str, fill: Fill) -> (TempGguf, SeamModel) {
@@ -884,5 +819,492 @@ fn vulkan_resident_key_splits_construction_time_from_per_run_knobs() {
         gate::GPU_CONFIGS.len(),
         5 + 4 + 3,
         "every GPU_CONFIGS entry must be accounted for in the 3 resident groups"
+    );
+}
+
+fn tiny_llama_layers(weights: Fill, n_layers: usize) -> SyntheticModel {
+    const NE: usize = 64;
+    const NFF: usize = 128;
+    const N_HEAD: usize = 4;
+    const N_KV: usize = 2;
+    const HD: usize = NE / N_HEAD;
+    const VOCAB: usize = 64;
+    let k = |key: &str| format!("llama.{key}");
+    let u = |key: &str, v: usize| (k(key), Meta::U32(v as u32));
+    let meta = vec![
+        (
+            "general.architecture".to_string(),
+            Meta::Str("llama".to_string()),
+        ),
+        u("block_count", n_layers),
+        u("context_length", 256),
+        u("embedding_length", NE),
+        u("feed_forward_length", NFF),
+        u("attention.head_count", N_HEAD),
+        u("attention.head_count_kv", N_KV),
+        u("rope.dimension_count", HD),
+        (k("rope.freq_base"), Meta::F32(1.0e4)),
+        (k("attention.layer_norm_rms_epsilon"), Meta::F32(1.0e-5)),
+        (
+            "tokenizer.ggml.model".to_string(),
+            Meta::Str("gpt2".to_string()),
+        ),
+        (
+            "tokenizer.ggml.tokens".to_string(),
+            Meta::StrArr(
+                (0..VOCAB)
+                    .map(|i| char::from(b'!' + i as u8).to_string())
+                    .collect(),
+            ),
+        ),
+        (
+            "tokenizer.ggml.merges".to_string(),
+            Meta::StrArr(Vec::new()),
+        ),
+        ("tokenizer.ggml.eos_token_id".to_string(), Meta::U32(0)),
+        (
+            "tokenizer.ggml.add_bos_token".to_string(),
+            Meta::Bool(false),
+        ),
+    ];
+    let w = |name: String, shape: Vec<usize>, amp: f32| match &weights {
+        Fill::Quant(dt) => TensorSpec::new(name, shape, Fill::Quant(*dt)),
+        _ => TensorSpec::new(name, shape, Fill::Rand(amp)),
+    };
+    let mut tensors = vec![
+        TensorSpec::new("token_embd.weight", vec![NE, VOCAB], Fill::Rand(1.0)),
+        TensorSpec::new("output_norm.weight", vec![NE], Fill::Gain),
+        w("output.weight".into(), vec![NE, VOCAB], 0.5),
+    ];
+    for l in 0..n_layers {
+        let n = |s: &str| format!("blk.{l}.{s}.weight");
+        tensors.push(TensorSpec::new(n("attn_norm"), vec![NE], Fill::Gain));
+        tensors.push(TensorSpec::new(n("ffn_norm"), vec![NE], Fill::Gain));
+        tensors.push(w(n("attn_q"), vec![NE, N_HEAD * HD], 0.3));
+        tensors.push(w(n("attn_k"), vec![NE, N_KV * HD], 0.3));
+        tensors.push(w(n("attn_v"), vec![NE, N_KV * HD], 0.3));
+        tensors.push(w(n("attn_output"), vec![N_HEAD * HD, NE], 0.2));
+        tensors.push(w(n("ffn_gate"), vec![NE, NFF], 0.2));
+        tensors.push(w(n("ffn_up"), vec![NE, NFF], 0.2));
+        tensors.push(w(n("ffn_down"), vec![NFF, NE], 0.1));
+    }
+    SyntheticModel { meta, tensors }
+}
+
+fn run_cpu_ref(model: &SeamModel, prompt: &[u32], res: &Residency) -> Result<ForcedLogits> {
+    model.forced_logits_with_residency(
+        ForcedOn::CpuReference,
+        |_| {},
+        prompt,
+        2,
+        PrefillHead::All,
+        None,
+        Some(res),
+        |_, row| argmax(row),
+    )
+}
+
+#[test]
+fn two_models_under_tight_budget_evict_unleased_resident_and_update_ledger() {
+    let (tmp, model_a) = load_tiny("residency-tight-budget", Fill::Rand(0.0));
+    let model_b = SeamModel::load_with(tmp.path(), None, Arc::new(EngineConfig::default()))
+        .expect("model_b load");
+    let prompts = sample_prompts();
+    let charge = crate::weight_footprint(model_a.gguf()).total();
+    assert!(charge > 0, "synthetic model must have a non-zero footprint");
+
+    // Budget fits one model, not two.
+    let res = Residency::with_device_budget(ResidencyMode::On, charge + charge / 2);
+    assert_eq!(
+        res.device_ledger(&DeviceKey::CpuReference),
+        DeviceLedger::default()
+    );
+
+    run_cpu_ref(&model_a, &prompts[0], &res).expect("model_a load");
+    assert_eq!(
+        res.stats(),
+        ResidencyStats {
+            loads: 1,
+            reuses: 0,
+            evictions: 0,
+        }
+    );
+    assert_eq!(
+        res.device_ledger(&DeviceKey::CpuReference),
+        DeviceLedger {
+            charged_bytes: charge,
+            resident_count: 1,
+            leased_count: 0,
+        }
+    );
+
+    // Loading model B under the tight budget evicts unleased model A.
+    run_cpu_ref(&model_b, &prompts[0], &res).expect("model_b load");
+    assert_eq!(
+        res.stats(),
+        ResidencyStats {
+            loads: 2,
+            reuses: 0,
+            evictions: 1,
+        }
+    );
+    assert_eq!(
+        res.device_ledger(&DeviceKey::CpuReference),
+        DeviceLedger {
+            charged_bytes: charge,
+            resident_count: 1,
+            leased_count: 0,
+        }
+    );
+}
+
+#[test]
+fn two_models_fitting_within_budget_co_reside_and_reuse_without_eviction() {
+    let (tmp, model_a) = load_tiny("residency-co-reside", Fill::Quant(infr_core::DType::Q8_0));
+    let model_b = SeamModel::load_with(tmp.path(), None, Arc::new(EngineConfig::default()))
+        .expect("model_b load");
+    let prompts = sample_prompts();
+    let charge = crate::weight_footprint(model_a.gguf()).total();
+
+    // Budget fits both models simultaneously.
+    let res = Residency::with_device_budget(ResidencyMode::Verify, charge * 2);
+
+    run_cpu_ref(&model_a, &prompts[0], &res).expect("model_a load");
+    run_cpu_ref(&model_b, &prompts[0], &res).expect("model_b load");
+    assert_eq!(
+        res.stats(),
+        ResidencyStats {
+            loads: 2,
+            reuses: 0,
+            evictions: 0,
+        }
+    );
+    assert_eq!(
+        res.device_ledger(&DeviceKey::CpuReference),
+        DeviceLedger {
+            charged_bytes: charge * 2,
+            resident_count: 2,
+            leased_count: 0,
+        }
+    );
+
+    // Re-requesting A and B both hit reuse with bit-identical Verify results.
+    run_cpu_ref(&model_a, &prompts[1], &res).expect("model_a reuse");
+    run_cpu_ref(&model_b, &prompts[1], &res).expect("model_b reuse");
+    assert_eq!(
+        res.stats(),
+        ResidencyStats {
+            loads: 2,
+            reuses: 2,
+            evictions: 0,
+        }
+    );
+    assert_eq!(
+        res.device_ledger(&DeviceKey::CpuReference),
+        DeviceLedger {
+            charged_bytes: charge * 2,
+            resident_count: 2,
+            leased_count: 0,
+        }
+    );
+
+    // Explicit eviction clears both unleased residents.
+    assert_eq!(res.evict_unleased(&DeviceKey::CpuReference), 2);
+    assert_eq!(
+        res.device_ledger(&DeviceKey::CpuReference),
+        DeviceLedger::default()
+    );
+    assert_eq!(
+        res.stats(),
+        ResidencyStats {
+            loads: 2,
+            reuses: 2,
+            evictions: 2,
+        }
+    );
+}
+
+#[test]
+fn active_lease_protects_resident_from_eviction_and_refuses_when_only_leased_remain() {
+    let (tmp, model_a) = load_tiny("residency-lease-protect", Fill::Rand(0.0));
+    let model_b = SeamModel::load_with(tmp.path(), None, Arc::new(EngineConfig::default()))
+        .expect("model_b load");
+    let model_c = SeamModel::load_with(tmp.path(), None, Arc::new(EngineConfig::default()))
+        .expect("model_c load");
+    let prompts = sample_prompts();
+    let charge = crate::weight_footprint(model_a.gguf()).total();
+    let ec = model_a.engine_config().clone();
+
+    // Budget fits two models at once.
+    let res = Residency::with_device_budget(ResidencyMode::On, charge * 2);
+
+    // Load A first (older LRU), then C (newer LRU).
+    run_cpu_ref(&model_a, &prompts[0], &res).expect("model_a load");
+    run_cpu_ref(&model_c, &prompts[0], &res).expect("model_c load");
+    assert_eq!(
+        res.stats(),
+        ResidencyStats {
+            loads: 2,
+            reuses: 0,
+            evictions: 0,
+        }
+    );
+
+    // Hold a live lease on A: even though A was older than C, loading B must NOT evict A and
+    // must evict unleased C instead.
+    let lease_a = res
+        .lease(&model_a, ForcedOn::CpuReference, &ec, false)
+        .expect("lease_a");
+    assert_eq!(
+        res.device_ledger(&DeviceKey::CpuReference),
+        DeviceLedger {
+            charged_bytes: charge * 2,
+            resident_count: 2,
+            leased_count: 1,
+        }
+    );
+
+    run_cpu_ref(&model_b, &prompts[0], &res).expect("model_b evicts unleased C, not leased A");
+    assert_eq!(
+        res.stats(),
+        ResidencyStats {
+            loads: 3,
+            reuses: 1,
+            evictions: 1,
+        }
+    );
+    assert_eq!(
+        res.device_ledger(&DeviceKey::CpuReference),
+        DeviceLedger {
+            charged_bytes: charge * 2,
+            resident_count: 2,
+            leased_count: 1,
+        }
+    );
+
+    // Lease B as well: now both slots on the device are leased.
+    let lease_b = res
+        .lease(&model_b, ForcedOn::CpuReference, &ec, false)
+        .expect("lease_b");
+    assert_eq!(
+        res.device_ledger(&DeviceKey::CpuReference),
+        DeviceLedger {
+            charged_bytes: charge * 2,
+            resident_count: 2,
+            leased_count: 2,
+        }
+    );
+
+    // Requesting C while A and B are both leased must return a clear refusal error without
+    // evicting either leased resident.
+    let err = run_cpu_ref(&model_c, &prompts[0], &res)
+        .expect_err("must refuse load when only leased residents remain");
+    assert!(
+        err.to_string().contains("active leases"),
+        "expected refusal mentioning active leases, got: {err:#}"
+    );
+    assert_eq!(
+        res.stats(),
+        ResidencyStats {
+            loads: 3,
+            reuses: 2,
+            evictions: 1,
+        }
+    );
+    assert_eq!(
+        res.device_ledger(&DeviceKey::CpuReference),
+        DeviceLedger {
+            charged_bytes: charge * 2,
+            resident_count: 2,
+            leased_count: 2,
+        }
+    );
+
+    // Dropping lease_a first and lease_b second makes A eligible for eviction again and older
+    // than B in LRU order.
+    drop(lease_a);
+    assert_eq!(
+        res.device_ledger(&DeviceKey::CpuReference),
+        DeviceLedger {
+            charged_bytes: charge * 2,
+            resident_count: 2,
+            leased_count: 1,
+        }
+    );
+    drop(lease_b);
+    assert_eq!(
+        res.device_ledger(&DeviceKey::CpuReference),
+        DeviceLedger {
+            charged_bytes: charge * 2,
+            resident_count: 2,
+            leased_count: 0,
+        }
+    );
+
+    // Loading C now evicts A (LRU), keeping B resident.
+    run_cpu_ref(&model_c, &prompts[0], &res).expect("model_c evicts LRU A");
+    assert_eq!(
+        res.stats(),
+        ResidencyStats {
+            loads: 4,
+            reuses: 2,
+            evictions: 2,
+        }
+    );
+
+    // Confirm B is still resident (hits reuse without loading).
+    run_cpu_ref(&model_b, &prompts[1], &res).expect("model_b still resident");
+    assert_eq!(
+        res.stats(),
+        ResidencyStats {
+            loads: 4,
+            reuses: 3,
+            evictions: 2,
+        }
+    );
+}
+
+#[test]
+fn dropping_lease_updates_lru_order_and_evict_unleased_preserves_leased() {
+    let (tmp, model_a) = load_tiny("residency-lru-drop", Fill::Rand(0.0));
+    let model_b = SeamModel::load_with(tmp.path(), None, Arc::new(EngineConfig::default()))
+        .expect("model_b load");
+    let model_c = SeamModel::load_with(tmp.path(), None, Arc::new(EngineConfig::default()))
+        .expect("model_c load");
+    let prompts = sample_prompts();
+    let charge = crate::weight_footprint(model_a.gguf()).total();
+    let ec = model_a.engine_config().clone();
+
+    let res = Residency::with_max_residents_per_device(ResidencyMode::On, 2);
+
+    // Load A, then C -> A is LRU, C is MRU.
+    run_cpu_ref(&model_a, &prompts[0], &res).expect("model_a load");
+    run_cpu_ref(&model_c, &prompts[0], &res).expect("model_c load");
+
+    // Lease and drop A -> A becomes MRU, C becomes LRU.
+    {
+        let _lease_a = res
+            .lease(&model_a, ForcedOn::CpuReference, &ec, false)
+            .expect("lease_a");
+    }
+
+    // Loading B must evict C (now LRU), leaving A resident.
+    run_cpu_ref(&model_b, &prompts[0], &res).expect("model_b load");
+    assert_eq!(
+        res.stats(),
+        ResidencyStats {
+            loads: 3,
+            reuses: 1,
+            evictions: 1,
+        }
+    );
+
+    // Hold a lease on A (proving A was kept!) and call evict_unleased: only B is evicted.
+    let lease_a = res
+        .lease(&model_a, ForcedOn::CpuReference, &ec, false)
+        .expect("lease_a still resident");
+    assert_eq!(
+        res.stats(),
+        ResidencyStats {
+            loads: 3,
+            reuses: 2,
+            evictions: 1,
+        }
+    );
+    assert_eq!(res.evict_unleased(&DeviceKey::CpuReference), 1);
+    assert_eq!(
+        res.device_ledger(&DeviceKey::CpuReference),
+        DeviceLedger {
+            charged_bytes: charge,
+            resident_count: 1,
+            leased_count: 1,
+        }
+    );
+
+    // Dropping lease_a makes A unleased and eligible for eviction.
+    drop(lease_a);
+    assert_eq!(
+        res.device_ledger(&DeviceKey::CpuReference),
+        DeviceLedger {
+            charged_bytes: charge,
+            resident_count: 1,
+            leased_count: 0,
+        }
+    );
+    assert_eq!(res.evict_unleased(&DeviceKey::CpuReference), 1);
+    assert_eq!(
+        res.device_ledger(&DeviceKey::CpuReference),
+        DeviceLedger::default()
+    );
+}
+
+#[test]
+fn refused_load_never_evicts_unleased_residents_when_room_cannot_be_freed() {
+    let (tmp_small, model_a) = load_tiny("residency-no-needless-evict-s", Fill::Rand(0.0));
+    let model_c = SeamModel::load_with(tmp_small.path(), None, Arc::new(EngineConfig::default()))
+        .expect("model_c load");
+    let tmp_big = TempGguf::write(
+        "residency-no-needless-evict-b",
+        &tiny_llama_layers(Fill::Rand(0.0), 4),
+    );
+    let model_big = SeamModel::load_with(tmp_big.path(), None, Arc::new(EngineConfig::default()))
+        .expect("model_big load");
+
+    let prompts = sample_prompts();
+    let small_charge = crate::weight_footprint(model_a.gguf()).total();
+    let big_charge = crate::weight_footprint(model_big.gguf()).total();
+    assert!(
+        big_charge > small_charge && big_charge < small_charge * 2,
+        "expected 1x < big ({big_charge}) < 2x ({})",
+        small_charge * 2
+    );
+
+    // Budget fits two small models (or one big model alone), NOT one small + one big.
+    let res = Residency::with_device_budget(ResidencyMode::On, small_charge * 2);
+    let ec = model_a.engine_config().clone();
+
+    run_cpu_ref(&model_a, &prompts[0], &res).expect("model_a load");
+    run_cpu_ref(&model_c, &prompts[0], &res).expect("model_c load");
+
+    // Hold a lease on A while C is unleased: even if C were evicted, A + big > budget, so loading
+    // big must fail WITHOUT evicting C!
+    let _lease_a = res
+        .lease(&model_a, ForcedOn::CpuReference, &ec, false)
+        .expect("lease_a");
+    let err = run_cpu_ref(&model_big, &prompts[0], &res)
+        .expect_err("big model cannot fit beside leased A");
+    assert!(
+        err.to_string().contains("active leases"),
+        "expected lease-budget refusal, got: {err:#}"
+    );
+    assert_eq!(
+        res.stats(),
+        ResidencyStats {
+            loads: 2,
+            reuses: 1,
+            evictions: 0,
+        }
+    );
+    assert_eq!(
+        res.device_ledger(&DeviceKey::CpuReference),
+        DeviceLedger {
+            charged_bytes: small_charge * 2,
+            resident_count: 2,
+            leased_count: 1,
+        }
+    );
+
+    // Model that exceeds the total per-device budget on its own is also refused cleanly.
+    let tiny_budget = Residency::with_device_budget(ResidencyMode::On, small_charge - 1);
+    let err = run_cpu_ref(&model_a, &prompts[0], &tiny_budget)
+        .expect_err("model larger than device budget must be refused");
+    assert!(
+        err.to_string().contains("exceeding per-device budget"),
+        "expected budget-exceeded refusal, got: {err:#}"
+    );
+    assert_eq!(tiny_budget.stats(), ResidencyStats::default());
+    assert_eq!(
+        tiny_budget.device_ledger(&DeviceKey::CpuReference),
+        DeviceLedger::default()
     );
 }

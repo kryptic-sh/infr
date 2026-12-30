@@ -1,10 +1,17 @@
-//! Keeping a loaded model's backend and [`BoundWeights`] alive across runs in one process.
+//! Keeping loaded models' backends and [`BoundWeights`] alive across runs in one process.
 //!
-//! Each [`Residency`] holds at most one resident per device (keyed by model instance ID, backend
-//! target, and the construction-time subset of [`EngineConfig`]). Taking a lease on a matching
-//! key reuses the backend and its bound weights without re-uploading — swapping per-run dispatch
-//! knobs on Vulkan via [`infr_vulkan::VulkanBackend::set_run_cfg`] for the duration of the
-//! lease; a miss evicts any previous resident on that device before constructing the new backend.
+//! Each [`Residency`] maintains a per-device ledger of resident backends (keyed by model instance
+//! ID, backend target, and the construction-time subset of [`EngineConfig`]), bounded by a
+//! [`ResidencyBudget`] (byte budget and/or resident-count cap per device). Taking a lease on a
+//! matching key reuses the backend and its bound weights without re-uploading — swapping per-run
+//! dispatch knobs on Vulkan via [`infr_vulkan::VulkanBackend::set_run_cfg`] for the duration of
+//! the lease.
+//!
+//! While a [`Lease`] is held on a resident, that resident is pinned against eviction. On a cache
+//! miss that would exceed the device's budget, unleased residents on that device are evicted in
+//! least-recently-used order and dropped outside the [`Residency`] mutex before the replacement
+//! backend is constructed; if leased residents leave insufficient room, the load is refused with
+//! an error instead of evicting a leased resident.
 //!
 //! Per-run isolation: KV/recurrent state is allocated fresh per run and dropped when the run
 //! ends, placement pins are created fresh per run inside `enter_model_scope`, and on Vulkan
@@ -34,7 +41,8 @@ mod tests;
 pub enum ResidencyMode {
     /// Fresh backend and weight upload for every run.
     Off,
-    /// Keep at most one resident per device and reuse it on matching runs.
+    /// Keep residents within the configured [`ResidencyBudget`] (defaulting to at most one per
+    /// device) and reuse them on matching runs.
     #[default]
     On,
     /// Run on the resident AND on a fresh backend, failing if any logit bit or reported kernel
@@ -85,19 +93,70 @@ pub struct ResidencyStats {
     pub evictions: u64,
 }
 
-/// Per-device slot key: at most one resident is kept per `DeviceKey`.
+/// Per-device residency limits enforced by a [`Residency`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResidencyBudget {
+    /// Maximum total charged bytes permitted on a single device (`None` = unbounded).
+    pub max_bytes_per_device: Option<u64>,
+    /// Maximum number of resident entries permitted on a single device (`None` = unbounded).
+    pub max_residents_per_device: Option<usize>,
+}
+
+impl Default for ResidencyBudget {
+    /// Single-resident-per-device cap so existing [`Residency::new`] callers never double-allocate
+    /// VRAM across sequential model runs.
+    fn default() -> Self {
+        Self {
+            max_bytes_per_device: None,
+            max_residents_per_device: Some(1),
+        }
+    }
+}
+
+/// Snapshot of a single device's residency accounting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeviceLedger {
+    /// Total charged bytes across all residents on this device (both leased and unleased).
+    pub charged_bytes: u64,
+    /// Total number of residents on this device (both leased and unleased).
+    pub resident_count: usize,
+    /// Number of residents currently held by an active lease (ineligible for eviction).
+    pub leased_count: usize,
+}
+
+/// Identifies a device ledger inside a [`Residency`].
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-enum DeviceKey {
+pub enum DeviceKey {
+    /// The CPU backend in reference mode.
     CpuReference,
+    /// The production CPU backend.
     Cpu,
-    #[cfg(vulkan_backend)]
+    /// A Vulkan device, identified by `device.dev` (`None` is the default device).
     Vulkan(Option<String>),
-    #[cfg(metal_backend)]
+    /// The Metal GPU device.
     Metal,
 }
 
+impl fmt::Display for DeviceKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::CpuReference => f.write_str("cpu-reference"),
+            Self::Cpu => f.write_str("cpu"),
+            Self::Vulkan(None) => f.write_str("vulkan(default)"),
+            Self::Vulkan(Some(dev)) => write!(f, "vulkan({dev})"),
+            Self::Metal => f.write_str("metal"),
+        }
+    }
+}
+
 impl DeviceKey {
-    fn of(on: ForcedOn, ec: &EngineConfig) -> Result<Self> {
+    /// Resolve the device ledger key for `(on, ec)`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `on` names a backend (`Vulkan` or `Metal`) that is not compiled into
+    /// this build.
+    pub fn for_target(on: ForcedOn, ec: &EngineConfig) -> Result<Self> {
         match on {
             ForcedOn::CpuReference => Ok(Self::CpuReference),
             ForcedOn::Cpu => Ok(Self::Cpu),
@@ -262,32 +321,197 @@ impl Resident {
     }
 }
 
-#[derive(Default)]
-struct ResidencyState {
-    slots: HashMap<DeviceKey, Resident>,
-    stats: ResidencyStats,
+struct StoredResident {
+    id: u64,
+    resident: Resident,
+    charge_bytes: u64,
+    last_used: u64,
 }
 
-/// Keeps at most one resident backend and its [`BoundWeights`] per device across runs in one
-/// process. Owned and dropped by the caller (never a process-wide static, so tests release VRAM
-/// as soon as they finish).
+struct ActiveLease {
+    charge_bytes: u64,
+}
+
+#[derive(Default)]
+struct DeviceState {
+    unleased: Vec<StoredResident>,
+    leased: HashMap<u64, ActiveLease>,
+}
+
+impl DeviceState {
+    fn leased_bytes(&self) -> u64 {
+        self.leased
+            .values()
+            .fold(0u64, |acc, l| acc.saturating_add(l.charge_bytes))
+    }
+
+    fn unleased_bytes(&self) -> u64 {
+        self.unleased
+            .iter()
+            .fold(0u64, |acc, r| acc.saturating_add(r.charge_bytes))
+    }
+
+    fn charged_bytes(&self) -> u64 {
+        self.leased_bytes().saturating_add(self.unleased_bytes())
+    }
+
+    fn resident_count(&self) -> usize {
+        self.unleased.len().saturating_add(self.leased.len())
+    }
+
+    fn is_empty(&self) -> bool {
+        self.unleased.is_empty() && self.leased.is_empty()
+    }
+
+    fn snapshot(&self) -> DeviceLedger {
+        DeviceLedger {
+            charged_bytes: self.charged_bytes(),
+            resident_count: self.resident_count(),
+            leased_count: self.leased.len(),
+        }
+    }
+
+    fn fits_additional(&self, budget: ResidencyBudget, additional_bytes: u64) -> bool {
+        let count_ok = budget
+            .max_residents_per_device
+            .is_none_or(|cap| self.resident_count().saturating_add(1) <= cap);
+        let bytes_ok = budget
+            .max_bytes_per_device
+            .is_none_or(|cap| self.charged_bytes().saturating_add(additional_bytes) <= cap);
+        count_ok && bytes_ok
+    }
+
+    fn ensure_can_fit_after_evicting(
+        &self,
+        dev_key: &DeviceKey,
+        budget: ResidencyBudget,
+        additional_bytes: u64,
+    ) -> Result<()> {
+        if let Some(cap) = budget.max_residents_per_device {
+            if cap == 0 {
+                bail!("residency refused on {dev_key}: per-device resident cap is 0");
+            }
+            if self.leased.len().saturating_add(1) > cap {
+                bail!(
+                    "residency refused on {dev_key}: all {cap} resident slot(s) are currently \
+                     held by active leases ({} leased)",
+                    self.leased.len()
+                );
+            }
+        }
+        if let Some(max_bytes) = budget.max_bytes_per_device {
+            if additional_bytes > max_bytes {
+                bail!(
+                    "residency refused on {dev_key}: model requires {additional_bytes} bytes, \
+                     exceeding per-device budget of {max_bytes} bytes"
+                );
+            }
+            let leased_bytes = self.leased_bytes();
+            if leased_bytes.saturating_add(additional_bytes) > max_bytes {
+                bail!(
+                    "residency refused on {dev_key}: active leases hold {leased_bytes} of \
+                     {max_bytes} bytes ({} leased), leaving {} bytes free for a \
+                     {additional_bytes}-byte model",
+                    self.leased.len(),
+                    max_bytes.saturating_sub(leased_bytes),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn pop_lru_unleased(&mut self) -> Option<StoredResident> {
+        let idx = self
+            .unleased
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, r)| (r.last_used, r.id))
+            .map(|(i, _)| i)?;
+        Some(self.unleased.swap_remove(idx))
+    }
+}
+
+#[derive(Default)]
+struct ResidencyState {
+    devices: HashMap<DeviceKey, DeviceState>,
+    stats: ResidencyStats,
+    next_id: u64,
+    clock: u64,
+}
+
+impl ResidencyState {
+    fn alloc_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    fn tick(&mut self) -> u64 {
+        self.clock += 1;
+        self.clock
+    }
+}
+
+/// Manages resident backends and their [`BoundWeights`] across runs in one process, enforcing
+/// per-device budgets and lease protection. Owned and dropped by the caller (never a process-wide
+/// static, so tests release VRAM as soon as they finish).
 pub struct Residency {
     mode: ResidencyMode,
+    budget: ResidencyBudget,
     inner: Mutex<ResidencyState>,
 }
 
 impl Residency {
-    /// Create an empty residency table running in `mode`.
+    /// Create an empty residency table running in `mode` with the default single-resident-per-device
+    /// cap ([`ResidencyBudget::default`]).
     pub fn new(mode: ResidencyMode) -> Self {
+        Self::with_budget(mode, ResidencyBudget::default())
+    }
+
+    /// Create an empty residency table running in `mode` with an explicit [`ResidencyBudget`].
+    pub fn with_budget(mode: ResidencyMode, budget: ResidencyBudget) -> Self {
         Self {
             mode,
+            budget,
             inner: Mutex::new(ResidencyState::default()),
         }
+    }
+
+    /// Create an empty residency table enforcing a per-device byte budget (`max_bytes_per_device`)
+    /// with no fixed resident-count cap, allowing multiple models to co-reside while their
+    /// combined charge fits.
+    pub fn with_device_budget(mode: ResidencyMode, max_bytes_per_device: u64) -> Self {
+        Self::with_budget(
+            mode,
+            ResidencyBudget {
+                max_bytes_per_device: Some(max_bytes_per_device),
+                max_residents_per_device: None,
+            },
+        )
+    }
+
+    /// Create an empty residency table capping the number of residents per device
+    /// (`max_residents_per_device`) with no byte budget.
+    pub fn with_max_residents_per_device(
+        mode: ResidencyMode,
+        max_residents_per_device: usize,
+    ) -> Self {
+        Self::with_budget(
+            mode,
+            ResidencyBudget {
+                max_bytes_per_device: None,
+                max_residents_per_device: Some(max_residents_per_device),
+            },
+        )
     }
 
     /// The mode this residency table was created with.
     pub const fn mode(&self) -> ResidencyMode {
         self.mode
+    }
+
+    /// The per-device residency budget enforced by this table.
+    pub const fn budget(&self) -> ResidencyBudget {
+        self.budget
     }
 
     /// Snapshot of load, reuse, and eviction counters.
@@ -298,20 +522,59 @@ impl Residency {
             .stats
     }
 
-    /// Drop every currently kept resident, counting each as an eviction.
-    pub fn clear(&self) {
-        let evicted: Vec<Resident> = {
+    /// Snapshot of the accounting ledger for `device`.
+    pub fn device_ledger(&self, device: &DeviceKey) -> DeviceLedger {
+        let state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .devices
+            .get(device)
+            .map_or_else(DeviceLedger::default, DeviceState::snapshot)
+    }
+
+    /// Evict every unleased resident on `device`, dropping them outside the residency mutex and
+    /// counting each as an eviction. Actively leased residents on `device` are never touched.
+    /// Returns the number of evicted residents.
+    pub fn evict_unleased(&self, device: &DeviceKey) -> usize {
+        let evicted: Vec<StoredResident> = {
             let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            let n = state.slots.len() as u64;
-            state.stats.evictions += n;
-            state.slots.drain().map(|(_, r)| r).collect()
+            let Some(dev) = state.devices.get_mut(device) else {
+                return 0;
+            };
+            let drained = std::mem::take(&mut dev.unleased);
+            if dev.is_empty() {
+                state.devices.remove(device);
+            }
+            state.stats.evictions += drained.len() as u64;
+            drained
+        };
+        let count = evicted.len();
+        drop(evicted);
+        count
+    }
+
+    /// Drop every currently unleased resident across all devices, counting each as an eviction.
+    /// Actively leased residents are never touched.
+    pub fn clear(&self) {
+        let evicted: Vec<StoredResident> = {
+            let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut drained = Vec::new();
+            state.devices.retain(|_, dev| {
+                drained.append(&mut dev.unleased);
+                !dev.is_empty()
+            });
+            state.stats.evictions += drained.len() as u64;
+            drained
         };
         drop(evicted);
     }
 
-    /// Acquire a resident lease for `(model, on, ec)`. On a hit, removes the resident from its
-    /// device slot for the duration of the lease; on a miss, evicts any existing resident on that
-    /// device before constructing a new backend.
+    /// Acquire a resident lease for `(model, on, ec)`.
+    ///
+    /// On a cache hit, checks out the matching unleased resident and marks it leased in the
+    /// device's ledger so it cannot be evicted while the [`Lease`] is live. On a cache miss,
+    /// evicts unleased residents on that device in LRU order (dropping them outside the mutex)
+    /// until the device's [`ResidencyBudget`] can accommodate the new resident, or returns an
+    /// error if active leases prevent freeing enough room.
     pub(crate) fn lease(
         &self,
         model: &SeamModel,
@@ -319,59 +582,221 @@ impl Residency {
         ec: &Arc<EngineConfig>,
         paged_binder: bool,
     ) -> Result<Lease<'_>> {
-        let dev_key = DeviceKey::of(on, ec)?;
+        let dev_key = DeviceKey::for_target(on, ec)?;
         let key = ResidentKey::of(model, on, ec, paged_binder);
+        let estimated_charge = crate::weight_footprint(model.gguf()).total();
 
-        let existing = {
+        enum Plan {
+            Hit {
+                entry_id: u64,
+                charge_bytes: u64,
+                resident: Resident,
+            },
+            Miss {
+                entry_id: u64,
+                evicted: Vec<StoredResident>,
+            },
+        }
+
+        let plan = {
             let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            match state.slots.remove(&dev_key) {
-                Some(res) if res.reusable_for(&key, paged_binder) => {
-                    state.stats.reuses += 1;
-                    Some(res)
-                }
-                Some(evicted) => {
-                    state.stats.evictions += 1;
-                    // Drop the evicted backend outside the lock so VRAM is freed before we build
-                    // the replacement.
-                    drop(state);
-                    drop(evicted);
+            let mut evicted = Vec::new();
+
+            // 1. Look for a matching unleased resident on this device.
+            let hit = if let Some(dev) = state.devices.get_mut(&dev_key) {
+                if let Some(pos) = dev.unleased.iter().position(|r| r.resident.key == key) {
+                    let stored = dev.unleased.swap_remove(pos);
+                    if stored.resident.reusable_for(&key, paged_binder) {
+                        dev.leased.insert(
+                            stored.id,
+                            ActiveLease {
+                                charge_bytes: stored.charge_bytes,
+                            },
+                        );
+                        Some(stored)
+                    } else {
+                        // Poisoned or incompatible paged state: discard and treat as miss.
+                        evicted.push(stored);
+                        None
+                    }
+                } else {
                     None
                 }
-                None => None,
+            } else {
+                None
+            };
+
+            if let Some(stored) = hit {
+                state.stats.reuses += 1;
+                Plan::Hit {
+                    entry_id: stored.id,
+                    charge_bytes: stored.charge_bytes,
+                    resident: stored.resident,
+                }
+            } else {
+                // Account for any discarded non-reusable entry immediately before admission check.
+                if !evicted.is_empty() {
+                    state.stats.evictions += evicted.len() as u64;
+                }
+
+                // 2. Verify that evicting unleased residents can free enough room BEFORE evicting
+                //    anything, so a refused load never destroys other cached models.
+                let dev = state.devices.entry(dev_key.clone()).or_default();
+                if let Err(err) =
+                    dev.ensure_can_fit_after_evicting(&dev_key, self.budget, estimated_charge)
+                {
+                    if dev.is_empty() {
+                        state.devices.remove(&dev_key);
+                    }
+                    drop(state);
+                    drop(evicted);
+                    return Err(err);
+                }
+
+                // 3. Evict unleased residents in LRU order until the budget admits the new entry.
+                let mut lru_evicted = 0u64;
+                while !dev.fits_additional(self.budget, estimated_charge) {
+                    let victim = dev.pop_lru_unleased().expect(
+                        "ensure_can_fit_after_evicting guarantees enough unleased room exists",
+                    );
+                    evicted.push(victim);
+                    lru_evicted += 1;
+                }
+
+                let entry_id = state.alloc_id();
+                state.stats.evictions += lru_evicted;
+                let dev = state.devices.entry(dev_key.clone()).or_default();
+                dev.leased.insert(
+                    entry_id,
+                    ActiveLease {
+                        charge_bytes: estimated_charge,
+                    },
+                );
+
+                Plan::Miss { entry_id, evicted }
             }
         };
 
         #[cfg(vulkan_backend)]
         let mut prev_vulkan_cfg = None;
-        let resident = match existing {
-            Some(res) => {
+        #[cfg(vulkan_backend)]
+        let mut vulkan_room_before = None;
+
+        match plan {
+            Plan::Hit {
+                entry_id,
+                charge_bytes,
+                resident,
+            } => {
                 #[cfg(vulkan_backend)]
-                let mut res = res;
+                let mut resident = resident;
                 #[cfg(vulkan_backend)]
-                if let ResidentBackend::Vulkan(vk) = &mut res.backend {
+                if let ResidentBackend::Vulkan(vk) = &mut resident.backend {
                     prev_vulkan_cfg = Some(vk.set_run_cfg(ec.clone()));
                 }
-                res
+                Ok(Lease {
+                    residency: self,
+                    dev_key,
+                    entry_id,
+                    charge_bytes,
+                    resident: Some(resident),
+                    #[cfg(vulkan_backend)]
+                    prev_vulkan_cfg,
+                    #[cfg(vulkan_backend)]
+                    vulkan_room_before,
+                })
             }
-            None => {
+            Plan::Miss { entry_id, evicted } => {
+                // Drop evicted backends outside the lock so VRAM is freed before constructing the
+                // replacement backend.
+                drop(evicted);
+
+                // Roll back the active lease reservation if backend construction fails or panics.
+                let mut reservation = LeaseReservation {
+                    residency: self,
+                    dev_key: dev_key.clone(),
+                    entry_id,
+                    committed: false,
+                };
+
                 let backend = build_backend(model, on, ec)?;
-                let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-                state.stats.loads += 1;
-                Resident {
-                    key,
-                    backend,
-                    bound: None,
+                let actual_charge = measure_backend_charge(model, &backend);
+                #[cfg(vulkan_backend)]
+                if let ResidentBackend::Vulkan(vk) = &backend {
+                    vulkan_room_before = Some(vk.alloc_room());
+                }
+
+                {
+                    let mut state = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+                    state.stats.loads += 1;
+                    if let Some(dev) = state.devices.get_mut(&dev_key)
+                        && let Some(active) = dev.leased.get_mut(&entry_id)
+                    {
+                        active.charge_bytes = actual_charge;
+                    }
+                }
+                reservation.committed = true;
+
+                Ok(Lease {
+                    residency: self,
+                    dev_key,
+                    entry_id,
+                    charge_bytes: actual_charge,
+                    resident: Some(Resident {
+                        key,
+                        backend,
+                        bound: None,
+                    }),
+                    #[cfg(vulkan_backend)]
+                    prev_vulkan_cfg,
+                    #[cfg(vulkan_backend)]
+                    vulkan_room_before,
+                })
+            }
+        }
+    }
+}
+
+/// Releases an active lease reservation if `build_backend` fails or unwinds before [`Lease`] is
+/// constructed.
+struct LeaseReservation<'a> {
+    residency: &'a Residency,
+    dev_key: DeviceKey,
+    entry_id: u64,
+    committed: bool,
+}
+
+impl Drop for LeaseReservation<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            let mut state = self
+                .residency
+                .inner
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(dev) = state.devices.get_mut(&self.dev_key) {
+                dev.leased.remove(&self.entry_id);
+                if dev.is_empty() {
+                    state.devices.remove(&self.dev_key);
                 }
             }
-        };
+        }
+    }
+}
 
-        Ok(Lease {
-            residency: self,
-            dev_key,
-            resident: Some(resident),
-            #[cfg(vulkan_backend)]
-            prev_vulkan_cfg,
-        })
+fn measure_backend_charge(model: &SeamModel, backend: &ResidentBackend) -> u64 {
+    match backend {
+        ResidentBackend::Cpu(be) => {
+            crate::weights::weight_footprint_for_backend(model.gguf(), be.as_ref()).total()
+        }
+        #[cfg(vulkan_backend)]
+        ResidentBackend::Vulkan(vk) => {
+            crate::weights::weight_footprint_for_backend(model.gguf(), vk.as_ref()).total()
+        }
+        #[cfg(metal_backend)]
+        ResidentBackend::Metal(be) => {
+            crate::weights::weight_footprint_for_backend(model.gguf(), be.as_ref()).total()
+        }
     }
 }
 
@@ -415,14 +840,19 @@ fn build_backend(
     }
 }
 
-/// Active borrow of a resident backend and its [`BoundWeights`]. Returns the resident to its
-/// device slot on drop (if weights were successfully bound and the backend is not poisoned).
+/// Active borrow of a resident backend and its [`BoundWeights`]. While held, the resident is
+/// pinned in its device's ledger and cannot be evicted; on drop it returns to the unleased pool
+/// with an updated LRU timestamp (provided weights were bound and the backend is not poisoned).
 pub(crate) struct Lease<'a> {
     residency: &'a Residency,
     dev_key: DeviceKey,
+    entry_id: u64,
+    charge_bytes: u64,
     resident: Option<Resident>,
     #[cfg(vulkan_backend)]
     prev_vulkan_cfg: Option<Arc<EngineConfig>>,
+    #[cfg(vulkan_backend)]
+    vulkan_room_before: Option<u64>,
 }
 
 impl Lease<'_> {
@@ -448,6 +878,8 @@ impl Drop for Lease<'_> {
         #[cfg(vulkan_backend)]
         let prev_vulkan_cfg = self.prev_vulkan_cfg.take();
         #[cfg(vulkan_backend)]
+        let vulkan_room_before = self.vulkan_room_before.take();
+        #[cfg(vulkan_backend)]
         let Some(mut res) = self.resident.take() else {
             return;
         };
@@ -455,31 +887,67 @@ impl Drop for Lease<'_> {
         let Some(res) = self.resident.take() else {
             return;
         };
-        if res.bound.is_none() {
-            // Never keep a resident whose cold init failed before binding weights.
-            return;
-        }
+
         #[cfg(vulkan_backend)]
-        if let ResidentBackend::Vulkan(vk) = &mut res.backend {
-            if vk.is_poisoned() {
-                return;
+        let (keep, charge_bytes) = {
+            let mut keep = res.bound.is_some();
+            let mut charge_bytes = self.charge_bytes;
+            if let ResidentBackend::Vulkan(vk) = &mut res.backend {
+                if vk.is_poisoned() {
+                    keep = false;
+                } else {
+                    if let Some(prev) = prev_vulkan_cfg {
+                        vk.set_run_cfg(prev);
+                    }
+                    vk.reset_run_state();
+                    if keep && let Some(room_before) = vulkan_room_before {
+                        let delta = room_before.saturating_sub(vk.alloc_room());
+                        if delta > 0 {
+                            charge_bytes = delta;
+                        }
+                    }
+                }
             }
-            if let Some(prev) = prev_vulkan_cfg {
-                vk.set_run_cfg(prev);
-            }
-            vk.reset_run_state();
-        }
+            (keep, charge_bytes)
+        };
+        #[cfg(not(vulkan_backend))]
+        let (keep, charge_bytes) = (res.bound.is_some(), self.charge_bytes);
+
         let displaced = {
             let mut state = self
                 .residency
                 .inner
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            let prev = state.slots.insert(self.dev_key.clone(), res);
-            if prev.is_some() {
-                state.stats.evictions += 1;
+            if keep {
+                let last_used = state.tick();
+                let dev = state.devices.entry(self.dev_key.clone()).or_default();
+                dev.leased.remove(&self.entry_id);
+                // If an identical key somehow returned concurrently, displace the older copy.
+                let prev = dev
+                    .unleased
+                    .iter()
+                    .position(|r| r.resident.key == res.key)
+                    .map(|idx| dev.unleased.swap_remove(idx));
+                dev.unleased.push(StoredResident {
+                    id: self.entry_id,
+                    resident: res,
+                    charge_bytes,
+                    last_used,
+                });
+                if prev.is_some() {
+                    state.stats.evictions += 1;
+                }
+                prev
+            } else {
+                if let Some(dev) = state.devices.get_mut(&self.dev_key) {
+                    dev.leased.remove(&self.entry_id);
+                    if dev.is_empty() {
+                        state.devices.remove(&self.dev_key);
+                    }
+                }
+                None
             }
-            prev
         };
         drop(displaced);
     }

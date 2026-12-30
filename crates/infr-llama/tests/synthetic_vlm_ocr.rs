@@ -536,3 +536,74 @@ fn vlm_ocr_vulkan_matches_cpu() {
         );
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn vlm_ocr_metal_matches_cpu() {
+    if infr_metal::MetalBackend::new().is_err() {
+        infr_testkit::note_skip(&"no Metal GPU available");
+        return;
+    }
+    let decode_tokens: [u32; 4] = [9, 17, 25, 33];
+    let bound = 2.0e-3f32;
+    for (tag, model) in [
+        ("qwen2vl-bias-untied-mtl", qwen2vl_model(true, false)),
+        ("qwen2vl-bias-tied-mtl", qwen2vl_model(true, true)),
+        ("paddleocr-out-bias-mtl", paddleocr_model(true, false)),
+        ("paddleocr-qkv-bias-mtl", paddleocr_model(false, true)),
+    ] {
+        let tmp = TempGguf::write(tag, &model);
+        let loaded = load_with_kv(&tmp, DType::F16).expect("synthetic Metal load");
+
+        let cpu_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Cpu,
+                |_| {},
+                PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu forced_logits");
+        let mtl_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Metal,
+                |_| {},
+                PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                cpu_f.routing.as_ref(),
+                |step, _| decode_tokens[step],
+            )
+            .expect("metal forced_logits");
+        assert!(
+            mtl_f.kernels.iter().any(|k| k.starts_with("linear")),
+            "{tag}: expected Metal linear kernel, got {:?}",
+            mtl_f.kernels
+        );
+        assert!(
+            mtl_f
+                .kernels
+                .iter()
+                .any(|k| k.starts_with("attn") || k.starts_with("attention_")),
+            "{tag}: expected Metal attention kernel, got {:?}",
+            mtl_f.kernels
+        );
+        assert!(
+            mtl_f.kernels.iter().any(|k| k.starts_with("rope_")),
+            "{tag}: expected Metal RoPE kernel, got {:?}",
+            mtl_f.kernels
+        );
+        let err = max_abs_diff(&cpu_f.logits, &mtl_f.logits);
+        println!(
+            "{tag} prefill+{}-decode: max |logit diff| = {err:e}",
+            decode_tokens.len()
+        );
+        assert!(
+            err < bound,
+            "{tag} prefill+{}-decode diverges on Metal: {err:e} (bound {bound:e})",
+            decode_tokens.len()
+        );
+    }
+}

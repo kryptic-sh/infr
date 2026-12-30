@@ -342,6 +342,113 @@ fn qwen3vl_and_qwen3vlmoe_vulkan_matches_cpu() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn qwen3vl_and_qwen3vlmoe_metal_matches_cpu() {
+    if infr_metal::MetalBackend::new().is_err() {
+        infr_testkit::note_skip(&"no Metal GPU available");
+        return;
+    }
+    let decode_tokens: [u32; 4] = [9, 17, 25, 33];
+    for (tag, model, is_moe, is_q8, bound) in [
+        (
+            "qwen3vl-out-true-mtl",
+            build_model("qwen3vl", true, Some(2)),
+            false,
+            false,
+            2.0e-3f32,
+        ),
+        (
+            "qwen3vl-out-false-mtl",
+            build_model("qwen3vl", false, Some(2)),
+            false,
+            false,
+            2.0e-3f32,
+        ),
+        (
+            "qwen3vlmoe-f32-mtl",
+            build_model("qwen3vlmoe", true, Some(2)),
+            true,
+            false,
+            2.0e-3f32,
+        ),
+        (
+            "qwen3vlmoe-q8-mtl",
+            qwen3vlmoe_q8_model(),
+            true,
+            true,
+            3.0e-2f32,
+        ),
+    ] {
+        let tmp = TempGguf::write(tag, &model);
+        let loaded = load_with_kv(&tmp, "f16").expect("synthetic Metal load");
+        let cpu_on = if is_q8 {
+            infr_llama::seam::ForcedOn::CpuReference
+        } else {
+            infr_llama::seam::ForcedOn::Cpu
+        };
+        let cpu_f = loaded
+            .forced_logits(
+                cpu_on,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu forced_logits");
+        let mtl_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Metal,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                cpu_f.routing.as_ref(),
+                |step, _| decode_tokens[step],
+            )
+            .expect("metal forced_logits");
+        assert!(
+            mtl_f.kernels.iter().any(|k| k.starts_with("linear")),
+            "{tag}: expected Metal linear kernel, got {:?}",
+            mtl_f.kernels
+        );
+        assert!(
+            mtl_f
+                .kernels
+                .iter()
+                .any(|k| k.starts_with("attn") || k.starts_with("attention_")),
+            "{tag}: expected Metal attention kernel, got {:?}",
+            mtl_f.kernels
+        );
+        assert!(
+            mtl_f.kernels.iter().any(|k| k.starts_with("qknormrope")),
+            "{tag}: expected Metal QkNormRope kernel, got {:?}",
+            mtl_f.kernels
+        );
+        if is_moe && is_q8 {
+            assert!(
+                mtl_f.kernels.contains(&"linear_q8_0_moe")
+                    && mtl_f.kernels.contains(&"moe_act_f32")
+                    && mtl_f.kernels.contains(&"moe_reduce"),
+                "{tag}: expected Metal Q8_0 MoE device kernels, got {:?}",
+                mtl_f.kernels
+            );
+        }
+        let err = max_abs_diff(&cpu_f.logits, &mtl_f.logits);
+        println!(
+            "{tag} prefill+{}-decode: max |logit diff| = {err:e}",
+            decode_tokens.len()
+        );
+        assert!(
+            err < bound,
+            "{tag} prefill+{}-decode diverges on Metal: {err:e} (bound {bound:e})",
+            decode_tokens.len()
+        );
+    }
+}
+
 #[test]
 fn qwen3vl_and_qwen3vlmoe_cpu_logits_match_live_llama_debug() {
     let Some(exe) = find_llama_debug() else {

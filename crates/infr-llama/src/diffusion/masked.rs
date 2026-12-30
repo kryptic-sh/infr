@@ -200,6 +200,77 @@ impl MaskedDiffusionSession for VulkanMaskedDiffusionSession {
     }
 }
 
+/// Persistent Metal session reusing bound weights and KV/scratch buffers across diffusion steps.
+#[cfg(target_os = "macos")]
+#[derive(Default)]
+pub struct MetalMaskedDiffusionSession {
+    session: Option<crate::seam::model::DenseMetalSession>,
+}
+
+#[cfg(target_os = "macos")]
+impl MetalMaskedDiffusionSession {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Wrap an already-opened [`crate::seam::model::DenseMetalSession`].
+    pub fn from_session(session: crate::seam::model::DenseMetalSession) -> Self {
+        Self {
+            session: Some(session),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        if let Some(sess) = &mut self.session {
+            sess.reset_cache();
+        }
+    }
+
+    pub fn device_name(&self) -> Option<String> {
+        self.session
+            .as_ref()
+            .map(crate::seam::model::DenseMetalSession::device_name)
+    }
+
+    pub fn max_ctx(&self) -> Option<usize> {
+        self.session.as_ref().map(|s| s.max_ctx)
+    }
+
+    /// Record dispatched Metal kernels on the underlying session backend.
+    pub fn observe_dispatches(&mut self, model: &SeamModel, on: bool) -> Result<()> {
+        let sess = self.ensure_session(model)?;
+        sess.observe_dispatches(on);
+        Ok(())
+    }
+
+    /// Return the Metal kernel names dispatched since observation was enabled.
+    pub fn dispatched_kernel_names(&self) -> Vec<&'static str> {
+        self.session.as_ref().map_or_else(
+            Vec::new,
+            crate::seam::model::DenseMetalSession::dispatched_kernel_names,
+        )
+    }
+
+    pub(crate) fn ensure_session(
+        &mut self,
+        model: &SeamModel,
+    ) -> Result<&mut crate::seam::model::DenseMetalSession> {
+        if self.session.is_none() {
+            let max_ctx = crate::seam::one_shot_ctx(model.config(), model.engine_cfg());
+            self.session = Some(model.metal_session(max_ctx)?);
+        }
+        Ok(self.session.as_mut().expect("session opened above"))
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl MaskedDiffusionSession for MetalMaskedDiffusionSession {
+    fn step_logits(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<Vec<f32>> {
+        let sess = self.ensure_session(model)?;
+        model.text_diffusion_step_logits_metal(sess, tokens, None)
+    }
+}
+
 /// Evenly partition `mask_count` tokens across `steps` steps (`get_num_transfer_tokens`).
 fn block_transfer_counts(mask_count: usize, steps: usize) -> Vec<usize> {
     let steps = steps.max(1);

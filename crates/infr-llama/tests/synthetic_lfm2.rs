@@ -476,7 +476,6 @@ fn synthetic_lfm2_and_lfm2moe_parse_and_refuse_metal_and_ep_backends() {
     );
 }
 
-#[cfg(not(target_os = "macos"))]
 fn with_q8_0_weights(mut model: SyntheticModel) -> SyntheticModel {
     for t in &mut model.tensors {
         if matches!(t.fill, Fill::Quant(_)) {
@@ -616,6 +615,120 @@ fn synthetic_lfm2_and_lfm2moe_vulkan_matches_cpu() {
                 assert!(
                     err < bound,
                     "{tag} ({chunk_label}) prefill+{}-decode diverges on Vulkan: {err:e} (bound {bound:e})",
+                    decode_tokens.len()
+                );
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn synthetic_lfm2_metal_matches_cpu() {
+    if infr_metal::MetalBackend::new().is_err() {
+        infr_testkit::note_skip(&"no Metal GPU available");
+        return;
+    }
+    let decode_tokens: [u32; 4] = [9, 17, 25, 33];
+    for (tag, model, bound, is_quant) in [
+        (
+            "lfm2-full-f32-mtl",
+            lfm2_model(NE, false, false, false),
+            5.0e-3f32,
+            false,
+        ),
+        (
+            "lfm2-swa-f32-mtl",
+            lfm2_model(NE, true, true, false),
+            5.0e-3f32,
+            false,
+        ),
+        (
+            "lfm2-swa-q8-mtl",
+            with_q8_0_weights(lfm2_model(NE, true, true, true)),
+            6.0e-2f32,
+            true,
+        ),
+    ] {
+        let tmp = TempGguf::write(tag, &model);
+        let loaded = load_with_kv(&tmp, "f16").expect("lfm2 Metal load");
+        let cpu_on = if is_quant {
+            infr_llama::seam::ForcedOn::CpuReference
+        } else {
+            infr_llama::seam::ForcedOn::Cpu
+        };
+        let cpu_f = loaded
+            .forced_logits(
+                cpu_on,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu forced_logits");
+        for (chunk_label, ubatch) in [("unchunked", None), ("ub3", Some(3usize))] {
+            let mtl_f = loaded
+                .forced_logits(
+                    infr_llama::seam::ForcedOn::Metal,
+                    |c| {
+                        if let Some(ub) = ubatch {
+                            c.device.ubatch = Some(ub);
+                            c.device.ubatch_specified = true;
+                        }
+                    },
+                    LONG_PROMPT,
+                    decode_tokens.len(),
+                    infr_llama::seam::PrefillHead::All,
+                    cpu_f.routing.as_ref(),
+                    |step, _| decode_tokens[step],
+                )
+                .expect("metal forced_logits");
+            assert!(
+                mtl_f.kernels.iter().any(|k| k.starts_with("linear")),
+                "{tag} ({chunk_label}): expected Metal linear kernel, got {:?}",
+                mtl_f.kernels
+            );
+            assert!(
+                mtl_f
+                    .kernels
+                    .iter()
+                    .any(|k| k.starts_with("attn") || k.starts_with("attention_")),
+                "{tag} ({chunk_label}): expected Metal attention kernel, got {:?}",
+                mtl_f.kernels
+            );
+            assert!(
+                mtl_f.kernels.iter().any(|k| k.starts_with("qknormrope")),
+                "{tag} ({chunk_label}): expected Metal QkNormRope kernel, got {:?}",
+                mtl_f.kernels
+            );
+            assert!(
+                mtl_f.kernels.iter().any(|k| k.starts_with("shortconv_")),
+                "{tag} ({chunk_label}): expected Metal ShortConv kernel, got {:?}",
+                mtl_f.kernels
+            );
+            let err = max_abs_diff(&cpu_f.logits, &mtl_f.logits);
+            let mag = cpu_f
+                .logits
+                .iter()
+                .fold(0.0f32, |m, &v| m.max(v.abs()))
+                .max(1.0);
+            let rel = err / mag;
+            println!(
+                "{tag} ({chunk_label}) prefill+{}-decode: max |logit diff| {err:e} (max |logit| {mag:e}, rel {rel:e})",
+                decode_tokens.len()
+            );
+            if is_quant {
+                assert!(
+                    rel < bound,
+                    "{tag} ({chunk_label}) prefill+{}-decode rel diff on Metal: {rel:e} (bound {bound:e})",
+                    decode_tokens.len()
+                );
+            } else {
+                assert!(
+                    err < bound,
+                    "{tag} ({chunk_label}) prefill+{}-decode diverges on Metal: {err:e} (bound {bound:e})",
                     decode_tokens.len()
                 );
             }

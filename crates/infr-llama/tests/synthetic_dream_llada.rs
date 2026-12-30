@@ -6,9 +6,13 @@ mod llama_fixture;
 
 use infr_core::tensor::DType;
 use infr_llama::chat::{ChatModel, TextDiffusionChat};
+#[cfg(target_os = "macos")]
+use infr_llama::diffusion::MetalMaskedDiffusionSession;
+#[cfg(not(target_os = "macos"))]
+use infr_llama::diffusion::VulkanMaskedDiffusionSession;
 use infr_llama::diffusion::{
     CpuMaskedDiffusionSession, DiffusionAlgorithm, DiffusionSchedule, MaskedDiffusionParams,
-    VulkanMaskedDiffusionSession, masked_diffusion_generate,
+    masked_diffusion_generate,
 };
 use infr_llama::seam::model::SeamModel;
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
@@ -601,7 +605,6 @@ fn incompatible_modes_refuse_dream_llada_and_llada_moe() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
 fn load_model_default(tag: &str, model: &SyntheticModel, prof_ops: bool) -> (TempGguf, SeamModel) {
     let tmp = TempGguf::write(tag, model);
     let mut cfg = infr_testkit::env_device_config();
@@ -784,6 +787,150 @@ fn dream_llada_and_llada_moe_vulkan_matches_cpu() {
             streamed.push_str(piece);
         })
         .expect("TextDiffusionChat generation succeeds on Vulkan");
+    assert_eq!(stats.n_prompt, 4);
+    assert!(stats.n_gen <= 6);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn dream_and_llada_metal_matches_cpu() {
+    if infr_metal::MetalBackend::new().is_err() {
+        infr_testkit::note_skip(&"no Metal GPU available");
+        return;
+    }
+    let prof_ops = infr_testkit::env_config().prof.ops;
+
+    for (tag, model, logit_tol, check_gen) in [
+        (
+            "dream-split-bias-mtl",
+            dream_model(false, true, true),
+            5.0e-3f32,
+            true,
+        ),
+        (
+            "dream-fused-bias-mtl",
+            dream_model(true, true, false),
+            5.0e-3f32,
+            false,
+        ),
+        ("llada-f32-mtl", llada_model(true), 5.0e-3f32, true),
+    ] {
+        let (_tmp, loaded) = load_model_default(tag, &model, prof_ops);
+
+        // 1. Raw bidirectional logits parity over the full sequence.
+        let want = loaded
+            .text_diffusion_logits_cpu(PROMPT_A)
+            .expect("CPU bidirectional logits");
+        let got = loaded
+            .text_diffusion_logits_metal(PROMPT_A)
+            .expect("Metal bidirectional logits");
+        assert_eq!(got.len(), PROMPT_A.len() * VOCAB);
+        let err = max_abs_diff(&want, &got);
+        println!(
+            "{tag} logits ({} tok): max |logit diff| = {err:e}",
+            PROMPT_A.len()
+        );
+        assert!(
+            err < logit_tol,
+            "{tag}: Metal bidirectional logits diverged from CPU ({err:e} >= {logit_tol:e})"
+        );
+
+        // 2. Bidirectional flow on Metal: flipping the last token must move row 0.
+        let got_b = loaded
+            .text_diffusion_logits_metal(PROMPT_B)
+            .expect("Metal bidirectional logits B");
+        let row0_diff = max_abs_diff(&got[..VOCAB], &got_b[..VOCAB]);
+        assert!(
+            row0_diff > MIN_ABLATION_SEP,
+            "{tag}: Metal row 0 did not react to last token ({row0_diff:e})"
+        );
+
+        // 3. Single-token edge case.
+        let want_1 = loaded
+            .text_diffusion_logits_cpu(&PROMPT_A[..1])
+            .expect("CPU 1-tok logits");
+        let got_1 = loaded
+            .text_diffusion_logits_metal(&PROMPT_A[..1])
+            .expect("Metal 1-tok logits");
+        let err_1 = max_abs_diff(&want_1, &got_1);
+        assert!(
+            err_1 < logit_tol,
+            "{tag}: Metal 1-tok logits diverged ({err_1:e} >= {logit_tol:e})"
+        );
+
+        // 4. End-to-end masked_diffusion_generate parity + Metal kernel dispatch assertion.
+        if check_gen {
+            let mut params = MaskedDiffusionParams::for_config(loaded.config(), 6, 42);
+            params.steps = 6;
+            params.block_length = 3;
+            params.temperature = 0.0;
+
+            let mut cpu_sess = CpuMaskedDiffusionSession::new();
+            let cpu_res = masked_diffusion_generate(
+                &mut cpu_sess,
+                &loaded,
+                &PROMPT_A[..4],
+                VOCAB,
+                loaded.config().eos_ids.as_slice(),
+                &params,
+                6,
+                None,
+                None,
+            )
+            .expect("CPU masked_diffusion_generate");
+
+            let mut mtl_sess = MetalMaskedDiffusionSession::new();
+            mtl_sess
+                .observe_dispatches(&loaded, true)
+                .expect("Metal dispatch observation");
+            let mtl_res = masked_diffusion_generate(
+                &mut mtl_sess,
+                &loaded,
+                &PROMPT_A[..4],
+                VOCAB,
+                loaded.config().eos_ids.as_slice(),
+                &params,
+                6,
+                None,
+                None,
+            )
+            .expect("Metal masked_diffusion_generate");
+
+            let kernels = mtl_sess.dispatched_kernel_names();
+            assert!(
+                kernels.iter().any(|k| k.starts_with("attention_canvas")),
+                "{tag}: expected Metal bidirectional canvas kernel, got {kernels:?}"
+            );
+            assert!(
+                kernels.iter().any(|k| k.starts_with("linear")),
+                "{tag}: expected Metal linear kernel, got {kernels:?}"
+            );
+            assert_eq!(
+                mtl_res.tokens, cpu_res.tokens,
+                "{tag}: masked_diffusion_generate token mismatch (mtl={:?}, cpu={:?})",
+                mtl_res.tokens, cpu_res.tokens
+            );
+            assert!(
+                mtl_sess.device_name().is_some(),
+                "{tag}: Metal session reported no device_name"
+            );
+        }
+    }
+
+    // 5. End-to-end TextDiffusionChat::new_metal warmup + generate.
+    let (_tmp, llada) = load_model_default("chat-llada-mtl", &llada_model(false), prof_ops);
+    let mut chat = TextDiffusionChat::new_metal(llada);
+    chat.warmup().expect("Metal TextDiffusionChat warmup");
+    let dev_name = chat
+        .device_name()
+        .expect("Metal TextDiffusionChat reports device name after warmup");
+    assert_ne!(dev_name, "cpu");
+    let mut streamed = String::new();
+    let stats = chat
+        .generate(&prompt_str(&PROMPT_A[..4]), 6, None, &mut |piece| {
+            streamed.push_str(piece);
+        })
+        .expect("TextDiffusionChat generation succeeds on Metal");
     assert_eq!(stats.n_prompt, 4);
     assert!(stats.n_gen <= 6);
 }

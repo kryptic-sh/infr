@@ -1,8 +1,9 @@
 # Metal parity for all 85 registered architectures
 
-**Status:** planned (2026-12-29). Complements
-[metal-parity-through-ci](metal-parity-through-ci.md) (Metal CI parity, op
-fusions, and kernel speed).
+**Status:** in progress (2026-12-30; M0–M7 refusals lifted and ops implemented;
+M0 synthetic Metal-vs-CPU parity tests landed; `macos-15` CI verification
+pending). Complements [metal-parity-through-ci](metal-parity-through-ci.md)
+(Metal CI parity, op fusions, and kernel speed).
 
 Lifts every Metal refusal in `crates/infr-llama/src/seam/runner/refusals.rs` so
 all 85 architectures in `arch::ALL` (`crates/infr-llama/src/arch.rs`) run on
@@ -24,11 +25,15 @@ Apple Silicon with CPU parity.
 
 ## Groups, in build order
 
-### M0 — 15 architectures with zero new Metal ops
+### M0 — 15 architectures with zero new Metal ops (audit + parity tests landed; `macos-15` CI pending)
 
-Audit each architecture's emitted `Op` set against
-`crates/infr-metal/src/exec/`, add synthetic Metal-vs-CPU parity tests, verify
-on `macos-15` via `metal.yml`, and lift its Metal refusal in `refusals.rs`:
+All 15 architectures were audited against `crates/infr-metal/src/exec/` and
+confirmed to require zero new Metal ops; Metal refusals are lifted in
+`refusals.rs`, Metal text-diffusion seam support (`text_diffusion_logits_metal`,
+`MetalMaskedDiffusionSession`, `TextDiffusionChat::new_metal`) and dispatch
+observation hooks are wired, and synthetic `#[cfg(target_os = "macos")]`
+Metal-vs-CPU parity tests asserting `MetalBackend::dispatched_kernel_names` are
+in place (`macos-15` CI run pending):
 
 - **Multimodal / audio text decoders (7):** `qwen2vl`, `paddleocr`, `qwen3vl`,
   `qwen3vlmoe`, `qwen3tts`, `hunyuan_vl`, `moshi`

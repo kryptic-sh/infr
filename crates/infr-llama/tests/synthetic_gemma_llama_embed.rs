@@ -1208,3 +1208,98 @@ fn gemma_embed_and_llama_embed_vulkan_matches_cpu() {
         );
     }
 }
+
+/// End-to-end Metal-vs-CPU embedding parity for `llama-embed` across bidirectional Mean (F32
+/// with biases and `rope_freqs`) and causal Last (Q8_0) modes.
+#[cfg(target_os = "macos")]
+#[test]
+fn llama_embed_metal_matches_cpu() {
+    if infr_metal::MetalBackend::new().is_err() {
+        infr_testkit::note_skip(&"no Metal GPU available");
+        return;
+    }
+    let prompt_ids = [3u32, 7, 11, 19, 23, 5];
+    let cases = [
+        (
+            "le-mtl-f32-bidir-mean",
+            false,
+            false,
+            llama_embed_model(LlamaEmbedOpts {
+                causal: Some(false),
+                fused_qkv: true,
+                with_qkv_bias: true,
+                with_out_bias: true,
+                with_ffn_bias: true,
+                with_rope_freqs: true,
+                pooling_type: Some(1),
+                ..Default::default()
+            }),
+        ),
+        (
+            "le-mtl-q8-causal-last",
+            true,
+            true,
+            llama_embed_model(LlamaEmbedOpts {
+                causal: Some(true),
+                pooling_type: Some(3),
+                quant: true,
+                ..Default::default()
+            }),
+        ),
+    ];
+
+    for (tag, quant, is_causal, spec) in cases {
+        let tmp = TempGguf::write(tag, &spec);
+        let mut cfg = infr_testkit::env_device_config();
+        cfg.kernels.cpu.reference = !quant;
+        let model = SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(cfg)).expect("load");
+        let cpu_vec = model.embed_ids(&prompt_ids).expect("cpu embed");
+        assert_unit_norm_len(&cpu_vec, NE, tag);
+
+        let mut sess = model.metal_session(128).expect("metal session");
+        sess.observe_dispatches(true);
+        let (mtl_vec, _) = model
+            .embed_metal_session_ids(&mut sess, &prompt_ids, None)
+            .expect("metal embed");
+        assert_unit_norm_len(&mtl_vec, NE, tag);
+        let kernels = sess.dispatched_kernel_names();
+        if is_causal {
+            assert!(
+                kernels
+                    .iter()
+                    .any(|k| k.starts_with("attn") || k.starts_with("attention_")),
+                "{tag}: expected causal Metal attention kernel, got {kernels:?}"
+            );
+        } else {
+            assert!(
+                kernels.iter().any(|k| k.starts_with("attention_canvas")),
+                "{tag}: expected bidirectional Metal canvas attention kernel, got {kernels:?}"
+            );
+        }
+        assert!(
+            kernels.iter().any(|k| k.starts_with("linear")),
+            "{tag}: expected Metal linear kernel, got {kernels:?}"
+        );
+        assert!(
+            kernels.iter().any(|k| k.starts_with("rope_")),
+            "{tag}: expected Metal RoPE kernel, got {kernels:?}"
+        );
+
+        let err = max_abs_diff(&cpu_vec, &mtl_vec);
+        let dot: f64 = cpu_vec
+            .iter()
+            .zip(&mtl_vec)
+            .map(|(&a, &b)| f64::from(a) * f64::from(b))
+            .sum();
+        println!("{tag}: mtl vs cpu max_abs_diff={err:e} cosine={dot:.9}");
+        let (max_err, min_dot) = if quant {
+            (2.5e-2, 0.998)
+        } else {
+            (5e-4, 0.999_99)
+        };
+        assert!(
+            err < max_err && dot > min_dot,
+            "{tag}: metal diverges from cpu (max_abs_diff={err:e}, cosine={dot})"
+        );
+    }
+}

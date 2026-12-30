@@ -55,6 +55,8 @@ pub fn scatter_d2t_logits(
 
 pub(super) struct DrafterCore {
     pub(super) be: Arc<dyn Backend>,
+    #[cfg(target_os = "macos")]
+    pub(super) metal: Option<Arc<infr_metal::MetalBackend>>,
     pub(super) c: Config,
     pub(super) stable: Arc<SessionStable>,
     pub(super) weights: SeamWeights,
@@ -78,7 +80,17 @@ impl DrafterCore {
     ) -> AResult<Self> {
         let be = Arc::new(CpuBackend::new_with(ec.clone()));
         let binder = cpu_upload_bind(be.as_ref());
-        Self::open_with(be.clone(), &*binder, g, cfg, ec, token_embd, max_ctx)
+        Self::open_with(
+            be.clone(),
+            #[cfg(target_os = "macos")]
+            None,
+            &*binder,
+            g,
+            cfg,
+            ec,
+            token_embd,
+            max_ctx,
+        )
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -112,11 +124,28 @@ impl DrafterCore {
                 .map_err(|e| anyhow!("metal init: {e}"))?,
         );
         let binder = crate::seam::binders::metal_upload_bind(mtl.as_ref());
-        Self::open_with(mtl.clone(), &*binder, g, cfg, ec, token_embd, max_ctx)
+        Self::open_with(
+            mtl.clone(),
+            Some(mtl),
+            &*binder,
+            g,
+            cfg,
+            ec,
+            token_embd,
+            max_ctx,
+        )
     }
 
+    #[cfg_attr(
+        target_os = "macos",
+        expect(
+            clippy::too_many_arguments,
+            reason = "backend handles, GGUF, configs, optional host embeddings, and max_ctx"
+        )
+    )]
     fn open_with(
         be: Arc<dyn Backend>,
+        #[cfg(target_os = "macos")] metal: Option<Arc<infr_metal::MetalBackend>>,
         bind_weight: &BindWeight<'_>,
         g: &Gguf,
         cfg: &Config,
@@ -219,6 +248,8 @@ impl DrafterCore {
             .ok_or_else(|| anyhow!("missing ffn activation"))?;
         Ok(Self {
             be,
+            #[cfg(target_os = "macos")]
+            metal,
             ne: cfg.n_embd,
             eps: cfg.rms_eps,
             c: cfg.clone(),

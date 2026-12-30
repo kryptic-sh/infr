@@ -93,6 +93,23 @@ impl Eagle3Session {
         self.core.max_ctx
     }
 
+    /// Record dispatched Metal kernels on the underlying backend.
+    #[cfg(target_os = "macos")]
+    pub fn observe_dispatches(&self, on: bool) {
+        if let Some(mtl) = &self.core.metal {
+            mtl.observe_dispatches(on);
+        }
+    }
+
+    /// Return the Metal kernel names dispatched since observation was enabled.
+    #[cfg(target_os = "macos")]
+    pub fn dispatched_kernel_names(&self) -> Vec<&'static str> {
+        self.core
+            .metal
+            .as_ref()
+            .map_or_else(Vec::new, |mtl| mtl.dispatched_kernel_names())
+    }
+
     /// Encode fused 3-layer target hidden features (`[batch, 3 * target_hidden_size]`) into draft
     /// hidden dimension (`[batch, n_embd]`) via optional `enc.output_norm` + `fc.weight`.
     pub fn encode_target_features(&self, target_features: &[f32]) -> AResult<Vec<f32>> {

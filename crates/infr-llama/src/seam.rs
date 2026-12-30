@@ -212,7 +212,7 @@ pub(crate) use verify::{
 #[cfg(target_os = "macos")]
 pub(crate) use verify::{
     prefill_logits_metal_session, verify_dense_metal_session, verify_dense_metal_session_with_taps,
-    verify_dense_metal2,
+    verify_dense_metal2, verify_rows_metal,
 };
 #[cfg(not(target_os = "macos"))]
 pub(crate) use verify::{
@@ -965,6 +965,48 @@ pub(crate) fn generate_dense_metal_session(
             ..Default::default()
         },
     )
+}
+
+/// One non-causal text diffusion forward over `tokens` through a caller-held [`SeamKv`] on Metal.
+#[cfg(target_os = "macos")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of the run, handed on to the runner"
+)]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub(crate) fn text_diffusion_logits_metal_session(
+    mtl: &infr_metal::MetalBackend,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    tokens: &[u32],
+    state: &mut Option<SeamKv>,
+    want_ctx: usize,
+    req: Option<&crate::sampling::RequestCtx>,
+) -> AResult<Vec<f32>> {
+    let mut logits = Vec::new();
+    generate_dense_backend(
+        mtl,
+        &metal_upload_bind(mtl),
+        g,
+        cfg,
+        ec,
+        token_embd,
+        ple,
+        tokens,
+        0,
+        |_| {},
+        state,
+        want_ctx,
+        ForwardJob {
+            req,
+            verify: Some(&mut logits),
+            ..Default::default()
+        },
+    )?;
+    Ok(logits)
 }
 
 /// Sequence embedding on the Metal seam through a caller-held [`SeamKv`].

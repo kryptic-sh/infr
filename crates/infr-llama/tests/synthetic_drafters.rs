@@ -1130,7 +1130,6 @@ fn gemma4_assistant_cpu_shared_kv_and_step_parity() {
     );
 }
 
-#[cfg(not(target_os = "macos"))]
 fn load_model_with_prof(
     tag: &str,
     model: &SyntheticModel,
@@ -1456,5 +1455,207 @@ fn gemma4_assistant_vulkan_matches_cpu() {
     assert!(
         h_next_diff < 5e-3,
         "gemma4-assistant Vulkan h_next diff: {h_next_diff}"
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn eagle3_metal_matches_cpu() {
+    if infr_metal::MetalBackend::new().is_err() {
+        infr_testkit::note_skip(&"no Metal GPU available");
+        return;
+    }
+    let prof_ops = infr_testkit::env_config().prof.ops;
+    let d2t = [2i64, 7, 13, 19, 21];
+    let (ne, tgt_ne) = (32usize, 24usize);
+    let feats: Vec<f32> = (0..(2 * 3 * tgt_ne))
+        .map(|i| ((i as f32 * 0.13).sin()) * 0.4)
+        .collect();
+
+    for (tag, norm_before_fc, norm_before_residual, with_tok_output) in [
+        ("eagle3-full-mtl", true, true, true),
+        ("eagle3-inherited-mtl", false, false, false),
+    ] {
+        let model = eagle3_model(
+            with_tok_output,
+            with_tok_output,
+            with_tok_output.then_some(d2t.as_slice()),
+            norm_before_fc,
+            norm_before_residual,
+        );
+        let (_tmp, loaded) = load_model_with_prof(tag, &model, prof_ops);
+        let mut cpu = loaded.eagle3_cpu_session(32).expect("eagle3 cpu session");
+        let mut mtl = loaded
+            .eagle3_metal_session(32)
+            .expect("eagle3 metal session");
+        mtl.observe_dispatches(true);
+
+        let enc_cpu = cpu.encode_target_features(&feats).expect("cpu encode");
+        let enc_mtl = mtl.encode_target_features(&feats).expect("mtl encode");
+        let enc_diff = max_abs_diff(&enc_cpu, &enc_mtl);
+        assert!(enc_diff < 5e-3, "{tag} encoder diff: {enc_diff}");
+
+        let step0_embds: Vec<f32> = (0..2 * ne).map(|i| (i as f32 * 0.07).cos() * 0.3).collect();
+        let (out0_cpu, out0_mtl) = if with_tok_output {
+            (
+                cpu.forward_step(&[3, 11], &enc_cpu, 0).expect("cpu step0"),
+                mtl.forward_step(&[3, 11], &enc_mtl, 0).expect("mtl step0"),
+            )
+        } else {
+            (
+                cpu.forward_step_with_embds(&step0_embds, &enc_cpu, 0)
+                    .expect("cpu step0 embds"),
+                mtl.forward_step_with_embds(&step0_embds, &enc_mtl, 0)
+                    .expect("mtl step0 embds"),
+            )
+        };
+        let h0_diff = max_abs_diff(&out0_cpu.h_next, &out0_mtl.h_next);
+        let hn0_diff = max_abs_diff(&out0_cpu.hidden_normed, &out0_mtl.hidden_normed);
+        assert!(h0_diff < 5e-3, "{tag} step0 h_next diff: {h0_diff}");
+        assert!(
+            hn0_diff < 5e-3,
+            "{tag} step0 hidden_normed diff: {hn0_diff}"
+        );
+
+        let mut max_logit_diff = 0.0f32;
+        if with_tok_output {
+            for (idx, (&c, &m)) in out0_cpu.logits.iter().zip(&out0_mtl.logits).enumerate() {
+                if c.is_infinite() {
+                    assert_eq!(m, f32::NEG_INFINITY, "{tag} non-draft idx {idx}");
+                } else {
+                    max_logit_diff = max_logit_diff.max((c - m).abs());
+                }
+            }
+            assert!(
+                max_logit_diff < 5e-3,
+                "{tag} step0 logits diff: {max_logit_diff}"
+            );
+        } else {
+            assert!(out0_mtl.logits.is_empty());
+        }
+
+        let step1_embd: Vec<f32> = (0..ne).map(|i| (i as f32 * 0.19).sin() * 0.25).collect();
+        let (out1_cpu, out1_mtl) = if with_tok_output {
+            (
+                cpu.forward_step(&[7], &out0_cpu.h_next[ne..2 * ne], 2)
+                    .expect("cpu step1"),
+                mtl.forward_step(&[7], &out0_mtl.h_next[ne..2 * ne], 2)
+                    .expect("mtl step1"),
+            )
+        } else {
+            (
+                cpu.forward_step_with_embds(&step1_embd, &out0_cpu.h_next[ne..2 * ne], 2)
+                    .expect("cpu step1 embds"),
+                mtl.forward_step_with_embds(&step1_embd, &out0_mtl.h_next[ne..2 * ne], 2)
+                    .expect("mtl step1 embds"),
+            )
+        };
+        let h1_diff = max_abs_diff(&out1_cpu.h_next, &out1_mtl.h_next);
+        assert!(h1_diff < 5e-3, "{tag} step1 h_next diff: {h1_diff}");
+
+        let kernels = mtl.dispatched_kernel_names();
+        assert!(
+            kernels.iter().any(|k| k.starts_with("linear")),
+            "{tag}: expected Metal linear kernel, got {kernels:?}"
+        );
+        assert!(
+            kernels
+                .iter()
+                .any(|k| k.starts_with("attn") || k.starts_with("attention_")),
+            "{tag}: expected Metal attention kernel, got {kernels:?}"
+        );
+        assert!(
+            kernels.iter().any(|k| k.starts_with("rope_")),
+            "{tag}: expected Metal RoPE kernel, got {kernels:?}"
+        );
+        println!(
+            "{tag}: enc_diff={enc_diff:e}, step0_h={h0_diff:e}, step0_hn={hn0_diff:e}, step0_logits={max_logit_diff:e}, step1_h={h1_diff:e}"
+        );
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn gemma4_assistant_metal_matches_cpu() {
+    if infr_metal::MetalBackend::new().is_err() {
+        infr_testkit::note_skip(&"no Metal GPU available");
+        return;
+    }
+    let prof_ops = infr_testkit::env_config().prof.ops;
+    let model = gemma4_assistant_model();
+    let (_tmp, loaded) = load_model_with_prof("gemma4-assistant-mtl", &model, prof_ops);
+    let mut cpu = loaded
+        .gemma4_assistant_cpu_session(32)
+        .expect("assistant cpu session");
+    let mut mtl = loaded
+        .gemma4_assistant_metal_session(32)
+        .expect("assistant metal session");
+    mtl.observe_dispatches(true);
+
+    let (backbone, nkv, hd_swa, hd_full) = (48usize, 2, 8, 16);
+    let kv_len = 3usize;
+    let start_pos = 1usize;
+    let rows = 2usize;
+
+    let k_swa: Vec<f32> = (0..(kv_len * nkv * hd_swa))
+        .map(|i| (i as f32 * 0.17).sin() * 0.3)
+        .collect();
+    let v_swa: Vec<f32> = (0..(kv_len * nkv * hd_swa))
+        .map(|i| (i as f32 * 0.23).cos() * 0.3)
+        .collect();
+    let k_full: Vec<f32> = (0..(kv_len * nkv * hd_full))
+        .map(|i| (i as f32 * 0.19).cos() * 0.3)
+        .collect();
+    let v_full: Vec<f32> = (0..(kv_len * nkv * hd_full))
+        .map(|i| (i as f32 * 0.29).sin() * 0.3)
+        .collect();
+
+    for sess in [&mut cpu, &mut mtl] {
+        sess.seed_shared_kv(true, &k_swa, &v_swa, 0)
+            .expect("seed swa");
+        sess.seed_shared_kv(false, &k_full, &v_full, 0)
+            .expect("seed full");
+    }
+
+    let target_embds: Vec<f32> = (0..(rows * backbone))
+        .map(|i| (i as f32 * 0.09).sin() * 0.25)
+        .collect();
+    let inp_h: Vec<f32> = (0..(rows * backbone))
+        .map(|i| (i as f32 * 0.13).cos() * 0.25)
+        .collect();
+
+    let got_cpu = cpu
+        .forward_step(&target_embds, &inp_h, kv_len, start_pos)
+        .expect("cpu forward_step");
+    let got_mtl = mtl
+        .forward_step(&target_embds, &inp_h, kv_len, start_pos)
+        .expect("mtl forward_step");
+
+    let kernels = mtl.dispatched_kernel_names();
+    assert!(
+        kernels.iter().any(|k| k.starts_with("linear")),
+        "gemma4-assistant: expected Metal linear kernel, got {kernels:?}"
+    );
+    assert!(
+        kernels
+            .iter()
+            .any(|k| k.starts_with("attn") || k.starts_with("attention_")),
+        "gemma4-assistant: expected Metal attention kernel, got {kernels:?}"
+    );
+    assert!(
+        kernels.iter().any(|k| k.starts_with("qknormrope")),
+        "gemma4-assistant: expected Metal QkNormRope kernel, got {kernels:?}"
+    );
+
+    let logits_diff = max_abs_diff(&got_cpu.logits, &got_mtl.logits);
+    let h_next_diff = max_abs_diff(&got_cpu.h_next, &got_mtl.h_next);
+    println!("gemma4-assistant-mtl: logits_diff={logits_diff:e}, h_next_diff={h_next_diff:e}");
+    assert!(
+        logits_diff < 5e-3,
+        "gemma4-assistant Metal logits diff: {logits_diff}"
+    );
+    assert!(
+        h_next_diff < 5e-3,
+        "gemma4-assistant Metal h_next diff: {h_next_diff}"
     );
 }

@@ -87,7 +87,12 @@ pub fn build_chat_model(
         ChatBackend::Metal => {
             let loaded = infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?;
             if loaded.config().is_text_diffusion() {
-                infr_llama::seam::refuse_unimplemented_arch_on(loaded.config(), "metal")?;
+                tracing::info!(
+                    "[metal backend — masked text-diffusion forward on Metal via the agnostic compute graph]"
+                );
+                return Ok(Box::new(infr_llama::chat::TextDiffusionChat::new_metal(
+                    loaded,
+                )));
             }
             tracing::info!(
                 "[metal backend — dense/MoE forward on Apple GPU via the agnostic compute graph, persistent KV session]"

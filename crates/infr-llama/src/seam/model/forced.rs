@@ -68,6 +68,25 @@ impl SeamModel {
         self.verify_logits_vulkan(tokens)
     }
 
+    /// [`text_diffusion_logits_cpu`](Self::text_diffusion_logits_cpu)'s Metal twin: runs a
+    /// single bidirectional forward over `tokens` (`[tokens.len() * vocab]`) on the Metal
+    /// backend for `dream`, `llada`, and `llada-moe`.
+    #[cfg(target_os = "macos")]
+    pub fn text_diffusion_logits_metal(&self, tokens: &[u32]) -> Result<Vec<f32>> {
+        crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "metal")?;
+        let mtl = infr_metal::MetalBackend::new_with(self.ecfg.clone())
+            .map_err(|e| anyhow!("metal init: {e}"))?;
+        crate::seam::verify_rows_metal(
+            &mtl,
+            &self.gguf,
+            &self.cfg,
+            &self.ecfg,
+            self.embd(),
+            self.per_layer_embd.as_ref(),
+            tokens,
+        )
+    }
+
     /// [`prefill_logits_cpu`](Self::prefill_logits_cpu)'s Vulkan twin, for the CPU/Vulkan
     /// cross-backend parity check.
     #[cfg(not(target_os = "macos"))]

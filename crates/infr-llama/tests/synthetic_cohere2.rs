@@ -808,6 +808,106 @@ fn synthetic_cohere2_and_cohere2moe_vulkan_matches_cpu() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn synthetic_cohere2_metal_matches_cpu() {
+    if infr_metal::MetalBackend::new().is_err() {
+        infr_testkit::note_skip(&"no Metal GPU available");
+        return;
+    }
+    let decode_tokens: [u32; 4] = [9, 17, 25, 33];
+    for (tag, model, bound, is_quant) in [
+        (
+            "cohere2-f32-mtl",
+            cohere2_model(Cohere2Opts::default()),
+            2.0e-3f32,
+            false,
+        ),
+        (
+            "cohere2-q8-mtl",
+            cohere2_model(Cohere2Opts {
+                ne: 256,
+                quant: true,
+                ..Default::default()
+            }),
+            5.0e-2f32,
+            true,
+        ),
+    ] {
+        let tmp = TempGguf::write(tag, &model);
+        let loaded = load_with_kv(&tmp, "f16").expect("cohere2 Metal load");
+        let cpu_on = if is_quant {
+            infr_llama::seam::ForcedOn::CpuReference
+        } else {
+            infr_llama::seam::ForcedOn::Cpu
+        };
+        let cpu_f = loaded
+            .forced_logits(
+                cpu_on,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu forced_logits");
+        let mtl_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Metal,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                cpu_f.routing.as_ref(),
+                |step, _| decode_tokens[step],
+            )
+            .expect("metal forced_logits");
+        assert!(
+            mtl_f.kernels.iter().any(|k| k.starts_with("linear")),
+            "{tag}: expected Metal linear kernel, got {:?}",
+            mtl_f.kernels
+        );
+        assert!(
+            mtl_f.kernels.contains(&"layernorm_f32"),
+            "{tag}: expected Metal LayerNorm kernel, got {:?}",
+            mtl_f.kernels
+        );
+        assert!(
+            mtl_f
+                .kernels
+                .iter()
+                .any(|k| k.starts_with("attn") || k.starts_with("attention_")),
+            "{tag}: expected Metal attention kernel, got {:?}",
+            mtl_f.kernels
+        );
+        let err = max_abs_diff(&cpu_f.logits, &mtl_f.logits);
+        let mag = cpu_f
+            .logits
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()))
+            .max(1.0);
+        let rel = err / mag;
+        println!(
+            "{tag} prefill+{}-decode: max |logit diff| {err:e} (max |logit| {mag:e}, rel {rel:e})",
+            decode_tokens.len()
+        );
+        if is_quant {
+            assert!(
+                rel < bound,
+                "{tag} prefill+{}-decode rel diff on Metal: {rel:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        } else {
+            assert!(
+                err < bound,
+                "{tag} prefill+{}-decode diverges on Metal: {err:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        }
+    }
+}
+
 #[test]
 fn synthetic_cohere2_cpu_logits_match_llama_cpp() {
     let model = cohere2_model(Cohere2Opts::default());

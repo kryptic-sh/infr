@@ -79,6 +79,23 @@ impl Gemma4AssistantSession {
         self.core.max_ctx
     }
 
+    /// Record dispatched Metal kernels on the underlying backend.
+    #[cfg(target_os = "macos")]
+    pub fn observe_dispatches(&self, on: bool) {
+        if let Some(mtl) = &self.core.metal {
+            mtl.observe_dispatches(on);
+        }
+    }
+
+    /// Return the Metal kernel names dispatched since observation was enabled.
+    #[cfg(target_os = "macos")]
+    pub fn dispatched_kernel_names(&self) -> Vec<&'static str> {
+        self.core
+            .metal
+            .as_ref()
+            .map_or_else(Vec::new, |mtl| mtl.dispatched_kernel_names())
+    }
+
     /// Seed the shared target KV slot for SWA (`is_swa == true`) or full attention
     /// (`is_swa == false`) with post-RoPE / post-norm target K and V rows (`[rows * n_kv * hd]`)
     /// starting at `start_pos`.

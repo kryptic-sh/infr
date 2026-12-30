@@ -19,6 +19,16 @@ impl DenseMetalSession {
     pub fn device_name(&self) -> String {
         self.be.capabilities().name
     }
+
+    /// Record every Metal kernel name dispatched through this session's backend.
+    pub fn observe_dispatches(&self, on: bool) {
+        self.be.observe_dispatches(on);
+    }
+
+    /// Return the Metal kernel names dispatched since observation was enabled.
+    pub fn dispatched_kernel_names(&self) -> Vec<&'static str> {
+        self.be.dispatched_kernel_names()
+    }
 }
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -147,6 +157,39 @@ impl SeamModel {
             tokens,
             &mut session.pool.slots[slot],
             session.max_ctx,
+            req,
+        );
+        session.refresh_max_ctx(slot);
+        res
+    }
+
+    /// Run one non-causal text diffusion forward over `tokens` on a persistent Metal session
+    /// ([`DenseMetalSession`]), keeping weights and session buffers warm across diffusion steps.
+    #[cfg(target_os = "macos")]
+    pub fn text_diffusion_step_logits_metal(
+        &self,
+        session: &mut DenseMetalSession,
+        tokens: &[u32],
+        req: Option<&crate::sampling::RequestCtx>,
+    ) -> Result<Vec<f32>> {
+        let slot = session.pool.pick(
+            &session.be,
+            &self.cfg,
+            &session.cfg,
+            tokens,
+            req.and_then(|r| r.tenant()),
+        )?;
+        let max_ctx = session.max_ctx;
+        let res = crate::seam::text_diffusion_logits_metal_session(
+            &session.be,
+            &self.gguf,
+            &self.cfg,
+            &session.cfg,
+            self.embd(),
+            self.per_layer_embd.as_ref(),
+            tokens,
+            &mut session.pool.slots[slot],
+            max_ctx,
             req,
         );
         session.refresh_max_ctx(slot);

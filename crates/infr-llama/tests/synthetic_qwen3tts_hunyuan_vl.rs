@@ -596,6 +596,147 @@ fn qwen3tts_and_hunyuan_vl_vulkan_matches_cpu() {
     }
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn qwen3tts_and_hunyuan_vl_metal_matches_cpu() {
+    if infr_metal::MetalBackend::new().is_err() {
+        infr_testkit::note_skip(&"no Metal GPU available");
+        return;
+    }
+    let decode_tokens: [u32; 4] = [9, 17, 25, 33];
+    let bound = 2.0e-3f32;
+    let cases = [
+        (
+            "qwen3tts-full-mtl",
+            build_qwen3_family_model("qwen3tts", VOCAB, Some(VOCAB), Some(2), false),
+            0usize,
+            false,
+        ),
+        (
+            "qwen3tts-codec-32-mtl",
+            build_qwen3_family_model("qwen3tts", VOCAB, Some(32), Some(2), false),
+            VOCAB - 32,
+            false,
+        ),
+        (
+            "hunyuan_vl-neox-mtl",
+            build_hunyuan_family_model("hunyuan_vl", true, None, None, false, false),
+            0usize,
+            true,
+        ),
+        (
+            "hunyuan_vl-mrope-alpha-tied-fused-mtl",
+            build_hunyuan_family_model(
+                "hunyuan_vl",
+                false,
+                Some(MROPE_SECTIONS),
+                Some(50.0),
+                true,
+                false,
+            ),
+            0usize,
+            true,
+        ),
+    ];
+
+    for (tag, model, pad, is_hy_vl) in cases {
+        let tmp = TempGguf::write(tag, &model);
+        let loaded = load_with_kv(&tmp, "f16").expect("synthetic Metal load");
+
+        let cpu_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Cpu,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                None,
+                |step, _| decode_tokens[step],
+            )
+            .expect("cpu forced_logits");
+        let mtl_f = loaded
+            .forced_logits(
+                infr_llama::seam::ForcedOn::Metal,
+                |_| {},
+                LONG_PROMPT,
+                decode_tokens.len(),
+                infr_llama::seam::PrefillHead::All,
+                cpu_f.routing.as_ref(),
+                |step, _| decode_tokens[step],
+            )
+            .expect("metal forced_logits");
+        assert!(
+            mtl_f.kernels.iter().any(|k| k.starts_with("linear")),
+            "{tag}: expected Metal linear kernel, got {:?}",
+            mtl_f.kernels
+        );
+        assert!(
+            mtl_f
+                .kernels
+                .iter()
+                .any(|k| k.starts_with("attn") || k.starts_with("attention_")),
+            "{tag}: expected Metal attention kernel, got {:?}",
+            mtl_f.kernels
+        );
+        if is_hy_vl {
+            assert!(
+                mtl_f.kernels.contains(&"qknorm_f32"),
+                "{tag}: expected Metal post-rope QkNorm kernel, got {:?}",
+                mtl_f.kernels
+            );
+        } else {
+            assert!(
+                mtl_f.kernels.iter().any(|k| k.starts_with("qknormrope")),
+                "{tag}: expected Metal QkNormRope kernel, got {:?}",
+                mtl_f.kernels
+            );
+        }
+        assert_eq!(cpu_f.logits.len(), mtl_f.logits.len(), "{tag}: forced len");
+        if pad > 0 {
+            let n_rows = cpu_f.logits.len() / VOCAB;
+            assert_eq!(n_rows * VOCAB, cpu_f.logits.len());
+            let mut max_err = 0.0f32;
+            for r in 0..n_rows {
+                let w_row = &cpu_f.logits[r * VOCAB..(r + 1) * VOCAB];
+                let g_row = &mtl_f.logits[r * VOCAB..(r + 1) * VOCAB];
+                for (i, (&w, &g)) in w_row[..pad].iter().zip(&g_row[..pad]).enumerate() {
+                    assert!(
+                        w == f32::NEG_INFINITY && g == f32::NEG_INFINITY,
+                        "{tag} row {r}: expected -inf at padded index {i}, got want={w} got={g}"
+                    );
+                }
+                assert!(
+                    g_row[pad..].iter().all(|x| x.is_finite()),
+                    "{tag} row {r}: non-finite active head logit on Metal"
+                );
+                max_err = max_err.max(max_abs_diff(&w_row[pad..], &g_row[pad..]));
+            }
+            println!(
+                "{tag} prefill+{}-decode: max |logit diff| on active head [{}..{}] = {max_err:e}",
+                decode_tokens.len(),
+                pad,
+                VOCAB
+            );
+            assert!(
+                max_err < bound,
+                "{tag} prefill+{}-decode diverges on Metal: {max_err:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        } else {
+            let err = max_abs_diff(&cpu_f.logits, &mtl_f.logits);
+            println!(
+                "{tag} prefill+{}-decode: max |logit diff| = {err:e}",
+                decode_tokens.len()
+            );
+            assert!(
+                err < bound,
+                "{tag} prefill+{}-decode diverges on Metal: {err:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        }
+    }
+}
+
 #[test]
 fn qwen3tts_and_hunyuan_vl_cpu_logits_match_live_llama_debug() {
     let Some(exe) = find_llama_debug() else {

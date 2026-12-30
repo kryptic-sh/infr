@@ -1,7 +1,9 @@
 //! [`TextDiffusionChat`]: the masked text-diffusion [`ChatModel`] (`dream`, `llada`, `llada-moe`)
-//! on CPU or Vulkan.
+//! on CPU, Vulkan, or Metal.
 
 use super::ChatModel;
+#[cfg(target_os = "macos")]
+use crate::diffusion::MetalMaskedDiffusionSession;
 #[cfg(not(target_os = "macos"))]
 use crate::diffusion::VulkanMaskedDiffusionSession;
 use crate::diffusion::{
@@ -15,6 +17,8 @@ enum TextDiffusionSession {
     Cpu(Box<CpuMaskedDiffusionSession>),
     #[cfg(not(target_os = "macos"))]
     Vulkan(Box<VulkanMaskedDiffusionSession>),
+    #[cfg(target_os = "macos")]
+    Metal(Box<MetalMaskedDiffusionSession>),
 }
 
 impl TextDiffusionSession {
@@ -23,6 +27,8 @@ impl TextDiffusionSession {
             Self::Cpu(s) => s.reset(),
             #[cfg(not(target_os = "macos"))]
             Self::Vulkan(s) => s.reset(),
+            #[cfg(target_os = "macos")]
+            Self::Metal(s) => s.reset(),
         }
     }
 }
@@ -33,6 +39,8 @@ impl MaskedDiffusionSession for TextDiffusionSession {
             Self::Cpu(s) => s.step_logits(model, tokens),
             #[cfg(not(target_os = "macos"))]
             Self::Vulkan(s) => s.step_logits(model, tokens),
+            #[cfg(target_os = "macos")]
+            Self::Metal(s) => s.step_logits(model, tokens),
         }
     }
 }
@@ -82,6 +90,16 @@ impl TextDiffusionChat {
         }
     }
 
+    /// Production Metal session on Apple Silicon.
+    #[cfg(target_os = "macos")]
+    pub fn new_metal(model: SeamModel) -> Self {
+        Self {
+            model,
+            sess: TextDiffusionSession::Metal(Box::new(MetalMaskedDiffusionSession::new())),
+            owner: Default::default(),
+        }
+    }
+
     fn effective_max_ctx(&mut self) -> Result<usize> {
         match &mut self.sess {
             TextDiffusionSession::Cpu(_) => Ok(crate::seam::one_shot_ctx(
@@ -90,6 +108,8 @@ impl TextDiffusionChat {
             )),
             #[cfg(not(target_os = "macos"))]
             TextDiffusionSession::Vulkan(s) => Ok(s.ensure_session(&self.model)?.max_ctx),
+            #[cfg(target_os = "macos")]
+            TextDiffusionSession::Metal(s) => Ok(s.ensure_session(&self.model)?.max_ctx),
         }
     }
 
@@ -198,6 +218,8 @@ impl ChatModel for TextDiffusionChat {
             TextDiffusionSession::Cpu(_) => Some("cpu".into()),
             #[cfg(not(target_os = "macos"))]
             TextDiffusionSession::Vulkan(s) => s.device_name(),
+            #[cfg(target_os = "macos")]
+            TextDiffusionSession::Metal(s) => s.device_name(),
         }
     }
 
@@ -214,6 +236,13 @@ impl ChatModel for TextDiffusionChat {
                     self.model.engine_cfg(),
                 ))
             }),
+            #[cfg(target_os = "macos")]
+            TextDiffusionSession::Metal(s) => s.max_ctx().or_else(|| {
+                Some(crate::seam::one_shot_ctx(
+                    self.model.config(),
+                    self.model.engine_cfg(),
+                ))
+            }),
         }
     }
 
@@ -223,7 +252,10 @@ impl ChatModel for TextDiffusionChat {
 
     fn warmup(&mut self) -> Result<()> {
         #[cfg(not(target_os = "macos"))]
-        if matches!(self.sess, TextDiffusionSession::Vulkan(_)) {
+        let is_gpu = matches!(self.sess, TextDiffusionSession::Vulkan(_));
+        #[cfg(target_os = "macos")]
+        let is_gpu = matches!(self.sess, TextDiffusionSession::Metal(_));
+        if is_gpu {
             crate::with_profiling_suppressed(|| -> Result<()> {
                 let tok = self.model.config().mask_token.unwrap_or(0);
                 let _ = self.sess.step_logits(&self.model, &[tok, tok])?;

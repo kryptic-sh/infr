@@ -13,6 +13,8 @@
 
 pub mod masked;
 
+#[cfg(target_os = "macos")]
+pub use masked::MetalMaskedDiffusionSession;
 #[cfg(not(target_os = "macos"))]
 pub use masked::VulkanMaskedDiffusionSession;
 pub use masked::{

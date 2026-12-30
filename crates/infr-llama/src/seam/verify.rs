@@ -811,3 +811,39 @@ pub fn verify_rows_vulkan(
     )?;
     Ok(logits)
 }
+
+/// [`verify_rows_cpu_with_h`]'s Metal twin without the `h` rows: one batched forward of every
+/// token through the production Metal seam, returning `[tokens.len() * vocab]` logits.
+#[cfg(target_os = "macos")]
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn verify_rows_metal(
+    mtl: &infr_metal::MetalBackend,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    tokens: &[u32],
+) -> AResult<Vec<f32>> {
+    let mut logits = Vec::new();
+    let mut state = None;
+    generate_dense_backend(
+        mtl,
+        &metal_upload_bind(mtl),
+        g,
+        cfg,
+        ec,
+        token_embd,
+        ple,
+        tokens,
+        0,
+        |_| {},
+        &mut state,
+        tokens.len() + 2,
+        ForwardJob {
+            verify: Some(&mut logits),
+            ..Default::default()
+        },
+    )?;
+    Ok(logits)
+}

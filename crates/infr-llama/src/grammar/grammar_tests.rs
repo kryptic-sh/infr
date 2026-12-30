@@ -8,6 +8,9 @@ thread_local! {
     /// [`ConstraintEnv`]s built on this thread — the per-model cost a forced request must not
     /// pay again.
     pub(super) static ENV_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Candidate rejections inside [`constrained_step`] on this thread.
+    pub(super) static CONSTRAINED_STEP_REJECTIONS: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(0) };
 }
 
 use tests_support::byte_tokenizer;
@@ -439,6 +442,255 @@ fn constrained_step_samples_at_temp_and_stays_in_grammar() {
             check.try_accept(t).expect("try_accept"),
             "sampled token {t} escaped the grammar mask"
         );
+    }
+}
+
+/// With `mskr`, [`Constraint::apply_mask`] and [`Constraint::try_accept`] agree by construction,
+/// and [`constrained_step`] masks non-accepting `eos_ids` before sampling, so every constrained
+/// decode run completes with zero `try_accept`/EOS rejections and no resampling pass across
+/// forced tool calls, JSON Schemas, regexes, Lark grammars with special tokens, and all
+/// sampler paths (greedy, nucleus, top-k, and full support).
+#[test]
+fn constrained_step_has_zero_rejections_across_constraints_and_samplers() {
+    let tok = tests_support::byte_tokenizer_with_specials(&["<|call|>", "<|end|>", "<|eos|>"]);
+    let vocab = tok.vocab_size();
+    let eos = tok.token_to_id("<|eos|>").expect("eos").as_u32();
+    let env = build_tok_env(&tok, vocab, &[eos]).expect("tok env");
+
+    let samplers = [
+        (
+            "greedy",
+            crate::sampling::Sampler {
+                temp: 0.0,
+                top_k: 0,
+                top_p: 1.0,
+                min_p: 0.0,
+            },
+        ),
+        (
+            "nucleus",
+            crate::sampling::Sampler {
+                temp: 1.0,
+                top_k: 0,
+                top_p: 0.9,
+                min_p: 0.0,
+            },
+        ),
+        (
+            "top_k",
+            crate::sampling::Sampler {
+                temp: 1.0,
+                top_k: 16,
+                top_p: 0.95,
+                min_p: 0.0,
+            },
+        ),
+        (
+            "full_support",
+            crate::sampling::Sampler {
+                temp: 1.0,
+                top_k: 0,
+                top_p: 1.0,
+                min_p: 0.0,
+            },
+        ),
+    ];
+
+    let tool_grammar = forced_tool_call_grammar(&weather_tools()).expect("tool grammar");
+    let schema_grammar =
+        Grammar::json_schema(serde_json::to_string(&person_schema()).expect("schema json"));
+    let regex_grammar = Grammar::regex(r#"(alpha|beta)-[0-9]{2}"#);
+    let lark_grammar = Grammar::lark(
+        r#"
+        start: <|call|> ("a" | "b")+ <|end|>
+        "#,
+    );
+
+    let cases: [(&str, Grammar); 4] = [
+        ("forced_tool", tool_grammar),
+        ("json_schema", schema_grammar),
+        ("regex", regex_grammar),
+        ("lark_specials", lark_grammar),
+    ];
+
+    for (case_name, grammar) in cases {
+        for &(sampler_name, sampler) in &samplers {
+            let mut c = Constraint::new(env.clone(), grammar.clone()).expect("constraint");
+            let mut rng = 42u64;
+            let before = CONSTRAINED_STEP_REJECTIONS.with(|n| n.get());
+            for step_idx in 0..48 {
+                if c.stopped() {
+                    break;
+                }
+                let mut logits: Vec<f32> = (0..vocab)
+                    .map(|i| ((i + step_idx * 7) as f32 * 0.13).sin())
+                    .collect();
+                let step = constrained_step(
+                    &mut c,
+                    &mut logits,
+                    &[eos],
+                    sampler,
+                    &mut rng,
+                    usize::MAX,
+                    None,
+                )
+                .expect("constrained_step");
+                assert_ne!(
+                    step.end,
+                    StepEnd::Stuck,
+                    "{case_name} with {sampler_name} got stuck at step {step_idx}"
+                );
+                if step.end != StepEnd::Open {
+                    break;
+                }
+            }
+            let rejections = CONSTRAINED_STEP_REJECTIONS.with(|n| n.get()) - before;
+            assert_eq!(
+                rejections, 0,
+                "{case_name} with {sampler_name} had {rejections} rejections"
+            );
+        }
+    }
+
+    // Even when a caller passes a normal byte token in `eos_ids` that would otherwise be valid in
+    // the grammar before an accepting state, upfront `!accepting` masking avoids a resample.
+    let z = tok.token_to_id("z").expect("z").as_u32();
+    let normal_eos_env = build_tok_env(&tok, vocab, &[z]).expect("normal eos env");
+    let mut c = Constraint::new(normal_eos_env, Grammar::lark(r#"start: "z" "a""#)).expect("lark");
+    let mut logits = vec![0.0f32; vocab];
+    logits[z as usize] = 10.0;
+    let before = CONSTRAINED_STEP_REJECTIONS.with(|n| n.get());
+    let step = constrained_step(
+        &mut c,
+        &mut logits,
+        &[z],
+        samplers[0].1,
+        &mut 1,
+        usize::MAX,
+        None,
+    )
+    .expect("constrained_step");
+    assert_eq!(step.end, StepEnd::Stuck);
+    assert_eq!(CONSTRAINED_STEP_REJECTIONS.with(|n| n.get()) - before, 0);
+
+    // Real GGUF tokenizer check (self-skips when Qwen3-0.6B isn't cached).
+    if let Some((qtok, cfg, tools)) = forced_weather_call() {
+        let qenv = build_tok_env(&qtok, cfg.vocab, &cfg.eos_ids).expect("qwen env");
+        let qgrammar = forced_tool_call_grammar(&tools).expect("qwen tool grammar");
+        for &(sampler_name, sampler) in &samplers[..3] {
+            let mut c = Constraint::new(qenv.clone(), qgrammar.clone()).expect("qwen constraint");
+            let mut rng = 12345u64;
+            let before = CONSTRAINED_STEP_REJECTIONS.with(|n| n.get());
+            for step_idx in 0..40 {
+                if c.stopped() {
+                    break;
+                }
+                let mut logits: Vec<f32> = (0..cfg.vocab)
+                    .map(|i| ((i + step_idx * 11) as f32 * 0.01).sin())
+                    .collect();
+                let step = constrained_step(
+                    &mut c,
+                    &mut logits,
+                    &cfg.eos_ids,
+                    sampler,
+                    &mut rng,
+                    usize::MAX,
+                    None,
+                )
+                .expect("qwen constrained_step");
+                assert_ne!(
+                    step.end,
+                    StepEnd::Stuck,
+                    "qwen forced_tool with {sampler_name} got stuck at step {step_idx}"
+                );
+                if step.end != StepEnd::Open {
+                    break;
+                }
+            }
+            let rejections = CONSTRAINED_STEP_REJECTIONS.with(|n| n.get()) - before;
+            assert_eq!(
+                rejections, 0,
+                "qwen forced_tool with {sampler_name} had {rejections} rejections"
+            );
+        }
+    }
+}
+
+/// Exhaustive per-token soundness check across `mskr` backends (`CfgMasker` for forced tool calls,
+/// JSON Schema, and Lark with special tokens; `RegexMasker` for regex): at initial, mid-parse,
+/// and accepting states, every token left finite by [`Constraint::apply_mask`] is accepted by
+/// [`Constraint::try_accept`] and every masked token is rejected.
+#[test]
+fn mskr_mask_and_try_accept_agree_for_all_tokens() {
+    let tok = tests_support::byte_tokenizer_with_specials(&["<|call|>", "<|end|>", "<|eos|>"]);
+    let vocab = tok.vocab_size();
+    let eos = tok.token_to_id("<|eos|>").expect("eos").as_u32();
+    let env = build_tok_env(&tok, vocab, &[eos]).expect("tok env");
+
+    let call = tok.token_to_id("<|call|>").expect("call").as_u32();
+    let end = tok.token_to_id("<|end|>").expect("end").as_u32();
+    let encode_u32 = |s: &str| -> Vec<u32> {
+        tok.encode(s, false)
+            .expect("encode")
+            .into_iter()
+            .map(TokenId::as_u32)
+            .collect()
+    };
+
+    let cases: [(&str, Grammar, Vec<u32>); 4] = [
+        (
+            "forced_tool",
+            forced_tool_call_grammar(&weather_tools()).expect("tool grammar"),
+            encode_u32(r#"{"name": "get_weather", "arguments": {"city": "Oslo"}}"#),
+        ),
+        (
+            "json_schema",
+            Grammar::json_schema(serde_json::to_string(&person_schema()).expect("schema")),
+            encode_u32(r#"{"name": "Ada", "age": 36}"#),
+        ),
+        (
+            "regex",
+            Grammar::regex(r#"(alpha|beta)-[0-9]{2}"#),
+            encode_u32("alpha-42"),
+        ),
+        (
+            "lark_specials",
+            Grammar::lark(r#"start: <|call|> ("a" | "b")+ <|end|>"#),
+            [vec![call], encode_u32("ab"), vec![end]].concat(),
+        ),
+    ];
+
+    for (name, grammar, trace) in cases {
+        // Check initial state, midpoint, pre-accepting, and accepting states.
+        let checkpoints = [
+            0,
+            1,
+            trace.len() / 2,
+            trace.len().saturating_sub(1),
+            trace.len(),
+        ];
+        for &prefix_len in &checkpoints {
+            let prefix = &trace[..prefix_len];
+            let mut masked = Constraint::new(env.clone(), grammar.clone()).expect("constraint");
+            masked.consume(prefix).expect("consume prefix");
+            let mut logits = vec![0.0f32; vocab + 4];
+            masked.apply_mask(&mut logits).expect("apply_mask");
+            assert!(
+                logits[vocab..].iter().all(|l| !l.is_finite()),
+                "{name} at {prefix_len}: padded tail must be masked"
+            );
+            for id in 0..vocab as u32 {
+                let mut probe =
+                    Constraint::new(env.clone(), grammar.clone()).expect("probe constraint");
+                probe.consume(prefix).expect("probe prefix");
+                let in_mask = logits[id as usize].is_finite();
+                let accepted = probe.try_accept(id).expect("try_accept");
+                assert_eq!(
+                    in_mask, accepted,
+                    "{name} at prefix_len={prefix_len}: mask/try_accept mismatch on token {id}"
+                );
+            }
+        }
     }
 }
 

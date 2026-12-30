@@ -355,6 +355,14 @@ pub(crate) fn constrained_step(
         p.apply(logits);
     }
     c.apply_mask(logits)?;
+    let accepting = c.accepting()?;
+    if !accepting {
+        for &id in eos_ids {
+            if let Some(slot) = logits.get_mut(id as usize) {
+                *slot = f32::NEG_INFINITY;
+            }
+        }
+    }
     loop {
         let cand = crate::sampling::sample_logits(logits, sampler, rng);
         if !logits[cand as usize].is_finite() {
@@ -367,7 +375,7 @@ pub(crate) fn constrained_step(
             });
         }
         if eos_ids.contains(&cand) {
-            if c.accepting()? {
+            if accepting {
                 let _ = c.try_accept(cand)?;
                 return Ok(ConstrainedStep {
                     tokens: Vec::new(),
@@ -375,6 +383,8 @@ pub(crate) fn constrained_step(
                     end: StepEnd::Complete,
                 }); // legal end of the constrained span
             }
+            #[cfg(test)]
+            tests::CONSTRAINED_STEP_REJECTIONS.with(|n| n.set(n.get() + 1));
             logits[cand as usize] = f32::NEG_INFINITY; // EOS not allowed yet
             continue;
         }
@@ -388,6 +398,8 @@ pub(crate) fn constrained_step(
                 end: StepEnd::after_tokens(c),
             });
         }
+        #[cfg(test)]
+        tests::CONSTRAINED_STEP_REJECTIONS.with(|n| n.set(n.get() + 1));
         logits[cand as usize] = f32::NEG_INFINITY; // rejected candidate — drop + retry
     }
 }

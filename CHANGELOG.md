@@ -876,6 +876,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Replaced `tokenizers` and `toktrie_hf_tokenizers` with `tknz`** — GGUF and
+  HuggingFace `tokenizer.json` tokenization, streaming decode routing, and
+  `llguidance` `TokTrie` construction now use `tknz` (`0.1`) directly without
+  JSON re-serialization. Drops 43 packages from `Cargo.lock` (including both
+  `tokenizers` 0.20 and 0.23) and reaches 100% parity across all 15 `llama.cpp`
+  vocabulary fixtures (694/694 cases, adding `bert-bge`, `falcon`, `refact`, and
+  `starcoder`).
 - **Discrete Intel Xe1 ANV `gemm.mmq_wide_min_m = 321` (#208)** — added
   `intel-xe1-discrete-gemm-mmq-wide-min-m` for discrete Intel Xe1 GPUs under
   Mesa ANV (`gemm.mmq_wide_min_m = 321`, keeping `native_gemm_mmq_*_lo` through

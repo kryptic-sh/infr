@@ -42,6 +42,11 @@ fn is_router_weight(name: &str) -> bool {
         || name.ends_with("exp_probs_b_vl.bias")
 }
 
+/// Maximum compute-unit count at which an integrated MoE offload rank triggers a low-CU guardrail
+/// warning (`1..=4` CUs: small display iGPUs where CPU AVX-512/VNNI paged offload may outperform
+/// DDR5 iGPU compute; `0` means unreported and does not warn).
+const LOW_CU_OFFLOAD_THRESHOLD: u32 = 4;
+
 /// Whether `open_ep_backend` should automatically enable primary-offload mode:
 /// `expert_parallel_split == Auto`, at least 2 devices, rank 0 is discrete, and ranks `1..` are
 /// integrated (UMA iGPU).
@@ -53,6 +58,40 @@ fn should_auto_primary_offload(
         && is_discrete.len() >= 2
         && is_discrete[0]
         && is_discrete[1..].iter().all(|&d| !d)
+}
+
+/// Return a warning message when primary-offload EP targets any integrated offload rank (`1..`)
+/// whose reported compute units are in `1..=LOW_CU_OFFLOAD_THRESHOLD`. Non-primary-offload
+/// (symmetric) EP, discrete offload ranks, `compute_units == 0` (unreported), and GPUs with
+/// `> LOW_CU_OFFLOAD_THRESHOLD` CUs return `None`.
+fn low_cu_offload_warning(primary_offload: bool, ranks: &[(&str, u32, bool)]) -> Option<String> {
+    if !primary_offload || ranks.len() < 2 {
+        return None;
+    }
+    let low: Vec<(&str, u32)> = ranks[1..]
+        .iter()
+        .filter_map(|&(name, cu, integrated)| {
+            (integrated && cu > 0 && cu <= LOW_CU_OFFLOAD_THRESHOLD).then_some((name, cu))
+        })
+        .collect();
+    if low.is_empty() {
+        return None;
+    }
+    let list = low
+        .iter()
+        .map(|(name, cu)| format!("{name} ({cu} CU{})", if *cu == 1 { "" } else { "s" }))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let (noun, verb) = if low.len() == 1 {
+        ("GPU", "has")
+    } else {
+        ("GPUs", "have")
+    };
+    Some(format!(
+        "expert-parallel [primary-offload]: offload {noun} {list} {verb} <= \
+         {LOW_CU_OFFLOAD_THRESHOLD} compute units; CPU AVX-512/VNNI paged offload may be faster \
+         on DDR5 (honoring explicit configuration)"
+    ))
 }
 
 /// Compute the per-rank byte ranges `[start * stride .. (start + count) * stride)` for a stacked
@@ -356,19 +395,17 @@ pub fn open_ep_backend(
 ) -> AResult<infr_vulkan::ExpertParallelBackend> {
     let moe = expert_parallel_guard(cfg)?;
     let backends = open_vulkan_devices(devices, ec)?;
-    let names = backends
+    let caps_summary: Vec<(String, u32, bool)> = backends
         .iter()
         .map(|b| {
             use infr_core::backend::Backend;
-            b.capabilities().name
+            let caps = b.capabilities();
+            (caps.name, caps.compute_units, caps.integrated)
         })
-        .collect::<Vec<_>>();
-    let is_discrete: Vec<bool> = backends
+        .collect();
+    let is_discrete: Vec<bool> = caps_summary
         .iter()
-        .map(|b| {
-            use infr_core::backend::Backend;
-            !b.capabilities().integrated
-        })
+        .map(|&(_, _, integrated)| !integrated)
         .collect();
     let bands = match &ec.multi.expert_parallel_split {
         infr_core::config::ExpertParallelSplit::Equal => {
@@ -462,11 +499,18 @@ pub fn open_ep_backend(
         };
         tracing::info!(
             "  Vulkan{idx} ({}): rank {di}{role} — experts [{}..{}) ({count} of {})",
-            names[di],
+            caps_summary[di].0,
             start,
             start + count,
             moe.n_expert,
         );
+    }
+    let rank_info: Vec<(&str, u32, bool)> = caps_summary
+        .iter()
+        .map(|(name, cu, integrated)| (name.as_str(), *cu, *integrated))
+        .collect();
+    if let Some(warning) = low_cu_offload_warning(ep.is_primary_offload(), &rank_info) {
+        tracing::warn!("{warning}");
     }
     Ok(ep)
 }
@@ -681,5 +725,91 @@ mod tests {
             &ExpertParallelSplit::Counts(vec![6, 2]),
             &[true, false]
         ));
+    }
+
+    #[test]
+    fn low_cu_offload_warning_gates_on_primary_offload_and_cu_threshold() {
+        // cu == 2 integrated offload rank warns in primary-offload mode.
+        let warn_2 = low_cu_offload_warning(
+            true,
+            &[("RX 7900 XTX", 96, false), ("Radeon Graphics", 2, true)],
+        )
+        .expect("2-CU integrated offload rank must warn");
+        assert!(warn_2.contains("Radeon Graphics (2 CUs)"), "{warn_2}");
+        assert!(warn_2.contains("<= 4 compute units"), "{warn_2}");
+        assert!(warn_2.contains("AVX-512/VNNI"), "{warn_2}");
+
+        // cu == 1 singular CU label.
+        let warn_1 =
+            low_cu_offload_warning(true, &[("RX 7900 XTX", 96, false), ("Tiny iGPU", 1, true)])
+                .expect("1-CU integrated offload rank must warn");
+        assert!(
+            warn_1.contains("offload GPU Tiny iGPU (1 CU) has"),
+            "{warn_1}"
+        );
+
+        // Boundary cu == 4 warns.
+        let warn_4 =
+            low_cu_offload_warning(true, &[("RX 7900 XTX", 96, false), ("Small APU", 4, true)])
+                .expect("4-CU integrated offload rank must warn");
+        assert!(
+            warn_4.contains("offload GPU Small APU (4 CUs) has"),
+            "{warn_4}"
+        );
+
+        // Multiple low-CU integrated offload ranks pluralize GPU/verb and join with ", ".
+        let warn_multi = low_cu_offload_warning(
+            true,
+            &[
+                ("RX 7900 XTX", 96, false),
+                ("Radeon A", 2, true),
+                ("Radeon B", 4, true),
+            ],
+        )
+        .expect("multiple low-CU integrated offload ranks must warn");
+        assert!(
+            warn_multi.contains("offload GPUs Radeon A (2 CUs), Radeon B (4 CUs) have"),
+            "{warn_multi}"
+        );
+
+        // Discrete offload rank with cu <= 4 does not warn.
+        assert_eq!(
+            low_cu_offload_warning(
+                true,
+                &[("RX 7900 XTX", 96, false), ("Small dGPU", 2, false)],
+            ),
+            None
+        );
+
+        // cu == 5 and cu == 12 do not warn.
+        assert_eq!(
+            low_cu_offload_warning(true, &[("RX 7900 XTX", 96, false), ("Mid APU", 5, true)],),
+            None
+        );
+        assert_eq!(
+            low_cu_offload_warning(
+                true,
+                &[("RX 7900 XTX", 96, false), ("Radeon 780M", 12, true)],
+            ),
+            None
+        );
+
+        // cu == 0 (unreported) must not emit a false warning.
+        assert_eq!(
+            low_cu_offload_warning(
+                true,
+                &[("RX 7900 XTX", 96, false), ("Unknown iGPU", 0, true)],
+            ),
+            None
+        );
+
+        // Non-primary-offload symmetric EP must not emit the offload warning.
+        assert_eq!(
+            low_cu_offload_warning(
+                false,
+                &[("RX 7900 XTX", 96, false), ("Radeon Graphics", 2, true)],
+            ),
+            None
+        );
     }
 }

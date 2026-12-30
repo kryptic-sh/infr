@@ -311,6 +311,52 @@ pick the multi-GPU layout that minimizes cross-GPU transfers:
   boundary) or `expert_parallel` (for MoE models) over `tensor_parallel` (which
   performs two all-reduces per layer).
 
+## dGPU + iGPU MoE offload (asymmetric expert parallel)
+
+On a system pairing a discrete GPU (`Vulkan0`) with a unified-memory integrated
+GPU (`Vulkan1`), asymmetric expert parallelism keeps hot inference on the dGPU
+and runs only overflow MoE experts on the iGPU instead of paging expert weights
+over PCIe every layer:
+
+```toml
+# infr.toml (or INFR_EXPERT_PARALLEL=Vulkan0,Vulkan1 INFR_MULTI_EP_SPLIT=auto)
+[multi]
+expert_parallel = [0, 1]
+expert_parallel_split = "auto"
+```
+
+Or from the command line:
+
+```bash
+infr run model.gguf "hello" \
+  --set multi.expert_parallel=0,1 \
+  --set multi.expert_parallel_split=auto
+```
+
+With `expert_parallel_split = "auto"`, a discrete rank 0 and an integrated rank
+1 automatically enter **primary-offload mode**:
+
+- **Rank 0 (dGPU)** holds the KV cache and executes embeddings, attention,
+  norms, dense layers, router GEMV/top-k, and the LM head, plus as many routed
+  experts as fit in its remaining free VRAM.
+- **Rank 1+ (iGPU)** allocates **zero KV cache**, skips all dense/attention/LM
+  head work, and executes only its overflow MoE expert band in place against UMA
+  system RAM. Ranks exchange only the small `[m, hidden]` activation tensors per
+  MoE layer.
+
+**Hardware trade-off (`<= 4` CU caveat):** iGPU MoE offload is most effective on
+12–40 CU APUs (such as Ryzen AI Strix Point 12–16 CU or Strix Halo 40 CU, or
+Radeon 780M/890M) paired with a dGPU. On desktop CPUs with a 2-CU display iGPU
+(e.g., Ryzen 9 9950X3D's Raphael iGPU), CPU AVX-512/VNNI paged offload may
+outperform the 2-CU iGPU on DDR5; `infr` logs a startup warning whenever a
+primary-offload rank reports `1..=4` compute units while still honoring your
+explicit configuration.
+
+Before relying on multi-GPU offload, run `infr doctor` to verify the
+`Vulkan0 -> Vulkan1` and `Vulkan1 -> Vulkan0` rows in the **Multi-GPU P2P
+Matrix** (`direct P2P` is fastest, followed by `shared sysmem dma-buf`;
+`host-bounce` stages through the CPU).
+
 ## Tests
 
 ```bash

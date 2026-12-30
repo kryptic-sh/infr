@@ -577,14 +577,36 @@ refused with `--draft`), `ngram_min` / `ngram_max` (`INFR_SPEC_NGRAM_MIN` /
 | `gpu_mtp_accept`  | `INFR_GPU_MTP_ACCEPT`  | on      | verify reads back one argmax id per row instead of the full logits; needs `gpu_argmax`. A grammar constraint or a backend without the multi-row kernel reads the logits whatever this says                               |
 
 **`[multi]`** — multi-GPU splits: `pipeline`, `tensor_parallel` (both need ≥ 2
-devices) and `expert_parallel` (≥ 1); too few devices is a hard error. The three
-`*_p2p` flags choose GPU-to-GPU transport (`true`, the default) over staging
-through host RAM; they are `pipeline_p2p` (`INFR_PIPELINE_P2P`), `tp_p2p`
-(`INFR_TP_P2P`) and `ep_p2p` (`INFR_EP_P2P`); `0` turns one off. Two GPUs on
-different Vulkan drivers always stage through host RAM: sharing memory across
-drivers is refused. `allreduce_dtype` (`INFR_MULTI_ALLREDUCE_DTYPE`, default
-`f32`) chooses the wire dtype for TP and EP all-reduce transport: `f32` keeps
-the zero-cast full-precision path, while `f16` and `bf16` halve PCIe and
+devices) and `expert_parallel` (≥ 1); too few devices is a hard error.
+`expert_parallel_split` (`INFR_MULTI_EP_SPLIT`, default `"equal"`) controls how
+routed experts are distributed across `expert_parallel` ranks:
+
+- `"equal"` (default) assigns equal `E / W` bands across all devices (requires
+  `n_expert` to be divisible by the world size, and keeps symmetric mode).
+- Explicit counts, written `[24, 8]` in TOML or `"24,8"` in TOML,
+  `INFR_MULTI_EP_SPLIT`, or `--set multi.expert_parallel_split=24,8`, assign
+  explicit per-rank expert counts (every rank must get `>= 1` expert, the list
+  length must match the device count, and the counts must sum to `n_expert`;
+  keeps symmetric mode).
+- `"auto"` fills discrete GPU(s) first up to their usable free VRAM after
+  reserving dense weights, KV cache, and activation headroom, then spills the
+  remaining overflow experts to secondary/UMA ranks (guaranteeing at least 1
+  expert per rank). When rank 0 is discrete and ranks `1..` are integrated
+  (iGPU), `"auto"` also enables **primary-offload mode**: dense layers,
+  attention, KV cache, and the LM head execute solely on rank 0 while offload
+  ranks hold zero KV and execute only their overflow MoE expert bands (emitting
+  a startup warning if an offload iGPU reports `<= 4` compute units, where CPU
+  AVX-512/VNNI paged offload may be faster on DDR5). When all GPUs share a class
+  (all discrete or all integrated), `"auto"` splits experts proportionally to
+  usable free VRAM in symmetric mode.
+
+The three `*_p2p` flags choose GPU-to-GPU transport (`true`, the default) over
+staging through host RAM; they are `pipeline_p2p` (`INFR_PIPELINE_P2P`),
+`tp_p2p` (`INFR_TP_P2P`) and `ep_p2p` (`INFR_EP_P2P`); `0` turns one off. Two
+GPUs on different Vulkan drivers always stage through host RAM: sharing memory
+across drivers is refused. `allreduce_dtype` (`INFR_MULTI_ALLREDUCE_DTYPE`,
+default `f32`) chooses the wire dtype for TP and EP all-reduce transport: `f32`
+keeps the zero-cast full-precision path, while `f16` and `bf16` halve PCIe and
 host-bounce traffic and accumulate in `f32`.
 
 **`[prof]`** — every key is `INFR_PROF_*`, and every one is settable three ways

@@ -708,6 +708,16 @@ gpu_embed = true
 # tensor_parallel = [0, 1]
 # expert_parallel = [0]
 
+# How routed experts are split across expert_parallel ranks (INFR_MULTI_EP_SPLIT):
+#   "equal"    — equal E / W bands across all ranks (requires W | E; symmetric mode)
+#   [24, 8]    — explicit per-rank counts (or "24,8" in env / --set; symmetric mode)
+#   "auto"     — fill discrete GPU(s) first after reserving dense/KV headroom and
+#                spill overflow experts to integrated/UMA GPU(s) in primary-offload
+#                mode (KV, attention, dense, and LM head stay on rank 0; offload
+#                ranks run overflow MoE experts only). Homogeneous GPUs split
+#                proportionally to usable free VRAM in symmetric mode.
+expert_parallel_split = "equal"
+
 # Transport. true = GPU-to-GPU P2P, false = stage through host RAM
 # (INFR_PIPELINE_P2P, INFR_TP_P2P, INFR_EP_P2P).
 pipeline_p2p = true

@@ -113,6 +113,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Asymmetric EP `<= 4` CU offload guardrail and dGPU + iGPU docs (Slice S3)**
+  — added a startup warning in `open_ep_backend` when primary-offload mode
+  targets an integrated offload GPU with `1..=4` CUs (noting CPU AVX-512/VNNI
+  offload may be faster on DDR5 while honoring explicit user config), and
+  documented `multi.expert_parallel_split` and the dGPU + iGPU MoE offload
+  workflow in `docs/config.md`, `infr.example.toml`, and `docs/setup.md`.
 - **Multi-model `infr serve` and `[serve.models.<id>]` configuration (Model
   Manager Slice M2b)** — added keyed `[serve.models.<id>]` config tables
   (`path`, `dev`, `ctx`, `parallel`, `vram`, `min_vram`, `pin`, `priority`,

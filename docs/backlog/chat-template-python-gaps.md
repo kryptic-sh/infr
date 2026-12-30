@@ -1,13 +1,13 @@
-# Chat templates: gaps against Python that could be closed
+# Chat templates: remaining divergences from llama-server
 
-2026-11-13.
+2026-12-30.
 
-The known limits are in `docs/server.md`, "Chat templates"; each is pinned in
-`KNOWN_GAPS`.
+The template engine moved from `minijinja` to `jnjr`, closing all Python text,
+operator, tuple/range, and formatting gaps previously pinned in `KNOWN_GAPS`
+(only the two deliberate resource limits remain in
+`crates/infr-chat/tests/jinja2_text.rs`). What stays open is request-shaping
+behaviour outside the engine:
 
-- **`~` on a float** is the only gap a checked template reaches (GigaChat3 and
-  3.1, functionary v3.2): `1e-06` prints as `0.000001`. minijinja has no hook
-  for `~`. Look again when porting to 3.x.
 - **The tool block follows the request, not llama-server.** llama-server
   rebuilds each tool as `{type, function: {name, description, parameters}}`,
   dropping other keys and filling an empty `description`. infr passes the

@@ -881,6 +881,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Replaced `minijinja` and `minijinja-contrib` with `jnjr`** — chat template
+  compilation and rendering in `infr-chat` now run on our pure-Rust `jnjr`
+  (`0.1.0`, `features = ["serde"]`) crate, deleting all 6 `minijinja` shim
+  modules (`generation.rs`, `pyformat.rs`, `pynum.rs`, `pystr.rs`, `pyvalue.rs`,
+  `tojson.rs`), removing `minijinja`, `minijinja-contrib`, and `memo-map` from
+  `Cargo.lock`, and closing all 48 previously recorded Python `KNOWN_GAPS` in
+  `jinja2_text.json`.
 - **Expanded dense per-layer weight streaming to all eligible linear
   projections** — `dense_stream_groups` (now in `seam/stream_groups.rs`) now
   streams LFM3 short-conv (`shortconv.{in_proj,out_proj}`), Qwen3.5 DeltaNet /

@@ -93,14 +93,9 @@ clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
 clap_complete_nushell = "4"
 clap_mangen = "0.3"
-# preserve_order: see serde_json below — template values must keep map key order end-to-end.
-# fuel: the chat template is attacker-supplied (it ships inside the DOWNLOADED model's GGUF), so
-# `infr_chat::template` bounds every render with `Environment::set_fuel` — without this feature the
-# setter does not exist and a template with a nested loop renders forever. See CHAT_TEMPLATE_FUEL.
-# loop_controls: `{% break %}` / `{% continue %}`, which Hugging Face's chat-template environment
-# loads (`jinja2.ext.loopcontrols`) and real templates use (Kimi-K3, Cohere's command-r7b).
-minijinja = { version = "2", features = ["preserve_order", "fuel", "loop_controls"] }
-minijinja-contrib = { version = "2", features = ["pycompat"] }
+# Pure-Rust, fuel-bounded, Python-semantics Jinja2 engine for LLM chat templates
+# (`Environment::chat_template`, `{% generation %}`, `tojson`, `raise_exception`, serde bridge).
+jnjr = { version = "0.1.0", features = ["serde"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ash = "0.38"

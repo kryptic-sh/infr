@@ -208,12 +208,13 @@ prints `[-1, -9223372036854775808]`), infr prints the true values. The indent
 bound: `tojson(indent=2000)` renders in llama.cpp and is refused by infr
 (`TEMPLATE_WIDTH_MAX`, the guard against a template-sized allocation).
 
-**Deliberate limits against Python.** A value nested deeper than
-`tojson::NESTING_MAX` is refused where Python prints it, by `tojson` and by the
-Python-style printing of a value (`py_str`); the limit is llama.cpp's
-`JINJA_RECURSIVE_LIMIT`. Everywhere else the depth of a value has no limit of
-its own: the worker process above bounds what it may cost. minijinja itself
-refuses a string repeated past 100,000,000 bytes (`MAX_REPEATED_STRING_LEN`).
+**Deliberate limits against Python.** `infr-chat` renders through `jnjr`
+(`Environment::chat_template`), which enforces resource limits directly: a value
+nested deeper than `jnjr::limits::DEFAULT_MAX_NESTING_DEPTH` (128) is refused
+where Python prints or serializes it, and string or sequence repetition past
+100,000,000 bytes (`jnjr::limits::DEFAULT_MAX_REPEATED_BYTES`) is refused. The
+worker process above bounds total memory and wall-clock time across all
+allocations in a render.
 
 **Variables.** infr always passes `tools` (null without tools) and
 `add_generation_prompt`; llama.cpp leaves `tools` out when there are none and
@@ -222,72 +223,13 @@ refuses a string repeated past 100,000,000 bytes (`MAX_REPEATED_STRING_LEN`).
 rechecked by rendering a tool-less conversation with `tools` left out on the
 reference side through every cached template: all match.
 
-**Real templates, checked 2026-11-13.** Each cached GGUF's template
-(Qwen2.5-0.5B, Qwen3-0.6B / 1.7B / 30B-A3B, Qwen3.5-0.8B, gemma-3-1b,
-Llama-3.2-1B, SmolLM3-3B, ERNIE-4.5-0.3B), nine conversations each (plain,
-system, multi-turn with and without thinking, one and two tools, tool-call
-history with none / bool / `1e-07` / `1e+16` / `1e+22` / nested arguments and
-tool results), through the oracle and infr: all 81 match (three are refused by
-both: Llama 3.2 with two tool calls, Gemma 3 on the tool role). The plain-chat
-renders are byte-identical to infr 0.3.0's. The 74 templates in llama.cpp's
-`models/templates` (at `5676dfbe0`), nine conversations with thinking on and off
-(1332 renders, scratch-only: that directory's README gives provenance but no
-licensing, so none is copied into this repo; re-run 2026-11-14 once the
-`{% generation %}` tag was supported, `crates/infr-chat/src/generation.rs`):
-1084 match, 178 are refused by both, 36 differ, 34 are refused by Python only,
-none by infr only. Every non-match:
-
-- **`~` on a float (26 of the 36 that differ):** GigaChat3 and GigaChat3.1
-  (`' // default: ' ~ default`, `minimum` / `maximum`) and functionary v3.2
-  (`' Default=' ~ default_value`, `Maximum=`, `Minimum=`) print a float default
-  or bound with Rust's digits: Python `// default: 1e-06`, `// maximum: 1e+16`;
-  infr `// default: 0.000001`, `// maximum: 10000000000000000.0`. A list default
-  now matches (`crates/infr-chat/src/pyvalue.rs`).
-- **functionary v3.1 and Markup (the other 10):** it writes
-  `"Use the function '"|safe + name + …`. In Python a `Markup` (`|safe`) plus a
-  plain string escapes the plain one even with autoescaping off, so the
-  reference prompt reads `&lt;now&gt; &amp; &#39;later&#39; &#34;x&#34;` and the
-  whole tool JSON is entity-escaped. minijinja concatenates a safe string
-  plainly. Surprising, not fixed: no other checked template relies on it.
-- **Python refuses, infr renders (34):** Cohere command-r-plus and Hermes 2 Pro
-  / Hermes 3 tool-use iterate `tools` when it is none (Python raises; minijinja
-  loops zero times,
-  [`chat-template-python-gaps`](backlog/chat-template-python-gaps.md));
-  llama.cpp's own `llama-cpp-deepseek-r1` passes a `map` generator to `tojson`
-  (Python cannot serialize a generator; infr's `tojson` walks it).
-
-**Lexer edge cases, none copied.** Each was read in both lexers
-(`common/jinja/lexer.cpp`; minijinja 2.21.0 `src/compiler/lexer.rs`) and
-rendered through both engines. None is expected in a real chat template; every
-cached template starts with a tag and has no `\r`. Copying the first two would
-mean copying llama.cpp bugs.
-
-- **First text before the first tag.** llama.cpp's `lstrip_blocks` walk drops
-  the template's first text when it reaches offset 0 over spaces or tabs, or
-  when that text is a single character: `A{% if true %}B{% endif %}` and
-  `A  {% if true %}B{% endif %}` render `B` there, `AB` and `A  B` in minijinja;
-  `\n{% if true %}A{% endif %}` renders `A` there, `\nA` in minijinja.
-- **Unicode whitespace before a line-start tag.** minijinja strips it
-  (`char::is_whitespace`); llama.cpp does not (byte-wise `isspace`):
-  `A\n　{% if true %}B{% endif %}` renders `A\nB` in minijinja and keeps the
-  U+3000 in llama.cpp.
-- **A lone `\r` line break.** llama.cpp turns `\r\n` and `\r` in the source into
-  `\n` before lexing; minijinja keeps them and does not treat a lone `\r` as a
-  line start for `lstrip_blocks`: `A\r  {% if true %}B{% endif %}` renders
-  `A\nB` in llama.cpp and `A\r  B` in minijinja.
-- **`{%+` / `+%}`.** minijinja reads them (keep the whitespace at that tag);
-  llama.cpp's lexer has no such case, and `test-chat-template` exited with no
-  output on `{% if true +%}\nA{% endif %}` (minijinja: `\nA`).
-
 **Known limits against Python.** `KNOWN_GAPS` in
-`crates/infr-chat/tests/jinja2_text.rs` lists each one with today's output, and
-fails when one closes. They come from minijinja: `~` has no hook, there is no
-tuple or range type, and its formatter has its own rules. `striptags` decodes
-only basic XML entities (`&amp;`, `&lt;`, `&gt;`, `&quot;`) and numeric
-character references, not the full HTML5 named-entity set. `{% generation %}` is
-compiled as `{% with %}`; where that is looser than Jinja2 is in
-`crates/infr-chat/src/generation.rs`. A tag with a non-ASCII space before `%}`
-is refused, where Jinja2 accepts it.
+`crates/infr-chat/tests/jinja2_text.rs` lists every row of the 600+-case Python
+Jinja2 parity fixture where `infr` differs from Python, and fails when any row
+changes. After moving from `minijinja` to `jnjr`, all Python text, operator,
+tuple/range, formatting, and `{% generation %}` gaps are closed; only the two
+deliberate resource limits above (nesting depth > 128 and string repetition >
+100,000,000 bytes) remain in `KNOWN_GAPS`.
 
 ## Models
 

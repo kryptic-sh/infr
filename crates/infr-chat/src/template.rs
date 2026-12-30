@@ -2,7 +2,6 @@
 //! embedded `tokenizer.chat_template` (a Jinja2 string). The single source of truth — every prompt
 //! path funnels through [`render_chat_jinja`].
 
-use std::cell::Cell;
 use std::collections::HashMap;
 use std::io::Read;
 use std::panic::AssertUnwindSafe;
@@ -19,52 +18,28 @@ use tknz::{TokenId, Tokenizer};
 
 use crate::{ChatMessage, ThinkingVars};
 
-/// Compiled-environment cache keyed by the raw template source. A GGUF's chat template never
-/// changes across a process, but `serve` re-renders it on every request/turn — building the
-/// minijinja `Environment` and re-parsing the (often large, HF tool-calling) template each time is
-/// pure waste. Keyed by source so distinct templates don't collide; entry count is bounded by the
-/// number of distinct templates loaded (one per model), so no eviction is needed.
-type SharedEnv = Arc<minijinja::Environment<'static>>;
-static ENV_CACHE: LazyLock<Mutex<HashMap<String, Arc<CacheSlot>>>> =
+/// Compiled-template cache keyed by the raw template source. A GGUF's chat template never changes
+/// across a process, but `serve` re-renders it on every request/turn — re-parsing and compiling
+/// the (often large, HF tool-calling) template each time is pure waste. Keyed by source so
+/// distinct templates don't collide; entry count is bounded by the number of distinct templates
+/// loaded (one per model), so no eviction is needed.
+type SharedTemplate = Arc<jnjr::Template>;
+static TEMPLATE_CACHE: LazyLock<Mutex<HashMap<String, Arc<CacheSlot>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
-/// The place of one template in [`ENV_CACHE`], whose own lock is held only to look it up.
+/// The place of one template in [`TEMPLATE_CACHE`], whose own lock is held only to look it up.
 #[derive(Default)]
 struct CacheSlot {
-    env: OnceLock<SharedEnv>,
+    template: OnceLock<SharedTemplate>,
     /// Held while the template compiles.
     compiling: Mutex<()>,
 }
 
-thread_local! {
-    /// Per-render clock override for `strftime_now`, scoped to one [`render_compiled`] call by
-    /// [`ClockGuard`]. `None` reads [`SystemTime::now`].
-    static RENDER_NOW: Cell<Option<SystemTime>> = const { Cell::new(None) };
-}
-
-/// Restores [`RENDER_NOW`] to its prior value on drop (including unwinds) so a fixed-clock render
-/// never leaks its timestamp to a later render on the same thread.
-struct ClockGuard(Option<SystemTime>);
-
-impl ClockGuard {
-    fn enter(now: Option<SystemTime>) -> Self {
-        Self(RENDER_NOW.with(|cell| cell.replace(now)))
-    }
-}
-
-impl Drop for ClockGuard {
-    fn drop(&mut self) {
-        RENDER_NOW.with(|cell| cell.set(self.0));
-    }
-}
-
-/// Instruction budget for ONE render ([`minijinja::Environment::set_fuel`], per-render, not
-/// per-process).
+/// Instruction budget for ONE render ([`jnjr::Limits::max_fuel`], per-render, not per-process).
 ///
 /// The chat template is untrusted input: it arrives as `tokenizer.chat_template` inside a GGUF
 /// somebody published, and infr executes it on every prompt. Without a bound a template that loops
-/// would keep its core, and under `infr serve` the `--parallel` slot its request holds. minijinja's
-/// cap on `range()` does not bound the work of a render.
+/// would keep its core, and under `infr serve` the `--parallel` slot its request holds.
 ///
 /// The limit is far above what real templates spend, a long conversation with many tools
 /// included, even in the costliest ones: gemma-4's runs a backward pre-scan over the earlier
@@ -72,266 +47,53 @@ impl Drop for ClockGuard {
 /// self-limiting in wall-clock terms too: a render that does exhaust it has already spent on the
 /// order of a CPU-second building a PROMPT, which is itself the pathology, not the work.
 ///
-/// Symptom when the limit IS hit: `tmpl.render` returns `minijinja::Error` with
-/// `ErrorKind::OutOfFuel` ("ran out of fuel"), which [`render_core`] wraps as
-/// [`TemplateError::Render`] — so `serve` logs it and answers a `500`, and `infr run`
-/// stops with it, exactly as for any other malformed template (there is no fallback prompt
-/// format). Nothing hangs and no slot leaks.
-pub const CHAT_TEMPLATE_FUEL: u64 = 100_000_000;
+/// Symptom when the limit IS hit: `tmpl.render` returns `jnjr::Error` with
+/// `ErrorKind::OutOfFuel`, which [`render_core`] wraps as [`TemplateError::Render`] — so `serve`
+/// logs it and answers a `500`, and `infr run` stops with it, exactly as for any other malformed
+/// template (there is no fallback prompt format). Nothing hangs and no slot leaks.
+pub const CHAT_TEMPLATE_FUEL: u64 = jnjr::limits::DEFAULT_MAX_FUEL;
 
-/// Largest pad width or count a template may hand a native helper whose argument is parsed
-/// exactly (`tojson(indent=)`, the `indent` filter, `|batch` and `|slice`), and the longest format
-/// `strftime_now` takes. `str.format` format strings have their own, looser bound:
-/// [`FORMAT_NUMBER_MAX`].
-///
-/// [`CHAT_TEMPLATE_FUEL`] counts template INSTRUCTIONS; the work inside one native call is free to
-/// it. These helpers build or size something from a number the template chose, so without a bound
-/// one instruction could panic on capacity overflow or allocate without limit. Real templates use
-/// single digits (`tojson(indent=4)`, `"{:>2}"`); this leaves orders of magnitude of headroom above
-/// that.
-pub const TEMPLATE_WIDTH_MAX: usize = 1024;
+/// Largest pad width or count a template may hand a native helper (`tojson(indent=)`, the `indent`
+/// filter, `|batch`, `|slice`, `|center`), and the longest format `strftime_now` takes.
+/// `str.format` / `|format` strings have their own, looser bound: [`FORMAT_NUMBER_MAX`].
+pub const TEMPLATE_WIDTH_MAX: usize = jnjr::limits::DEFAULT_MAX_WIDTH;
 
-/// Largest SUM of the numbers a `str.format` / `|format` format string may contain anywhere in its
-/// text (see [`digit_run_total`]).
-///
-/// What this bounds: the padding ONE `format` call can produce, in total. Every width and precision
-/// the formatter pads or rounds to is one of the string's digit runs, and every field is rendered,
-/// so the call pads at most this much however many fields it has (times the fill character's
-/// UTF-8 length). That is why the sum is bounded, not the largest run.
-///
-/// Separate from [`TEMPLATE_WIDTH_MAX`] because this check is an over-approximation: it reads every
-/// digit run in the string, the literal text between fields included, since the spec grammar is
-/// not ours to re-implement. The exact-helper limit would refuse ordinary text — a year, a token
-/// count — and a refused template makes the model unusable. This much padding is harmless, and no
-/// legitimate format string's numbers add up to more.
-pub const FORMAT_NUMBER_MAX: usize = 1 << 20;
+/// Largest sum of decimal digit runs a `str.format` / `|format` format string may contain.
+pub const FORMAT_NUMBER_MAX: usize = jnjr::limits::DEFAULT_MAX_FORMAT_NUMBER_SUM;
 
-/// Largest precision a conversion of a format string may ask of an argument other than a string,
-/// which a precision only cuts.
-///
-/// minijinja hands a precision to Rust's formatter, which panics past `u16::MAX`, and its `g`
-/// conversion asks that formatter for up to three digits more than the precision.
-pub const FORMAT_PRECISION_MAX: usize = u16::MAX as usize - 3;
+/// Largest numeric precision a conversion of a format string may ask for.
+pub const FORMAT_PRECISION_MAX: usize = jnjr::limits::DEFAULT_MAX_FORMAT_PRECISION;
 
 /// Largest chat template compiled, in bytes of source; a longer one is refused. Far above the
 /// templates models ship.
-pub const CHAT_TEMPLATE_BYTES_MAX: usize = 256 * 1024;
+pub const CHAT_TEMPLATE_BYTES_MAX: usize = jnjr::limits::DEFAULT_MAX_TEMPLATE_BYTES;
 
 /// The stack of the thread a template renders on, and of the one it is compiled on apart from what
 /// its length asks for. Recursion through macros, blocks and loops in a render, and through
-/// brackets, calls and blocks in a compile, stops at minijinja's own depth limits.
+/// brackets, calls and blocks in a compile, stops at jnjr's depth limits.
 const TEMPLATE_STACK_BASE: usize = 16 << 20;
 
-/// Stack per byte of template source. minijinja builds an operator chain, a chain of `elif`s or a
-/// run of unary operators as a tree as deep as the chain is long, and parses, folds, compiles and
-/// drops it recursively. This covers the densest chain in an unoptimized build, where the frames
-/// are largest: see the test `the_compile_stack_per_byte_covers_every_chain`.
+/// Stack per byte of template source for long operator/elif chains during compilation.
 const COMPILE_STACK_PER_BYTE: usize = 2560;
 
-/// Build a minijinja `Environment` with the full infr jinja surface (pycompat, `raise_exception`,
-/// `strftime_now`, `tojson` as llama.cpp writes it, transformers' `generation` tag), a
-/// [`CHAT_TEMPLATE_FUEL`] execution bound, and the given chat template compiled under `"chat"`.
-fn build_env(template: &str) -> Result<minijinja::Environment<'static>, minijinja::Error> {
-    let mut env = minijinja::Environment::new();
-    // Bound the render before anything else — see CHAT_TEMPLATE_FUEL for why an untrusted template
-    // must never be handed an unbounded interpreter. The tracker is created per render, so the
-    // budget is not consumed across the cached environment's lifetime.
-    env.set_fuel(Some(CHAT_TEMPLATE_FUEL));
-    // The reference renders chat templates with Jinja's `trim_blocks` and `lstrip_blocks` on:
-    // llama.cpp's lexer (`common/jinja/lexer.cpp`, `opt_trim_blocks` / `opt_lstrip_blocks`)
-    // always applies both, and the Jinja2 environments llama.cpp checks itself against
-    // (`tests/test-jinja.cpp`, `scripts/jinja/jinja-tester.py`) set both. They drop the newline
-    // right after a `%}` or `#}`, and the spaces between a line's start and a `{%` or `{#`.
-    // Without them the model is fed whitespace llama.cpp never sends (SmolLM3's render started
-    // with a stray "\n"). Neither applies to `{{ }}`, in either engine. minijinja's default of
-    // dropping one trailing newline from the template source already matches the reference.
-    env.set_trim_blocks(true);
-    env.set_lstrip_blocks(true);
-    // HF chat templates lean on Python str/dict/list methods (`.get`, `.items`, `.strip`, …) that
-    // minijinja core doesn't implement — pycompat supplies them (e.g. gemma4's tool-calling template).
-    // `str.format` pads to a width the template wrote, so it is bounded like the filters below.
-    // An argument that only meets `str()` fields is converted as Python's `str()` writes it.
-    env.set_unknown_method_callback(|state, value, method, args| {
-        if let ("format", Some(fmt)) = (method, value.as_str()) {
-            check_format("str.format", fmt)?;
-            let args = crate::pyformat::str_format_args(fmt, args)?;
-            crate::pyformat::check_str_format_precisions(fmt, &args)?;
-            return minijinja_contrib::pycompat::unknown_method_callback(
-                state, value, method, &args,
-            );
-        }
-        minijinja_contrib::pycompat::unknown_method_callback(state, value, method, args)
-    });
-    // Every way a template turns a non-string into text writes it as Python's Jinja2 does
-    // (`True`, `None`, `1e-07`, `{'a': [1, 'x']}`): see `crate::pystr`.
-    env.set_formatter(crate::pystr::formatter);
-    env.add_filter("string", crate::pystr::string_filter);
-    env.add_filter("join", crate::pystr::join_filter);
-    env.add_filter("upper", crate::pystr::upper_filter);
-    env.add_filter("lower", crate::pystr::lower_filter);
-    env.add_filter("capitalize", crate::pystr::capitalize_filter);
-    env.add_filter("title", crate::pystr::title_filter);
-    env.add_filter("trim", crate::pystr::trim_filter);
-    env.add_filter("replace", crate::pystr::replace_filter);
-    env.add_filter("center", crate::pystr::center_filter);
-    env.add_filter("wordcount", crate::pystr::wordcount_filter);
-    env.add_filter("striptags", crate::pystr::striptags_filter);
-    env.add_filter("int", crate::pynum::int_filter);
-    env.add_filter("float", crate::pynum::float_filter);
-    env.add_filter("round", crate::pynum::round_filter);
-    env.add_test("iterable", is_iterable);
-    env.add_test("sequence", is_sequence);
-    env.add_function(
-        "raise_exception",
-        |msg: String| -> std::result::Result<String, minijinja::Error> { Err(raise_error(msg)) },
-    );
-    // `strftime_now(format)` — llama.cpp-minja parity: Llama-3.x templates stamp
-    // `Today Date: {{ strftime_now("%d %b %Y") }}` (guarded by `is defined`, so defining it
-    // switches those templates from their hardcoded fallback date to the real one).
-    // The format string is the template's, so it is untrusted: `strftime_local` accepts only the
-    // conversions every supported C library implements and reports anything else, which is
-    // surfaced here as a template error. Its length is bounded like the widths below: each
-    // conversion in it is a C library call, which the fuel bound does not see.
-    env.add_function(
-        "strftime_now",
-        |fmt: String| -> Result<String, minijinja::Error> {
-            check_width("strftime_now format length", fmt.len())?;
-            let now = RENDER_NOW.with(Cell::get).unwrap_or_else(SystemTime::now);
-            infr_plat::localtime::strftime_local(&fmt, now).map_err(|err| {
-                minijinja::Error::new(
-                    minijinja::ErrorKind::InvalidOperation,
-                    format!("strftime_now: invalid format string {fmt:?}: {err}"),
-                )
-            })
-        },
-    );
-    // `tojson` as the reference writes it (Python's `json.dumps` separators, no HTML escaping),
-    // in place of minijinja's compact, HTML-escaping one. The reference also has it as a function.
-    env.add_filter("tojson", crate::tojson::tojson_filter);
-    env.add_function("tojson", crate::tojson::tojson_function);
-    // minijinja's own `indent` and printf-style `format` filters, behind the same width bound;
-    // `format` takes each `%s` argument as Python's `str()` writes it, like `str.format`.
-    env.add_filter(
-        "indent",
-        |value: minijinja::value::StringInput<'_>,
-         width: Option<usize>,
-         first: Option<bool>,
-         blank: Option<bool>,
-         kwargs: minijinja::value::Kwargs|
-         -> Result<minijinja::Value, minijinja::Error> {
-            let asked = match width {
-                Some(w) => Some(w),
-                None => kwargs.get::<Option<usize>>("width")?,
-            };
-            check_width("indent", asked.unwrap_or(0))?;
-            minijinja::filters::indent(value, width, first, blank, kwargs)
-        },
-    );
-    env.add_filter(
-        "format",
-        |state: &minijinja::State,
-         fmt: &minijinja::Value,
-         args: minijinja::value::Rest<minijinja::Value>|
-         -> Result<minijinja::Value, minijinja::Error> {
-            // Jinja2 formats `str(value)`, whatever the value is.
-            let fmt = crate::pystr::string_filter(fmt)?;
-            let text = fmt.as_str().unwrap_or_default();
-            check_format("format", text)?;
-            let args = minijinja::value::Rest(crate::pyformat::printf_args(text, &args)?);
-            crate::pyformat::check_printf_precisions(text, &args)?;
-            minijinja::filters::format(state, &fmt, args)
-        },
-    );
-    // `|batch(n)` / `|slice(n)`: `Vec::with_capacity(n)` before an item is looked at.
-    env.add_filter(
-        "batch",
-        |state: &minijinja::State,
-         value: minijinja::Value,
-         count: usize,
-         fill_with: Option<minijinja::Value>|
-         -> Result<minijinja::Value, minijinja::Error> {
-            check_width("batch", count)?;
-            minijinja::filters::batch(state, value, count, fill_with)
-        },
-    );
-    env.add_filter(
-        "slice",
-        |state: &minijinja::State,
-         value: minijinja::Value,
-         count: usize,
-         fill_with: Option<minijinja::Value>|
-         -> Result<minijinja::Value, minijinja::Error> {
-            check_width("slice", count)?;
-            minijinja::filters::slice(state, value, count, fill_with)
-        },
-    );
-    // Hugging Face's `{% generation %}` tag, which minijinja cannot register, as the `{% with %}`
-    // block that scopes its body the same way.
-    let template = crate::generation::rewrite_generation_tags(template)?;
-    env.add_template_owned("chat", template.into_owned())?;
-    Ok(env)
-}
-
-/// Jinja2's `iterable` test (`iter(value)` succeeds): false for none, a bool and a number,
-/// which minijinja's own test calls iterable. Nemotron 3 Nano and Qwen3-Coder ask
-/// `tools is iterable and tools | length > 0`, which minijinja's answer turned into an error on
-/// every conversation without tools.
-fn is_iterable(value: &minijinja::Value) -> bool {
-    use minijinja::value::ValueKind as K;
-    matches!(
-        value.kind(),
-        K::Undefined | K::String | K::Bytes | K::Seq | K::Map | K::Iterable
-    )
-}
-
-/// Jinja2's `sequence` test (`len(value)` and `value.__getitem__` both exist): true for a string,
-/// a dict and an undefined value as well as a list; false for a lazy iterable (`reverse`, `map`),
-/// as for Python's iterators. minijinja's slice of a list is lazy too, where Python's is a list:
-/// a gap pinned in `tests/jinja2_text.rs`.
-fn is_sequence(value: &minijinja::Value) -> bool {
-    use minijinja::value::ValueKind as K;
-    matches!(
-        value.kind(),
-        K::Undefined | K::String | K::Bytes | K::Seq | K::Map
-    )
-}
-
-/// Refuse a template-chosen width above [`TEMPLATE_WIDTH_MAX`] before any helper allocates it.
-pub fn check_width(what: &str, width: usize) -> Result<(), minijinja::Error> {
-    check_bound(what, width, TEMPLATE_WIDTH_MAX)
-}
-
-/// Refuse a format string whose numbers add up to more than [`FORMAT_NUMBER_MAX`], before the
-/// formatter pads or rounds to any of them.
-fn check_format(what: &str, fmt: &str) -> Result<(), minijinja::Error> {
-    check_bound(what, digit_run_total(fmt), FORMAT_NUMBER_MAX)
-}
-
-pub fn check_bound(what: &str, n: usize, limit: usize) -> Result<(), minijinja::Error> {
-    if n <= limit {
-        return Ok(());
+/// The resource limits applied to every chat-template compile and render.
+fn template_limits() -> jnjr::Limits {
+    jnjr::Limits {
+        max_template_bytes: CHAT_TEMPLATE_BYTES_MAX,
+        max_fuel: CHAT_TEMPLATE_FUEL,
+        max_width: TEMPLATE_WIDTH_MAX,
+        max_format_number_sum: FORMAT_NUMBER_MAX,
+        max_format_precision: FORMAT_PRECISION_MAX,
+        ..jnjr::Limits::default()
     }
-    Err(minijinja::Error::new(
-        minijinja::ErrorKind::InvalidOperation,
-        format!("{what}: {n} exceeds the chat-template limit of {limit}"),
-    ))
 }
 
-/// The sum, saturating, of every run of ASCII digits anywhere in `fmt`, each read as a number
-/// (`usize::MAX` when it does not fit) — an OVER-approximation of the total width and precision the
-/// format string can ask minijinja's formatter for across all of its fields.
-///
-/// Deliberately not a parse of the spec grammar: minijinja accepts `}` as a fill character
-/// (`{:}>99}`) and inside an index (`{0[}]:99}`), so a scanner that ends a field at the first `}`
-/// misses the width, and any re-implementation of the grammar can drift from the real one the same
-/// way. Every number the formatter could read is in this set, so nothing can slip past it; the
-/// cost is that literal text is judged too, which is why its bound ([`FORMAT_NUMBER_MAX`]) is far
-/// above any number a template writes as text.
-fn digit_run_total(fmt: &str) -> usize {
-    fmt.split(|c: char| !c.is_ascii_digit())
-        .filter(|run| !run.is_empty())
-        .map(|run| run.parse::<usize>().unwrap_or(usize::MAX))
-        .fold(0, usize::saturating_add)
+/// Compile `template` with the chat-template [`jnjr::Environment`] (`trim_blocks`, `lstrip_blocks`,
+/// `{% generation %}` tag, Python semantics, `raise_exception`, `tojson`, and [`template_limits`]).
+fn build_template(template: &str) -> Result<jnjr::Template, jnjr::Error> {
+    let mut env = jnjr::Environment::chat_template();
+    env.set_limits(template_limits());
+    env.compile_named("chat", template)
 }
 
 /// The stack compiling a template of `len` bytes takes.
@@ -343,8 +105,8 @@ const fn compile_stack(len: usize) -> usize {
 /// what a template recurses through. A thread the system refuses, or `work` panicking, is an error.
 fn on_template_thread<T: Send>(
     stack: usize,
-    work: impl FnOnce() -> Result<T, minijinja::Error> + Send,
-) -> Result<T, minijinja::Error> {
+    work: impl FnOnce() -> Result<T, jnjr::Error> + Send,
+) -> Result<T, jnjr::Error> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("chat-template".into())
@@ -360,43 +122,46 @@ fn on_template_thread<T: Send>(
     })
 }
 
-fn env_cache() -> MutexGuard<'static, HashMap<String, Arc<CacheSlot>>> {
-    ENV_CACHE
+fn template_cache() -> MutexGuard<'static, HashMap<String, Arc<CacheSlot>>> {
+    TEMPLATE_CACHE
         .lock()
         .expect("nothing panics while this lock is held: it only reads and edits the map")
 }
 
-fn invalid(detail: String) -> minijinja::Error {
-    minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, detail)
+fn invalid(detail: String) -> jnjr::Error {
+    jnjr::Error::new(jnjr::ErrorKind::InvalidOperation, detail)
 }
 
-/// The cached `Environment` of `template`, if it has been compiled.
-fn compiled_env(template: &str) -> Option<SharedEnv> {
-    env_cache().get(template)?.env.get().cloned()
+/// The cached [`jnjr::Template`] of `template`, if it has been compiled.
+fn compiled_template(template: &str) -> Option<SharedTemplate> {
+    template_cache().get(template)?.template.get().cloned()
 }
 
-/// Fetch (or build + cache) the compiled `Environment` for `template`, which `build` compiles.
+/// Fetch (or build + cache) the compiled [`jnjr::Template`] for `template`, which `build` compiles.
 ///
 /// A template is compiled once: requests for it that arrive while it compiles wait for that one
 /// compile, under its own [`CacheSlot`], and no other template's render waits. A compile that fails,
 /// by an error or a panic, leaves nothing cached.
 ///
 /// A miss compiles on the calling thread, which needs [`compile_stack`] for the template.
-fn cached_env(
+fn cached_template(
     template: &str,
-    build: impl FnOnce(&str) -> Result<minijinja::Environment<'static>, minijinja::Error>,
-) -> Result<SharedEnv, minijinja::Error> {
+    build: impl FnOnce(&str) -> Result<jnjr::Template, jnjr::Error>,
+) -> Result<SharedTemplate, jnjr::Error> {
     loop {
-        let slot = env_cache().entry(template.to_owned()).or_default().clone();
+        let slot = template_cache()
+            .entry(template.to_owned())
+            .or_default()
+            .clone();
         let _compiling = slot.compiling.lock().expect(
             "nothing panics while this lock is held: a compile's panic is caught and comes back \
              as an error",
         );
-        if let Some(env) = slot.env.get() {
-            return Ok(env.clone());
+        if let Some(tmpl) = slot.template.get() {
+            return Ok(tmpl.clone());
         }
         // The compile this one waited for failed and took the slot out of the cache.
-        if !env_cache()
+        if !template_cache()
             .get(template)
             .is_some_and(|cached| Arc::ptr_eq(cached, &slot))
         {
@@ -406,33 +171,13 @@ fn cached_env(
         let built = std::panic::catch_unwind(AssertUnwindSafe(|| build(template)))
             .unwrap_or_else(|_| Err(invalid("compiling the chat template panicked".to_owned())));
         return match built {
-            Ok(env) => Ok(slot.env.get_or_init(|| Arc::new(env)).clone()),
+            Ok(tmpl) => Ok(slot.template.get_or_init(|| Arc::new(tmpl)).clone()),
             Err(e) => {
-                env_cache().remove(template);
+                template_cache().remove(template);
                 Err(e)
             }
         };
     }
-}
-
-/// The message a template gave `raise_exception`, attached as the source of the error it raises so
-/// [`TemplateError::raised`] can tell it from a fault of the template itself: both are
-/// `InvalidOperation`.
-#[derive(Debug)]
-struct TemplateRaised(String);
-
-impl std::fmt::Display for TemplateRaised {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for TemplateRaised {}
-
-/// The error `raise_exception(msg)` returns, marked with [`TemplateRaised`].
-fn raise_error(msg: String) -> minijinja::Error {
-    minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, msg.clone())
-        .with_source(TemplateRaised(msg))
 }
 
 /// Why a chat-template render failed — so serve/CLI callers can surface the ACTUAL jinja error
@@ -500,20 +245,11 @@ impl std::fmt::Display for RenderError {
 
 impl std::error::Error for RenderError {}
 
-impl From<minijinja::Error> for RenderError {
-    /// The message a template gave `raise_exception` is looked for along the whole `source()`
-    /// chain: minijinja wraps the error of an `include`, a `super()` block or a recursion, so the
-    /// raise is not always the outermost one.
-    fn from(e: minijinja::Error) -> Self {
-        let chain = std::iter::successors(Some(&e as &(dyn std::error::Error + 'static)), |err| {
-            err.source()
-        });
-        let raised = chain
-            .filter_map(|err| err.downcast_ref::<TemplateRaised>())
-            .map(|raised| raised.0.clone())
-            .next();
+impl From<jnjr::Error> for RenderError {
+    fn from(e: jnjr::Error) -> Self {
+        let raised = e.raised_message().map(str::to_owned);
         Self {
-            message: format!("{e:#}"),
+            message: e.to_string(),
             raised,
             transient: false,
         }
@@ -646,29 +382,33 @@ pub fn load_template_file(path: &Path) -> Result<String, TemplateFileError> {
     Ok(template)
 }
 
-/// Compile `template` on a sized template thread (and cache the environment) without rendering it.
+/// Compile `template` on a sized template thread (and cache it) without rendering it.
 fn compile_template(template: &str) -> Result<(), RenderError> {
     if template.len() > CHAT_TEMPLATE_BYTES_MAX {
-        return Err(RenderError::from(invalid(format!(
-            "the chat template is {} bytes; the limit is {CHAT_TEMPLATE_BYTES_MAX}",
-            template.len()
-        ))));
+        return Err(RenderError::from(jnjr::Error::new(
+            jnjr::ErrorKind::TemplateTooLarge,
+            format!(
+                "the chat template is {} bytes; the limit is {CHAT_TEMPLATE_BYTES_MAX}",
+                template.len()
+            ),
+        )));
     }
-    if compiled_env(template).is_some() {
+    if compiled_template(template).is_some() {
         return Ok(());
     }
     let stack = compile_stack(template.len());
     on_template_thread(stack, move || {
-        cached_env(template, build_env)?;
+        cached_template(template, build_template)?;
         Ok(())
     })
     .map_err(RenderError::from)
 }
 
 /// THE jinja chat renderer — turns `(role, content)` messages into a prompt via the GGUF's embedded
-/// `tokenizer.chat_template`. Template handling (pycompat, `enable_thinking`, bos/eos, tools) lives
-/// here so every caller (single-turn, multi-turn, CPU + GPU backends) shares it. A missing template
-/// and one that fails to render are [`TemplateError`]s (there is no fallback prompt format).
+/// `tokenizer.chat_template`. Template handling (Python semantics, `enable_thinking`, bos/eos,
+/// tools) lives here so every caller (single-turn, multi-turn, CPU + GPU backends) shares it. A
+/// missing template and one that fails to render are [`TemplateError`]s (there is no fallback
+/// prompt format).
 ///
 /// `cfg` supplies the knobs this renderer reads — `sampling.think` (`INFR_THINK`) and
 /// `debug.chat` (`INFR_DEBUG_CHAT`). It is a BORROWED parameter rather than a field on a renderer
@@ -1023,7 +763,7 @@ fn map_developer_role(template: &str, msgs: &mut [Value]) {
     }
 }
 
-/// Render a raw chat-template STRING with the full infr jinja environment (pycompat,
+/// Render a raw chat-template STRING with the full infr jinja environment (Python semantics,
 /// `raise_exception`, `tojson` as llama.cpp writes it, `strftime_now`) and prompt context
 /// (`messages`, `tools`, bos/eos, `enable_thinking`). This is the GGUF-free seam — `render_core` wraps it, and
 /// template-compat regression tests feed known templates (e.g. Llama-3.x) straight through it.
@@ -1175,53 +915,84 @@ pub struct RenderJob<'a> {
 }
 
 /// Compile and render in this process, on a thread with the stack for it.
-pub fn render_here(job: RenderJob<'_>) -> Result<String, minijinja::Error> {
+pub fn render_here(job: RenderJob<'_>) -> Result<String, jnjr::Error> {
     let template = job.template;
     if template.len() > CHAT_TEMPLATE_BYTES_MAX {
-        return Err(invalid(format!(
-            "the chat template is {} bytes; the limit is {CHAT_TEMPLATE_BYTES_MAX}",
-            template.len()
-        )));
+        return Err(jnjr::Error::new(
+            jnjr::ErrorKind::TemplateTooLarge,
+            format!(
+                "the chat template is {} bytes; the limit is {CHAT_TEMPLATE_BYTES_MAX}",
+                template.len()
+            ),
+        ));
     }
     // A template not yet compiled is compiled and rendered on the one thread.
-    let cached = compiled_env(template);
+    let cached = compiled_template(template);
     let stack = match cached {
         Some(_) => TEMPLATE_STACK_BASE,
         None => compile_stack(template.len()),
     };
     on_template_thread(stack, move || {
-        let env = match cached {
-            Some(env) => env,
-            None => cached_env(template, build_env)?,
+        let tmpl = match cached {
+            Some(tmpl) => tmpl,
+            None => cached_template(template, build_template)?,
         };
-        render_compiled(&env, job)
+        render_compiled(&tmpl, job)
     })
 }
 
 /// The render of [`render_here`], with the template compiled and on the thread for it.
-fn render_compiled(
-    env: &minijinja::Environment<'static>,
-    job: RenderJob<'_>,
-) -> Result<String, minijinja::Error> {
-    let _clock = ClockGuard::enter(job.now);
-    let tmpl = env
-        .get_template("chat")
-        .expect("template was just added under this name");
-    // The request's lists and dicts print as Python's `repr` wherever minijinja prints them.
-    use crate::pyvalue::from_json;
-    use minijinja::Value as V;
-    let effort = job
-        .reasoning_effort
-        .map(|effort| ("reasoning_effort", V::from(effort)));
-    let ctx = V::from_iter(effort.into_iter().chain([
-        ("messages", from_json(&Value::Array(job.msgs))),
-        ("tools", from_json(&job.tools)),
-        ("add_generation_prompt", V::from(job.add_generation_prompt)),
-        ("bos_token", V::from(job.bos_token)),
-        ("eos_token", V::from(job.eos_token)),
-        ("enable_thinking", V::from(job.enable_thinking)),
-    ]));
-    tmpl.render(ctx)
+fn render_compiled(tmpl: &jnjr::Template, job: RenderJob<'_>) -> Result<String, jnjr::Error> {
+    let limits = tmpl.limits();
+    let mut ctx = jnjr::Context::new();
+    if let Some(effort) = job.reasoning_effort {
+        ctx.insert("reasoning_effort", effort);
+    }
+    ctx.insert_serialize_with_limits("messages", &job.msgs, &limits)?;
+    ctx.insert_serialize_with_limits("tools", &job.tools, &limits)?;
+    ctx.insert("add_generation_prompt", job.add_generation_prompt);
+    ctx.insert("bos_token", job.bos_token);
+    ctx.insert("eos_token", job.eos_token);
+    ctx.insert("enable_thinking", job.enable_thinking);
+    // `strftime_now(format)` — llama.cpp-minja parity: Llama-3.x templates stamp
+    // `Today Date: {{ strftime_now("%d %b %Y") }}` (guarded by `is defined`, so defining it
+    // switches those templates from their hardcoded fallback date to the real one).
+    // Bound per-render on the `Context` so fixed-clock renders need no thread-local state.
+    let now = job.now;
+    ctx.insert_fn("strftime_now", move |args, kwargs| {
+        if !kwargs.is_empty() {
+            return Err(jnjr::Error::new(
+                jnjr::ErrorKind::Type,
+                "strftime_now() takes no keyword arguments",
+            ));
+        }
+        if args.len() != 1 {
+            return Err(jnjr::Error::new(
+                jnjr::ErrorKind::Type,
+                format!("strftime_now() expects 1 argument, got {}", args.len()),
+            ));
+        }
+        let Some(fmt) = args[0].as_str() else {
+            return Err(jnjr::Error::new(
+                jnjr::ErrorKind::Type,
+                format!(
+                    "strftime_now() expects a string, got '{}'",
+                    args[0].kind_name()
+                ),
+            ));
+        };
+        limits.check_width("strftime_now format length", fmt.len())?;
+        let instant = now.unwrap_or_else(SystemTime::now);
+        infr_plat::localtime::strftime_local(fmt, instant)
+            .map(jnjr::Value::str)
+            .map_err(|err| {
+                jnjr::Error::new(
+                    jnjr::ErrorKind::InvalidOperation,
+                    format!("strftime_now: invalid format string {fmt:?}: {err}"),
+                )
+            })
+    });
+    tmpl.render(&ctx)
 }
 
 /// Single user turn through [`render_chat_jinja`] (`add_generation_prompt=true`). Shared by the GPU

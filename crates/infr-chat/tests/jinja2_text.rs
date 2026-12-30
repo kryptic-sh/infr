@@ -16,122 +16,16 @@ const VARS_PREFIX: &str = "{% set v = tools %}";
 /// refuses the template). Each is asserted as it stands, so a change to any of them is noticed:
 /// a row that starts matching Python fails here until its entry is deleted.
 const KNOWN_GAPS: &[(&str, Option<&str>)] = &[
-    // `~` concatenates with minijinja's own `Display` (`ops::string_concat` in its
-    // `value/ops.rs`), which has no hook. A list or dict from the request prints as Python's
-    // `repr` there (`src/pyvalue.rs`); a float cannot be wrapped that way, since it must stay a
-    // number: outside `1e-4 <= |x| < 1e16` it is written in fixed notation, `nan` as `NaN`, and a
-    // tie rounds up (Rust's `{}`). A list or dict the template builds itself is written
-    // JSON-style.
-    ("{{ 'p' ~ 1e16 }}", Some("p10000000000000000.0")),
-    ("{{ 1e16 ~ 'p' }}", Some("10000000000000000.0p")),
-    ("{{ 'p' ~ 1.5e-7 }}", Some("p0.00000015")),
-    ("{{ 1.5e-7 ~ 'p' }}", Some("0.00000015p")),
-    ("{{ 'p' ~ v.tiny }}", Some("p0.0000001")),
-    ("{{ v.tiny ~ 'p' }}", Some("0.0000001p")),
-    ("{{ 'p' ~ v.smaller }}", Some("p0.00001")),
-    ("{{ v.smaller ~ 'p' }}", Some("0.00001p")),
-    ("{{ 'p' ~ v.e16 }}", Some("p10000000000000000.0")),
-    ("{{ v.e16 ~ 'p' }}", Some("10000000000000000.0p")),
-    ("{{ 'p' ~ v.e22 }}", Some("p10000000000000000000000.0")),
-    ("{{ v.e22 ~ 'p' }}", Some("10000000000000000000000.0p")),
-    ("{{ 'p' ~ v.tie1 }}", Some("p1125899906842624.3")),
-    ("{{ v.tie1 ~ 'p' }}", Some("1125899906842624.3p")),
-    ("{{ 'p' ~ v.tie2 }}", Some("p1324350514534.9063")),
-    ("{{ v.tie2 ~ 'p' }}", Some("1324350514534.9063p")),
-    ("{{ 'p' ~ v.tie3 }}", Some("p73637923426838.63")),
-    ("{{ v.tie3 ~ 'p' }}", Some("73637923426838.63p")),
-    ("{{ 'p' ~ ('nan' | float) }}", Some("pNaN")),
-    (
-        "{{ 'p' ~ [1, 'a', true, none] }}",
-        Some(r#"p[1, "a", True, None]"#),
-    ),
-    (
-        "{{ [1, 'a', true, none] ~ 'p' }}",
-        Some(r#"[1, "a", True, None]p"#),
-    ),
-    (
-        "{{ 'p' ~ {'a': 1, 'b': [none]} }}",
-        Some(r#"p{"a": 1, "b": [None]}"#),
-    ),
-    (
-        "{{ {'a': 1, 'b': [none]} ~ 'p' }}",
-        Some(r#"{"a": 1, "b": [None]}p"#),
-    ),
-    // A list or dict the template builds itself (`| list`, a slice, `+`, `dict(...)`) is
-    // minijinja's own value, which `~` writes JSON-style: only the request's containers are
-    // wrapped (`src/pyvalue.rs`).
-    ("{{ (v.ptype | list) ~ '' }}", Some(r#"["string", "null"]"#)),
-    ("{{ v.ptype[0:1] ~ '' }}", Some(r#"["string"]"#)),
-    (
-        "{{ (v.ptype + ['x']) ~ '' }}",
-        Some(r#"["string", "null", "x"]"#),
-    ),
-    ("{{ dict(a=none) ~ '' }}", Some(r#"{"a": None}"#)),
-    // Python title-cases the first character in `capitalize`; the standard library can only
-    // upper-case it and has no titlecase table.
-    ("{{ 'ß' | capitalize }}", Some("SS")),
-    ("{{ 'ǆ' | capitalize }}", Some("Ǆ")),
-    // minijinja's `map` gives a list and its slice a lazy iterable, where Python has an iterator
-    // and a list: `is sequence` answers the other way round for these two.
-    (
-        "{{ (v.list | reverse) is sequence }}|{{ (v.list | map('string')) is sequence }}",
-        Some("False|True"),
-    ),
-    (
-        "{{ undefined_name is sequence }}|{{ ('a b'.split())[1:] is sequence }}|{{ range(2) is iterable }}",
-        Some("True|False|True"),
-    ),
-    // minijinja's formatter applies a spec its own way: a bool under `,` stays a bool (Python
-    // formats it as the integer), and a precision on an integer is accepted (Python refuses it).
-    ("{{ '{:,}'.format(false) }}", Some("False")),
-    ("{{ '{:.3}'.format(5) }}", Some("5")),
-    // minijinja has no tuple: a tuple literal, `dictsort` and `items` give lists; and no range
-    // type: `range(3)` is a list.
-    ("{{ (1, 2) }}", Some("[1, 2]")),
-    ("{{ (1,) }}", Some("[1]")),
-    ("{{ range(3) }}", Some("[0, 1, 2]")),
-    (
-        "{{ {'b': 1, 'a': 2} | dictsort }}",
-        Some("[['a', 2], ['b', 1]]"),
-    ),
-    (
-        "{{ v.obj | dictsort }}",
-        Some(r#"[['a', "it's"], ['b', {'c': [1, 'x', True, None, 2.5]}], ['z', {}]]"#),
-    ),
-    (
-        "{{ v.args.filters | items | list }}",
-        Some("[['min', 1.0], ['tags', ['a', 'b']]]"),
-    ),
-    // An unassigned code point (category Cn) is written raw inside a container; Python escapes
-    // it. See `is_printable` in `src/pystr.rs`.
-    ("{{ [v.unassigned] }}", Some("['\u{378}']")),
-    // minijinja's formatter (`format_utils.rs`) has no `r` conversion and no `!` conversions.
-    ("{{ '%r' | format('x') }}", None),
-    ("{{ '{!r}'.format('x') }}", None),
-    ("{{ '{!s}'.format(none) }}", None),
-    // A float in a field with a spec but no type or precision: minijinja's formatter writes `%g`'s
-    // six significant digits, Python writes `repr`. Only an argument that meets nothing but
-    // spec-less fields is converted first (`src/pyformat.rs`).
-    (
-        "{{ '{:>20}'.format(0.1 + 0.2) }}",
-        Some("                 0.3"),
-    ),
-    // A deliberate limit: a value nested deeper than `tojson::NESTING_MAX` is refused rather than
-    // walked (it would otherwise recurse on the stack as deep as the template likes).
+    // A deliberate limit: a value nested deeper than `jnjr::limits::DEFAULT_MAX_NESTING_DEPTH`
+    // (128) is refused rather than walked (it would otherwise recurse on the stack as deep as the
+    // template likes).
     (
         "{% set ns = namespace(x=[]) %}{% for i in range(200) %}{% set ns.x = [ns.x] %}{% endfor %}{{ ns.x | string | length }}",
         None,
     ),
-    // Also deliberate, and minijinja's: a string repeated past 100,000,000 bytes
-    // (`MAX_REPEATED_STRING_LEN` in its `value/ops.rs`) is refused.
+    // Also deliberate (`jnjr::limits::DEFAULT_MAX_REPEATED_BYTES`): a string repeated past
+    // 100,000,000 bytes is refused.
     ("{{ ('x' * 100000001) | length }}", None),
-    // Not a conversion to text; found by this table and listed in
-    // `docs/backlog/chat-template-python-gaps.md`. minijinja parses `-v.e16` as `(-v).e16`.
-    ("{{ -v.e16 }}", None),
-    ("{{ 2 ** -1 }}", None),
-    ("{{ 1 / 0 }}", Some("inf")),
-    ("{{ 1 < ('nan' | float) }}", Some("True")),
-    ("{{ true | indent(2) }}", Some("True")),
 ];
 
 /// Whole templates from `fixtures/`, rendered by the generator through Jinja2 (its

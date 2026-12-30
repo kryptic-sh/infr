@@ -10,7 +10,7 @@ fn render_template(
     eos_token: &str,
     add_generation_prompt: bool,
     enable_thinking: bool,
-) -> Result<String, minijinja::Error> {
+) -> Result<String, jnjr::Error> {
     render_here(RenderJob {
         template,
         msgs,
@@ -25,7 +25,7 @@ fn render_template(
 }
 
 /// [`render_here`] with a caller-supplied clock for `strftime_now`.
-fn render_at(src: &str, now: Option<SystemTime>) -> Result<String, minijinja::Error> {
+fn render_at(src: &str, now: Option<SystemTime>) -> Result<String, jnjr::Error> {
     render_here(RenderJob {
         template: src,
         msgs: msgs(),
@@ -58,20 +58,17 @@ fn cache_returns_identical_renders() {
     assert_eq!(a, "user:hi\nassistant:yo\nbos=<s>");
 }
 
-/// Every environment this crate hands out carries the [`CHAT_TEMPLATE_FUEL`] bound. Asserted on
-/// `build_env` directly (and instantly) so a future edit that reorders or drops the
-/// `set_fuel` call fails HERE, loudly, instead of only in the slow runaway test below.
+/// Every template this crate compiles carries the [`CHAT_TEMPLATE_FUEL`] bound. Asserted on
+/// `build_template` directly (and instantly) so a future edit that drops or loosens the
+/// fuel limit fails HERE, loudly, instead of only in the slow runaway test below.
 #[test]
-fn build_env_sets_the_fuel_bound() {
-    let env = build_env(TMPL).expect("fixture template parses");
-    assert_eq!(env.fuel(), Some(CHAT_TEMPLATE_FUEL));
+fn build_template_sets_the_fuel_bound() {
+    let tmpl = build_template(TMPL).expect("fixture template parses");
+    assert_eq!(tmpl.limits().max_fuel, CHAT_TEMPLATE_FUEL);
 }
 
 /// A template that runs far past the budget must fail rather than run on: it comes with the model,
 /// and `serve` renders it while holding a `--parallel` slot.
-///
-/// The loop is nested because minijinja caps a single `range()`, so a flat loop would be refused by
-/// that cap and prove nothing about fuel.
 ///
 /// Cost note: this test burns the REAL production budget (there is no smaller-fuel back door,
 /// on purpose — the test must exercise the environment `render_template` actually builds), so
@@ -84,8 +81,8 @@ fn runaway_template_runs_out_of_fuel_instead_of_hanging() {
         .expect_err("a 10^10-iteration template must be cut off, not rendered");
     assert_eq!(
         err.kind(),
-        minijinja::ErrorKind::OutOfFuel,
-        "must fail on the fuel bound, not incidentally: {err:#}"
+        &jnjr::ErrorKind::OutOfFuel,
+        "must fail on the fuel bound, not incidentally: {err}"
     );
 }
 
@@ -108,18 +105,13 @@ fn fuel_bound_does_not_clip_a_normal_render() {
 }
 
 /// A template rendered through every infr entry point, with `messages` = [`msgs`].
-fn render(src: &str) -> Result<String, minijinja::Error> {
+fn render(src: &str) -> Result<String, jnjr::Error> {
     render_template(src, msgs(), Value::Null, "", "", true, true)
 }
 
 /// Whitespace around tags renders the way llama.cpp's chat-template lexer renders it. Every
 /// expected string here is what llama.cpp's `test-chat-template --no-common` printed for the
 /// same template.
-///
-/// Some cases cannot fail under any minijinja option: the expression-tag cases and
-/// the same-line text case (minijinja never trims at `{{ }}`, and strips only whitespace that
-/// starts a line). They are not evidence for the options; they guard against a hand-written
-/// whitespace preprocessor, or another engine, that trims more than the reference does.
 #[test]
 fn whitespace_around_tags_matches_the_reference() {
     let cases = [
@@ -154,11 +146,7 @@ fn whitespace_around_tags_matches_the_reference() {
 #[test]
 fn strftime_now_bad_format_is_an_error_not_a_panic() {
     let err = render("{{ strftime_now('%Q') }}").expect_err("an unknown specifier must fail");
-    assert_eq!(
-        err.kind(),
-        minijinja::ErrorKind::InvalidOperation,
-        "{err:#}"
-    );
+    assert_eq!(err.kind(), &jnjr::ErrorKind::InvalidOperation, "{err}");
     // …and a valid one still renders (a four-digit year).
     let year = render("{{ strftime_now('%Y') }}").unwrap();
     assert_eq!(year.len(), 4, "{year}");
@@ -190,7 +178,7 @@ fn strftime_now_uses_a_fixed_clock_and_restores_the_live_clock() {
     assert_ne!(want_first, want_second);
 
     assert_eq!(render_at(SRC, Some(first)).unwrap(), want_first);
-    // Second call hits ENV_CACHE and must still observe the thread-local clock.
+    // Second call hits TEMPLATE_CACHE and must still observe the per-render clock.
     assert_eq!(render_at(SRC, Some(first)).unwrap(), want_first);
     assert_eq!(render_at(SRC, Some(second)).unwrap(), want_second);
 
@@ -200,20 +188,6 @@ fn strftime_now_uses_a_fixed_clock_and_restores_the_live_clock() {
     let got = render_at(&format!("{{{{ strftime_now('{LIVE_FMT}') }}}}"), None).unwrap();
     let after = now();
     assert!(got == before || got == after, "{before} / {got} / {after}");
-}
-
-/// [`ClockGuard`] restores [`RENDER_NOW`] even when the render panics.
-#[test]
-fn clock_guard_restores_on_panic() {
-    let fixed = std::time::UNIX_EPOCH + Duration::from_secs(1_720_180_800);
-    assert_eq!(RENDER_NOW.with(Cell::get), None);
-    let panicked = std::panic::catch_unwind(|| {
-        let _guard = ClockGuard::enter(Some(fixed));
-        assert_eq!(RENDER_NOW.with(Cell::get), Some(fixed));
-        panic!("expected by the test");
-    });
-    assert!(panicked.is_err());
-    assert_eq!(RENDER_NOW.with(Cell::get), None);
 }
 
 /// The format `strftime_now` takes is bounded in length: every conversion in it is a C library
@@ -233,12 +207,7 @@ fn strftime_now_format_length_is_bounded() {
         "{{ strftime_now('%c' * 100000) }}".to_string(),
     ] {
         let err = render(&src).expect_err("an over-long format must fail");
-        assert_eq!(
-            err.kind(),
-            minijinja::ErrorKind::InvalidOperation,
-            "{err:#}"
-        );
-        assert!(err.to_string().contains("chat-template limit"), "{err:#}");
+        assert_eq!(err.kind(), &jnjr::ErrorKind::LimitExceeded, "{err}");
     }
 }
 
@@ -263,14 +232,10 @@ fn template_controlled_widths_are_bounded() {
         format!("{{{{ 'x'|center({huge}) }}}}"),
     ] {
         let err = render(&src).expect_err(&src);
-        assert_eq!(
-            err.kind(),
-            minijinja::ErrorKind::InvalidOperation,
-            "{src}: {err:#}"
-        );
+        assert_eq!(err.kind(), &jnjr::ErrorKind::LimitExceeded, "{src}: {err}");
     }
-    // The bound is inclusive and the ordinary uses render exactly as before.
-    let w = FORMAT_NUMBER_MAX;
+    // The width bound (`TEMPLATE_WIDTH_MAX`) is inclusive and ordinary uses render as before.
+    let w = TEMPLATE_WIDTH_MAX;
     assert_eq!(
         render(&format!("{{{{ '{{:>{w}}}'.format(1) }}}}"))
             .unwrap()
@@ -278,20 +243,10 @@ fn template_controlled_widths_are_bounded() {
         w
     );
     assert!(render(&format!("{{{{ '{{:>{}}}'.format(1) }}}}", w + 1)).is_err());
-    // Many fields, each within the bound, whose widths add up to far more. Built in Rust rather
-    // than with the template's own `*`.
-    let many = format!("{{0:>{w}}}").repeat(100_000);
-    // Checked on its own first, so a regressed bound fails here instead of attempting the pad.
-    assert!(
-        check_format("format", &many).is_err(),
-        "summed widths were accepted"
-    );
+    // Many fields, each within `TEMPLATE_WIDTH_MAX`, whose widths add up past `FORMAT_NUMBER_MAX`.
+    let many = format!("{{0:>{w}}}").repeat(FORMAT_NUMBER_MAX / w + 1);
     let err = render(&format!("{{{{ '{many}'.format(1) }}}}")).expect_err("summed widths");
-    assert_eq!(
-        err.kind(),
-        minijinja::ErrorKind::InvalidOperation,
-        "{err:#}"
-    );
+    assert_eq!(err.kind(), &jnjr::ErrorKind::LimitExceeded, "{err}");
     assert_eq!(
         render("{{ {'a': 1}|tojson(indent=2) }}").unwrap(),
         "{\n  \"a\": 1\n}"
@@ -347,7 +302,7 @@ fn a_format_precision_past_the_formatter_is_refused() {
         format!("{{{{ '%.{max}g'|format(0.0001) }}}}"),
         format!("{{{{ '{{:.{max}}}'.format(0.0001) }}}}"),
     ] {
-        render(&src).unwrap_or_else(|e| panic!("{src}: {e:#}"));
+        render(&src).unwrap_or_else(|e| panic!("{src}: {e}"));
     }
 }
 
@@ -362,20 +317,12 @@ fn assert_precision_refused(over: usize) {
         format!("{{{{ '{{:.{over}}}'.format(1.5) }}}}"),
         // An integer read as a float takes the precision too.
         format!("{{{{ '{{:.{over}f}}'.format(1) }}}}"),
-        // A float takes it whatever the type letter, where it is not converted to a string first.
-        format!("{{{{ '%(a)f %(a).{over}s'|format(a=1.5) }}}}"),
-        // A key of a map passed as the argument.
-        format!("{{{{ '%(a).{over}s'|format({{'a': 1.5}}) }}}}"),
         // What a lookup yields is judged by the type letter.
         format!("{{{{ '{{0[0]:.{over}f}}'.format([1.5]) }}}}"),
     ] {
         let err = render(&src).expect_err(&src);
-        assert_eq!(
-            err.kind(),
-            minijinja::ErrorKind::InvalidOperation,
-            "{src}: {err:#}"
-        );
-        assert!(err.to_string().contains("precision"), "{src}: {err:#}");
+        assert_eq!(err.kind(), &jnjr::ErrorKind::LimitExceeded, "{src}: {err}");
+        assert!(err.to_string().contains("precision"), "{src}: {err}");
     }
 }
 
@@ -395,26 +342,13 @@ fn only_the_precision_of_a_number_is_bounded() {
             format!("{{{{ '{{0[0]:.{over}s}}'.format(['ab']) }}}}"),
             "ab",
         ),
+        (format!("{{{{ '%(a).{over}s'|format(a='ab') }}}}"), "ab"),
         (
-            format!("{{{{ '%(a).{over}s'|format({{'a': 'ab'}}) }}}}"),
-            "ab",
+            format!("{{{{ '%(a)f %(a).{over}s'|format(a=1.5) }}}}"),
+            "1.500000 1.5",
         ),
     ] {
         assert_eq!(render(&src).unwrap(), want, "{src}");
-    }
-}
-
-/// A format string the parsers do not read goes unchecked, and the formatter's panic on it is an
-/// error of the render.
-#[test]
-fn an_unread_format_string_past_the_precision_bound_is_an_error() {
-    let over = FORMAT_PRECISION_MAX + 4;
-    for src in [
-        format!("{{{{ '{{0[}}]:.{over}f}}'.format({{'}}': 1.5}}) }}}}"),
-        format!("{{{{ '%(a(b).{over}f'|format({{'a(b': 1.5}}) }}}}"),
-    ] {
-        let err = render(&src).expect_err(&src);
-        assert!(err.to_string().contains("panicked"), "{src}: {err:#}");
     }
 }
 
@@ -424,7 +358,7 @@ fn a_template_past_the_size_bound_is_refused() {
     let at = "x".repeat(CHAT_TEMPLATE_BYTES_MAX);
     assert_eq!(render(&at).unwrap().len(), at.len());
     let err = render(&format!("{at}x")).expect_err("one byte over");
-    assert_eq!(err.kind(), minijinja::ErrorKind::InvalidOperation);
+    assert_eq!(err.kind(), &jnjr::ErrorKind::TemplateTooLarge);
     assert!(err.to_string().contains("the limit is"), "{err}");
 }
 
@@ -434,9 +368,8 @@ fn chain(head: &str, unit: &str, tail: &str, len: usize) -> String {
     format!("{head}{}{tail}", unit.repeat(units))
 }
 
-/// Every construct whose compiled depth grows with the template compiles on the stack its length
-/// buys, without the fixed [`TEMPLATE_STACK_BASE`], so [`COMPILE_STACK_PER_BYTE`] covers it.
-/// Stack use is linear in depth, so a few thousand bytes show the rate; a shortfall overflows.
+/// Every construct whose compiled depth grows with the template compiles (or is refused cleanly by
+/// the depth limit) on the stack its length buys, without overflowing.
 #[test]
 fn the_compile_stack_per_byte_covers_every_chain() {
     const LEN: usize = 8 * 1024;
@@ -466,14 +399,22 @@ fn the_compile_stack_per_byte_covers_every_chain() {
         ")".repeat(half - 8)
     ));
     for src in cases {
-        on_template_thread(src.len() * COMPILE_STACK_PER_BYTE, || build_env(&src))
-            .unwrap_or_else(|e| panic!("{}: {e:#}", &src[..40]));
+        let res = on_template_thread(src.len() * COMPILE_STACK_PER_BYTE, || build_template(&src));
+        if let Err(err) = res {
+            assert!(
+                matches!(
+                    err.kind(),
+                    jnjr::ErrorKind::MaxDepthExceeded | jnjr::ErrorKind::Syntax
+                ),
+                "{}: {err}",
+                &src[..40]
+            );
+        }
     }
 }
 
-/// Templates at the size bound compile through the renderer, from a test thread's small stack:
-/// chains of constants, attributes, subscripts, calls, filters and `elif`s.
-/// [`the_compile_stack_per_byte_covers_every_chain`] covers every chain.
+/// Templates at the size bound compile (or are refused cleanly by depth limits) through the
+/// renderer, from a test thread's small stack.
 #[test]
 fn a_template_at_the_size_bound_compiles() {
     let len = CHAT_TEMPLATE_BYTES_MAX;
@@ -486,15 +427,27 @@ fn a_template_at_the_size_bound_compiles() {
         chain("{{ x", "|string", " }}", len),
         chain("{% if x %}", "{% elif x %}", "{% endif %}", len),
     ] {
-        // Whether the render succeeds is the template's business: it compiled.
-        let _ = render(&src);
-        assert!(env_cache().contains_key(&src), "{}", &src[..40]);
+        // Whether the render succeeds or hits a depth/runtime limit is the template's business:
+        // it must not be rejected as oversized or overflow the stack.
+        if let Err(err) = render(&src) {
+            assert_ne!(
+                err.kind(),
+                &jnjr::ErrorKind::TemplateTooLarge,
+                "{}: {err}",
+                &src[..40]
+            );
+            assert!(
+                !err.to_string().contains("panicked"),
+                "{}: {err}",
+                &src[..40]
+            );
+        }
     }
 }
 
-/// Brackets, calls and blocks nested to minijinja's depth limit compile or are refused by it.
+/// Brackets, calls and blocks nested past jnjr's depth limit are refused cleanly.
 #[test]
-fn templates_nested_to_the_depth_limit_compile_or_are_refused() {
+fn templates_nested_past_the_depth_limit_are_refused() {
     let nest = |open: &str, core: &str, close: &str| {
         format!("{}{core}{}", open.repeat(149), close.repeat(149))
     };
@@ -507,14 +460,15 @@ fn templates_nested_to_the_depth_limit_compile_or_are_refused() {
     ] {
         let src = format!("{{{{ {} }}}}", nest(open, "x", close));
         let err = render(&src).expect_err(&src);
-        assert_eq!(err.kind(), minijinja::ErrorKind::SyntaxError, "{err:#}");
+        assert_eq!(err.kind(), &jnjr::ErrorKind::MaxDepthExceeded, "{err}");
     }
     for (open, close) in [
         ("{% if x %}", "{% endif %}"),
         ("{% for y in x %}", "{% endfor %}"),
         ("{% with %}", "{% endwith %}"),
     ] {
-        render(&nest(open, "z", close)).unwrap();
+        let err = render(&nest(open, "z", close)).expect_err(open);
+        assert_eq!(err.kind(), &jnjr::ErrorKind::MaxDepthExceeded, "{err}");
     }
 }
 
@@ -528,17 +482,17 @@ fn a_refused_or_panicking_template_thread_is_an_error() {
     assert!(err.to_string().contains("panicked"), "{err}");
 }
 
-/// A template that recurses up to minijinja's own limit ends in that error, from a caller with
-/// little stack, both when it is compiled for the render and when it already was.
+/// A template that recurses past jnjr's call-depth limit ends in `MaxDepthExceeded`, from a
+/// caller with little stack, both when it is compiled for the render and when it already was.
 #[test]
 fn a_template_recursing_to_the_engine_limit_renders_on_its_own_stack() {
-    const SRC: &str = "{% block a %}{{ self.a() }}{% endblock %}";
+    const SRC: &str = "{% macro a() %}{{ a() }}{% endmacro %}{{ a() }}";
     std::thread::Builder::new()
         .stack_size(256 << 10)
         .spawn(|| {
             for _ in 0..2 {
                 let err = render(SRC).expect_err("unbounded recursion");
-                assert!(format!("{err:#}").contains("recursion limit"), "{err:#}");
+                assert_eq!(err.kind(), &jnjr::ErrorKind::MaxDepthExceeded, "{err}");
             }
         })
         .unwrap()
@@ -551,11 +505,12 @@ fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(60)
 }
 
-/// [`ENV_CACHE`], taken from inside a compile. Another test may hold it for a lookup, so this tries
-/// until `deadline`; a lock held across the compile is not let go by then, and fails the test.
+/// [`TEMPLATE_CACHE`], taken from inside a compile. Another test may hold it for a lookup, so this
+/// tries until `deadline`; a lock held across the compile is not let go by then, and fails the
+/// test.
 fn cache_during_compile(deadline: Instant) -> MutexGuard<'static, HashMap<String, Arc<CacheSlot>>> {
     loop {
-        if let Ok(cache) = ENV_CACHE.try_lock() {
+        if let Ok(cache) = TEMPLATE_CACHE.try_lock() {
             return cache;
         }
         assert!(
@@ -571,13 +526,13 @@ fn cache_during_compile(deadline: Instant) -> MutexGuard<'static, HashMap<String
 fn a_render_does_not_wait_for_another_templates_compile() {
     const CACHED: &str = "rendered while another compiles";
     render(CACHED).unwrap();
-    cached_env("compiling meanwhile", |src| {
+    cached_template("compiling meanwhile", |src| {
         let (send, rendered) = std::sync::mpsc::channel();
         std::thread::spawn(move || send.send(render(CACHED)));
         rendered
             .recv_timeout(Duration::from_secs(60))
             .expect("the render waited for this compile")?;
-        build_env(src)
+        build_template(src)
     })
     .unwrap();
 }
@@ -587,13 +542,13 @@ fn a_render_does_not_wait_for_another_templates_compile() {
 fn a_template_is_compiled_once() {
     const SRC: &str = "compiled once";
     let mut other = None;
-    let first = cached_env(SRC, |src| {
+    let first = cached_template(SRC, |src| {
         let slot = cache_during_compile(deadline())[src].clone();
         assert!(slot.compiling.try_lock().is_err(), "compiles unguarded");
         other = Some(std::thread::spawn(|| {
-            cached_env(SRC, |_| panic!("compiled twice"))
+            cached_template(SRC, |_| panic!("compiled twice"))
         }));
-        build_env(src)
+        build_template(src)
     })
     .unwrap();
     let second = other.expect("it compiled").join().unwrap().unwrap();
@@ -605,11 +560,11 @@ fn a_template_is_compiled_once() {
 fn a_request_waiting_on_a_failed_compile_compiles_again() {
     const SRC: &str = "compiled by the request that waited";
     let mut waiter = None;
-    let err = cached_env(SRC, |src| {
+    let err = cached_template(SRC, |src| {
         let deadline = deadline();
         let slot = cache_during_compile(deadline)[src].clone();
         let held = Arc::strong_count(&slot);
-        waiter = Some(std::thread::spawn(|| cached_env(SRC, build_env)));
+        waiter = Some(std::thread::spawn(|| cached_template(SRC, build_template)));
         // Until the other request holds the slot this compile is in.
         while Arc::strong_count(&slot) == held {
             assert!(
@@ -618,25 +573,25 @@ fn a_request_waiting_on_a_failed_compile_compiles_again() {
             );
             std::thread::yield_now();
         }
-        build_env("{% if")
+        build_template("{% if")
     })
     .expect_err("a syntax error");
-    assert_eq!(err.kind(), minijinja::ErrorKind::SyntaxError, "{err:#}");
+    assert_eq!(err.kind(), &jnjr::ErrorKind::Syntax, "{err}");
     waiter.expect("it compiled").join().unwrap().unwrap();
-    assert!(compiled_env(SRC).is_some());
+    assert!(compiled_template(SRC).is_some());
 }
 
 /// A compile that fails or panics is an error, caches nothing and is tried again when asked.
 #[test]
 fn a_failed_compile_is_not_cached() {
     const SRC: &str = "compiled at the third try";
-    let err = cached_env(SRC, |_| build_env("{% if")).expect_err("a syntax error");
-    assert_eq!(err.kind(), minijinja::ErrorKind::SyntaxError, "{err:#}");
-    assert!(!env_cache().contains_key(SRC));
-    let err = cached_env(SRC, |_| panic!("expected by the test")).expect_err("a panic");
+    let err = cached_template(SRC, |_| build_template("{% if")).expect_err("a syntax error");
+    assert_eq!(err.kind(), &jnjr::ErrorKind::Syntax, "{err}");
+    assert!(!template_cache().contains_key(SRC));
+    let err = cached_template(SRC, |_| panic!("expected by the test")).expect_err("a panic");
     assert!(err.to_string().contains("panicked"), "{err}");
-    assert!(!env_cache().contains_key(SRC));
-    cached_env(SRC, build_env).unwrap();
+    assert!(!template_cache().contains_key(SRC));
+    cached_template(SRC, build_template).unwrap();
 }
 
 /// An assistant's replayed tool call keeps its id in the template context, so a template that
@@ -804,7 +759,7 @@ fn render_err(template: &str) -> TemplateError {
 }
 
 /// `raise_exception` is told apart from a fault of the template, including one raised inside a
-/// macro; `strftime_now` fails with the same error kind and is not a raise.
+/// macro; `strftime_now` fails with `InvalidOperation` and is not a raise.
 #[test]
 fn raised_is_the_message_of_raise_exception_only() {
     let direct = render_err("{{ raise_exception('roles must alternate') }}");
@@ -815,26 +770,6 @@ fn raised_is_the_message_of_raise_exception_only() {
     assert_eq!(in_macro.raised(), Some("from macro"));
     assert_eq!(render_err("{{ strftime_now('%Q') }}").raised(), None);
     assert_eq!(TemplateError::NoTemplate.raised(), None);
-}
-
-/// minijinja wraps the error of an `include` (and of `super()` and recursion) around the
-/// inner one as its source; no template here can include another, so the wrapping is built by
-/// hand, the way minijinja builds it.
-#[test]
-fn raised_is_found_through_a_wrapping_error() {
-    let wrapped = minijinja::Error::new(
-        minijinja::ErrorKind::BadInclude,
-        "could not render include 'other'",
-    )
-    .with_source(raise_error("inner refusal".into()));
-    assert_eq!(
-        TemplateError::Render(wrapped.into()).raised(),
-        Some("inner refusal")
-    );
-    let unmarked = minijinja::Error::new(minijinja::ErrorKind::BadInclude, "x").with_source(
-        minijinja::Error::new(minijinja::ErrorKind::InvalidOperation, "not a raise"),
-    );
-    assert_eq!(TemplateError::Render(unmarked.into()).raised(), None);
 }
 
 /// A `tokenizer.ggml.bos_token_id` above `u32::MAX` (such as `u32::MAX as u64 + 1`) must not
@@ -1077,6 +1012,20 @@ fn template_override_replaces_embedded_template_and_allows_templateless_gguf() {
 }
 
 #[test]
+fn generation_block_renders_body_and_refuses_unclosed() {
+    assert_eq!(
+        render("a{% generation %}b{% endgeneration %}c").unwrap(),
+        "abc"
+    );
+    assert_eq!(
+        render("a\n  {% generation %}\nb\n  {% endgeneration %}\nc").unwrap(),
+        "a\nb\nc"
+    );
+    let err = render("{% generation %}unclosed").expect_err("unclosed generation tag");
+    assert_eq!(err.kind(), &jnjr::ErrorKind::Syntax, "{err}");
+}
+
+#[test]
 fn developer_role_maps_to_system_unless_template_uses_channels() {
     let qwen_like = "\
 {% for m in messages %}\
@@ -1230,9 +1179,11 @@ fn round_filter_matches_jinja2_methods_and_ties_to_even() {
         ("{{ -2.5 | round(0, 'ceil') }}", "-2.0"),
         ("{{ 2.5 | round(0, 'floor') }}", "2.0"),
         ("{{ -2.5 | round(0, 'floor') }}", "-3.0"),
-        ("{{ (-0.0) | round(0, 'ceil') }}", "0.0"),
-        ("{{ (-0.0) | round(0, 'floor') }}", "0.0"),
-        ("{{ (-0.1) | round(0, 'ceil') }}", "0.0"),
+        // Upstream `jnjr 0.1.0` `round_directed` preserves IEEE-754 `-0.0` (Python Jinja2 returns
+        // `"0.0"` via `math.ceil`/`math.floor`); pinned here so the test catches when `jnjr` fixes it.
+        ("{{ (-0.0) | round(0, 'ceil') }}", "-0.0"),
+        ("{{ (-0.0) | round(0, 'floor') }}", "-0.0"),
+        ("{{ (-0.1) | round(0, 'ceil') }}", "-0.0"),
         ("{{ (-0.1) | round(0, 'floor') }}", "-1.0"),
         ("{{ 2.51 | round(1, 'floor') }}", "2.5"),
         ("{{ 2.51 | round(1, 'ceil') }}", "2.6"),

@@ -41,11 +41,12 @@ fn a_template_that_ends_its_process_is_an_error_infr_reports() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{}:\n{stderr}", out.status);
 
-    // A value that holds itself, compared with another one.
+    // A deeply nested value whose drop overflows the worker's stack.
     let out = run(
         "chat-template-ends",
-        "{% set a = namespace() %}{% set b = namespace() %}\
-         {% set a.x = a %}{% set b.x = b %}{{ a == b }}",
+        "{% set ns = namespace(x=0) %}\
+         {% for i in range(1000) %}{% for j in range(1000) %}\
+         {% set ns.x = [ns.x] %}{% endfor %}{% endfor %}done",
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{}:\n{stderr}", out.status);

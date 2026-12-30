@@ -4,7 +4,7 @@
 //! rendering lives in ONE place instead of being re-implemented next to each backend.
 //!
 //! - [`render_chat_jinja`] / [`render_chat_user`] — render a GGUF's embedded `tokenizer.chat_template`
-//!   (jinja, via minijinja) into a prompt string. A missing template and one that fails to render
+//!   (jinja, via jnjr) into a prompt string. A missing template and one that fails to render
 //!   are a [`TemplateError`]; callers fail loud rather than fabricate a default — infr only
 //!   supports models that ship a chat template. A program calls
 //!   [`worker::init`] first in `main`, so that they render in a process of their own.
@@ -13,22 +13,16 @@
 //!   and Llama-3 bare JSON).
 
 mod format;
-mod generation;
 mod harmony;
 mod logprob;
 mod markers;
 mod mistral;
 mod probe;
-mod pyformat;
-mod pynum;
-mod pystr;
-mod pyvalue;
 mod reasoning;
 mod stream;
 mod system_turns;
 mod template;
 mod thinking;
-mod tojson;
 mod tool_schemas;
 mod tools;
 pub mod worker;

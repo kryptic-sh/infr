@@ -392,7 +392,7 @@ fn synthetic_gpt_oss_cpu_rows_give_the_same_bits_in_any_chunks() {
 /// The Vulkan seam against the CPU reference: the sinks' scalar attention over several KV heads,
 /// the window mask on alternate layers, the biased router and experts, with f32 experts and with
 /// MXFP4 ones.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_gpt_oss_vulkan_matches_cpu() {
@@ -423,7 +423,7 @@ fn synthetic_gpt_oss_vulkan_matches_cpu() {
 
 /// Experts paged from disk compute `Activation::SwigluOai` and the router/expert biases on both
 /// f32 and MXFP4 banks, matching the CPU reference through prefill and decode.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_gpt_oss_vulkan_paged_experts_match_cpu() {

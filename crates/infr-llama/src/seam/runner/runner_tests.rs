@@ -1,7 +1,7 @@
 //! The runner's tests, a module per part of the runner they exercise.
 
 // What the modules below reach through `super::`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use super::fuse_qkv_decision;
 use super::{
     BindWeight, Config, EngineConfig, ForwardJob, GatedPlan, Gguf, PrefillTap, SeamKv,
@@ -30,7 +30,7 @@ mod deltanet;
 mod denoise;
 #[path = "runner_tests/denoise_emulated.rs"]
 mod denoise_emulated;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[path = "runner_tests/denoise_feed.rs"]
 mod denoise_feed;
 #[path = "runner_tests/device_memory.rs"]

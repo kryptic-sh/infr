@@ -445,7 +445,7 @@ fn synthetic_lfm2_and_lfm2moe_parse_and_refuse_metal_and_ep_backends() {
             "lfm2 should allow {be}"
         );
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     {
         let ep_err = lfm2
             .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
@@ -469,7 +469,7 @@ fn synthetic_lfm2_and_lfm2moe_parse_and_refuse_metal_and_ep_backends() {
             "lfm2moe should allow {be}"
         );
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     {
         let ep_moe_err = lfm2moe
             .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
@@ -482,6 +482,7 @@ fn synthetic_lfm2_and_lfm2moe_parse_and_refuse_metal_and_ep_backends() {
     }
 }
 
+#[cfg(any(vulkan_backend, metal_backend))]
 fn with_q8_0_weights(mut model: SyntheticModel) -> SyntheticModel {
     for t in &mut model.tensors {
         if matches!(t.fill, Fill::Quant(_)) {
@@ -491,7 +492,7 @@ fn with_q8_0_weights(mut model: SyntheticModel) -> SyntheticModel {
     model
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_lfm2_and_lfm2moe_vulkan_matches_cpu() {
@@ -628,7 +629,7 @@ fn synthetic_lfm2_and_lfm2moe_vulkan_matches_cpu() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[test]
 fn synthetic_lfm2_metal_matches_cpu() {
     if infr_metal::MetalBackend::new().is_err() {

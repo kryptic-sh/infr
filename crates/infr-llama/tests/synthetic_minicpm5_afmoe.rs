@@ -612,7 +612,7 @@ fn synthetic_minicpm5_moe_and_afmoe_parse_and_refuse_metal_and_ep() {
             "minicpm5_moe should allow {be}"
         );
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     {
         let ep_mc_err = mc
             .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
@@ -642,7 +642,7 @@ fn synthetic_minicpm5_moe_and_afmoe_parse_and_refuse_metal_and_ep() {
             "afmoe should allow {be}"
         );
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     {
         let ep_af_err = af
             .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
@@ -655,7 +655,7 @@ fn synthetic_minicpm5_moe_and_afmoe_parse_and_refuse_metal_and_ep() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_minicpm5_moe_and_afmoe_vulkan_matches_cpu() {

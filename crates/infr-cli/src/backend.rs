@@ -78,14 +78,19 @@ fn resolve_backend(dev: Option<&str>, env: BackendEnv) -> anyhow::Result<Backend
     if let Some(d) = env.dev.as_deref() {
         return parse_dev_spec(d).with_context(|| format!("invalid INFR_DEV `{d}`"));
     }
-    // 3. default: Metal on macOS; the first discrete Vulkan GPU elsewhere.
-    #[cfg(target_os = "macos")]
+    // 3. default: Metal when compiled in (macOS default), Vulkan when compiled in (Linux/Windows
+    //    default), else CPU (pure CPU-only build).
+    #[cfg(metal_backend)]
     {
         Ok(Backend::Metal)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     {
         Ok(Backend::Vulkan(None))
+    }
+    #[cfg(not(any(vulkan_backend, metal_backend)))]
+    {
+        Ok(Backend::Cpu)
     }
 }
 
@@ -99,12 +104,32 @@ pub fn selected_backend(cfg: &Config) -> anyhow::Result<Backend> {
 
 /// The refusal of the Metal backend by a build that has none.
 pub fn metal_unavailable() -> anyhow::Error {
-    anyhow::anyhow!("the Metal backend is only available on macOS")
+    #[cfg(target_os = "macos")]
+    {
+        anyhow::anyhow!(
+            "this binary was built without Metal support \
+             (CPU-only build; rebuild without --no-default-features or enable --features metal)"
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        anyhow::anyhow!("the Metal backend is only available on macOS")
+    }
 }
 
 /// The refusal of the Vulkan backend by a build that has none.
 pub fn vulkan_unavailable() -> anyhow::Error {
-    anyhow::anyhow!("the Vulkan backend is not available on macOS")
+    #[cfg(target_os = "macos")]
+    {
+        anyhow::anyhow!("the Vulkan backend is not available on macOS")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        anyhow::anyhow!(
+            "this binary was built without Vulkan support \
+             (CPU-only build; rebuild without --no-default-features or enable --features vulkan)"
+        )
+    }
 }
 
 /// The `device.dev` spelling for a parsed [`Backend`] — the inverse of [`parse_dev_spec`], and the

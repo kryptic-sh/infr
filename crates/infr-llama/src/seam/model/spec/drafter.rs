@@ -79,9 +79,9 @@ enum DraftSession<'a> {
         session: &'a mut CpuSession,
         want_ctx: usize,
     },
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     Vulkan(&'a mut DenseVulkanSession),
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     Metal(&'a mut DenseMetalSession),
 }
 
@@ -127,7 +127,7 @@ impl<'a> ModelDrafter<'a> {
     }
 
     /// Construct a Vulkan-backed [`ModelDrafter`] over `session`.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     pub fn new_vulkan(
         draft: &'a SeamModel,
         session: &'a mut DenseVulkanSession,
@@ -147,7 +147,7 @@ impl<'a> ModelDrafter<'a> {
     }
 
     /// Construct a Metal-backed [`ModelDrafter`] over `session` (macOS only).
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub fn new_metal(
         draft: &'a SeamModel,
         session: &'a mut DenseMetalSession,
@@ -185,9 +185,9 @@ impl<'a> ModelDrafter<'a> {
             DraftSession::Cpu { session, want_ctx } => session.pool.slots[self.slot]
                 .as_ref()
                 .map_or(*want_ctx, crate::seam::SeamKv::max_ctx),
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(vulkan_backend)]
             DraftSession::Vulkan(s) => s.max_ctx,
-            #[cfg(target_os = "macos")]
+            #[cfg(metal_backend)]
             DraftSession::Metal(s) => s.max_ctx,
         }
     }
@@ -225,7 +225,7 @@ impl<'a> ModelDrafter<'a> {
                     *want_ctx,
                 )
             }),
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(vulkan_backend)]
             DraftSession::Vulkan(session) => {
                 let max_ctx = session.max_ctx;
                 let _scope = crate::seam::PlacementScope::enter(session.pins().clone());
@@ -247,7 +247,7 @@ impl<'a> ModelDrafter<'a> {
                 session.refresh_max_ctx(self.slot);
                 out
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(metal_backend)]
             DraftSession::Metal(session) => {
                 let max_ctx = session.max_ctx;
                 let out = crate::seam::generate_dense_metal_session(
@@ -297,7 +297,7 @@ impl<'a> ModelDrafter<'a> {
                     cancel_req.as_ref(),
                 )
             }),
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(vulkan_backend)]
             DraftSession::Vulkan(session) => {
                 let max_ctx = session.max_ctx;
                 let _scope = crate::seam::PlacementScope::enter(session.pins().clone());
@@ -316,7 +316,7 @@ impl<'a> ModelDrafter<'a> {
                 session.refresh_max_ctx(self.slot);
                 out
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(metal_backend)]
             DraftSession::Metal(session) => {
                 let max_ctx = session.max_ctx;
                 let out = crate::seam::prefill_logits_metal_session(
@@ -419,13 +419,13 @@ impl SpecDrafter for ModelDrafter<'_> {
                     kv.reset();
                 }
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(vulkan_backend)]
             DraftSession::Vulkan(s) => {
                 if let Some(kv) = s.pool.slots[self.slot].as_mut() {
                     kv.reset();
                 }
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(metal_backend)]
             DraftSession::Metal(s) => {
                 if let Some(kv) = s.pool.slots[self.slot].as_mut() {
                     kv.reset();

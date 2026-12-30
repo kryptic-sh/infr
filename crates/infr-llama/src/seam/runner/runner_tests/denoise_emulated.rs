@@ -1,12 +1,12 @@
 //! A canvas step on the CPU's emulated reference: the graph the GPU ran, held to the host path,
 //! to a report of that run and to the card itself.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use super::denoise::VulkanSlot;
 use super::denoise::{
     CANVAS, MAX_CTX, NE, NFF, VOCAB, canvas_step, canvas_step_with, diffusion_gguf, tapped_step,
     worst_relative,
 };
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use super::denoise_feed::{Feed, assert_every_op_tapped, declares_int8_order};
 use super::harness::open_synthetic;
 use super::{Config, EngineConfig, ForwardJob, Gguf, SeamKv, generate_dense_backend};
@@ -16,7 +16,7 @@ use infr_core::backend::{
     Backend, Bindings, Buffer, BufferUsage, Capabilities, DeviceMemory, Plan,
 };
 use infr_core::graph::{Graph, Op};
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use infr_core::precision::Math;
 use infr_core::precision::{
     Acc, Act, DispatchTag, GraphForwards, KvRead, OpRole, Part, Phase, Precision, PrecisionReport,
@@ -24,15 +24,15 @@ use infr_core::precision::{
 };
 use infr_cpu::CpuBackend;
 use infr_cpu::emulation::Emulation;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use infr_cpu::op_probe;
 use infr_testkit::gguf::{Fill, SyntheticModel};
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use std::collections::BTreeSet;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
@@ -57,7 +57,7 @@ fn batched_prefill_gguf() -> SyntheticModel {
 
 /// [`batched_prefill_gguf`] with every Linear of a canvas step quantized, so that a card sums
 /// them in integers: the self-conditioning MLP, the gated FFN and the attention projections.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn quantized_canvas_gguf() -> SyntheticModel {
     // By their whole names: the MLP's norm weight stays f32, as in a model file.
     let canvas = [
@@ -469,7 +469,7 @@ fn an_emulated_canvas_run_takes_its_own_report_and_no_other() {
 /// wider than three int8 blocks, so each lane of a kernel holds one at most. The form of the
 /// term then changes no bit on this model, nor does a lane count of four or more; fewer lanes,
 /// and the tree that sums them, are checked on the three-block Linears.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn an_emulated_canvas_step_writes_what_the_card_wrote_op_by_op() {
@@ -698,7 +698,7 @@ fn a_supplied_step_matches_the_kept_ping_logits_bit_for_bit() {
 /// On a live Vulkan GPU, a canvas step supplied with the card's own kept logits via
 /// [`ScLogits::Supplied`] equals, bit for bit, a step reading those kept logits directly out of
 /// `sc_ping` via [`ScLogits::Kept`].
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn a_supplied_step_matches_the_cards_kept_logits_bit_for_bit() {

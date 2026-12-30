@@ -2,44 +2,44 @@
 
 use super::*;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 mod ep;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 mod moe;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 mod pipeline;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 mod tp;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub use ep::expert_parallel_devices;
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(all(test, vulkan_backend))]
 pub use ep::expert_parallel_guard;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub use ep::generate_moe_vulkan_ep;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub(super) use ep::{expert_parallel_binder, open_ep_backend};
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(all(test, vulkan_backend))]
 pub(super) use moe::DenseStreamParams;
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(all(test, vulkan_backend))]
 pub(super) use moe::decide_dense_residency;
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(all(test, vulkan_backend))]
 pub(super) use moe::decide_dense_stream_budget;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub use moe::vulkan_moe_binder;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub use pipeline::generate_dense_vulkan_pipeline;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub use pipeline::pipeline_devices;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub(super) use pipeline::{open_pipeline_backend, pipeline_binder};
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub use tp::generate_dense_vulkan_tp;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub use tp::tensor_parallel_devices;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub(super) use tp::{open_tp_backend, tensor_parallel_binder};
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(all(test, vulkan_backend))]
 pub use tp::{tp_guard, tp_weight_role};
 
 /// The CPU seam weight binder, hoisted so the CPU runner and every CPU `verify_*` entry share one
@@ -104,7 +104,7 @@ fn cpu_bind_resident(be: &CpuBackend, tb: WBytes, dt: DType) -> AResult<(Box<dyn
 
 /// The Metal seam weight binder (raw native-dtype upload; the backend dequantizes lazily), hoisted
 /// so the Metal session runner and `verify_dense_metal_session` share one copy.
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 pub(super) fn metal_upload_bind(be: &infr_metal::MetalBackend) -> Box<BindWeight<'_>> {
     Box::new(move |_name, tb, dt, _n| {
         let buf = be
@@ -118,7 +118,7 @@ pub(super) fn metal_upload_bind(be: &infr_metal::MetalBackend) -> Box<BindWeight
 
 /// The binder of a WARM call: every weight is already bound, so asking it for one is a broken
 /// invariant, reported by name.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub(super) fn warm_binder<'a>() -> Box<BindWeight<'a>> {
     Box::new(|name: &str, _tb, _dt, _n| Err(anyhow!("warm session must not re-bind {name}")))
 }
@@ -132,10 +132,10 @@ pub(super) fn warm_binder<'a>() -> Box<BindWeight<'a>> {
 /// known) instead of letting a u32 index wrap into coherent-but-wrong reads in-shader. Enforced
 /// today by model reality (no single tensor / expert slice is anywhere near 4 Gi elements); a model
 /// that crossed it would need a wider in-kernel addressing scheme, not just a bigger allocation.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub(super) const BDA_ELEMENT_UNIT_MAX: usize = 1 << 32;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub(super) fn check_bda_element_cap(name: &str, unit: &str, elems: usize) -> AResult<()> {
     if elems as u64 >= BDA_ELEMENT_UNIT_MAX as u64 {
         return Err(anyhow!(
@@ -157,7 +157,7 @@ pub(super) fn check_bda_element_cap(name: &str, unit: &str, elems: usize) -> ARe
 /// `output.weight` = the untied lm_head; `token_embd.weight` = the input embedding (and the TIED
 /// lm_head, read by both `Op::EmbedGather` and the lm_head `Op::Linear`);
 /// `per_layer_token_embd.weight` = gemma4-E2B's per-layer gather table.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub(super) fn chunk_covered_dense_tensor(name: &str) -> bool {
     matches!(
         name,
@@ -170,7 +170,7 @@ pub(super) fn chunk_covered_dense_tensor(name: &str) -> bool {
 /// for 1-D tensors (norms/biases/scales) and 3-D expert banks, while folding 3-D DeepSeek V4
 /// `attn_output_a.weight` (`[rows, o_lora_rank, o_group_count]`, mirroring
 /// `wshape::check_weight_shape`) to `(rows, numel / rows)`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub(super) fn dense_shape_dims(
     cfg: &Config,
     name: &str,
@@ -198,7 +198,7 @@ pub(super) fn dense_shape_dims(
 }
 
 /// Look up the `(in_f, out_f)` dimensions of a dense weight `name` from the GGUF tensor directory.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn dense_weight_dims(g: &Gguf, cfg: &Config, name: &str, numel: usize) -> Option<(usize, usize)> {
     let info = g.tensors().iter().find(|t| t.name == name)?;
     dense_shape_dims(cfg, name, info.dtype, &info.shape, numel)
@@ -209,7 +209,7 @@ fn dense_weight_dims(g: &Gguf, cfg: &Config, name: &str, numel: usize) -> Option
 /// that the cap can split it along `out_f` into aligned row chunks. Refuses a too-small cap cleanly
 /// at load time with an error naming the config key and minimum required value instead of panicking
 /// later at record time. Covers every dense weight (not only LM head and embedding tables).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub(super) fn check_bda_dense_chunk_cap(
     name: &str,
     dtype: DType,
@@ -228,7 +228,7 @@ pub(super) fn check_bda_dense_chunk_cap(
 ///
 /// Every backend gets the SAME `Arc<Config>`: there are no per-device configs, and the multi-GPU
 /// paths all read one process environment.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn open_vulkan_devices(
     devices: &[usize],
     ec: &EngineConfig,
@@ -247,7 +247,7 @@ fn open_vulkan_devices(
 /// dense-attention Qwen3/Llama/Gemma only, rejecting MoE / qwen35 DeltaNet / gemma-E2B /
 /// diffusion-gemma with a clear per-flag message (`label` = the env var). Expert parallelism has
 /// its own guard (it REQUIRES MoE).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub(super) fn dense_multi_gpu_guard(cfg: &Config, label: &str) -> AResult<()> {
     // Ahead of the MoE refusal, whose advice (expert parallelism) refuses gpt-oss too.
     if cfg.gpt_oss {
@@ -283,7 +283,7 @@ pub(super) fn dense_multi_gpu_guard(cfg: &Config, label: &str) -> AResult<()> {
 /// eight trailing hooks (constraint / verify / verify_ids / logits_out / h_out / denoise_req /
 /// req) all unused. The shared tail of the multi-GPU `generate_*` wrappers, run inside
 /// [`backend_chunk_scope`] so the prefill chunk is sized for `be`'s devices.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is a separate input of the run"
@@ -328,7 +328,7 @@ pub(super) fn run_dense_oneshot(
 
 /// The Vulkan binder the one-shot verify forwards and MTP Vulkan paths share: check the BDA chunk
 /// cap on dense weights, pad each weight to a 4-byte multiple, and upload it.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub fn vulkan_upload_bind<'a>(
     vk: &'a infr_vulkan::VulkanBackend,
     g: &'a Gguf,

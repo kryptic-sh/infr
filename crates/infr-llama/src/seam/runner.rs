@@ -64,7 +64,7 @@ use refusals::{refuse_dsv4_compressed_on_gpu, refuse_dsv4_shapes};
 pub use refusals::{refuse_unimplemented_arch, refuse_unimplemented_arch_on};
 use session_init::{InitCtx, init_session, session_stable};
 use setup::{HostFeed, ModelDims, Sampling, host_feed, model_dims, reply_room, settle_sampling};
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub(super) use setup::{
     gpu_embed_active, gpu_embed_active_tensors, gpu_ple_active, gpu_ple_active_tensors,
 };
@@ -741,23 +741,23 @@ pub fn generate_dense_backend_bound(
         engram_valid_buf,
         logits: host_logits,
         max_ctx,
-        #[cfg(all(test, not(target_os = "macos")))]
+        #[cfg(all(test, vulkan_backend))]
             kv_committed: _,
-        #[cfg(all(test, not(target_os = "macos")))]
+        #[cfg(all(test, vulkan_backend))]
             room_after_weights: _,
-        #[cfg(all(test, not(target_os = "macos")))]
+        #[cfg(all(test, vulkan_backend))]
             reclaimable_after_weights: _,
-        #[cfg(all(test, not(target_os = "macos")))]
+        #[cfg(all(test, vulkan_backend))]
             staging_ring: _,
-        #[cfg(all(test, not(target_os = "macos")))]
+        #[cfg(all(test, vulkan_backend))]
             room_after_load: _,
-        #[cfg(all(test, not(target_os = "macos")))]
+        #[cfg(all(test, vulkan_backend))]
             reclaimable_after_load: _,
-        #[cfg(all(test, not(target_os = "macos")))]
+        #[cfg(all(test, vulkan_backend))]
             heaps_after_load: _,
-        #[cfg(all(test, not(target_os = "macos")))]
+        #[cfg(all(test, vulkan_backend))]
             heaps_before_kv: _,
-        #[cfg(all(test, not(target_os = "macos")))]
+        #[cfg(all(test, vulkan_backend))]
             heaps_after_kv: _,
         cached,
         written_end,

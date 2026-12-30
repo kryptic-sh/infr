@@ -6,6 +6,7 @@ use crate::*;
 use anyhow::{Context, Result, anyhow};
 use infr_chat::{render_chat_jinja_with, render_chat_user_with_at};
 use infr_core::DType;
+#[cfg(any(vulkan_backend, metal_backend))]
 use infr_core::backend::Backend;
 use infr_cpu::CpuBackend;
 use infr_gguf::Gguf;
@@ -15,35 +16,35 @@ use tknz::{TokenId, Tokenizer};
 mod bench;
 mod cpu;
 mod cpu_session;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 mod ctx_fit;
 mod diffusion_gemma;
 mod drafter;
 mod forced;
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 mod metal;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 mod multi_gpu;
 mod reply;
 mod spec;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 mod vulkan;
 pub use bench::{BENCH_TEXT_BUILTIN, BenchWorkload};
 pub use cpu_session::CpuSession;
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(all(test, vulkan_backend))]
 use ctx_fit::{PreloadHeld, PreloadRetake, explicit_ctx_rung};
 pub use diffusion_gemma::DiffusionGemmaSession;
 pub use drafter::{
     DflashCpuSession, DflashDraftOutput, DflashSession, Eagle3CpuSession, Eagle3Session,
     Eagle3StepOutput, Gemma4AssistantCpuSession, Gemma4AssistantSession, Gemma4AssistantStepOutput,
 };
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 pub use metal::DenseMetalSession;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub use multi_gpu::MultiGpuVulkanSession;
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 pub use spec::MetalSpecTarget;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub use spec::VulkanSpecTarget;
 #[cfg(test)]
 use spec::residual_dist;
@@ -52,9 +53,9 @@ pub use spec::{
     ModelDrafter, PromptLookupDrafter, SpecDrafter, SpecStats, SpecTarget, SpecializedDrafter,
     generate_spec_core, spec_accept, spec_accept_stochastic, validate_specialized_draft,
 };
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(all(test, vulkan_backend))]
 use vulkan::open_backend;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub use vulkan::{DenseVulkanSession, VulkanSessionPins};
 
 /// The placement/dispatch choices a Vulkan bench run actually settled on — reported next to the
@@ -289,7 +290,7 @@ impl BenchDevice {
 
     /// Device description for a Vulkan bench run, read from `vk`'s resolved `DeviceFacts` and
     /// bound snapshot index.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     pub fn vulkan(vk: &infr_vulkan::VulkanBackend) -> Self {
         let facts = &vk.tuning_report().device;
         Self {
@@ -305,7 +306,7 @@ impl BenchDevice {
 
     /// Device description for a multi-GPU Vulkan bench run, aggregating the resolved
     /// `DeviceFacts` of each physical device in `backends`.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     pub fn vulkan_multi(multi: BenchMulti, backends: &[&infr_vulkan::VulkanBackend]) -> Self {
         let facts: Vec<_> = backends
             .iter()
@@ -506,8 +507,10 @@ trait SlotRoom {
 }
 
 /// Slots of one size, the context the session was opened with: a GPU session's.
+#[cfg(any(vulkan_backend, metal_backend, test))]
 struct SameSize;
 
+#[cfg(any(vulkan_backend, metal_backend, test))]
 impl SlotRoom for SameSize {
     fn open(
         &mut self,
@@ -529,8 +532,16 @@ impl SlotRoom for SameSize {
 /// its own concrete pairing through a type alias (`DenseVulkanSession`, `DenseMetalSession`)
 /// so every call site is unchanged.
 pub struct DenseSession<B, X = ()> {
+    #[cfg_attr(
+        not(any(vulkan_backend, metal_backend)),
+        allow(dead_code, reason = "only read by GPU sessions and tests")
+    )]
     pub(crate) be: B,
     pub(crate) pool: SlotPool,
+    #[cfg_attr(
+        not(any(vulkan_backend, metal_backend)),
+        allow(dead_code, reason = "only read by GPU sessions and tests")
+    )]
     pub(crate) max_ctx: usize,
     /// The ENGINE configuration this session was OPENED with — cloned from the [`SeamModel`] that
     /// opened it, so every later call on the session (which must agree with the buffers placement
@@ -539,8 +550,8 @@ pub struct DenseSession<B, X = ()> {
     pub(crate) cfg: std::sync::Arc<crate::EngineConfig>,
     /// Backend-specific extension state (see the struct doc); `()` for the backends with none.
     #[cfg_attr(
-        target_os = "macos",
-        expect(dead_code, reason = "only read by Vulkan session pins")
+        not(vulkan_backend),
+        allow(dead_code, reason = "only read by Vulkan session pins")
     )]
     pub(crate) ext: X,
 }
@@ -564,6 +575,7 @@ impl<B, X> DenseSession<B, X> {
     /// may have re-clamped the window against live free memory
     /// (`crate::seam::reclamp_ctx_to_live_room`). Call unconditionally after a runner invocation
     /// (even on `Err`) because cold init stores `SeamKv` before the prompt-fit check and decode.
+    #[cfg(any(vulkan_backend, metal_backend, test))]
     pub(crate) fn refresh_max_ctx(&mut self, slot: usize) {
         if let Some(kv) = self.pool.slots[slot].as_ref() {
             self.max_ctx = kv.max_ctx();
@@ -604,7 +616,7 @@ impl SlotPool {
 
     /// The single-conversation slot (the bench/spec drivers, which manage one token stream and
     /// never contend): slot 0, created empty on first use.
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     fn single(&mut self) -> &mut Option<crate::seam::SeamKv> {
         if self.slots.is_empty() {
             self.slots.push(None);
@@ -626,6 +638,7 @@ impl SlotPool {
     /// extension (`prompt` extends `cached` verbatim) before reusing the slot's state, and
     /// zero-resets it otherwise. A suboptimal pick for qwen35 just costs an extra full
     /// re-prefill; it can never reuse a wrong recurrent state.
+    #[cfg(any(vulkan_backend, metal_backend, test))]
     pub(crate) fn pick(
         &mut self,
         be: &dyn infr_core::backend::Backend,
@@ -837,6 +850,7 @@ impl SeamModel {
     /// this BEFORE anything sizes, prices or admits against it, so the KV fit, the spill and
     /// refusal rungs and every reply budget see the capped window. Silent: the load already said
     /// so once (`warn_ctx_cap`).
+    #[cfg(any(vulkan_backend, metal_backend, test))]
     pub(crate) fn session_ctx(&self, want: usize) -> usize {
         session_ctx(&self.cfg, want)
     }
@@ -911,7 +925,7 @@ impl SeamModel {
 
     /// gemma4-E2B per-layer embedding tensors — threaded into the seam runners by callers that
     /// drive `generate_dense_vulkan_session` directly (`crate::parallel::ParallelSeam`).
-    #[cfg(any(test, not(target_os = "macos")))]
+    #[cfg(any(test, vulkan_backend))]
     pub(crate) fn per_layer_embd(&self) -> Option<&PerLayerEmbd> {
         self.per_layer_embd.as_ref()
     }
@@ -1106,13 +1120,13 @@ mod spec_accept_stochastic_tests;
 #[path = "model/pick_continuation_tests.rs"]
 mod pick_continuation_tests;
 
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(all(test, vulkan_backend))]
 mod max_vram_tests;
 
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(all(test, vulkan_backend))]
 mod vram_fill_tests;
 
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(all(test, vulkan_backend))]
 #[path = "model/explicit_ctx_tests.rs"]
 mod explicit_ctx_tests;
 

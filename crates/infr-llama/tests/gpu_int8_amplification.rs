@@ -7,7 +7,7 @@
 //! Run: `INFR_DEV=Vulkan0 cargo nextest run -p infr-llama --release --test gpu_int8_amplification
 //! --run-ignored all --test-threads 1 --no-capture`
 
-#![cfg(not(target_os = "macos"))]
+#![cfg(vulkan_backend)]
 
 #[allow(
     dead_code,

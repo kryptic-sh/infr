@@ -467,11 +467,11 @@ fn swiglu_post_clamp_gated_act_parity() {
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     check_swiglu_post_clamp_q8_vulkan(rows, nff, &gi, &ui, &gu, &cpu);
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn check_swiglu_post_clamp_q8_vulkan(
     rows: usize,
     nff: usize,
@@ -1178,7 +1178,7 @@ fn xielu_cpu_parity() {
 /// inputs across the Taylor/exp boundary, scalar and per-layer `(alpha_n, alpha_p, beta, eps)`,
 /// aligned and unaligned widths, in-place execution (`dst == x`), fused `xielu_q8` before a Q8_0
 /// `Op::Linear`, and record-once decode-replay bit-identity.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn xielu_vulkan_parity() {
@@ -1613,7 +1613,7 @@ fn gemma3n_ops_cpu_parity() {
 /// Vulkan-vs-CPU op parity for `Op::GaussianTopk`, `Op::MatchMagnitude`, and `Op::AltupPredict`
 /// (`gemma3n`), covering aligned and tail dimensions, in-place aliasing, and `n_altup == 4` vs
 /// general `n_altup`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
 fn gemma3n_ops_vulkan_parity() {

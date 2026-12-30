@@ -32,7 +32,7 @@ fn cpu_golden_lfm3() {
 
 /// LFM3's decode is one record-once replay: the short convolution and the head gate carry no
 /// position, so nothing in its graph forces a per-token plan.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_lfm3_decode_replays_from_one_recording() {
@@ -54,7 +54,7 @@ fn gpu_seam_lfm3_decode_replays_from_one_recording() {
 /// fresh prefill picks " does" over " marbles" at the third token where its own session, the
 /// 7900 XTX and both CPU paths pick " marbles" — a near tie, not a reuse fault (the same device's
 /// F16 prefill is within 0.0054 of llama.cpp's on a 1092-token prompt; see the retired LFM3 plan in git history).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_lfm3_session_extends_past_the_window() {

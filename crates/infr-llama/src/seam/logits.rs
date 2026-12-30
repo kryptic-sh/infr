@@ -141,12 +141,12 @@ fn write_direct(host: &dyn Buffer) -> bool {
     if let Some(direct) = test_hooks::FORCE_DIRECT.with(std::cell::Cell::get) {
         return direct;
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     {
         infr_vulkan::decode_logits_direct_for(host).unwrap_or(false)
             || infr_vulkan::mapped_device_local(host).unwrap_or(true)
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(not(vulkan_backend))]
     {
         let _ = host;
         true

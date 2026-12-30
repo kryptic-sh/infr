@@ -7,7 +7,9 @@ mod report;
 
 use diffusion::cmd_bench_diffusion_gemma;
 pub use diffusion::{DgBenchResult, dg_bench_run};
-use report::{print_bench_avg, print_bench_avg_mtp};
+use report::print_bench_avg;
+#[cfg(any(vulkan_backend, metal_backend))]
+use report::print_bench_avg_mtp;
 
 /// The most tokens `infr bench`'s sizes may add up to: far past any context, and small enough that
 /// the sums its arms make of them cannot overflow.
@@ -90,7 +92,7 @@ pub fn cmd_bench(
     // Refused as soon as the device is chosen, before any model file is looked for.
     let multi = infr_llama::BenchMulti::resolve(cfg)?;
     if let Some(m) = &multi {
-        if cfg!(target_os = "macos") {
+        if cfg!(not(vulkan_backend)) {
             return Err(vulkan_unavailable());
         }
         if !matches!(backend, Backend::Vulkan(_)) {
@@ -101,10 +103,10 @@ pub fn cmd_bench(
             );
         }
     }
-    if cfg!(not(target_os = "macos")) && matches!(backend, Backend::Metal) {
+    if cfg!(not(metal_backend)) && matches!(backend, Backend::Metal) {
         return Err(metal_unavailable());
     }
-    if cfg!(target_os = "macos") && matches!(backend, Backend::Vulkan(_)) {
+    if cfg!(not(vulkan_backend)) && matches!(backend, Backend::Vulkan(_)) {
         return Err(vulkan_unavailable());
     }
     anyhow::ensure!(
@@ -194,12 +196,12 @@ pub fn cmd_bench(
     // `--dev VulkanN` is `device.dev` on this `cfg`, which the seam hands to
     // `VulkanBackend::new_with` when it picks the physical device; the prefill chunk
     // (`-u`/`device.ubatch`) rides the same config. Nothing to set here — straight to the seam.
-    #[cfg(target_os = "macos")]
+    #[cfg(not(vulkan_backend))]
     {
         let _ = rep_pause;
         Err(vulkan_unavailable())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     {
         let model = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), cfg.clone())?;
         // Stamped from the loaded model's own descriptors and checked before reporting, so the
@@ -257,6 +259,10 @@ pub fn cmd_bench(
 
 /// What [`bench_mtp_tg`] measured.
 struct MtpBenchStats {
+    #[cfg_attr(
+        not(any(vulkan_backend, metal_backend)),
+        allow(dead_code, reason = "printed by print_bench_avg_mtp on GPU builds")
+    )]
     n_gen: usize,
     ts: f64,
     alpha: f64,
@@ -284,6 +290,7 @@ const SENTENCE_WORKLOAD: &str = "sentence";
 /// trunk+head — so each rep re-pays the full weight upload; keep `-r` small for this arm), and
 /// aggregates the per-cycle draft/verify/catchup wall time into phase shares + the accept rate
 /// (alpha) via [`infr_llama::mtp::MtpTiming`].
+#[cfg(any(vulkan_backend, metal_backend))]
 fn bench_mtp_tg(
     model: &infr_llama::SeamModel,
     n_prompt: usize,
@@ -304,7 +311,7 @@ fn bench_mtp_tg(
     let use_metal = matches!(selected_backend(cfg)?, Backend::Metal);
     for _ in 0..reps.max(1) {
         let (stats, t) = if use_metal {
-            #[cfg(target_os = "macos")]
+            #[cfg(metal_backend)]
             {
                 infr_llama::mtp::generate_mtp_spec_metal_timed(
                     model,
@@ -315,12 +322,12 @@ fn bench_mtp_tg(
                     |_| {},
                 )?
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(metal_backend))]
             {
                 return Err(metal_unavailable());
             }
         } else {
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(vulkan_backend)]
             {
                 infr_llama::mtp::generate_mtp_spec_vulkan_timed(
                     model,
@@ -331,7 +338,7 @@ fn bench_mtp_tg(
                     |_| {},
                 )?
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(not(vulkan_backend))]
             {
                 return Err(vulkan_unavailable());
             }
@@ -353,7 +360,7 @@ fn bench_mtp_tg(
     })
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(metal_backend, test))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MetalBenchMetric {
     Prompt,
@@ -361,7 +368,7 @@ enum MetalBenchMetric {
     Turn,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(metal_backend, test))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct MetalBenchShape {
     max_ctx: usize,
@@ -372,7 +379,7 @@ struct MetalBenchShape {
     metric: MetalBenchMetric,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(metal_backend, test))]
 fn metal_bench_shape(
     n_prompt: usize,
     n_gen: usize,
@@ -419,14 +426,14 @@ fn cmd_bench_metal(
     workload: &WorkloadArg,
     cfg: &Arc<Config>,
 ) -> anyhow::Result<()> {
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(metal_backend))]
     {
         let _ = (
             gguf, tok, n_prompt, n_gen, depth, pg, reps, json, workload, cfg,
         );
         Err(metal_unavailable())
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     {
         let model = infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?;
         let watch = model.weight_watch()?;

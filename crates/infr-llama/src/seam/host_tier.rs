@@ -272,7 +272,7 @@ const CPU_ACTIVATION_RESERVE: u64 = 1 << 30;
 /// The tier is priced before it is built ([`price_host_tier`]): a KV cache spilled to system RAM
 /// (`kv.overflow`) is mandatory and the arena elastic, so an automatic budget is what the spill
 /// leaves, and the spill is refused beside the arena when the two do not fit together.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub(super) fn vulkan_host_tier(
     g: &Gguf,
     what: &str,
@@ -417,7 +417,7 @@ pub(super) fn vulkan_host_tier(
 
 /// A KV cache placement put wholly or partly in system RAM beside streamed weights: the window,
 /// how it divides ([`kv_spill_split`]) and its formats.
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct StreamedSpill {
     pub(super) ctx: usize,
@@ -427,7 +427,7 @@ pub(super) struct StreamedSpill {
 }
 
 /// The weights' host tier as priced before it is built ([`price_host_tier`]).
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct HostTierPlan {
     /// What the user asked (`paging.dram`, `paging.dram_bypass`).
@@ -455,7 +455,7 @@ pub(super) struct HostTierPlan {
 /// its size, and a spill that does not fit beside it is refused naming both. Under
 /// `system_placement`, the host tier is always disabled (weights are already in GPU-accessible
 /// system memory).
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 pub(super) fn price_host_tier(
     ec: &EngineConfig,
     available: Option<u64>,
@@ -541,7 +541,7 @@ pub fn report_host_paging(store: &infr_cpu::paged::PagedWeights) {
 }
 
 /// The host memory the arenas of `tiers` take ([`infr_core::hostpager::HostPager::arena_bytes`]).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub(super) fn host_arena_bytes<'a>(
     tiers: impl IntoIterator<Item = &'a Option<std::sync::Arc<infr_core::hostpager::HostPager>>>,
 ) -> u64 {

@@ -6,12 +6,12 @@ use crate::*;
 /// pick, and report external-memory extensions so that a multi-GPU setup can see its P2P surface,
 /// and each device's last-level cache figure as far as it is known without opening the device.
 pub fn cmd_devices(cfg: &Config) -> anyhow::Result<()> {
-    #[cfg(target_os = "macos")]
+    #[cfg(not(vulkan_backend))]
     {
         let _ = cfg;
         Err(vulkan_unavailable())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     {
         let devs = infr_vulkan::VulkanBackend::enumerate_devices(cfg)
             .context("listing the Vulkan devices")?;
@@ -75,7 +75,7 @@ pub fn cmd_devices(cfg: &Config) -> anyhow::Result<()> {
 }
 
 /// `infr devices`' last-level cache line: the figure and where it came from.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn llc_line(f: &infr_vulkan::LlcFigure) -> String {
     match f.bytes {
         None => f.source.clone(),

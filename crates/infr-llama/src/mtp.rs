@@ -32,7 +32,7 @@ mod session;
 mod spec;
 mod weights;
 pub(crate) use backends::generate_mtp_spec_cpu_session_tokens;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub use backends::{
     MtpVulkanCache, ensure_mtp_head_cache, generate_mtp_spec_vulkan,
     generate_mtp_spec_vulkan_session_tokens, generate_mtp_spec_vulkan_timed,
@@ -40,7 +40,7 @@ pub use backends::{
     generate_mtp_spec_vulkan_timed_on_tokens,
 };
 pub use backends::{generate_mtp_spec_cpu_timed, generate_mtp_spec_cpu_timed_tokens};
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 pub use backends::{
     generate_mtp_spec_metal, generate_mtp_spec_metal_timed, generate_mtp_spec_metal_timed_tokens,
     generate_mtp_spec_metal_tokens,
@@ -118,7 +118,7 @@ pub fn has_mtp_head(path: &std::path::Path) -> infr_gguf::Result<bool> {
 
 /// The head's graph as a `rows`-row forward at `start_pos` builds it, with `Q4_K` stand-ins for
 /// its weights, for the arena reserve estimate.
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(all(test, vulkan_backend))]
 pub(crate) fn mtp_graph_for_estimate(
     cfg: &crate::Config,
     max_ctx: usize,

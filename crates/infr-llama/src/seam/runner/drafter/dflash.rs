@@ -43,7 +43,7 @@ impl DflashSession {
         })
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     pub(crate) fn open_vulkan(
         g: &Gguf,
         cfg: &Config,
@@ -59,7 +59,7 @@ impl DflashSession {
         })
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub(crate) fn open_metal(
         g: &Gguf,
         cfg: &Config,

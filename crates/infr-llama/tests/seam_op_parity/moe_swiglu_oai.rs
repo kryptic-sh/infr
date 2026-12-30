@@ -12,7 +12,7 @@ use super::*;
 use infr_core::emulate::quantize;
 use infr_core::precision::{Int8Block, Int8Quant, Int8Variant, QRound, ScaleType};
 use infr_gguf::dequant::{dequant_block, dequant_factored};
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use infr_vulkan::VulkanBackend;
 use std::sync::Arc;
 
@@ -536,7 +536,7 @@ fn down_quantizer(
 }
 
 /// The kernels a case must build, its down projection reading `down`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn expected(f: Fields, batched: bool, down: Option<Int8Variant>) -> Vec<String> {
     let mut want = Vec::new();
     if f.router_b {
@@ -565,7 +565,7 @@ fn expected(f: Fields, batched: bool, down: Option<Int8Variant>) -> Vec<String> 
     want
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn backend(int8: bool, experts_hi: bool) -> Option<VulkanBackend> {
     let mut cfg = infr_testkit::env_config();
     cfg.kernels.vulkan.tune.pin("moe.coopmat_experts", "false");
@@ -581,7 +581,7 @@ fn backend(int8: bool, experts_hi: bool) -> Option<VulkanBackend> {
 }
 
 /// Run `f` in each of `runs`, hold each output to its bound and assert the kernels that ran.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn check(fx: &Fixture, f: Fields, runs: &[Run]) {
     for &run in runs {
         let Run {
@@ -667,7 +667,7 @@ fn the_swiglu_oai_bounds_show_every_mistake() {
     assert!(hidden.is_empty(), "inside the bound: {hidden:#?}");
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn swiglu_oai_q4k_experts_stay_within_the_bound() {
@@ -677,7 +677,7 @@ fn swiglu_oai_q4k_experts_stay_within_the_bound() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn swiglu_oai_mxfp4_experts_stay_within_the_bound() {
@@ -697,7 +697,7 @@ fn one_row_and_a_batch() -> [Run; 2] {
 }
 
 /// The residual `Add` folded into the expert sum, biased or not.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn swiglu_oai_experts_add_a_folded_residual() {
@@ -713,7 +713,7 @@ fn swiglu_oai_experts_add_a_folded_residual() {
 }
 
 /// Each bias alone and none at all, and the down and router biases beside SiLU.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn swiglu_oai_experts_with_some_biases_absent() {
@@ -745,7 +745,7 @@ fn swiglu_oai_experts_with_some_biases_absent() {
 }
 
 /// `Op::MoeRoute` with a router bias selects what the CPU selects.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn a_router_bias_moves_the_route_op_as_on_the_cpu() {

@@ -63,7 +63,7 @@ impl SeamModel {
     /// [`text_diffusion_logits_cpu`](Self::text_diffusion_logits_cpu)'s Vulkan twin: runs a
     /// single bidirectional forward over `tokens` (`[tokens.len() * vocab]`) on the Vulkan
     /// backend for `dream`, `llada`, and `llada-moe` (including MoE).
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     pub fn text_diffusion_logits_vulkan(&self, tokens: &[u32]) -> Result<Vec<f32>> {
         self.verify_logits_vulkan(tokens)
     }
@@ -71,7 +71,7 @@ impl SeamModel {
     /// [`text_diffusion_logits_cpu`](Self::text_diffusion_logits_cpu)'s Metal twin: runs a
     /// single bidirectional forward over `tokens` (`[tokens.len() * vocab]`) on the Metal
     /// backend for `dream`, `llada`, and `llada-moe`.
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub fn text_diffusion_logits_metal(&self, tokens: &[u32]) -> Result<Vec<f32>> {
         crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "metal")?;
         let mtl = infr_metal::MetalBackend::new_with(self.ecfg.clone())
@@ -89,7 +89,7 @@ impl SeamModel {
 
     /// [`prefill_logits_cpu`](Self::prefill_logits_cpu)'s Vulkan twin, for the CPU/Vulkan
     /// cross-backend parity check.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     pub fn prefill_logits_vulkan(&self, tokens: &[u32]) -> Result<Vec<f32>> {
         crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "vulkan")?;
         let vk = infr_vulkan::VulkanBackend::new_with(self.ecfg.clone())
@@ -108,7 +108,7 @@ impl SeamModel {
     /// [`verify_logits_and_h_cpu`](Self::verify_logits_and_h_cpu)'s Vulkan twin, logits only:
     /// every position's next-token logits (`[tokens.len() * vocab]`) from one batched prefill
     /// forward. Dense non-MoE models only.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     pub fn verify_logits_vulkan(&self, tokens: &[u32]) -> Result<Vec<f32>> {
         crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "vulkan")?;
         let vk = infr_vulkan::VulkanBackend::new_with(self.ecfg.clone())
@@ -135,7 +135,7 @@ impl SeamModel {
         first: u32,
         want_ctx: usize,
     ) -> Result<usize> {
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(vulkan_backend)]
         {
             let mut ec = (*self.ecfg).clone();
             edit(&mut ec);
@@ -149,10 +149,10 @@ impl SeamModel {
                 want_ctx,
             )
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(not(vulkan_backend))]
         {
             let _ = (edit, first, want_ctx);
-            Err(anyhow!("the Vulkan backend is not available on macOS"))
+            Err(anyhow!("the Vulkan backend is not available in this build"))
         }
     }
 
@@ -232,20 +232,22 @@ impl SeamModel {
                     next,
                 )
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(vulkan_backend)]
             crate::seam::ForcedOn::Vulkan => crate::seam::forced_run_vulkan(
                 g, c, &ec, embd, ple, prompt, n_steps, head, route, denoise, denoise_sc, next,
             ),
-            #[cfg(target_os = "macos")]
+            #[cfg(not(vulkan_backend))]
             crate::seam::ForcedOn::Vulkan => {
-                Err(anyhow!("the Vulkan backend is not available on macOS"))
+                Err(anyhow!("the Vulkan backend is not available in this build"))
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(metal_backend)]
             crate::seam::ForcedOn::Metal => crate::seam::forced_run_metal(
                 g, c, &ec, embd, ple, prompt, n_steps, head, route, denoise, denoise_sc, next,
             ),
-            #[cfg(not(target_os = "macos"))]
-            crate::seam::ForcedOn::Metal => Err(anyhow!("the Metal backend runs on macOS only")),
+            #[cfg(not(metal_backend))]
+            crate::seam::ForcedOn::Metal => {
+                Err(anyhow!("the Metal backend is not available in this build"))
+            }
         }
     }
 
@@ -335,7 +337,7 @@ impl SeamModel {
         prompt: &[u32],
         n: usize,
     ) -> Result<crate::seam::GreedyTail> {
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(vulkan_backend)]
         {
             let mut ec = (*self.ecfg).clone();
             edit(&mut ec);
@@ -349,10 +351,10 @@ impl SeamModel {
                 n,
             )
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(not(vulkan_backend))]
         {
             let _ = (edit, prompt, n);
-            Err(anyhow!("the Vulkan backend is not available on macOS"))
+            Err(anyhow!("the Vulkan backend is not available in this build"))
         }
     }
 }

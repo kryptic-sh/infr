@@ -56,12 +56,12 @@ const ORACLE_FIXTURES: [&str; 2] = [
     "tests/fixtures/synthetic_step35_llama_cpp.txt",
 ];
 const ORACLE_MAX_ABS: f32 = 1e-4;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const VULKAN_MAX_ABS: f32 = 2e-2;
 // `step35_model` sets `Fill::Rand(1.1)` FFN gains so the clamps bite hard; on `Q8_0` prefill that
 // makes int8 activation quantization (`mmv_mrow`) differ by ~7.6e-2 from f32 CPU reference
 // (while f32-activation Vulkan on the same `Q8_0` weights matches within `7.4e-4`).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const VULKAN_Q8_PREFILL_MAX_ABS: f32 = 0.1;
 const MOVE_MIN_ABS: f32 = 5e-2;
 const ORACLE_KV: &str = "f32";
@@ -394,7 +394,7 @@ fn synthetic_step35_without_qk_norm_loads_and_runs_cpu() {
     assert!(logits.iter().all(|v| v.is_finite()));
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_step35_without_qk_norm_vulkan_matches_cpu() {
@@ -413,7 +413,7 @@ fn synthetic_step35_without_qk_norm_vulkan_matches_cpu() {
     );
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_step35_vulkan_matches_cpu() {
@@ -481,7 +481,7 @@ fn synthetic_step35_vulkan_matches_cpu() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_step35_vulkan_decode_replays_bit_identical() {

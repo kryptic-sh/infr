@@ -180,7 +180,7 @@ pub fn refuse_spill_short_of_reserve(
 /// The device room a load that holds `held_weights` and `held_staging` leaves `n_slots` caches and
 /// the run, on a device with `alloc_room` allocatable: the figure the pre-load spill checks read,
 /// the split ([`spill_split_held`]) and the reserve refusal alike.
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 pub fn spill_room_held(
     cfg: &Config,
     alloc_room: u64,
@@ -205,7 +205,7 @@ pub fn spill_room_held(
     clippy::too_many_arguments,
     reason = "each argument is an independent term of the memory budget"
 )]
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 pub fn spill_split_held(
     cfg: &Config,
     ec: &EngineConfig,
@@ -243,7 +243,7 @@ pub fn spill_split_held(
 /// the headroom the repo's host arenas leave ([`infr_core::hostmem::spare_bytes`]), after
 /// `committed`: what the run already holds there that the probe does not see, the weight-streaming
 /// host tier ([`host_tier_bytes`]).
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 pub fn refuse_unhostable_kv(
     ctx: usize,
     split: KvSplit,
@@ -328,7 +328,7 @@ pub fn refuse_unpriced_kv(
 /// ([`refuse_unhostable_kv`]). Nothing to check on a backend that does not spill or cannot report
 /// a room. The diagnostic cap is counted from the first fork, where the allocation counts what
 /// `slot` already placed against it too, so under the cap this prices the forks' host part low.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub fn refuse_unhostable_forks(
     be: &dyn Backend,
     cfg: &Config,
@@ -354,7 +354,7 @@ pub fn refuse_unhostable_forks(
 }
 
 /// What a fork copies of the slot it forks from: the shape of one KV cache.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[derive(Clone, Copy)]
 pub(super) struct ForkSource {
     pub(super) ctx: usize,
@@ -370,7 +370,7 @@ pub(super) struct ForkSource {
 /// neither. `host_free` is called once, after the checks that return early and after the backend
 /// gave back what it holds, where the function read it before the split: a release frees
 /// host-visible blocks too, so a reading taken earlier would miss them.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub(super) fn refuse_unhostable_forks_with_host(
     be: &dyn Backend,
     cfg: &Config,
@@ -767,7 +767,7 @@ pub enum CtxRung {
 /// refuses (`resident_spill_refused`). A window served and a spill that passes both checks are
 /// kept: decode re-reads every streamed weight on each token, where a spill costs PCIe in
 /// proportion to depth.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub fn retake_needed(resident: CtxRung, resident_spill_refused: bool) -> bool {
     match resident {
         CtxRung::Serve(_) => false,
@@ -780,7 +780,7 @@ pub fn retake_needed(resident: CtxRung, resident_spill_refused: bool) -> bool {
 /// spill that passes the room and host checks at that footprint (`retaken_spill_refused` is false),
 /// the binder's "weights streamed, KV spilled" tier. A refusal, or a spill refused at the lighter
 /// footprint too, is not.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub fn adopt_retake(retaken: CtxRung, retaken_spill_refused: bool) -> bool {
     match retaken {
         CtxRung::Serve(_) => true,

@@ -423,7 +423,7 @@ fn qwen3tts_and_hunyuan_vl_allow_cpu_vulkan_metal_and_refuse_ep_and_invalid_mode
                 && err.contains("expert_parallel"),
             "{arch} on expert_parallel: {err}"
         );
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(vulkan_backend)]
         {
             let ep_err = seam
                 .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
@@ -470,7 +470,7 @@ fn qwen3tts_and_hunyuan_vl_allow_cpu_vulkan_metal_and_refuse_ep_and_invalid_mode
     assert!(err.contains("fourth M-RoPE stream"), "{err}");
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn qwen3tts_and_hunyuan_vl_vulkan_matches_cpu() {
@@ -599,7 +599,7 @@ fn qwen3tts_and_hunyuan_vl_vulkan_matches_cpu() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[test]
 fn qwen3tts_and_hunyuan_vl_metal_matches_cpu() {
     if infr_metal::MetalBackend::new().is_err() {

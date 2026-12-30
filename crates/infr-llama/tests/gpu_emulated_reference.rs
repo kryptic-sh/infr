@@ -14,7 +14,7 @@
 //!
 //! Run: `INFR_DEV=Vulkan0 cargo test -p infr-llama --test gpu_emulated_reference -- --ignored`
 
-#![cfg(not(target_os = "macos"))]
+#![cfg(vulkan_backend)]
 
 #[expect(
     dead_code,

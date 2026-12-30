@@ -22,13 +22,13 @@ pub struct DiffusionGemmaChat<B> {
     open: fn(&SeamModel, usize) -> Result<DiffusionGemmaSession<B>>,
     sess: Option<DiffusionGemmaSession<B>>,
     /// The session's `ChatModel::vram_reader`, where its backend has one.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     reader: fn(&DiffusionGemmaSession<B>) -> Option<super::VramReader>,
     max_ctx: usize,
     owner: super::CacheOwner,
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl DiffusionGemmaChat<infr_vulkan::VulkanBackend> {
     /// Production Vulkan session.
@@ -55,7 +55,7 @@ impl DiffusionGemmaChat<infr_cpu::CpuBackend> {
             model,
             open: |model, max_ctx| Ok(model.diffusion_gemma_cpu_session(max_ctx)),
             sess: None,
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(vulkan_backend)]
             reader: |_| None,
             max_ctx: 0,
             owner: Default::default(),
@@ -63,7 +63,7 @@ impl DiffusionGemmaChat<infr_cpu::CpuBackend> {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl DiffusionGemmaChat<infr_metal::MetalBackend> {
     /// Reference Metal session (`INFR_DEV=metal`), macOS only.
@@ -129,7 +129,7 @@ impl<B: Backend> ChatModel for DiffusionGemmaChat<B> {
         (self.max_ctx > 0).then_some(self.max_ctx)
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     fn vram_reader(&self) -> Option<super::VramReader> {
         self.sess.as_ref().and_then(self.reader)
     }
@@ -464,7 +464,7 @@ mod tests {
     }
 
     /// A Vulkan session, once open, gives serve a reader of its device's memory.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
     fn an_open_vulkan_session_gives_a_vram_reader() {

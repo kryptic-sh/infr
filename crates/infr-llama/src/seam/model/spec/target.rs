@@ -3,7 +3,7 @@
 use super::super::*;
 use crate::sampling::{RequestCtx, Sampler, abort_requested, sample_logits};
 use crate::seam::{TargetTapSpec, TargetTaps, VerifyOutput};
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 use infr_core::backend::Backend;
 
 /// Whether a model with [`Config::has_unrewindable_state`] can roll back its recurrent state via
@@ -326,14 +326,14 @@ impl SpecTarget for CpuSpecTarget<'_> {
 }
 
 /// Vulkan persistent-session [`SpecTarget`] over [`DenseVulkanSession`].
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub struct VulkanSpecTarget<'a> {
     model: &'a SeamModel,
     session: &'a mut DenseVulkanSession,
     slot: usize,
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 impl<'a> VulkanSpecTarget<'a> {
     /// Prepare a Vulkan target session slot for `prompt`.
     pub fn new(
@@ -354,7 +354,7 @@ impl<'a> VulkanSpecTarget<'a> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 impl SpecTarget for VulkanSpecTarget<'_> {
     fn vocab(&self) -> usize {
         self.model.cfg.vocab
@@ -535,14 +535,14 @@ impl SpecTarget for VulkanSpecTarget<'_> {
 }
 
 /// Metal persistent-session [`SpecTarget`] over [`DenseMetalSession`] (macOS only).
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 pub struct MetalSpecTarget<'a> {
     model: &'a SeamModel,
     session: &'a mut DenseMetalSession,
     slot: usize,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 impl<'a> MetalSpecTarget<'a> {
     /// Prepare a Metal target session slot for `prompt`.
     pub fn new(
@@ -563,7 +563,7 @@ impl<'a> MetalSpecTarget<'a> {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 impl SpecTarget for MetalSpecTarget<'_> {
     fn vocab(&self) -> usize {
         self.model.cfg.vocab

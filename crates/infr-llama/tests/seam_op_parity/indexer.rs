@@ -752,11 +752,11 @@ fn topk_mask_block_sparse_parity() {
             (k_cache, f16_bytes(&cache), BufferUsage::Activations),
         ];
         #[cfg_attr(
-            target_os = "macos",
+            not(vulkan_backend),
             allow(unused_variables, reason = "only checked by Vulkan parity helper")
         )]
         let c = exec_bytes(&cpu, &g, &binds, mask, rows * mask_kv_len);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(vulkan_backend)]
         check_fused_topk_mask_vulkan(
             block_ratio,
             select_tail,
@@ -769,7 +769,7 @@ fn topk_mask_block_sparse_parity() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn check_fused_topk_mask_vulkan(
     block_ratio: usize,
     select_tail: bool,
@@ -921,7 +921,7 @@ fn lightning_indexer_cand_parity() {
         };
 
         #[cfg_attr(
-            target_os = "macos",
+            not(vulkan_backend),
             allow(
                 unused_variables,
                 reason = "cs/cd are only checked by Vulkan parity helper"
@@ -935,12 +935,12 @@ fn lightning_indexer_cand_parity() {
                 "newest visible block {newest_blk} must be pinned first in cand_dst: {cc:?}"
             );
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(vulkan_backend)]
         check_lightning_indexer_cand_vulkan(name, &cs, &cc, &cd, run);
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn check_lightning_indexer_cand_vulkan(
     name: &str,
     cs: &[u32],
@@ -1180,16 +1180,16 @@ fn msa_indexer_and_attention_parity() {
         };
 
         #[cfg_attr(
-            target_os = "macos",
+            not(vulkan_backend),
             allow(unused_variables, reason = "only checked by Vulkan parity helper")
         )]
         let (c_idx, c_out) = run(&cpu);
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(vulkan_backend)]
         check_msa_vulkan(c.name, c.iq_f16, &c_idx, &c_out, run);
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn check_msa_vulkan(
     name: &str,
     iq_f16: bool,

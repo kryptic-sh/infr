@@ -656,7 +656,7 @@ fn synthetic_mimo2_cpu_rows_give_the_same_bits_in_any_chunks() {
     );
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn mimo2_fast_sinks_model() -> SyntheticModel {
     const FAST_HD: usize = 128;
     const FAST_ROPE_DIM: usize = 64;
@@ -727,7 +727,7 @@ fn mimo2_fast_sinks_model() -> SyntheticModel {
     model
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_mimo2_vulkan_matches_cpu() {

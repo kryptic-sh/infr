@@ -1,12 +1,12 @@
 //! The decode loop: feeds, chains, replay, sampling and what the host reads.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use super::REPLAY_MIRROR_BYPASS;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use super::harness::{Hooked, Q35_FIRST, VkHooks, fresh_logits, qwen35_gguf, with_vulkan_run};
 use super::harness::{Q35_VOCAB, llama_gguf, open_synthetic};
 use super::{Config, EngineConfig, Gguf, SeamKv};
 use crate::seam::TokenEmbd;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use infr_core::backend::Backend as _;
 use infr_testkit::gguf::Fill;
 
@@ -14,16 +14,16 @@ use infr_testkit::gguf::Fill;
 /// `a_decode_feed_reaches_the_device_vulkan` compares a step's token: a batched prefill and
 /// a decode step round differently, and on this model's logits that difference stays far
 /// below this.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const FEED_ARGMAX_MARGIN: f32 = 0.05;
 
 /// How many of that test's steps must be clear of a near tie, so it cannot pass by
 /// comparing none.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const FEED_MIN_COMPARED: usize = 4;
 
 /// The gap between the largest and the second largest of `logits`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn top_two_gap(logits: &[f32]) -> f32 {
     let (mut a, mut b) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
     for &x in logits {
@@ -41,7 +41,7 @@ fn top_two_gap(logits: &[f32]) -> f32 {
 /// consumed the fed ids (the slot's record alone is the host's). A chain feeds each step the
 /// id the device sampled, so a fed decode must not chain. Run on the replayed decode and on the
 /// static one (`kernels.vulkan.replay` off), which uploads its own fed id each step.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn a_decode_feed_reaches_the_device_vulkan() {
@@ -116,7 +116,7 @@ fn a_decode_feed_reaches_the_device_vulkan() {
 /// `chains`. `run_steps` decides what a chain does: 0 declines it (no step runs), and `k` runs
 /// the first `k` of the `n` steps asked for on the device and returns their ids, counting in
 /// `cut` each call that returned fewer than `n`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 struct ChainProbe<'a> {
     vk: &'a infr_vulkan::VulkanBackend,
     max_chain: usize,
@@ -125,7 +125,7 @@ struct ChainProbe<'a> {
     cut: std::sync::atomic::AtomicUsize,
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 impl<'a> ChainProbe<'a> {
     fn new(vk: &'a infr_vulkan::VulkanBackend, max_chain: usize, run_steps: usize) -> Hooked<Self> {
         Hooked(Self {
@@ -138,7 +138,7 @@ impl<'a> ChainProbe<'a> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 impl VkHooks for ChainProbe<'_> {
     fn vk(&self) -> &infr_vulkan::VulkanBackend {
         self.vk
@@ -168,15 +168,15 @@ impl VkHooks for ChainProbe<'_> {
 }
 
 /// How many tokens each run of the chain-draw tests decodes.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const CHAIN_DRAW_TOKENS: usize = 32;
 
 /// The seed those runs sample with.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const CHAIN_DRAW_SEED: u64 = 123_456_789;
 
 /// The slot those runs open, with room for [`Q35_FIRST`] and every decoded token.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const CHAIN_DRAW_CTX: usize = 64;
 
 /// [`with_vulkan_run`] on the synthetic llama, sampled on the device: temperature with a
@@ -185,7 +185,7 @@ const CHAIN_DRAW_CTX: usize = 64;
 /// reads, which a decode chain needs. A dense model takes no prefill-boundary snapshot, so a
 /// run that chains and one that does not do the same work outside the chain. `body` gets the
 /// device and a decode of [`Q35_FIRST`] on a fresh slot through the backend it is handed.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn with_sampled_llama_vulkan(
     vk: &infr_vulkan::VulkanBackend,
     seed: u64,
@@ -224,7 +224,7 @@ fn with_sampled_llama_vulkan(
 /// A decode chain the backend declines runs no step, so it spends no sampling draw: with a
 /// fixed seed, a run whose every chain is declined samples the same tokens as one that never
 /// chains. The wrapper declines without touching the device, so any Vulkan device runs it.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn a_declined_chain_spends_no_draws() {
@@ -258,7 +258,7 @@ fn a_declined_chain_spends_no_draws() {
 /// no more: with a fixed seed, a run whose chains each stop after a few steps samples the same
 /// tokens as one that never chains. The chain runs on the device, so this needs one whose own
 /// decode chain is at least 2 (a discrete GPU); it skips elsewhere.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn a_chain_cut_short_spends_only_the_draws_it_ran() {
@@ -512,19 +512,19 @@ fn min_p_reaches_a_device_sampled_decode() {
 
 /// How far the Vulkan logits may sit from the CPU's, as a fraction of the CPU logits' largest
 /// magnitude, for the synthetic llama below.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const REPLAY_PARITY_TOL: f32 = 1e-2;
 
 /// Tokens the synthetic Vulkan run decodes: several, so one recording for the whole decode
 /// (replay) and one per decoded token (a plan compiled per token) cannot coincide.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const MIRROR_TEST_DECODE: usize = 6;
 
 /// A Vulkan generation of [`MIRROR_TEST_DECODE`] tokens for `prompt` (EOS ignored), through a
 /// fresh backend opened on the environment's device with record-once replay allowed and the
 /// runner's replay mirror bypassed (`REPLAY_MIRROR_BYPASS`). Returns the last prompt token's
 /// logits, how many record-once recordings the backend made, and how many tokens it decoded.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn vulkan_logits_past_the_mirror(
     g: &Gguf,
     cfg: &Config,
@@ -585,7 +585,7 @@ fn vulkan_logits_past_the_mirror(
 /// loop and that plan: the NoPE model must record no replay and still match the CPU. The same
 /// fixture with rope on its layer is the control: its whole decode must run from ONE recording (a
 /// per-token plan would record once per token), and match the CPU too.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn a_plan_the_backend_will_not_replay_takes_the_per_token_path_vulkan() {
@@ -1321,7 +1321,7 @@ fn can_chain_blocks_recurrent_models_under_full_vocab_gpu_sample() {
 
 /// Chained Vulkan decode with `top_k = 0, top_p = 0.9` chains on the device and matches
 /// single-step decode token-for-token under the same seed.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn chained_full_vocab_top_p_matches_single_step_vulkan() {
@@ -1387,7 +1387,7 @@ fn chained_full_vocab_top_p_matches_single_step_vulkan() {
 
 /// Chained Vulkan decode with `top_k = 0, top_p = 1.0, min_p = 0.1` chains on the device and
 /// matches single-step decode token-for-token under the same seed.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn chained_min_p_matches_single_step_vulkan() {
@@ -1469,7 +1469,7 @@ fn chained_min_p_matches_single_step_vulkan() {
 /// step, so `top_k = 0, top_p = 0.9` overflows `SAMPLE_KMAX` on the GPU and falls back to host
 /// sampling. Both single-step (`decode_chain = 1`) and chained (`decode_chain = 8`) must match
 /// the pure host path (`gpu_sample = false`) token-for-token under the same seed.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn forced_full_vocab_overflow_matches_host_single_step_and_chained_vulkan() {
@@ -1753,7 +1753,7 @@ fn settle_sampling_gates_gpu_penalties() {
 /// - greedy (`temp = 0`) + `repeat_penalty`,
 /// - stochastic (`temp > 0, top_k = 0, top_p = 0.9, min_p = 0.05`) + all 3 penalties,
 /// - a second turn reusing the KV prefix cache (confirming prompt-tail seeding past `start`).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn chained_penalties_match_host_vulkan() {
@@ -1929,7 +1929,7 @@ fn chained_penalties_match_host_vulkan() {
 /// already patched the logits on the device. Both single-step (`decode_chain = 1`) and chained
 /// (`decode_chain = 8`) must re-upload the host-sampled token into `hist_buf` (overwriting
 /// `u32::MAX`) and match the pure host path token-for-token under the same seed.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn chained_penalties_overflow_matches_host_vulkan() {

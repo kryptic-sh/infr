@@ -451,7 +451,7 @@ fn vlm_ocr_bad_tensor_shapes_and_metal_ep_backends_are_refused() {
                 && err.contains("expert_parallel"),
             "{tag} on expert_parallel: {err}"
         );
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(vulkan_backend)]
         {
             let ep_err = loaded
                 .generate_ep_ids(&[0], PROMPT, 1, |_| {})
@@ -465,7 +465,7 @@ fn vlm_ocr_bad_tensor_shapes_and_metal_ep_backends_are_refused() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn vlm_ocr_vulkan_matches_cpu() {
@@ -540,7 +540,7 @@ fn vlm_ocr_vulkan_matches_cpu() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[test]
 fn vlm_ocr_metal_matches_cpu() {
     if infr_metal::MetalBackend::new().is_err() {

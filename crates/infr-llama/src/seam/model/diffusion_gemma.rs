@@ -6,7 +6,9 @@ use super::SeamModel;
 use crate::seam::{
     BindWeight, DenoiseOutcome, DenoiseReq, ForwardJob, PlacementScope, ScLogits, SeamKv,
 };
-use anyhow::{Result, anyhow};
+use anyhow::Result;
+#[cfg(any(vulkan_backend, metal_backend))]
+use anyhow::anyhow;
 use infr_cpu::CpuBackend;
 
 /// What differs between the backends of a [`DiffusionGemmaSession`]: how weights bind, the
@@ -66,10 +68,10 @@ impl Binding<CpuBackend> for CpuBinding {
 
 /// Metal uploads weights in their native GGUF dtype with no padding, unlike Vulkan's
 /// `pad_to_u32_align`; nothing else in the denoise path distinguishes it.
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 struct MetalBinding;
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 impl Binding<infr_metal::MetalBackend> for MetalBinding {
     fn enter(&self) -> Option<PlacementScope> {
         None
@@ -101,12 +103,12 @@ impl Binding<infr_metal::MetalBackend> for MetalBinding {
 /// fused `ffn_gate_up_exps` bank pages under `Role::Gate` and its mixed Q5_0/Q8_0 down banks
 /// split into per-byte-size pools (see `infr_vulkan::pager`'s MoE-session doc). The session's own
 /// placement pins stay per-session, entered as the scope around every call.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 struct VulkanBinding {
     pins: std::sync::Arc<crate::seam::PlacementPins>,
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 impl Binding<infr_vulkan::VulkanBackend> for VulkanBinding {
     fn enter(&self) -> Option<PlacementScope> {
         Some(PlacementScope::enter(self.pins.clone()))
@@ -173,7 +175,7 @@ impl DiffusionGemmaSession<CpuBackend> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 impl DiffusionGemmaSession<infr_vulkan::VulkanBackend> {
     pub(super) fn new_vulkan(
         be: infr_vulkan::VulkanBackend,
@@ -194,7 +196,7 @@ impl DiffusionGemmaSession<infr_vulkan::VulkanBackend> {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 impl DiffusionGemmaSession<infr_metal::MetalBackend> {
     pub(super) fn new_metal(be: infr_metal::MetalBackend, max_ctx: usize) -> Self {
         Self::new(be, Box::new(MetalBinding), max_ctx)
@@ -343,7 +345,7 @@ impl SeamModel {
 
     /// [`diffusion_gemma_cpu_session`](Self::diffusion_gemma_cpu_session)'s Vulkan twin, for the
     /// CPU/Vulkan cross-backend parity check.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     pub fn diffusion_gemma_vulkan_session(
         &self,
         max_ctx: usize,
@@ -362,7 +364,7 @@ impl SeamModel {
     /// (`generate_dense_backend`'s `denoise_req` branch) is backend-generic, so the session is the
     /// CPU one on a Metal backend: native-dtype weight upload, no placement pins, no pager stats
     /// and no GPU reducer.
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub fn diffusion_gemma_metal_session(
         &self,
         max_ctx: usize,

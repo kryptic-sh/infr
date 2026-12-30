@@ -407,7 +407,7 @@ fn moshi_and_pockettts_bad_tensor_shapes_and_metal_ep_backends_are_refused() {
             err.contains(expected_arch) && err.contains("expert_parallel"),
             "{tag} on expert_parallel: {err}"
         );
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(vulkan_backend)]
         {
             let ep_err = _loaded
                 .generate_ep_ids(&[0], &PROMPT[..4], 1, |_| {})
@@ -421,7 +421,7 @@ fn moshi_and_pockettts_bad_tensor_shapes_and_metal_ep_backends_are_refused() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn moshi_and_pockettts_vulkan_matches_cpu() {
@@ -541,7 +541,7 @@ fn moshi_and_pockettts_vulkan_matches_cpu() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[test]
 fn moshi_metal_matches_cpu() {
     if infr_metal::MetalBackend::new().is_err() {

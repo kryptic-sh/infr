@@ -301,7 +301,7 @@ fn synthetic_gemma4_refuses_mis_shaped_output_scale_and_shared_kv() {
 }
 
 /// The Vulkan seam against the CPU on the stripped model.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_gemma4_vulkan_shared_layers_match_cpu() {
@@ -373,7 +373,7 @@ fn synthetic_gemma4_ple_runs_cpu() {
     assert!(logits.iter().all(|v| v.is_finite()));
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_gemma4_ple_vulkan_streams_under_tight_budget_and_matches_resident() {

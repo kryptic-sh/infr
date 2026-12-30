@@ -226,20 +226,20 @@ pub fn dg_bench_run(
         } else if metal {
             // Metal DG session, macOS only — the non-macOS build still compiles this
             // arm (errors clearly at runtime instead), matching every other INFR_METAL arm.
-            #[cfg(target_os = "macos")]
+            #[cfg(metal_backend)]
             {
                 one_rep!(model.diffusion_gemma_metal_session(max_ctx)?);
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(metal_backend))]
             {
                 return Err(metal_unavailable());
             }
         } else {
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(vulkan_backend)]
             {
                 one_rep!(model.diffusion_gemma_vulkan_session(max_ctx)?);
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(not(vulkan_backend))]
             {
                 return Err(vulkan_unavailable());
             }

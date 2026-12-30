@@ -636,7 +636,7 @@ fn synthetic_bailingmoe2_and_dots1_parse_and_refuse_metal_and_ep() {
             "bailingmoe2 should allow {be}"
         );
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     {
         let ep_err = bm
             .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
@@ -661,7 +661,7 @@ fn synthetic_bailingmoe2_and_dots1_parse_and_refuse_metal_and_ep() {
             "dots1 should allow {be}"
         );
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     {
         let ep_d1_err = d1
             .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
@@ -674,7 +674,7 @@ fn synthetic_bailingmoe2_and_dots1_parse_and_refuse_metal_and_ep() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_bailingmoe2_and_dots1_vulkan_matches_cpu() {

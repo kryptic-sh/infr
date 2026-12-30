@@ -100,7 +100,7 @@ fn bench_json_stdout_parses_as_clean_json() {
 
 /// Live Vulkan GPU check: `infr bench --json` reports the resolved Vulkan device fields matching
 /// `infr tune show --json`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn bench_json_stdout_vulkan_reports_device_fields() {
@@ -141,7 +141,7 @@ fn bench_json_stdout_vulkan_reports_device_fields() {
 
 /// macOS Metal check: `infr bench --dev metal --json` reports the resolved Metal device name and
 /// `"Metal"` backend.
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[test]
 fn bench_json_stdout_metal_reports_device_fields() {
     let gguf = tiny_llama_gguf("bench-json-stdout-metal", None);

@@ -1258,7 +1258,7 @@ fn mtp_head_session_prefers_own_embed_tokens_and_falls_back_to_token_embd() {
 
     // When a Vulkan device is available, also verify host-path `draft` and device-path
     // `draft_chain` agree on `nextn.embed_tokens`.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     if let Ok(vk) = infr_vulkan::VulkanBackend::new() {
         let mut vk_draft = MtpHeadSession::new_vulkan(
             &vk,
@@ -1565,7 +1565,7 @@ fn mtp_head_cache_kv_estimate_and_session_reuse() {
 
     // On a Vulkan GPU, verify cached repeated MTP turns and constrained↔MTP switching on
     // `DenseSeamChat` share one backend without leaking weight memory across turns.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     if let Ok(vk) = infr_vulkan::VulkanBackend::new() {
         let mut cache = super::MtpVulkanCache::default();
         let prompt = model.encode("abc").expect("encode");
@@ -1680,7 +1680,7 @@ fn mtp_enabled_and_token_by_token_draft_parity_cpu_and_vulkan() {
     );
 
     // When a Vulkan GPU is present, verify token-by-token draft ids + probs and full greedy loop.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     if let Ok(vk) = infr_vulkan::VulkanBackend::new() {
         let mut vk_sess = MtpHeadSession::new_vulkan(
             &vk,
@@ -2108,7 +2108,7 @@ fn assert_bits_eq(actual: &[f32], expected: &[f32], label: &str) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn assert_max_diff(actual: &[f32], expected: &[f32], tol: f32, label: &str) {
     assert_eq!(actual.len(), expected.len(), "{label}: length mismatch");
     let mut max_diff = 0.0f32;
@@ -2193,7 +2193,7 @@ fn mtp_head_inplace_qg_logits_match_split_reference_cpu_and_vulkan() {
         assert_bits_eq(&cpu_l1, &cpu_ref_l1, &format!("{tag} cpu rows=1 logits"));
         assert_bits_eq(&cpu_h1, &cpu_ref_h1, &format!("{tag} cpu rows=1 h_mtp"));
 
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(vulkan_backend)]
         if let Ok(vk) = infr_vulkan::VulkanBackend::new() {
             let mut vk_sess = MtpHeadSession::new_vulkan(
                 &vk,

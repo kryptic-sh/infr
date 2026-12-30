@@ -113,6 +113,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Pure CPU-only builds (`vulkan` / `metal` Cargo feature gates)** — made
+  `infr-vulkan` and `infr-metal` optional default-on features in `infr-llama`
+  and `infr-cli`, so `cargo build --release -p infr-cli --no-default-features`
+  builds a pure CPU-only `infr` binary on Linux, macOS, and Windows with zero
+  Vulkan SDK, `glslc`, or Metal SDK dependencies (`docs/feature-gates.md`,
+  #221).
 - **Multi-GPU (`[multi]`) support in `infr serve` and interactive chat** — added
   `MultiGpuVulkanSession` and `MultiGpuVulkanChat` with persistent weight/KV
   reuse and tenant-scoped KV resets, validated `[multi]` configs via shared

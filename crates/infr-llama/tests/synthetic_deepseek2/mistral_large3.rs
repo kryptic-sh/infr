@@ -311,7 +311,7 @@ fn synthetic_mistral_large3_single_row_decode_folds_temperature_and_matches_pref
 /// same small-m path the one-row run takes (and caps its chunk); if those kernels gain partial-tile
 /// support, the chunked run moves to int8 activations and this bound will need revisiting. Against
 /// the CPU they are int8-activation rounding apart, too far to judge the mapping.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_mistral_large3_straddling_chunk_matches_one_row_at_a_time() {
@@ -345,19 +345,19 @@ fn gpu_synthetic_mistral_large3_straddling_chunk_matches_one_row_at_a_time() {
 /// The bound on Vulkan's logits against the CPU's at the f16 KV cache Vulkan's MLA kernel reads,
 /// and against its own at another chunk height: the same arithmetic and the same cache roundings,
 /// so only reassociation separates them.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const ML3_VULKAN_MAX_ABS: f32 = 2e-4;
 
 /// The bound on Vulkan's logits against llama.cpp's: Vulkan's MLA cache is f16 and the oracle's
 /// f32, so this is the f16 cache's rounding, recorded in the fixture header by the CPU at f16.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const ML3_VULKAN_ORACLE_MAX_ABS: f32 = 1e-2;
 
 /// [`synthetic_mistral_large3_cpu_matches_llama_cpp`] on Vulkan, where `Op::AttnTemp` runs
 /// `attn_temp.comp` on the prefill chunk and on every decode step. Vulkan's MLA reads an f16 cache
 /// only, so it is held tightly to the CPU at that cache, and to llama.cpp at the f16 cache's own
 /// distance from it.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_mistral_large3_matches_llama_cpp() {
@@ -427,7 +427,7 @@ fn synthetic_mistral_large3_temperature_is_inert_before_its_length() {
     temperature_is_inert_before_its_length(cpu_logits_of);
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_mistral_large3_temperature_is_inert_before_its_length() {

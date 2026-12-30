@@ -475,7 +475,7 @@ fn synthetic_apertus_cpu_rows_give_the_same_bits_in_any_chunks() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_apertus_vulkan_matches_cpu() {

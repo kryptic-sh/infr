@@ -239,7 +239,7 @@ fn cpu_deepseek2_prefill_finite() {
 /// (0.9996 at two tokens, 0.9385 at fifty-six), so a short prompt was the one
 /// length at which it could not show. It measures 0.99861 here today, against
 /// 0.9385 before the fix.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_matches_cpu_deepseek2() {

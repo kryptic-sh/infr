@@ -641,7 +641,7 @@ fn synthetic_hunyuan_moe_cpu_rows_give_the_same_bits_in_any_chunks() {
     );
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_hunyuan_dense_vulkan_matches_cpu() {
@@ -709,7 +709,7 @@ fn synthetic_hunyuan_dense_vulkan_matches_cpu() {
     );
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_hunyuan_moe_vulkan_matches_cpu() {

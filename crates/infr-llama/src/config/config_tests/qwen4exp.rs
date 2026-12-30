@@ -1050,7 +1050,7 @@ fn qwen4exp_seam_model_checks_ple_shape_and_runner_refuses_execution() {
         "{width_err}"
     );
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     {
         let vk_err = seam
             .vulkan_session(32)

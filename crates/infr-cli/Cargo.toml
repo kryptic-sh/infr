@@ -32,9 +32,14 @@ optdepends = ["vulkan-driver: a Vulkan driver for your GPU (mesa, nvidia-utils, 
 notes = "Enable PowerShell completions: add 'infr --completions powershell | Out-String | Invoke-Expression' to your $PROFILE."
 
 [features]
+default = ["vulkan", "metal"]
+# Vulkan GPU backend (Linux and Windows; ignored on macOS where Metal is the GPU backend).
+vulkan = ["dep:infr-vulkan", "infr-llama/vulkan"]
+# Metal GPU backend (macOS only; ignored on Linux and Windows).
+metal = ["infr-llama/metal"]
 # Host instrumentation: turns the build-time profiler on in every crate that has it
 # (`docs/perf/playbook.md`). Off by default: a normal build has no profiling code.
-profile = ["infr-core/profile", "infr-vulkan/profile", "infr-llama/profile"]
+profile = ["infr-core/profile", "infr-vulkan?/profile", "infr-llama/profile"]
 
 [dependencies]
 infr-core.workspace = true
@@ -43,7 +48,7 @@ infr-prof-rt.workspace = true
 infr-hub.workspace = true
 infr-chat.workspace = true
 infr-server.workspace = true
-infr-llama.workspace = true
+infr-llama = { workspace = true, default-features = false }
 clap.workspace = true
 clap_complete.workspace = true
 clap_complete_nushell.workspace = true
@@ -57,7 +62,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
-infr-vulkan.workspace = true
+infr-vulkan = { workspace = true, optional = true }
 
 [dev-dependencies]
 infr-hub = { path = "../infr-hub", features = ["test-support"] }

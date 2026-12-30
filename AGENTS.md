@@ -447,6 +447,8 @@ files.
   moving or adding any doc.
 - [`docs/known-issues.md`](docs/known-issues.md): build, link, driver, or CI
   fails in a way our code does not explain.
+- [`docs/feature-gates.md`](docs/feature-gates.md): before adding/changing Cargo
+  features, `vulkan_backend`/`metal_backend` cfgs, or CPU-only builds.
 - [`docs/hardware-features.md`](docs/hardware-features.md): before working on
   new shaders or hardware features (supported, opt-in/blocked, target status).
 - [`docs/internals/shader-guidelines.md`](docs/internals/shader-guidelines.md):

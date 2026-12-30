@@ -1,10 +1,10 @@
 //! A qwen35 file with its DeltaNet weights merged against the same file keeping them apart.
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use super::harness::{Q35_FIRST, with_vulkan_run};
 use super::harness::{Q35_NE, bits, fresh_logits, open_synthetic, qwen35_gguf};
 use super::{Config, EngineConfig, Gguf};
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use crate::seam::stream_fit::{dense_stream_groups, dense_stream_pools, weight_upload_units};
 use infr_core::{DType, WeightSource};
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TensorSpec};
@@ -131,7 +131,7 @@ fn a_merged_qwen35_file_runs_as_the_split_one_does() {
 }
 
 /// A part's range starts inside the merged tensor, off the file's alignment.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn a_merged_qwen35_file_runs_as_the_split_one_does_vulkan() {
@@ -170,7 +170,7 @@ fn a_merged_qwen35_file_runs_as_the_split_one_does_vulkan() {
 }
 
 /// A weight the fits cannot find by name is priced as nothing, without an error.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 fn a_merged_qwen35_file_is_priced_as_the_split_one_is() {
     for arch in ARCHS {
@@ -252,7 +252,7 @@ fn a_scale_on_a_merged_weight_applies_like_split_parts() {
 /// Dense Qwen3.5 DeltaNet (`attn_qkv`, `attn_gate`, `ssm_beta`, `ssm_alpha`, `ssm_out` plus
 /// full-attention and FFN projections) streams under a tight `paging.cache` budget (split and
 /// merged) and matches the all-resident Vulkan logits bit-for-bit.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn qwen35_deltanet_vulkan_streams_under_tight_budget_and_matches_resident() {

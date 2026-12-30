@@ -2443,7 +2443,7 @@ fn the_indexer_selection_masks_two_segment_attention_as_defined() {
 /// causal & SWA), with multiple KV heads, sliding/full mixes, non-trivial per-head sinks, and
 /// both F16 and Q8_0 KV caches. Asserts parity against CPU AND that the fast kernels ran (never
 /// falling back to scalar `attn_kv_sinks`).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 fn attention_sinks_fast_tiers_match_cpu_and_avoid_scalar_fallback() {
     let Some(vk) = gpu() else {
@@ -2736,7 +2736,7 @@ fn attention_sinks_fast_tiers_match_cpu_and_avoid_scalar_fallback() {
 /// layer and a sliding-window layer with multiple KV heads) must be accepted by `decode_eligible`,
 /// dispatch `attn_combine_live_sinks` (not scalar `attn_kv`), agree with CPU, and match
 /// re-recorded static decode bit-for-bit across consecutive decode steps.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 fn attention_sinks_decode_replay_is_bit_identical_to_static() {
     let Some(vk_replay) = gpu() else {
@@ -3066,7 +3066,7 @@ fn attention_sinks_decode_replay_is_bit_identical_to_static() {
 ///   zero `dequant_kv_*` / `dequant_q8_f16` prepass dispatches;
 /// - record-once decode replay (`kv.inline_decode = true`) for `Q4_0` and `IQ4_NL` with
 ///   `decode_recordings() == 1` and zero `dequant_kv_*` prepass dispatches.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn quantized_kv_inline_decode_replay_and_flash_dequant_match_cpu() {
@@ -3416,7 +3416,7 @@ fn quantized_kv_inline_decode_replay_and_flash_dequant_match_cpu() {
 /// `AttnMask::BidirectionalAlibi` (including non-power-of-two head counts, single-token
 /// `rows == 1`, non-zero `pos`, and multi-tile `rows > 32`), exercising both `attn_nc_fa_bidir_*`
 /// (FlashAttention) and `attn_kv_bidir` (`attn_nc_fa.enabled = false`).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn attention_bidirectional_swa_and_alibi_vulkan_parity() {

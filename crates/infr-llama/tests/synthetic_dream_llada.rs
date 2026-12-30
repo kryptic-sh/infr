@@ -6,9 +6,9 @@ mod llama_fixture;
 
 use infr_core::tensor::DType;
 use infr_llama::chat::{ChatModel, TextDiffusionChat};
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 use infr_llama::diffusion::MetalMaskedDiffusionSession;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use infr_llama::diffusion::VulkanMaskedDiffusionSession;
 use infr_llama::diffusion::{
     CpuMaskedDiffusionSession, DiffusionAlgorithm, DiffusionSchedule, MaskedDiffusionParams,
@@ -605,6 +605,7 @@ fn incompatible_modes_refuse_dream_llada_and_llada_moe() {
     }
 }
 
+#[cfg(any(vulkan_backend, metal_backend))]
 fn load_model_default(tag: &str, model: &SyntheticModel, prof_ops: bool) -> (TempGguf, SeamModel) {
     let tmp = TempGguf::write(tag, model);
     let mut cfg = infr_testkit::env_device_config();
@@ -614,7 +615,7 @@ fn load_model_default(tag: &str, model: &SyntheticModel, prof_ops: bool) -> (Tem
     (tmp, loaded)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn dream_llada_and_llada_moe_vulkan_matches_cpu() {
@@ -791,7 +792,7 @@ fn dream_llada_and_llada_moe_vulkan_matches_cpu() {
     assert!(stats.n_gen <= 6);
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[test]
 fn dream_and_llada_metal_matches_cpu() {
     if infr_metal::MetalBackend::new().is_err() {

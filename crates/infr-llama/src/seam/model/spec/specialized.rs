@@ -808,7 +808,7 @@ impl SpecializedDrafter {
     }
 
     /// Open a Vulkan specialized drafter matching `draft.config()`.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     pub fn open_vulkan(target: &SeamModel, draft: &SeamModel, max_ctx: usize) -> Result<Self> {
         validate_specialized_draft(target, draft)?;
         if draft.cfg.eagle3 {
@@ -828,7 +828,7 @@ impl SpecializedDrafter {
     }
 
     /// Open a Metal specialized drafter matching `draft.config()` (macOS only).
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub fn open_metal(target: &SeamModel, draft: &SeamModel, max_ctx: usize) -> Result<Self> {
         validate_specialized_draft(target, draft)?;
         if draft.cfg.eagle3 {

@@ -1,23 +1,23 @@
 //! `infr tune check`: the GPU tolerance gate's evaluation on one model and the selected Vulkan
 //! device, from the shipped binary (`docs/testing/gpu-tolerance.md`, "The command").
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use super::{ensure_vulkan_backend, resolve, tune_backend};
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 use anyhow::{Context, anyhow};
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use infr_core::config::Config;
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 use infr_core::precision::{Phase, PhaseMath, PrecisionReport};
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use infr_llama::tolerance::gate::Event;
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 use infr_llama::tolerance::gate::{self, FileIdentity, Overridden};
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 use infr_llama::tolerance::{Check, Limit, PathClass};
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 use std::path::{Path, PathBuf};
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use std::sync::Arc;
 
 /// `infr tune check`'s exit status when the device is outside the model's tolerance rows. A
@@ -42,7 +42,7 @@ impl std::error::Error for OutOfTolerance {}
 
 /// One configuration's part of the report: the limits it was held to, each with what was
 /// measured, and what it ran without.
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 struct CheckSection {
     config: String,
     class: String,
@@ -56,7 +56,7 @@ struct CheckSection {
 }
 
 /// What `infr tune check` reports: the same content for the text table and the JSON document.
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 struct CheckReport {
     /// The name the rows were found by: the file's name.
     row: String,
@@ -73,10 +73,10 @@ struct CheckReport {
 }
 
 /// What the report says, wherever it shows the row, of how the row was found.
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 const ROW_MATCH: &str = "file name";
 
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 impl CheckReport {
     /// Within tolerance: the evaluation crossed no limit. `failures` is the evaluation's own
     /// list, the one the `gpu_seam_tolerance_*` tests assert empty; the per-check verdicts are
@@ -243,7 +243,7 @@ impl CheckReport {
 /// Linears mixed classes, the data types and KV formats, the kernels over F32-stored weights, any
 /// op that went untagged, the ops whose kernels declared conflicting precisions and the
 /// dispatches inconsistent with their inputs.
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 fn phase_json(p: &PhaseMath) -> serde_json::Value {
     let names =
         |v: &[infr_core::precision::Math]| v.iter().map(|m| m.to_string()).collect::<Vec<_>>();
@@ -283,7 +283,7 @@ fn phase_json(p: &PhaseMath) -> serde_json::Value {
 /// A measured value or a bound as the check table prints it: a whole number as one, a value of
 /// ordinary size in fixed notation, a very small or very large one in scientific notation (the
 /// branches below hold the cut-offs and the digits).
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 fn check_number(v: f64) -> String {
     if v.fract() == 0.0 && v.abs() < 1e9 {
         format!("{v:.0}")
@@ -296,7 +296,7 @@ fn check_number(v: f64) -> String {
 
 /// The table's name for a model file: its file name, which is what the tolerance rows are keyed
 /// by.
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 fn table_name(gguf: &Path) -> anyhow::Result<&str> {
     gguf.file_name()
         .and_then(|n| n.to_str())
@@ -305,7 +305,7 @@ fn table_name(gguf: &Path) -> anyhow::Result<&str> {
 
 /// What `infr tune check` says of a model with no row: which name was looked up, that nothing
 /// was scored, the models that do have rows, and how a row is made.
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 fn no_row_error(table: &str) -> anyhow::Error {
     let mut models: Vec<&str> = infr_llama::tolerance::TABLE
         .iter()
@@ -326,7 +326,7 @@ fn no_row_error(table: &str) -> anyhow::Error {
 /// a cached model's (the hub store's own lookup, the one `infr_hub::ensure` tries before it
 /// pulls), an explicit `.gguf` selector's, or — for an uncached `org/repo[:QUANT]` ref — the
 /// file `lookup` picks from the hub's repo listing.
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 fn name_without_fetching(
     model: &str,
     lookup: impl FnOnce(&infr_hub::ModelRef) -> infr_core::error::Result<String>,
@@ -357,7 +357,7 @@ fn name_without_fetching(
 /// The model file to score and its gate runs. A model with no row is refused before `fetch`
 /// (which may download it) by resolving its GGUF file name without downloading any blobs
 /// ([`name_without_fetching`]), and checked again on the resolved file afterwards.
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 fn target(
     model: &str,
     lookup: impl FnOnce(&infr_hub::ModelRef) -> infr_core::error::Result<String>,
@@ -378,7 +378,7 @@ fn target(
 /// (`infr_llama::tolerance::gate::check`, the function the `gpu_seam_tolerance_*` tests call) on
 /// one model and the selected Vulkan device, under the configuration this invocation resolved,
 /// so a tuning override given by `--set`, `INFR_TUNE` or a tuning file is in effect in every run.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub fn run(model: &str, json: bool, cfg: &Arc<Config>) -> anyhow::Result<()> {
     ensure_vulkan_backend(cfg)?;
     let (gguf, runs) = target(model, infr_hub::resolve_file_name, |m| {

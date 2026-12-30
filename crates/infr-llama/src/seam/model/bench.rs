@@ -4,12 +4,12 @@
 use anyhow::{Result, anyhow};
 
 use super::SeamModel;
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 use crate::seam::bench_depth::BenchDepth;
 
 /// Run `timed` once `pause` has passed with no GPU work and the thread busy, as llama-bench's is
 /// while it restores its cache.
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 pub(super) fn after_pause<T>(pause: std::time::Duration, timed: impl FnOnce() -> T) -> T {
     let start = std::time::Instant::now();
     while start.elapsed() < pause {
@@ -42,7 +42,7 @@ impl SeamModel {
     /// Shared pp/tg/pg + depth benchmark loop over any [`infr_core::backend::Backend`] — used by
     /// both single-device [`Self::bench_vulkan`] and multi-GPU [`Self::bench_vulkan_multi`], and
     /// directly testable on CPU with a synthetic model.
-    #[cfg(any(test, not(target_os = "macos")))]
+    #[cfg(any(test, vulkan_backend))]
     #[expect(clippy::too_many_arguments, reason = "the shape of one bench")]
     pub(super) fn bench_backend_loop<F, W>(
         &self,

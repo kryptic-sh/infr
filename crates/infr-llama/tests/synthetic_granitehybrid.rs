@@ -505,7 +505,7 @@ fn synthetic_granitehybrid_parses_and_refuses_ep_backend() {
             "granitehybrid on {be}"
         );
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     {
         let ep_err = loaded
             .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
@@ -518,7 +518,7 @@ fn synthetic_granitehybrid_parses_and_refuses_ep_backend() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn with_q8_0_weights(mut model: SyntheticModel) -> SyntheticModel {
     for t in &mut model.tensors {
         if matches!(t.fill, Fill::Quant(_)) {
@@ -528,7 +528,7 @@ fn with_q8_0_weights(mut model: SyntheticModel) -> SyntheticModel {
     model
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_granitehybrid_vulkan_matches_cpu() {

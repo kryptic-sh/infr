@@ -1246,7 +1246,7 @@ fn synthetic_qwen4exp_ple_regenerate_llama_cpp_fixture() {
     println!("{version}");
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_qwen4exp_vulkan_matches_cpu() {
@@ -1507,7 +1507,7 @@ fn synthetic_qwen4exp_ple_cpu_paged_experts_match_resident() {
     );
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_qwen4exp_ple_vulkan_paged_experts_match_resident() {

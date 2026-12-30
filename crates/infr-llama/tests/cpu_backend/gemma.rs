@@ -3,7 +3,7 @@
 use super::*;
 
 /// gemma3 (SWA + dual-rope + GeGLU + sandwich norms, hd=256) through the Vulkan seam.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_matches_cpu_gemma3() {
@@ -23,7 +23,7 @@ fn gpu_seam_matches_cpu_gemma3() {
 /// IDENTICALLY on the pre-IQ4_NL-warp tree, so it's the model, not the kernels. A real dequant
 /// or GEMM bug corrupts the context and diverges immediately; assert a substantial common prefix
 /// instead.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_matches_cpu_gemma3_q2k_iq4nl() {
@@ -56,7 +56,7 @@ fn gpu_seam_matches_cpu_gemma3_q2k_iq4nl() {
 }
 
 /// gemma4 (heterogeneous head dims 256/512, V-norm, freq_factors, softcap) through the Vulkan seam.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_matches_cpu_gemma4() {
@@ -87,7 +87,7 @@ const GEMMA4_E2B_GOLDEN: &[(&str, usize, u64)] = &[
 ];
 
 /// gemma4-E2B (per-layer token embeddings) through the Vulkan seam.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_matches_cpu_gemma4_e2b() {
@@ -107,7 +107,7 @@ fn gpu_seam_matches_cpu_gemma4_e2b() {
 ///
 /// The assertion is token identity against the resident run, so this fails both if the gate is
 /// removed (panic) and if some later span-capable E2B path returns different tokens.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_streamed_e2b_stays_chunk_major() {
@@ -148,7 +148,7 @@ fn gpu_seam_streamed_e2b_stays_chunk_major() {
 
 // ─── Gemma 3 (dense) ────────────────────────────────────────────────────────────
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn gemma3_1b_q2k() -> Option<PathBuf> {
     find_gguf("unsloth/gemma-3-1b-it-GGUF", "gemma-3-1b-it-Q2_K.gguf")
 }
@@ -208,7 +208,7 @@ fn cpu_golden_gemma4_e2b() {
 
 // ─── Gemma 4 12b (dense) ────────────────────────────────────────────────────────
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn gemma4_12b() -> Option<PathBuf> {
     find_gguf("unsloth/gemma-4-12b-it-GGUF", "gemma-4-12b-it-Q4_K_M.gguf")
 }

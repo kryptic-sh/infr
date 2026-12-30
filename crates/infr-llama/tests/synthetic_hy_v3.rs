@@ -720,7 +720,7 @@ fn synthetic_hy_v3_cpu_rows_give_the_same_bits_in_any_chunks() {
     );
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_hy_v3_vulkan_matches_cpu() {

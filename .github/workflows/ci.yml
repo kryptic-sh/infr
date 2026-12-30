@@ -505,6 +505,18 @@ jobs:
         run:
           cargo clippy --workspace --all-targets --locked --target
           x86_64-pc-windows-gnu -- -D warnings
+      - name: clippy CPU-only (Linux)
+        run:
+          cargo clippy -p infr-llama -p infr-cli --no-default-features
+          --all-targets --locked -- -D warnings
+      - name: clippy CPU-only (aarch64-apple-darwin)
+        run:
+          cargo clippy -p infr-llama -p infr-cli --no-default-features
+          --all-targets --locked --target aarch64-apple-darwin -- -D warnings
+      - name: clippy CPU-only (x86_64-pc-windows-msvc)
+        run:
+          cargo clippy -p infr-llama -p infr-cli --no-default-features
+          --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
 
   # The whole workspace for the aarch64 Linux release target. Nothing else
   # compiles that target on a pull request, so a break there used to surface

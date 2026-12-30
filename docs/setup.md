@@ -176,6 +176,16 @@ several hundred `glslc` runs, spread across all cores. Later builds recompile
 shaders only when something under `crates/infr-vulkan/shaders/` changes. On
 macOS, `infr-vulkan` is compiled out and no shaders are compiled at build time.
 
+To build a pure CPU-only `infr` binary without Vulkan, `glslc`, or Metal on any
+OS, pass `--no-default-features`:
+
+```bash
+cargo build --release -p infr-cli --no-default-features
+```
+
+See [feature-gates.md](feature-gates.md) for all workspace Cargo features and
+CPU-only command behaviour.
+
 Models are cached where `huggingface_hub` and llama.cpp put them:
 `~/.cache/huggingface/hub` (on Windows `%USERPROFILE%\.cache\huggingface\hub`),
 unless `HF_HUB_CACHE`, `HF_HOME` or `XDG_CACHE_HOME` says otherwise. It is not

@@ -629,7 +629,7 @@ fn synthetic_cohere2_and_cohere2moe_parse_and_refuse_metal_and_ep() {
             "cohere2 should allow {be}"
         );
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     {
         let ep_err = c2
             .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
@@ -663,7 +663,7 @@ fn synthetic_cohere2_and_cohere2moe_parse_and_refuse_metal_and_ep() {
             "cohere2moe should allow {be}"
         );
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     {
         let ep_moe_err = c2m
             .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
@@ -676,7 +676,7 @@ fn synthetic_cohere2_and_cohere2moe_parse_and_refuse_metal_and_ep() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_cohere2_and_cohere2moe_vulkan_matches_cpu() {
@@ -814,7 +814,7 @@ fn synthetic_cohere2_and_cohere2moe_vulkan_matches_cpu() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[test]
 fn synthetic_cohere2_metal_matches_cpu() {
     if infr_metal::MetalBackend::new().is_err() {

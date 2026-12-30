@@ -31,7 +31,7 @@ mod token_ids_tests;
 
 use crate::*;
 use embeddings::{PreparedEmbeddings, prepare_embeddings_for_server, run_embeddings};
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use generator::ParallelGenerator;
 use generator::{GenBackend, SeamGenerator};
 use prepare::{Prepared, PreparedCompletion, prepare_completion_for_server, prepare_for_server};
@@ -102,7 +102,7 @@ fn model_id_of(arg: &str, resolved: &std::path::Path) -> String {
 /// Whether `prepare_server` should take the single-GPU concurrent Vulkan `ParallelSeam` path.
 /// Returns `false` for diffusion models, speculative decoding, multi-GPU `[multi]` splits, and
 /// non-Vulkan backends (all of which route through `build_chat_model` -> `SeamGenerator`).
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 pub fn use_parallel_seam(backend: Backend, is_dg: bool, is_text_diff: bool, cfg: &Config) -> bool {
     !is_dg
         && !is_text_diff
@@ -141,7 +141,7 @@ pub(super) fn prepare_server(
     crate::chat_model::validate_spec_cfg(cfg)?;
     let multi = crate::chat_model::validate_multi_cfg(cfg)?;
     cfg.rope.yarn_opt_in().map_err(anyhow::Error::msg)?;
-    if cfg!(target_os = "macos") && matches!(selected_backend(cfg)?, Backend::Vulkan(_)) {
+    if cfg!(not(vulkan_backend)) && matches!(selected_backend(cfg)?, Backend::Vulkan(_)) {
         return Err(vulkan_unavailable());
     }
     let (gguf, tok) = resolve(model, cfg)?;
@@ -150,9 +150,9 @@ pub(super) fn prepare_server(
     // `--parallel` was EXPLICITLY set iff `Some`; the concurrent-path slot count defaults to
     // `default_slots`.
     let parallel_explicit = parallel;
-    #[cfg(target_os = "macos")]
+    #[cfg(not(vulkan_backend))]
     let _ = default_slots;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     let parallel = parallel.unwrap_or(default_slots).max(1);
 
     // `--ctx` is the PER-SLOT context. `DeviceOpts::overrides` already validated it into
@@ -161,20 +161,20 @@ pub(super) fn prepare_server(
     // fit divided among the slots. One grammar, one meaning
     // (`infr_core::parse_size`, which is also what the `INFR_CTX` env layer parses).
     let is_dg = infr_llama::diffusion::is_diffusion_gemma(&gguf)?;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     let is_text_diff = infr_llama::diffusion::is_text_diffusion(&gguf)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(not(vulkan_backend))]
     let is_text_diff = false;
     crate::chat_model::validate_multi_arch(multi.as_ref(), is_dg, is_text_diff)?;
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     let is_vulkan = use_parallel_seam(selected_backend(cfg)?, is_dg, is_text_diff, cfg);
 
     let cfg = &apply_model_sampling_defaults(cfg, specified, &gguf);
 
     // ── the CONCURRENT path: dense/MoE/qwen35 on the Vulkan seam ────────────────────────────────
     // N KV slots off ONE weight upload, round-robin on the GPU at token granularity. This is the
-    // default `infr serve` engine on non-macOS targets.
-    #[cfg(not(target_os = "macos"))]
+    // default `infr serve` engine when Vulkan is compiled in.
+    #[cfg(vulkan_backend)]
     if is_vulkan {
         let loaded = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), cfg.clone())?;
         // `--ctx` (or INFR_CTX) is the PER-SLOT window: an explicit token count is used verbatim,
@@ -295,7 +295,7 @@ pub fn cmd_serve(
 /// text after the LAST `@` when it is `VulkanN` (case-insensitive) or bare digits; anything else is
 /// treated as part of the model reference (so an `@` inside a path or HF ref is left alone).
 /// Returns an error for an `@`-suffix that looks device-shaped but isn't a valid index.
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 fn parse_model_spec(spec: &str) -> anyhow::Result<(&str, Option<usize>)> {
     let Some(at) = spec.rfind('@') else {
         return Ok((spec, None));
@@ -317,7 +317,7 @@ fn parse_model_spec(spec: &str) -> anyhow::Result<(&str, Option<usize>)> {
 /// Record `(model_id, dev)` as a hosted replica. Multiple replicas of the same `model_id` on
 /// DIFFERENT devices are allowed and load-balanced behind one wire id; two replicas of the same
 /// `model_id` on the SAME device are rejected (use `--parallel N` instead).
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 fn register_multi_replica(
     seen: &mut std::collections::HashSet<(String, usize)>,
     model_id: &str,
@@ -334,7 +334,7 @@ fn register_multi_replica(
 
 /// Format the `infr multi` startup banner and routing table, grouping replicas that share a wire
 /// `model_id` in first-seen order.
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 fn format_multi_banner(addr: std::net::SocketAddr, routing: &[(String, usize, String)]) -> String {
     use std::fmt::Write as _;
 
@@ -401,12 +401,12 @@ pub fn cmd_multi(
 ) -> anyhow::Result<()> {
     let sockaddr: std::net::SocketAddr = addr.parse().context("invalid --addr")?;
     infr_server::check_serve_config(cfg, sockaddr)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(not(vulkan_backend))]
     {
         let _ = (specs, parallel, specified);
         Err(vulkan_unavailable())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     {
         let parallel = parallel.max(1);
 

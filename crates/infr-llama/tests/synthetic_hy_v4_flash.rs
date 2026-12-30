@@ -668,7 +668,7 @@ fn synthetic_hy_v4_flash_refuses_metal_and_ep_backends() {
         metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
         "{metal_err}"
     );
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     {
         let ep_err = loaded
             .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
@@ -681,7 +681,7 @@ fn synthetic_hy_v4_flash_refuses_metal_and_ep_backends() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_hy_v4_flash_vulkan_matches_cpu() {

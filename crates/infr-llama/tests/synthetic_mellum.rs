@@ -349,7 +349,7 @@ fn synthetic_mellum_parses_and_refuses_metal_and_ep() {
             "mellum should allow {be}"
         );
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     {
         let ep_err = loaded
             .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
@@ -362,7 +362,7 @@ fn synthetic_mellum_parses_and_refuses_metal_and_ep() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_mellum_vulkan_matches_cpu() {

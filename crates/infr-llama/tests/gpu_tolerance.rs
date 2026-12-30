@@ -26,7 +26,7 @@ mod device;
 mod oracle;
 
 /// Metal measured against the CPU reference.
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[path = "support/metal.rs"]
 mod metal;
 
@@ -765,7 +765,7 @@ fn known_defects_excuse_matched_entries_and_fail_when_stale() {
 }
 
 /// `ForcedOn` names Metal on every OS; without the backend a run on it says why it fails.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 fn a_metal_run_off_macos_is_an_error() {
     let case = forced::open_case("synthetic-f32").expect("synthetic model");

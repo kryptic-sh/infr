@@ -6,6 +6,7 @@ use super::*;
 /// head (or `-pg`/`-n 0` bench calls), in which case this is BYTE-IDENTICAL to the pre-MTP output
 /// (falls straight through to `print_bench_avg`) — the "no new flags, unchanged output" guarantee
 /// for non-MTP models.
+#[cfg(any(vulkan_backend, metal_backend))]
 #[expect(
     clippy::too_many_arguments,
     reason = "one parameter per part of the result line"

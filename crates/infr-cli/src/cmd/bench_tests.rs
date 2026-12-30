@@ -409,7 +409,7 @@ fn multi_gpu_bench_json_and_tag_report_mode_devices_and_p2p() {
 
 /// `[multi]` splits are Vulkan-only and must be refused cleanly when combined with `--dev cpu`,
 /// `-ngl 0`, or `--dev metal`, before any model file is looked for.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 fn multi_gpu_is_refused_with_cpu_ngl0_or_metal() {
     type SetMulti = fn(&mut Config);
@@ -454,20 +454,21 @@ fn multi_gpu_is_refused_with_cpu_ngl0_or_metal() {
     }
 }
 
-/// On macOS, `[multi]` is refused as Vulkan-unavailable before looking for a model.
-#[cfg(target_os = "macos")]
+/// Without Vulkan (macOS or CPU-only build), `[multi]` is refused as Vulkan-unavailable before
+/// looking for a model.
+#[cfg(not(vulkan_backend))]
 #[test]
-fn multi_gpu_is_refused_on_macos() {
+fn multi_gpu_is_refused_without_vulkan() {
     let mut cfg = Config::default();
     cfg.multi.pipeline = Some(vec![0, 1]);
     let err = cmd_bench("", 1, 0, 0, None, 1, 999, false, None, 0.0, &Arc::new(cfg))
-        .expect_err("multi on macOS must be refused")
+        .expect_err("multi without Vulkan must be refused")
         .to_string();
-    assert!(err.contains("not available on macOS"), "{err}");
+    assert_eq!(err, vulkan_unavailable().to_string());
 }
 
 /// `[multi]` splits do not support diffusion models and must refuse them cleanly.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 fn multi_gpu_is_refused_for_diffusion_gemma_model() {
     use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};

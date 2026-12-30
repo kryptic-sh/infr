@@ -635,7 +635,7 @@ const CTX_FIT_SEARCH_MAX_TOKENS: usize = 1 << 22;
 /// residency sweep ([`moe_resident_rung`]) walks. One whose banks page is priced by
 /// [`paged_fit_ctx`] instead, at the session's chunk alone: the paged placement never sweeps the
 /// ladder, so pricing every rung here would admit a context the pager's grant cannot host.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub fn kv_fit_ctx_for(
     cfg: &Config,
     ec: &EngineConfig,
@@ -664,7 +664,7 @@ pub fn kv_fit_ctx_for(
 /// it pins a shorter rung only when that rung makes the experts RESIDENT, which the fit's refusal
 /// has ruled out. So a context admitted at a shorter rung would be one the pager's grant cannot
 /// host, and the fit admits it only where placement prices it.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub fn paged_fit_candidates(ec: &EngineConfig) -> Vec<usize> {
     vec![ubatch_rows(ec)]
 }
@@ -674,7 +674,7 @@ pub fn paged_fit_candidates(ec: &EngineConfig) -> Vec<usize> {
 /// past the reserve and the re-clamp's reserve (`paged_load_held`) — and the pager's grant is
 /// priced at the session's chunk ([`paged_fit_candidates`]), so the context this admits is one the
 /// grant hosts.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub fn paged_fit_ctx(
     cfg: &Config,
     ec: &EngineConfig,
@@ -735,7 +735,7 @@ pub(super) fn largest_fitting_ctx(fits: impl Fn(usize) -> bool) -> usize {
 ///
 /// [`kv_fit_ctx_in_budget_for`] for a non-streamed session (`streamed = false`), where the
 /// layer-major residual stream is priced only when `paging.layer_major = true`.
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 pub fn kv_fit_ctx_in_budget(
     cfg: &Config,
     ec: &EngineConfig,
@@ -863,7 +863,7 @@ pub fn kv_fit_fmts(cfg: &Config, ec: &EngineConfig) -> (DType, DType) {
 /// experts for room the cache never takes; under-reserving spends the difference and lands in the
 /// alloc-time VRAM guard mid-load, which is a backstop against over-commit, not a placement
 /// decision.
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 pub fn moe_kv_estimate(
     cfg: &Config,
     ec: &EngineConfig,
@@ -963,7 +963,7 @@ pub fn kv_layer_alloc_bytes(
 /// without it, and a slot that never snapshots never allocates it, so counting it here could
 /// refuse a run that would have worked. Nor is the allocator's byte rounding here: the guard
 /// checks a request's memory requirements, which are never below the request.
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 pub fn kv_floor_alloc_bytes(
     cfg: &Config,
     ec: &EngineConfig,

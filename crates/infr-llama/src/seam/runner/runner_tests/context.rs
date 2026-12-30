@@ -87,7 +87,7 @@ impl infr_core::backend::Backend for ClassedCpu {
 /// class of whichever device the process opened first: a backend reporting an integrated
 /// device prefills a prompt longer than the integrated chunk in more steps than one reporting
 /// a discrete device, on the same model and prompt.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 fn multi_device_oneshot_chunks_by_the_backends_class() {
     let (g, cfg) = open_synthetic("llama-chunk-class", &llama_gguf("llama", None));
@@ -282,7 +282,7 @@ fn llama4_session_ctx_resolves_to_the_cap() {
 /// The Vulkan session constructors themselves — explicit (`--ctx`), default and fraction
 /// (`INFR_CTX=N%`) — hand back the capped window, and `--ctx 1000000` on this tiny model is
 /// neither refused nor pushed to a q8 cache (it is judged at the cap).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn llama4_vulkan_sessions_open_at_the_cap() {

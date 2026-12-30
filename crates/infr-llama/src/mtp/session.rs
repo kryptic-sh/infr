@@ -79,7 +79,7 @@ impl MtpHeadCache {
     }
 
     /// Construct on a Vulkan backend using its standard weight binder.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     pub(crate) fn new_vulkan(
         vk: &infr_vulkan::VulkanBackend,
         g: &Gguf,
@@ -237,7 +237,7 @@ impl<'a> MtpHeadSession<'a> {
 
     /// Construct over the Vulkan backend (padded upload — mirrors
     /// `VulkanBinding` in `seam/model/diffusion_gemma.rs`, which calls `vulkan_moe_binder`).
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     pub fn new_vulkan(
         vk: &'a infr_vulkan::VulkanBackend,
         g: &Gguf,
@@ -253,7 +253,7 @@ impl<'a> MtpHeadSession<'a> {
 
     /// Construct over the Metal backend (raw native-dtype upload — mirrors
     /// `SeamModel::generate_metal_session`'s weight closure).
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub fn new_metal(
         mtl: &'a infr_metal::MetalBackend,
         g: &Gguf,

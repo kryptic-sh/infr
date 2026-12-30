@@ -141,7 +141,7 @@ fn assert_kv_format_tracks_the_f32_cache(path: &std::path::Path, k: &str, v: &st
 /// writes the cache and attends over it, then the prefix's final token through the decode
 /// attention, which reads the cache back again. Spread from a quarter of the prompt to its end, so
 /// most of them sit inside a repetition the cache has to supply.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const KV_VULKAN_PREFIXES: usize = 8;
 
 /// Lowest logit cosine, on any scored prefix, between the Vulkan seam and the CPU reference running
@@ -152,24 +152,24 @@ const KV_VULKAN_PREFIXES: usize = 8;
 /// both. A uniform error of a few percent in a stored block scale stays above every floor; the
 /// measurements are in `docs/testing/gpu-tolerance.md`, "The exact and cosine GPU tests: what G4
 /// did with each".
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const KV_VULKAN_COSINE_MIN: f64 = 0.98;
 
 /// [`KV_VULKAN_COSINE_MIN`] for the 3- to 5-bit formats (the 4- and 5-bit block quants, iq4_nl,
 /// turbo3, turbo4). Their GPU and CPU runs round differently into a coarse grid, and on a 0.6B model
 /// that moves the logits further: measured worst 0.9722 (K=f16 V=turbo3, 7900 XTX), with iq4_nl at
 /// 0.9749 next (integrated GPU).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const KV_VULKAN_COSINE_MIN_LOW_BIT: f64 = 0.95;
 
 /// [`KV_VULKAN_COSINE_MIN`] for turbo2, the one 2-bit format: measured worst 0.9581 (K=f16
 /// V=turbo2, integrated GPU).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const KV_VULKAN_COSINE_MIN_2BIT: f64 = 0.93;
 
 /// The cosine floor for one `(K, V)` format: the floor of its less precise side. A format with no
 /// tier here panics rather than borrowing another format's floor.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn kv_vulkan_cosine_floor(k: &str, v: &str) -> f64 {
     let floor = |dt: &str| match dt {
         "f32" | "f16" | "bf16" | "q8_0" => KV_VULKAN_COSINE_MIN,
@@ -185,12 +185,12 @@ fn kv_vulkan_cosine_floor(k: &str, v: &str) -> f64 {
 /// How many of the [`KV_VULKAN_PREFIXES`] scored prefixes may have the CPU's greedy token outside
 /// the Vulkan seam's top [`KV_TOP_K`]. One, so a single near-tie flip between backends passes and a
 /// second does not; every format measured none (2026-11-13, both GPUs).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const KV_VULKAN_PICK_MISSES_MAX: usize = 1;
 
 /// What every Vulkan KV-format check compares against, computed once per test binary: the
 /// prompt's tokens, the prefixes scored, and the Vulkan seam's own f16-cache logits on them.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 struct VulkanKvReference {
     ids: Vec<u32>,
     prefixes: Vec<usize>,
@@ -203,7 +203,7 @@ struct VulkanKvReference {
 /// checks score the cache format, and the int8 coopmat GEMM's activation rounding would be a
 /// second error source under the same floors. `gpu_seam_int8_prefill_tracks_cpu` scores the
 /// shipped default instead.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn kv_vulkan_rows(
     path: &std::path::Path,
     k: &str,
@@ -224,7 +224,7 @@ fn kv_vulkan_rows(
         .collect()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn kv_vulkan_reference(path: &std::path::Path) -> &'static VulkanKvReference {
     static REFERENCE: std::sync::OnceLock<VulkanKvReference> = std::sync::OnceLock::new();
     REFERENCE.get_or_init(|| {
@@ -249,7 +249,7 @@ fn kv_vulkan_reference(path: &std::path::Path) -> &'static VulkanKvReference {
 /// weights, f32 dot — the oracle `seam_vulkan_matches_cpu` uses) running the same format: on every
 /// prefix the two must reach the cosine `floor`, and the CPU's greedy token may fall outside the
 /// GPU's top [`KV_TOP_K`] on at most [`KV_VULKAN_PICK_MISSES_MAX`] of the prefixes.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn assert_vulkan_kv_rows_track_the_cpu(
     path: &std::path::Path,
     k: &str,
@@ -302,7 +302,7 @@ fn assert_vulkan_kv_rows_track_the_cpu(
 /// `store_kv_dense.comp`). The only rounding an f32 cache would remove — V's cast to f16 — happens
 /// at the read instead of the write, so its logits equal the f16 cache's bit for bit. It is still
 /// scored on (b).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn assert_vulkan_kv_formats_track_the_cpu(path: &std::path::Path, formats: &[(&str, &str)]) {
     let r = kv_vulkan_reference(path);
     let f16 = r
@@ -419,7 +419,7 @@ kv_format_tests! {
 /// Persistent-session KV reuse on the Vulkan seam: turn 2 extends turn 1's prompt, so the session
 /// must (a) generate EXACTLY what a fresh full-prefill of the same prompt generates, and (b)
 /// prefill only the un-cached suffix (stats.n_prompt ≪ the full prompt length).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_kv_reuse_matches_fresh() {
@@ -473,7 +473,7 @@ fn gpu_seam_kv_reuse_matches_fresh() {
 ///
 /// The session path (a q8_0 pair through `generate_vulkan_session`) keeps a text check: q8 tracks
 /// the CPU closely enough that a collapsed generation there is a bug, not a near-tie.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_kv_q8_tracks_cpu() {
@@ -506,7 +506,7 @@ fn gpu_seam_kv_q8_tracks_cpu() {
 /// No text assertion: greedy text on a 0.6B model with a 2-bit V cache sits close enough to a tie
 /// that it degenerated on the 7900 XTX and not on an integrated GPU (2026-11-13) while the logits
 /// tracked the CPU equally well on both.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_kv_formats_track_cpu() {
@@ -533,14 +533,14 @@ fn gpu_seam_kv_formats_track_cpu() {
 /// KV) against the CPU reference on the KV-format test's prompt and prefixes. Measured worst
 /// 0.9984 on the 7900 XTX (2026-11-15; 0.9996 with the GEMM pinned to f16 activations); a
 /// prefill whose GEMM misreads its weights measures far below.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const VULKAN_INT8_PREFILL_COSINE_MIN: f64 = 0.995;
 
 /// The shipped Vulkan prefill — the int8 coopmat K-quant GEMM where the device runs it, f16 KV —
 /// scored against the CPU reference on the KV-format test's prompt and prefixes, which pin the
 /// GEMM to f16 activations to isolate the cache. Its logits must differ from that pinned path's
 /// (or the int8 GEMM never ran) and stay above [`VULKAN_INT8_PREFILL_COSINE_MIN`].
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_int8_prefill_tracks_cpu() {
@@ -587,7 +587,7 @@ fn gpu_seam_int8_prefill_tracks_cpu() {
 /// "system prompt"). Conversation B must (a) generate exactly what a fresh full prefill does,
 /// (b) prefill only past the shared prefix (its slot was SEEDED by a device-side KV copy from
 /// A's slot), and (c) not evict A — A's next turn still extends its own slot cheaply.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_seam_multi_slot_prefix_sharing() {

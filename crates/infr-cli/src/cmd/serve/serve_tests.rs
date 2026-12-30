@@ -1365,10 +1365,10 @@ fn a_vulkan_model_with_no_memory_reader_reports_no_memory_rather_than_the_hosts(
 }
 
 /// A model whose backend offers a memory reader.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 struct ReaderChat;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 impl infr_llama::chat::ChatModel for ReaderChat {
     fn render(&self, _messages: &[(&str, &str)]) -> anyhow::Result<String> {
         Ok(String::new())
@@ -1394,7 +1394,7 @@ impl infr_llama::chat::ChatModel for ReaderChat {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 fn a_vulkan_models_memory_reader_is_what_the_status_reports() {
     let gguf = chat_only_gguf();
@@ -1476,7 +1476,7 @@ fn seam_generator_status_is_lock_free_and_reports_its_memory() {
     assert_eq!(status.backend, "metal");
     assert_eq!(status.device.as_deref(), Some("Apple M3 Max"));
     assert_eq!(status.ctx_per_slot, Some(4096));
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     {
         let set = infr_llama::metal_working_set();
         assert_eq!(
@@ -1484,7 +1484,7 @@ fn seam_generator_status_is_lock_free_and_reports_its_memory() {
             set.map(|s| s.budget_bytes)
         );
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(metal_backend))]
     assert_eq!(status.memory, None);
 }
 

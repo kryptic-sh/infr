@@ -390,7 +390,7 @@ fn synthetic_lfm3_cpu_rows_give_the_same_bits_in_any_chunks() {
 
 /// The Vulkan seam against the CPU on the synthetic model: both mixers, the window mask past four
 /// tokens, the full layers' `rope_freqs` and the tied output, in one prefill.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_lfm3_vulkan_matches_cpu() {
@@ -439,7 +439,7 @@ fn synthetic_lfm3_refuses_missing_rope_freqs() {
 
 /// A file whose short-convolution kernels are f16: the GPU conv shaders read the kernel as f32,
 /// so the loader widens it, and Vulkan still matches the CPU (which reads either dtype).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_lfm3_vulkan_reads_an_f16_conv_kernel() {
@@ -463,7 +463,7 @@ fn synthetic_lfm3_vulkan_reads_an_f16_conv_kernel() {
 /// LFM3's `shortconv.in_proj`, `shortconv.out_proj`, and `attn_gate` stream under a tight
 /// `paging.cache` budget (evicting between layers) and produce identical logits and generated tokens
 /// to the all-resident Vulkan run.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_lfm3_vulkan_streams_under_tight_budget_and_matches_resident() {

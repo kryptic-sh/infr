@@ -2,7 +2,7 @@
 //! module uses.
 use super::{Config, EngineConfig, Gguf, SeamKv};
 use crate::seam::TokenEmbd;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use infr_core::backend::Backend as _;
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
 
@@ -259,7 +259,7 @@ pub(super) type Q35Run<'a> = dyn Fn(
     + 'a;
 
 /// [`with_chain_vulkan`] on a device the caller opened, whatever its decode chain.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub(super) fn with_vulkan_run(
     vk: &infr_vulkan::VulkanBackend,
     tag: &str,
@@ -315,7 +315,7 @@ pub(super) const Q35_FIRST: [u32; 8] = [3, 1, 4, 1, 5, 9, 2, 6];
 
 /// What a test wrapper around the Vulkan backend changes. Each hook defaults to the device's
 /// own answer, so a wrapper overrides only what it tests; [`Hooked`] makes it a backend.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub(super) trait VkHooks: Send + Sync {
     fn vk(&self) -> &infr_vulkan::VulkanBackend;
     fn alloc(
@@ -353,10 +353,10 @@ pub(super) trait VkHooks: Send + Sync {
 /// one, and it hands out the device's `memory()` whole. Every other method keeps the trait's
 /// default, not the device's: the KV overflow report, the weight-progress scope,
 /// `copy_kv_prefix`, `op_phase`, `host_streams` and `deltanet_strided`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub(super) struct Hooked<H>(pub(super) H);
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 impl<H> std::ops::Deref for Hooked<H> {
     type Target = H;
     fn deref(&self) -> &H {
@@ -364,7 +364,7 @@ impl<H> std::ops::Deref for Hooked<H> {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 impl<H: VkHooks> infr_core::backend::Backend for Hooked<H> {
     fn name(&self) -> &str {
         self.0.vk().name()

@@ -78,7 +78,7 @@ pub fn tiny_llama_gguf(tag: &str) -> infr_testkit::gguf::TempGguf {
 /// `BenchPlacement` must report the K and V cache formats the session
 /// actually built — including explicit `kv.type_k`/`kv.type_v`, an unset config (f16: the
 /// precision is never lowered on its own) and a live session whose formats differ from it.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 fn bench_placement_reports_explicit_and_live_kv_formats() {
     let gguf = tiny_llama_gguf("bench-placement-kv");

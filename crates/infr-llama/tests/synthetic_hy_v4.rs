@@ -473,7 +473,7 @@ fn synthetic_hy_v4_refuses_metal_and_ep_backends() {
         metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
         "{metal_err}"
     );
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     {
         let ep_err = loaded
             .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
@@ -486,7 +486,7 @@ fn synthetic_hy_v4_refuses_metal_and_ep_backends() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_hy_v4_vulkan_matches_cpu() {
@@ -700,7 +700,7 @@ fn synthetic_hy_v4_dense_mla_runs_cpu() {
 /// Dense MLA (`attn_q_a`, `attn_q_b`, `attn_kv_a_mqa`, `attn_output`, `attn_gate`, plus DSA
 /// indexer `indexer.{attn_k,attn_q_b,proj}`) streams under a tight `paging.cache` budget while
 /// keeping `attn_k_b`/`attn_v_b` resident, and matches the all-resident Vulkan run.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_hy_v4_dense_mla_vulkan_streams_under_tight_budget_and_matches_resident() {

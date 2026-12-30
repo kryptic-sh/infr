@@ -10,10 +10,10 @@ use super::*;
 /// the one shared weight upload. Slot switches re-record the decode replay tape (its fingerprint
 /// covers the bound KV/IO buffers' allocation uids) — one graph-walk token per switch, never a
 /// stale replay.
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 pub type DenseMetalSession = DenseSession<infr_metal::MetalBackend>;
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 impl DenseMetalSession {
     /// The name of the physical Metal device this session bound (`MTLDevice.name`).
     pub fn device_name(&self) -> String {
@@ -36,7 +36,7 @@ impl SeamModel {
     /// Open a persistent Metal seam session (the Apple-GPU twin of
     /// [`vulkan_session`](Self::vulkan_session)): weights uploaded ONCE, KV sized to `max_ctx`,
     /// later calls prefill only the un-cached suffix.
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub fn metal_session(&self, max_ctx: usize) -> Result<DenseMetalSession> {
         crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "metal")?;
         let mtl = infr_metal::MetalBackend::new_with(self.ecfg.clone())
@@ -53,7 +53,7 @@ impl SeamModel {
     /// Greedy generation on the Metal seam through a persistent session (see
     /// [`metal_session`](Self::metal_session)). `stats.n_prompt` reports the tokens actually
     /// PREFILLED (the un-cached suffix) — the TTFT-honest count.
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub fn generate_metal_session(
         &self,
         session: &mut DenseMetalSession,
@@ -67,7 +67,7 @@ impl SeamModel {
 
     /// [`generate_metal_session`](Self::generate_metal_session) with an optional `mskr`
     /// grammar constraint (serve's forced tool_choice) applied to the decode.
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub fn generate_metal_session_constrained(
         &self,
         session: &mut DenseMetalSession,
@@ -90,7 +90,7 @@ impl SeamModel {
 
     /// Token-id twin of [`generate_metal_session_constrained`](Self::generate_metal_session_constrained),
     /// streaming decoded text through `on_piece`.
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub fn generate_metal_session_tokens(
         &self,
         session: &mut DenseMetalSession,
@@ -133,7 +133,7 @@ impl SeamModel {
     }
 
     /// Sequence embedding through a persistent Metal session; returns `(vector, n_cached)`.
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub fn embed_metal_session_ids(
         &self,
         session: &mut DenseMetalSession,
@@ -165,7 +165,7 @@ impl SeamModel {
 
     /// Run one non-causal text diffusion forward over `tokens` on a persistent Metal session
     /// ([`DenseMetalSession`]), keeping weights and session buffers warm across diffusion steps.
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub fn text_diffusion_step_logits_metal(
         &self,
         session: &mut DenseMetalSession,
@@ -200,7 +200,7 @@ impl SeamModel {
     /// Apple-GPU twin of [`generate_cpu`](Self::generate_cpu)): weights are uploaded to Metal
     /// buffers, the per-token [`infr_core::graph::Graph`] is compiled + executed by `MetalBackend`,
     /// and generated tokens stream through `on_piece`.
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub fn generate_metal(
         &self,
         prompt: &str,
@@ -240,7 +240,7 @@ impl SeamModel {
     /// re-repacked hundreds of MB per rep). `reset_tokens` starts a fresh repetition; leaving it
     /// false preserves a preceding untimed depth warm so the next call measures only its suffix.
     /// `profile` controls whether this call contributes to the backend's profiler summary.
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub fn bench_metal(
         &self,
         session: &mut DenseMetalSession,
@@ -280,7 +280,7 @@ impl SeamModel {
     /// [`Config::can_truncate_to_depth`] holds and at least `depth` rows are cached. Returns
     /// `true` when the cache is ready at `depth`, or `false` when the caller must reset and
     /// refill the depth.
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub fn bench_metal_truncate_depth(
         &self,
         session: &mut DenseMetalSession,

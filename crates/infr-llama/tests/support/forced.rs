@@ -1051,7 +1051,7 @@ pub fn gpu_config_edit(name: &str) -> fn(&mut EngineConfig) {
 
 /// A Vulkan backend under [`env_cfg`], or `None` without one ([`infr_testkit::gpu_or_skip`]):
 /// the one place the tests open it to check for a device, which panics in a step that opens none.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub fn open_backend() -> Option<infr_vulkan::VulkanBackend> {
     step::refuse_a_device(step::split().map(|s| s.step));
     infr_testkit::gpu_or_skip(infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(
@@ -1062,11 +1062,11 @@ pub fn open_backend() -> Option<infr_vulkan::VulkanBackend> {
 /// Whether a Vulkan device is available for testing (always `false` on macOS, where
 /// `infr-vulkan` is not compiled; still checks `step::refuse_a_device` first).
 pub fn has_vulkan_device() -> bool {
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     {
         open_backend().is_some()
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(not(vulkan_backend))]
     {
         step::refuse_a_device(step::split().map(|s| s.step));
         false
@@ -1075,7 +1075,7 @@ pub fn has_vulkan_device() -> bool {
 
 /// The device the tests load on, if a Vulkan backend opens: `(integrated, name, backend)`, the
 /// backend being the one opened here, which nothing has allocated on yet.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn test_device() -> Option<(bool, String, infr_vulkan::VulkanBackend)> {
     let vk = open_backend()?;
     let dev = infr_vulkan::VulkanBackend::enumerate_devices(&env_cfg())
@@ -1153,7 +1153,7 @@ pub struct Checked {
 
 /// [`checked_device`]'s reading, with its refusal kept rather than printed: `None`, with a
 /// printed `skip:` line, only without a Vulkan device.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub fn check_room(host_bytes: u64, device_bytes: u64) -> Option<Checked> {
     let Some((integrated, device, vk)) = test_device() else {
         infr_testkit::note_skip(&"no Vulkan device");
@@ -1181,7 +1181,7 @@ pub fn check_room(host_bytes: u64, device_bytes: u64) -> Option<Checked> {
 
 /// `checked_device`'s reading on macOS, where Vulkan is not built: fails if a step bans device
 /// access, otherwise notes no Vulkan device and returns `None`.
-#[cfg(target_os = "macos")]
+#[cfg(not(vulkan_backend))]
 pub fn check_room(_host_bytes: u64, _device_bytes: u64) -> Option<Checked> {
     step::refuse_a_device(step::split().map(|s| s.step));
     infr_testkit::note_skip(&"no Vulkan device");
@@ -1199,12 +1199,12 @@ fn said(key: &str, checked: Checked) -> Option<String> {
 
 /// Whether the device the tests load on is integrated; `true`, the stricter for host memory,
 /// without one.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub fn integrated_device() -> bool {
     test_device().is_none_or(|(integrated, _, _)| integrated)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(vulkan_backend))]
 pub fn integrated_device() -> bool {
     true
 }

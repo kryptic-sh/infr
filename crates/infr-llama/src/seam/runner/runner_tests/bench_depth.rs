@@ -1,6 +1,6 @@
 //! A bench rep after a restored depth computes what one after a refilled depth does.
 use super::device_memory::{DeviceCpu, POST_KV};
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use super::harness::with_vulkan_run;
 use super::harness::{
     LFM3_RING_CTX, Q35_VOCAB, Q35Run, bits, gemma3_gguf, lfm3_gguf, llama_gguf, open_synthetic,
@@ -460,7 +460,7 @@ fn a_probe_reads_the_compressed_rings_a_fill_left() {
     );
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn restores_on_vulkan(tag: &str, model: &SyntheticModel, ctx: usize, depth: usize, rows: usize) {
     let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
         return;
@@ -480,14 +480,14 @@ fn restores_on_vulkan(tag: &str, model: &SyntheticModel, ctx: usize, depth: usiz
     );
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "needs a Vulkan device"]
 fn a_recurrent_model_restores_the_depth_on_vulkan() {
     restores_on_vulkan("bench-depth-q35-vk", &qwen35_gguf(true), 64, 16, 12);
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "needs a Vulkan device"]
 fn a_wrapped_ring_beside_recurrent_state_restores_on_vulkan() {
@@ -500,7 +500,7 @@ fn a_wrapped_ring_beside_recurrent_state_restores_on_vulkan() {
     );
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "needs a Vulkan device"]
 fn a_wrapped_ring_restores_on_vulkan() {

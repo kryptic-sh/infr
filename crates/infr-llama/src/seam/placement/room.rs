@@ -9,15 +9,15 @@ use super::*;
 /// ~150 ms of one can see a stale figure and page every expert layer for its whole life, or be
 /// refused outright on a smaller card (`docs/internals/disk-streaming.md` §3.8). The wait is
 /// entered only when the first reading would page or refuse, so a healthy load never pays it.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const VRAM_SETTLE_BOUND: std::time::Duration = std::time::Duration::from_millis(1000);
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub const VRAM_SETTLE_STEP: std::time::Duration = std::time::Duration::from_millis(25);
 
 /// The number of reads [`settle_vram_reading`] may make: the first one plus one per
 /// [`VRAM_SETTLE_STEP`] inside [`VRAM_SETTLE_BOUND`]. Derived from the two so they cannot drift.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub fn vram_settle_reads() -> usize {
     (VRAM_SETTLE_BOUND.as_millis() / VRAM_SETTLE_STEP.as_millis()) as usize + 1
 }
@@ -28,7 +28,7 @@ pub fn vram_settle_reads() -> usize {
 /// budget / rung it is about to decide on, so "improved" means the outcome, not a byte figure.
 /// `sleep` is injected so a test can run the whole bound instantly; production passes
 /// [`std::thread::sleep`] at [`VRAM_SETTLE_STEP`].
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub fn settle_vram_reading(
     mut read: impl FnMut() -> infr_vulkan::VramInfo,
     mut improved: impl FnMut(&infr_vulkan::VramInfo) -> bool,
@@ -102,7 +102,7 @@ pub fn placement_room(memory: &dyn DeviceMemory, spill: bool) -> (u64, u64) {
 /// is allocated, so the ring and those bytes are never held together: a load that leaves room for
 /// the reserve beside the weights had room for the ring while it uploaded them. Every budget that
 /// holds this back holds the reserve too, directly or inside [`kv_spill_reserve`].
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 pub fn staging_past_reserve(staging: u64, reserve: u64) -> u64 {
     staging.saturating_sub(reserve)
 }

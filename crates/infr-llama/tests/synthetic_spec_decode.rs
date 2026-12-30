@@ -9,7 +9,7 @@
 #[path = "support/llama_fixture.rs"]
 mod llama_fixture;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use infr_llama::chat::DenseSeamChat;
 use infr_llama::chat::{ChatModel, CpuDenseChat, SpecChat};
 use infr_llama::sampling::{RequestCtx, RequestSampling};
@@ -350,7 +350,7 @@ fn adaptive_k_adjusts_on_accept_and_reject_and_cancellation_stops_cleanly() {
     assert!(!live_out.is_empty());
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn vulkan_spec_chat_greedy_matches_target_only_greedy() {
@@ -492,7 +492,7 @@ fn cpu_ngram_spec_chat_stochastic_is_deterministic() {
     assert_eq!(out_req, out_a);
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn vulkan_ngram_spec_chat_greedy_matches_target_only_greedy() {

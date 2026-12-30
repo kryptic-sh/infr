@@ -13,9 +13,9 @@
 
 pub mod masked;
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 pub use masked::MetalMaskedDiffusionSession;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub use masked::VulkanMaskedDiffusionSession;
 pub use masked::{
     CpuMaskedDiffusionSession, DiffusionAlgorithm, DiffusionSchedule, MaskedDiffusionParams,

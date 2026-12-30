@@ -6,9 +6,9 @@ use crate::*;
 /// compiled for the current target OS, so a match over it is exhaustive on every target.
 enum ChatBackend {
     Cpu,
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     Vulkan,
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     Metal,
 }
 
@@ -17,13 +17,13 @@ enum ChatBackend {
 fn chat_backend(backend: Backend) -> anyhow::Result<ChatBackend> {
     match backend {
         Backend::Cpu => Ok(ChatBackend::Cpu),
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(vulkan_backend)]
         Backend::Vulkan(_) => Ok(ChatBackend::Vulkan),
-        #[cfg(target_os = "macos")]
+        #[cfg(not(vulkan_backend))]
         Backend::Vulkan(_) => Err(vulkan_unavailable()),
-        #[cfg(target_os = "macos")]
+        #[cfg(metal_backend)]
         Backend::Metal => Ok(ChatBackend::Metal),
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(metal_backend))]
         Backend::Metal => Err(metal_unavailable()),
     }
 }
@@ -47,12 +47,12 @@ pub fn validate_multi_cfg(cfg: &Config) -> anyhow::Result<Option<infr_llama::Ben
     let Some(multi) = infr_llama::BenchMulti::resolve(cfg)? else {
         return Ok(None);
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(not(vulkan_backend))]
     {
         let _ = multi;
         Err(vulkan_unavailable())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     {
         let backend = selected_backend(cfg)?;
         if !matches!(backend, Backend::Vulkan(_)) {
@@ -113,18 +113,18 @@ pub fn build_chat_model(
             "[{} — diffusion-gemma entropy-bound block decode]",
             match backend {
                 ChatBackend::Cpu => "cpu backend",
-                #[cfg(target_os = "macos")]
+                #[cfg(metal_backend)]
                 ChatBackend::Metal => "metal backend",
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(vulkan_backend)]
                 ChatBackend::Vulkan => "vulkan seam",
             }
         );
         let loaded = infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?;
         return Ok(match backend {
             ChatBackend::Cpu => Box::new(infr_llama::chat::DiffusionGemmaChat::new_cpu(loaded)),
-            #[cfg(target_os = "macos")]
+            #[cfg(metal_backend)]
             ChatBackend::Metal => Box::new(infr_llama::chat::DiffusionGemmaChat::new_metal(loaded)),
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(vulkan_backend)]
             ChatBackend::Vulkan => Box::new(infr_llama::chat::DiffusionGemmaChat::new(loaded)),
         });
     }
@@ -135,7 +135,7 @@ pub fn build_chat_model(
         return ngram_spec_chat_model(backend, gguf, tok, cfg);
     }
     match backend {
-        #[cfg(target_os = "macos")]
+        #[cfg(metal_backend)]
         ChatBackend::Metal => {
             let loaded = infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?;
             if loaded.config().is_text_diffusion() {
@@ -166,7 +166,7 @@ pub fn build_chat_model(
         }
         // Dense/MoE on the VULKAN agnostic seam — persistent multi-slot KV sessions (per-turn
         // suffix-only prefill), record-once decode replay, MoE expert auto-fit.
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(vulkan_backend)]
         ChatBackend::Vulkan => {
             let loaded = infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?;
             let is_text_diff = loaded.config().is_text_diffusion();
@@ -224,9 +224,9 @@ fn spec_chat_model(
     }
     let backend_label = match backend {
         ChatBackend::Cpu => "cpu",
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(vulkan_backend)]
         ChatBackend::Vulkan => "vulkan",
-        #[cfg(target_os = "macos")]
+        #[cfg(metal_backend)]
         ChatBackend::Metal => "metal",
     };
     let drafter_label = if draft.config().eagle3 {
@@ -246,9 +246,9 @@ fn spec_chat_model(
     tracing::info!("[{backend_label} spec — target + {k}-token {drafter_label} verify, {mode}]");
     Ok(Box::new(match backend {
         ChatBackend::Cpu => infr_llama::chat::SpecChat::new_cpu(target, draft, k),
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(vulkan_backend)]
         ChatBackend::Vulkan => infr_llama::chat::SpecChat::new_vulkan(target, draft, k),
-        #[cfg(target_os = "macos")]
+        #[cfg(metal_backend)]
         ChatBackend::Metal => infr_llama::chat::SpecChat::new_metal(target, draft, k),
     }))
 }
@@ -268,9 +268,9 @@ fn ngram_spec_chat_model(
     let ngram_max = cfg.spec.ngram_max;
     let backend_label = match backend {
         ChatBackend::Cpu => "cpu",
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(vulkan_backend)]
         ChatBackend::Vulkan => "vulkan",
-        #[cfg(target_os = "macos")]
+        #[cfg(metal_backend)]
         ChatBackend::Metal => "metal",
     };
     let mode = if cfg.sampling.temp <= 0.0 || cfg.sampling.top_k == 1 {
@@ -285,11 +285,11 @@ fn ngram_spec_chat_model(
         ChatBackend::Cpu => {
             infr_llama::chat::SpecChat::new_ngram_cpu(target, k, ngram_min, ngram_max)
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(vulkan_backend)]
         ChatBackend::Vulkan => {
             infr_llama::chat::SpecChat::new_ngram_vulkan(target, k, ngram_min, ngram_max)
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(metal_backend)]
         ChatBackend::Metal => {
             infr_llama::chat::SpecChat::new_ngram_metal(target, k, ngram_min, ngram_max)
         }

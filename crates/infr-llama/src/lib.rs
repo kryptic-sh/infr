@@ -43,7 +43,7 @@ pub mod grammar;
 #[cfg(feature = "mutations")]
 pub mod mutation;
 /// N-slot concurrent generation (`infr serve --parallel N`) — see [`parallel::ParallelSeam`].
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub mod parallel;
 pub mod sampling;
 pub mod tolerance;
@@ -67,7 +67,7 @@ pub use weights::{WeightFootprint, weight_footprint, weight_footprint_for};
 /// Re-exported here because the CLI reaches every GGUF concern through this crate rather than
 /// depending on `infr-gguf` directly, and a watch is opened beside each model load.
 pub use infr_gguf::watch::WeightWatch;
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 pub use infr_metal::working_set as metal_working_set;
 pub mod mtp;
 mod quant;

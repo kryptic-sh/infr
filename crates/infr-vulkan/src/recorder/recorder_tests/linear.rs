@@ -116,6 +116,33 @@ fn gemv_and_proj_shape_picks_follow_tuning() {
     let dense = tuned("gemv_sg.min_out=512,gemv_sg.rows=4");
     assert_eq!(native_id_sg_choice(Q6K, 4096, 1024, &dense), None);
     assert_eq!(native_id_sg_choice(Q6K, 4096, 2048, &dense), Some(2));
+
+    // `gemv_f32.mrow` and `gemv_f32.v4`: default to on, and disabling either moves the pick.
+    assert_eq!(f32_gemv_kernel_name(&def, 1, 128), "native_gemv_f32_mo");
+    assert_eq!(
+        f32_gemv_kernel_name(&def, 4, 128),
+        "native_gemv_f32_mrow4_v4"
+    );
+    assert_eq!(
+        f32_gemv_kernel_name(&def, 8, 128),
+        "native_gemv_f32_mrow8_v4"
+    );
+    assert_eq!(
+        f32_gemv_kernel_name(&tuned("gemv_f32.v4=false"), 1, 128),
+        "native_gemv_f32"
+    );
+    assert_eq!(
+        f32_gemv_kernel_name(&tuned("gemv_f32.v4=false"), 8, 128),
+        "native_gemv_f32_mrow8"
+    );
+    assert_eq!(
+        f32_gemv_kernel_name(&tuned("gemv_f32.mrow=false"), 4, 128),
+        "native_gemv_f32"
+    );
+    assert_eq!(
+        f32_gemv_kernel_name(&tuned("gemv_f32.mrow=false,gemv_f32.v4=false"), 8, 128),
+        "native_gemv_f32"
+    );
 }
 
 /// Each entry whose shader keeps a slot per activation row, or reads an expert's weights as words,

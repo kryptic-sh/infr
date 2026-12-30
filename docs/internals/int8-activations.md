@@ -741,8 +741,8 @@ What it says:
 - **The prefill GEMM carries it.** In the non-coopmat tier `nc_gemm_choice`
   picks the int8 `mmq` tile on `caps.i8_dot` and reads neither the removed
   `kernels.vulkan.mmq` key (which named the coopmat tier's `mmq` arm) nor `mmv`;
-  only `mmq_fallback=false`, which takes the whole tier away (the prefill then
-  runs the float per-row GEMVs), `i8_dot=false`, or `gemm.mmq=false` (which
+  only `gemm.mmq_fallback=false`, which takes the whole tier away (the prefill
+  then runs the float per-row GEMVs), `i8_dot=false`, or `gemm.mmq=false` (which
   removes `NcGemm::Mmq` from that tier; not in this table) moves it. With the
   prefill on float the prefill rows come to the float runs' level on both
   devices.

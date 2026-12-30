@@ -65,18 +65,10 @@ cfg_struct! {
         /// Refuses the device if it cannot pin the requested width.
         subgroup_width: Option<u32> = None,
 
-        /// `INFR_GEMM_WARP`.
-        gemm_warp: bool = true,
-        /// `INFR_MMQ_FALLBACK`.
-        mmq_fallback: bool = true,
         /// `INFR_MMV`.
         mmv: bool = true,
         /// `INFR_MROW`.
         mrow: bool = true,
-        /// `INFR_F32_MROW`.
-        f32_mrow: bool = true,
-        /// `INFR_F32_V4`.
-        f32_v4: bool = true,
 
         /// `INFR_DELTA_STRIDED`. Read by `infr-llama`'s runner, which emits the strided
         /// `Op::DeltaNet` for decode and prefill, only on a backend reporting

@@ -170,7 +170,7 @@ pub(in crate::adapter) fn float_linear(
             if splits > 1
                 && in_f.is_multiple_of(64)
                 && crate::kernels::native_gemm_warp_sk_kernel_name(dt).is_some()
-                && be_.cfg().kernels.vulkan.gemm_warp
+                && be_.tuning().gemm_warp_enabled
             {
                 let mpad = m.div_ceil(64) * 64;
                 let pk = pooled(pool, be_, "splitk_part", splits * mpad * out_f * 4)?;

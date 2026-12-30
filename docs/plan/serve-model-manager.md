@@ -144,9 +144,8 @@ with, for its whole life:
   `fuse_gu_decision` and `fuse_qkv_decision` read `caps.combined_gu`).
 - **Tuning parameters**, the queue family and the subgroup width are resolved
   once at creation (`tuning::resolve`, `VulkanBackend::tuning`).
-- **Kernel-tier switches** (`mmq`, `mrow`, `mmq_fallback`, `replay`,
-  `i8_coopmat`, among others) are read at dispatch, but through `be_.cfg()`, the
-  backend's own copy.
+- **Kernel-tier switches** (`mmq`, `mrow`, `replay`, `i8_coopmat`, among others)
+  are read at dispatch, but through `be_.cfg()`, the backend's own copy.
 - **The prefill chunk and the KV formats** are read by the seam (placement pins,
   `kv_rows_at`, the runner); nothing in `infr-vulkan` reads `device.ubatch`.
 

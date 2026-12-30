@@ -148,13 +148,9 @@ knobs! {
     "INFR_FORCE_WAVE64"   => "kernels.vulkan.force_wave64",   Switch, Error, "1";
     "INFR_SUBGROUP_WIDTH" => "kernels.vulkan.subgroup_width", Int,    Error, "32";
 
-    // ── kernels.vulkan — GEMM / GEMV tiers ───────────────────────────────────
-    "INFR_GEMM_WARP"    => "kernels.vulkan.gemm_warp",    Switch, Error, "1";
-    "INFR_MMQ_FALLBACK" => "kernels.vulkan.mmq_fallback", Switch, Error, "1";
+    // ── kernels.vulkan — GEMV tiers ──────────────────────────────────────────
     "INFR_MMV"          => "kernels.vulkan.mmv",          Switch, Error, "1";
     "INFR_MROW"         => "kernels.vulkan.mrow",         Switch, Error, "1";
-    "INFR_F32_MROW"     => "kernels.vulkan.f32_mrow",     Switch, Error, "1";
-    "INFR_F32_V4"       => "kernels.vulkan.f32_v4",       Switch, Error, "1";
 
     // ── kernels.vulkan — DeltaNet + misc ─────────────────────────────────────
     "INFR_DELTA_STRIDED"   => "kernels.vulkan.delta_strided",       Switch, Error, "1";
@@ -728,6 +724,13 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
 ///   `submit.initial_dispatches` (where an explicit `0` is the kill switch). Held unread by
 ///   `config::tests::removed_submit_dispatches_spellings_are_not_read`. Do not add either to
 ///   `Config`.
+/// - `INFR_GEMM_WARP`, `INFR_MMQ_FALLBACK`, `INFR_F32_MROW`, `INFR_F32_V4` — DEAD, shipped since
+///   v0.1.0 (`INFR_F32_V4` since v0.4.0) and removed after v0.9.1: `kernels.vulkan.gemm_warp` moved
+///   to `gemm_warp.enabled`, `kernels.vulkan.mmq_fallback` moved to `gemm.mmq_fallback`,
+///   `kernels.vulkan.f32_mrow` moved to `gemv_f32.mrow`, and `kernels.vulkan.f32_v4` moved to
+///   `gemv_f32.v4`. Held unread by
+///   `config::tests::removed_gemm_warp_mmq_fallback_and_f32_gemv_spellings_are_not_read`. Do not add
+///   any of them to `Config`.
 pub const NOT_KNOBS: &[&str] = &[
     "INFR_CPU",
     "INFR_METAL",
@@ -855,4 +858,8 @@ pub const NOT_KNOBS: &[&str] = &[
     "INFR_ATTN_HD_SPEC",
     "INFR_KV_INLINE",
     "INFR_SUBMIT_DISPATCHES",
+    "INFR_GEMM_WARP",
+    "INFR_MMQ_FALLBACK",
+    "INFR_F32_MROW",
+    "INFR_F32_V4",
 ];

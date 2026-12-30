@@ -125,8 +125,8 @@ pub use choose::{
     MmvO4, kq_fma_gemv_rows, mmv_mrow_declared, mmv_mrow_fuseq_variant, mmv_mrow_variant,
 };
 use choose::{
-    f32_mo_tpo_log2, gemm_proj_kernel, gemm_warp_tile_choice, kq_warp_math, native_id_sg_choice,
-    native_rm_choice, native_sg_choice,
+    f32_gemv_kernel_name, f32_mo_tpo_log2, gemm_proj_kernel, gemm_warp_tile_choice, kq_warp_math,
+    native_id_sg_choice, native_rm_choice, native_sg_choice,
 };
 pub use choose_expert::moe_mmq_hi_ok;
 use choose_expert::{moe_mmq_desc, moe_mmq_tile_choice};
@@ -405,13 +405,6 @@ impl<'a> Recorder<'a> {
     /// the one that is later discarded rather than to an earlier, submitted one.
     pub(crate) fn serial(&self) -> u64 {
         self.serial
-    }
-
-    /// The Vulkan kernel-tier config this recorder steers on — BORROWED off the backend that
-    /// created it, never cloned and never re-resolved, and never read from the environment.
-    #[inline]
-    pub(crate) fn vk(&self) -> &infr_core::config::VulkanCfg {
-        &self.be.cfg().kernels.vulkan
     }
 
     /// The backend's resolved tuning set (the native-GEMV routing among it), borrowed.

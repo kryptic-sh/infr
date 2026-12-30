@@ -1,6 +1,6 @@
 device = "AMD Radeon RX 9060 XT (RADV GFX1200) (AmdRdna4, MESA_RADV)"
 match = "vendor=amd arch=AmdRdna4 driver=MESA_RADV integrated=false device_id=0x7590 cu=32 subgroup=32-64 driver_version=0x6403005"
-hash = "2d1f4643"
+hash = "9f5d99a3"
 rows = [
   "radv-rdna4-flash-bm32 [class row, maintainer] sets attn_flash.force_bm32",
   "radv-rdna4-flash-sg-rows [class row, maintainer] sets attn_flash.sg_rows",
@@ -23,6 +23,8 @@ rows = [
 "gemv_kq_fma.rows" = { value = "auto", source = "default" }
 "gemv_kq_fma.min_wg_per_cu" = { value = "4", source = "default" }
 "gemv_f32.mo_tpo_log2" = { value = "auto", source = "default" }
+"gemv_f32.mrow" = { value = "true", source = "default" }
+"gemv_f32.v4" = { value = "true", source = "default" }
 "gemv.bf16_dot" = { value = "false", source = "default" }
 "gemv.subgroup_rotate" = { value = "false", source = "default" }
 "gemv.coopvec" = { value = "false", source = "default" }
@@ -199,11 +201,13 @@ rows = [
 "submit.ubatch_rows" = { value = "1024", source = "default" }
 "submit.early_dispatches" = { value = "64", source = "default" }
 "gemm.mmq" = { value = "true", source = "default" }
+"gemm.mmq_fallback" = { value = "true", source = "default" }
 "split_k.fixed_grid" = { value = "128", source = "default" }
 "split_k.fill_per_cu" = { value = "4", source = "default" }
 "split_k.scale_by_cu" = { value = "false", source = "default" }
 "split_k.min_k" = { value = "1024", source = "default" }
 "split_k.max_splits" = { value = "8", source = "default" }
+"gemm_warp.enabled" = { value = "true", source = "default" }
 "gemm_warp.bm32_max_m" = { value = "24", source = "default" }
 "gemm_warp.bm16_max_m" = { value = "16", source = "default" }
 "gemm_warp.wide_min_grid" = { value = "128", source = "default" }

@@ -189,7 +189,7 @@ pub(in crate::adapter) fn quant_linear(
     //    ops, no f16 exts; bf16 reads stay native, no f32 upconvert).
     // All read the weight by 64-bit address, so a streamed weight takes the same tier.
     // Exercisable on coopmat hardware via INFR_COOPMAT=0 (init/capabilities.rs's force-disable
-    // test knob — drops the device feature itself, a faithful simulation). INFR_MMQ_FALLBACK=0
+    // test knob — drops the device feature itself, a faithful simulation). `gemm.mmq_fallback=false`
     // disables the WHOLE tier (every arm) for A/B against the scalar floor.
     let nc = nc_gemm_choice(nc_tier, graph, dt, gemm_ok, m, in_f, out_f, w_off);
     // A `>= 2^32`-element weight (a big-vocab lm_head/embed) can only take the CHUNKED GEMV
@@ -863,7 +863,7 @@ pub(in crate::adapter) fn linear_q8_consumer_for(
             && crate::kernels::native_gemm_warp_kernel_name(dt).is_some())
             || (out_f.is_multiple_of(64)
                 && crate::kernels::native_gemm_warp_n64_kernel_name(dt).is_some()))
-            && vk.gemm_warp;
+            && tuning.gemm_warp_enabled;
         if matches!(dt, infr_core::DType::Q4K)
             && !warp_ok
             && tuning.int8_dot_active(caps)

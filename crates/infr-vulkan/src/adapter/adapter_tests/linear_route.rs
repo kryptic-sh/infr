@@ -40,6 +40,8 @@ fn kq_tuning() -> crate::tuning::Tuning {
         moe_small_m: 8,
         moe_int8_experts: true,
         gemm_mmq: true,
+        gemm_mmq_fallback: true,
+        gemm_warp_enabled: true,
         gemm_fma_wide_min_m: 65,
         mmv_mrow_enabled: true,
         mmv_mrow_m4: true,
@@ -347,6 +349,22 @@ fn the_fp32_kq_tile_is_chosen_only_into_an_f32_prefill() {
     ));
     assert_eq!(
         nc_gemm_choice(t, &mixed, DType::Mxfp4, true, 32, 1280, 1280, 0),
+        None
+    );
+    // `gemm.mmq_fallback` off disables every non-coopmat tile (KqFma, Mmq, Fma) and stops
+    // Linears from counting as int8 for `mmq` in `prefill_is_f32_only`.
+    let fallback_off = crate::tuning::Tuning {
+        gemm_mmq_fallback: false,
+        ..kq_tuning()
+    };
+    let t = nc_tier(&caps, &vk, &fallback_off);
+    assert!(prefill_is_f32_only(t, &mixed));
+    assert_eq!(
+        nc_gemm_choice(t, &mixed, DType::Q4K, true, 32, 1024, 1024, 0),
+        None
+    );
+    assert_eq!(
+        nc_gemm_choice(t, &mixed, DType::F16, true, 32, 1024, 1024, 0),
         None
     );
 }
@@ -1023,27 +1041,26 @@ fn q2_warp_verify_refuses_f32_only_prefill() {
     assert!(prefill_is_f32_only(t_nr2, &g_m2));
 
     // Case 2: `mrow_arm` returns `None` (`m = 12`, `out_f = 12288 > m16_wide_out_f_max = 8192`),
-    // with `mmq_fallback = false` so only `q2_warp_choice` distinguishes int8 vs f32.
+    // with `gemm.mmq_fallback = false` so only `q2_warp_choice` distinguishes int8 vs f32.
     let off_cap = crate::tuning::tests::fixture_tuning_env(
         "unknown",
         &[(
             "INFR_TUNE",
-            "linear.lineup=auto,mmv_mrow.m16_wide_out_f_max=8192",
+            "linear.lineup=auto,mmv_mrow.m16_wide_out_f_max=8192,gemm.mmq_fallback=false",
         )],
     );
     let k16_cap = crate::tuning::tests::fixture_tuning_env(
         "unknown",
         &[(
             "INFR_TUNE",
-            "linear.lineup=auto,mmv_mw.q2_warp=k16_nr1,mmv_mrow.m16_wide_out_f_max=8192",
+            "linear.lineup=auto,mmv_mw.q2_warp=k16_nr1,mmv_mrow.m16_wide_out_f_max=8192,\
+             gemm.mmq_fallback=false",
         )],
     );
-    let mut vk_no_mmq = vk.clone();
-    vk_no_mmq.mmq_fallback = false;
     let mut g_m12 = prefill_graph(&[(DType::Q2_0, 12, 2048, 12288)]);
     g_m12.mtp_verify = true;
-    let t_off_nommq = nc_tier(&caps, &vk_no_mmq, &off_cap);
-    let t_k16_nommq = nc_tier(&caps, &vk_no_mmq, &k16_cap);
+    let t_off_nommq = nc_tier(&caps, &vk, &off_cap);
+    let t_k16_nommq = nc_tier(&caps, &vk, &k16_cap);
     assert_eq!(
         mrow_arm(t_off_nommq, &g_m12, DType::Q2_0, 12, 2048, 12288),
         None
@@ -1094,16 +1111,14 @@ fn exp_int8_kq_warp_verify_refuses_f32_only_prefill() {
         assert!(prefill_is_f32_only(t_int8, &g_m2), "{dt:?} prefill m=2");
 
         // Case 2: `mrow_arm` returns `None` (`m = 12`, `out_f = 12288 > m16_wide_out_f_max`),
-        // with `mmq_fallback = false` so only the `exp_int8` branch tells int8 from f32.
-        let cap = "mmv_mrow.m16_wide_out_f_max=8192";
+        // with `gemm.mmq_fallback = false` so only the `exp_int8` branch tells int8 from f32.
+        let cap = "mmv_mrow.m16_wide_out_f_max=8192,gemm.mmq_fallback=false";
         let f32_m12 = tune("f32", cap);
         let int8_m12 = tune("exp_int8", cap);
-        let mut vk_no_mmq = vk.clone();
-        vk_no_mmq.mmq_fallback = false;
         let mut g_m12 = prefill_graph(&[(dt, 12, 2048, 12288)]);
         g_m12.mtp_verify = true;
-        let t_f32 = nc_tier(&caps, &vk_no_mmq, &f32_m12);
-        let t_int8 = nc_tier(&caps, &vk_no_mmq, &int8_m12);
+        let t_f32 = nc_tier(&caps, &vk, &f32_m12);
+        let t_int8 = nc_tier(&caps, &vk, &int8_m12);
         assert_eq!(
             mrow_arm(t_int8, &g_m12, dt, 12, 2048, 12288),
             None,

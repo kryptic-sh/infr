@@ -137,16 +137,13 @@ fn cli_overrides_env() {
 #[test]
 fn absent_layer_does_not_clobber() {
     let cfg = Config::load_from_layers(&[
-        env_layer(&[
-            ("INFR_GPU_WAIT_TIMEOUT_MS", "8000"),
-            ("INFR_GEMM_WARP", "0"),
-        ]),
+        env_layer(&[("INFR_GPU_WAIT_TIMEOUT_MS", "8000"), ("INFR_FUSE_ADD", "0")]),
         // The file mentions ONLY [kv]; it must not reset the Vulkan section.
         file_layer("[kv]\nslots = 9\n"),
     ]);
     assert_eq!(cfg.kv.slots, 9);
     assert_eq!(cfg.device.gpu_wait_timeout_ms, Some(8000));
-    assert!(!cfg.kernels.vulkan.gemm_warp);
+    assert!(!cfg.kernels.vulkan.fuse_add);
     // …and everything neither layer mentioned is still the default.
     assert_eq!(cfg.device.ubatch_parallel, 256);
     assert!(cfg.kernels.vulkan.mmv);
@@ -1368,10 +1365,7 @@ fn dotted_path_setter_rejects_unknown_paths() {
     );
 
     // …and env NAMES are deliberately not accepted: they are not 1:1 with fields.
-    assert_eq!(
-        p.set_path("INFR_GEMM_WARP", "0"),
-        Err(SetPathError::Unknown)
-    );
+    assert_eq!(p.set_path("INFR_FUSE_ADD", "0"), Err(SetPathError::Unknown));
 }
 
 /// `--set` reaches the knobs with no dedicated flag, across every value grammar.
@@ -1381,7 +1375,7 @@ fn set_path_covers_every_value_grammar() {
     let cfg = Config::load_from_layers(&[
         file_layer("[device]\ndev = \"vulkan1\"\n"),
         cli_layer(&[
-            "kernels.vulkan.gemm_warp=false",   // bool
+            "kernels.vulkan.fuse_add=false",    // bool
             "kv.slots=7",                       // usize
             "sampling.temp=0.6",                // f32
             "device.ctx=32k",                   // SizeSpec
@@ -1392,7 +1386,7 @@ fn set_path_covers_every_value_grammar() {
             "serve.api_keys=hunter2,swordfish", // Option<Vec<String>> → set
         ]),
     ]);
-    assert!(!cfg.kernels.vulkan.gemm_warp);
+    assert!(!cfg.kernels.vulkan.fuse_add);
     assert_eq!(cfg.kv.slots, 7);
     assert!((cfg.sampling.temp - 0.6).abs() < 1e-6);
     assert_eq!(cfg.device.ctx, Some(crate::SizeSpec::Bytes(32 * 1024)));
@@ -1456,7 +1450,7 @@ fn toml_sections_mirror_the_struct_paths() {
          \n\
          [kernels.vulkan]\n\
          bda_chunk_elems = 2\n\
-         gemm_warp = false\n\
+         fuse_add = false\n\
          \n\
          [kernels.vulkan.tuning]\n\
          rows = false\n\
@@ -1468,7 +1462,7 @@ fn toml_sections_mirror_the_struct_paths() {
     assert_eq!(cfg.device.ctx, Some(crate::SizeSpec::Bytes(32 * 1024)));
     assert_eq!(cfg.kv.type_k, Some(crate::DType::Q8_0));
     assert_eq!(cfg.kernels.vulkan.bda_chunk_elems, Some(2));
-    assert!(!cfg.kernels.vulkan.gemm_warp);
+    assert!(!cfg.kernels.vulkan.fuse_add);
     assert!(!cfg.kernels.vulkan.tuning.rows);
     assert_eq!(cfg.multi.pipeline.as_deref(), Some(&[0usize, 1][..]));
 }
@@ -1951,6 +1945,28 @@ fn removed_submit_dispatches_spellings_are_not_read() {
     assert_not_read(
         &[("INFR_SUBMIT_DISPATCHES", "64")],
         &[("device.submit_dispatches", "64")],
+    );
+}
+
+/// The removed `kernels.vulkan.gemm_warp` (`INFR_GEMM_WARP`), `kernels.vulkan.mmq_fallback`
+/// (`INFR_MMQ_FALLBACK`), `kernels.vulkan.f32_mrow` (`INFR_F32_MROW`), and `kernels.vulkan.f32_v4`
+/// (`INFR_F32_V4`), replaced by `gemm_warp.enabled`, `gemm.mmq_fallback`, `gemv_f32.mrow`, and
+/// `gemv_f32.v4`, are not read in any layer. Turns red if any of them reappears.
+#[test]
+fn removed_gemm_warp_mmq_fallback_and_f32_gemv_spellings_are_not_read() {
+    assert_not_read(
+        &[
+            ("INFR_GEMM_WARP", "0"),
+            ("INFR_MMQ_FALLBACK", "0"),
+            ("INFR_F32_MROW", "0"),
+            ("INFR_F32_V4", "0"),
+        ],
+        &[
+            ("kernels.vulkan.gemm_warp", "false"),
+            ("kernels.vulkan.mmq_fallback", "false"),
+            ("kernels.vulkan.f32_mrow", "false"),
+            ("kernels.vulkan.f32_v4", "false"),
+        ],
     );
 }
 
@@ -3044,7 +3060,7 @@ fn a_section_written_as_anything_but_a_table_is_refused() {
     for (text, section) in [
         ("[[serve]]\nmax_reply_tokens = 1\n", "serve"),
         ("serve = 5\n", "serve"),
-        ("[[kernels.vulkan]]\ngemm_warp = false\n", "kernels.vulkan"),
+        ("[[kernels.vulkan]]\nfuse_add = false\n", "kernels.vulkan"),
     ] {
         let refused = file::parse_str(text, Path::new("infr.toml")).unwrap_err();
         let want = format!("must be written as `[{section}]`");

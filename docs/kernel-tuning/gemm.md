@@ -188,8 +188,8 @@ One-row decode and small-`m` multi-row GEMVs are unaffected.
 Gives `Q2_0` / `PQ2_0` prefill the `native_gemm_warp` tiles (`_n128_ag`,
 `_sk_ag`, `_ag` under `gemm_warp.wide_tile`, and `_fa` twins under
 `gemm.coopmat_fresh_acc`) in place of the 64x64 `native_gemm_q2_0` /
-`native_gemm_pq2_0` tile. Requires `kernels.vulkan.gemm_warp`, `in_f % 64 == 0`,
-and `out_f % 128 == 0` (other shapes keep the 64x64 tile). Has no residual build
+`native_gemm_pq2_0` tile. Requires `gemm_warp.enabled`, `in_f % 64 == 0`, and
+`out_f % 128 == 0` (other shapes keep the 64x64 tile). Has no residual build
 (`Linear+Add` runs unfused). `gemm_i8cm_kq.enabled` takes covered shapes ahead
 of it, and by default chunks of `2..=16` rows take `mmv_mrow`
 (`mmv_mrow.max_m`), so the GEMM starts at 17 rows. Parity test:
@@ -238,6 +238,10 @@ Fewest rows (`m`) that take the 8-warp `BN=256` f16 projection GEMM
 
 ## Cooperative-matrix warp tiles and split-K (`gemm_warp.*`, `split_k.*`)
 
+- **`gemm_warp.enabled`:** `bool`, default `true`. Enables the coopmat warp-tile
+  prefill GEMM builds (`native_gemm_warp_*`, `A_GLOBAL`, direct-A, split-K, and
+  the f16 projection warptile); `false` falls back to the 64x64
+  cooperative-matrix tiles (or `matmul_mmq_q4k` for `Q4_K`).
 - **`gemm_warp.bm32_max_m`:** `0..=256`, default `24`. Max token rows `m`
   selecting the `BM=32` coopmat warp-GEMM tile over `BM=64` (`0` disables
   `BM=32`).
@@ -343,8 +347,19 @@ Turns on the non-coopmat tier's dense dp4a prefill GEMM (`native_gemm_mmq_*`
 tile, `NcGemm::Mmq`) and the coopmat tier's `Q4_K` `matmul_mmq_q4k` arm. Off, a
 `Linear` the non-coopmat tier would give that tile takes `gemm.kq_fma` where its
 plan covers the shape, else the fma warptile or the scalar GEMV; the coopmat
-tier's `Q4_K` `Linear` keeps `native_warp_gemm`. `kernels.vulkan.mmq_fallback`
-(`INFR_MMQ_FALLBACK=0`) turns the whole non-coopmat tier off.
+tier's `Q4_K` `Linear` keeps `native_warp_gemm`. `gemm.mmq_fallback = false`
+turns the whole non-coopmat tier off.
+
+### `gemm.mmq_fallback`
+
+- **Type / default:** `bool`, default `true`.
+
+Turns on the non-coopmat tiled prefill GEMM tier: `false` turns off all three of
+its tiles (the dp4a `mmq`, the fp32 K-quant `kq_fma`, and the fma warptile),
+and, in the check that decides whether a prefill is f32-only, a `Linear` no
+longer counts as int8 for want of the `mmq` tile. Unlike `gemm.mmq` (which only
+removes the coopmat `Q4_K` `matmul_mmq_q4k` arm and the non-coopmat `mmq` tile),
+this disables the entire non-coopmat tiled prefill tier.
 
 ### `gemm.mmq_lo@<format>`
 

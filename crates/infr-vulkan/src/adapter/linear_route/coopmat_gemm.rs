@@ -70,7 +70,7 @@ fn gemm_eligibility(c: &QuantCall<'_, '_>) -> GemmEligibility {
         && (crate::kernels::native_gemm_warp_n64_kernel_name(dt).is_some()
             || (crate::kernels::native_gemm_warp_on(be_.tuning(), dt)
                 && crate::kernels::native_gemm_warp_n64_ag_kernel_name(dt).is_some()));
-    let warp_ok = (warp_n128 || warp_n64) && be_.cfg().kernels.vulkan.gemm_warp;
+    let warp_ok = (warp_n128 || warp_n64) && be_.tuning().gemm_warp_enabled;
     let f8_wide = out_f.is_multiple_of(256) && in_f.is_multiple_of(32);
     let f8_narrow = !f8_wide && out_f.is_multiple_of(128) && in_f.is_multiple_of(64);
     let f8cm_ok = matches!(dt, infr_core::DType::Q8_0)
@@ -606,7 +606,7 @@ fn native_warp_gemm(
             && crate::kernels::native_gemm_warp_ag_kernel_name(dt).is_some())
             || (out_f.is_multiple_of(64)
                 && crate::kernels::native_gemm_warp_n64_ag_kernel_name(dt).is_some()))
-        && be_.cfg().kernels.vulkan.gemm_warp;
+        && be_.tuning().gemm_warp_enabled;
     let act_scale_row = be_.tuning().gemm_act_scale.is_row();
     let a16 = if use_ag {
         let mpad = m.div_ceil(64) * 64;

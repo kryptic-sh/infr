@@ -343,3 +343,26 @@ pub(super) fn f32_mo_tpo_log2(t: &crate::tuning::Tuning, in_f: usize) -> u32 {
     t.gemv_f32_mo_tpo_log2
         .unwrap_or(if in_f / 4 >= 128 { 6 } else { 5 })
 }
+
+/// Which f32 GEMV build `linear_f32_at` dispatches for `rows` × `in_f` when 16-byte aligned.
+pub(super) fn f32_gemv_kernel_name(
+    t: &crate::tuning::Tuning,
+    rows: usize,
+    in_f: usize,
+) -> &'static str {
+    let v4 = in_f.is_multiple_of(4) && t.gemv_f32_v4;
+    let mrow = rows > 1 && t.gemv_f32_mrow;
+    if rows == 1 && v4 && t.gemv_kq_fma {
+        "native_gemv_f32_mo"
+    } else if rows == 1 && v4 {
+        "native_gemv_f32_v4"
+    } else if mrow && v4 && rows <= 4 {
+        "native_gemv_f32_mrow4_v4"
+    } else if mrow && v4 {
+        "native_gemv_f32_mrow8_v4"
+    } else if mrow {
+        "native_gemv_f32_mrow8"
+    } else {
+        "native_gemv_f32"
+    }
+}

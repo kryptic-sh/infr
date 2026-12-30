@@ -119,7 +119,7 @@ pub(in crate::adapter) fn prefill_is_f32_only(t: NcTier<'_>, graph: &Graph) -> b
             }
             let gemm_ok = out_f.is_multiple_of(64) && in_f.is_multiple_of(32);
             !(gemm_ok
-                && t.vk.mmq_fallback
+                && t.tuning.gemm_mmq_fallback
                 && !t.caps.f16_coopmat()
                 && t.tuning.int8_dot_active(t.caps)
                 && t.tuning.gemm_mmq
@@ -198,7 +198,7 @@ pub(in crate::adapter) fn prefill_is_f32_only(t: NcTier<'_>, graph: &Graph) -> b
 pub(in crate::adapter) fn kq_f32_prefill(t: NcTier<'_>, graph: &Graph) -> bool {
     t.tuning.gemm_kq_fma
         && !t.caps.f16_coopmat()
-        && t.vk.mmq_fallback
+        && t.tuning.gemm_mmq_fallback
         && prefill_is_f32_only(
             if graph.mtp_verify {
                 t

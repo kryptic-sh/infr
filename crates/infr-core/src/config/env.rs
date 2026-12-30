@@ -300,12 +300,8 @@ fn vulkan(get: Get, v: &mut PartialVulkanCfg) -> Result<(), ConfigError> {
         v.subgroup_width = Some(Some(width));
     }
 
-    v.gemm_warp = switch(get, "INFR_GEMM_WARP")?;
-    v.mmq_fallback = switch(get, "INFR_MMQ_FALLBACK")?;
     v.mmv = switch(get, "INFR_MMV")?;
     v.mrow = switch(get, "INFR_MROW")?;
-    v.f32_mrow = switch(get, "INFR_F32_MROW")?;
-    v.f32_v4 = switch(get, "INFR_F32_V4")?;
 
     v.delta_strided = switch(get, "INFR_DELTA_STRIDED")?;
     v.push_desc = switch(get, "INFR_PUSH_DESC")?;

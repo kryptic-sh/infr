@@ -91,6 +91,16 @@ Pins log2 of the threads per output of `native_gemv_f32_mo` (taken under
 `gemv.kq_fma`). `auto` takes `6` (64 threads) where a row gives every thread two
 vec4s (`in_f / 4 >= 128`), else `5` (32 threads).
 
+### `gemv_f32.mrow` and `gemv_f32.v4`
+
+- **`gemv_f32.mrow`:** `bool`, default `true`. Enables the row-tiled builds
+  (several rows per workgroup, `native_gemv_f32_mrow*`) of the f32 GEMV when
+  `rows > 1`; `false` keeps single-row dispatches.
+- **`gemv_f32.v4`:** `bool`, default `true`. Enables the vec4 K stream of the
+  f32 GEMV (`native_gemv_f32_mo`, `native_gemv_f32_v4`, and
+  `native_gemv_f32_mrow*_v4`) when `in_f` is a multiple of `4`; `false` falls
+  back to scalar K-reads.
+
 ### `gemv.kq_warp`
 
 - **Type / default:** `bool`, default `false`; enabled on the NVIDIA MX550

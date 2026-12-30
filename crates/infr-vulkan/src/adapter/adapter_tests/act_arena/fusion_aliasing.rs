@@ -654,8 +654,10 @@ fn a_fused_linear_add_keeps_its_scratch_off_the_adds_output() {
             mmv_mw_min_elems: 0,
             mmv_mrow_enabled: false,
             gemm_mmq: true,
+            gemm_mmq_fallback: true,
             // Quantized weights reach the warp GEMM, and its `lin_a16`, only with this on.
             gemm_quant_coopmat: coopmat,
+            gemm_warp_enabled: true,
             rmsnorm_fuse_q8: true,
             rmsnorm_fuse_q8_max_dim: 4096,
             rmsnorm_fuse_q8_wide_min_rows: crate::tuning::DEFAULT_RMSNORM_FUSE_Q8_WIDE_MIN_ROWS,

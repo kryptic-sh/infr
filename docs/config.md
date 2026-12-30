@@ -39,8 +39,8 @@ Finding no file at all is a no-op, never an error.
 ### Format
 
 TOML. The section path is the struct path, so a key's full name is exactly what
-`--set` takes: `[kernels.vulkan] gemm_warp = false` is
-`--set kernels.vulkan.gemm_warp=false`.
+`--set` takes: `[kernels.vulkan] mmv = false` is
+`--set kernels.vulkan.mmv=false`.
 
 The file speaks the **positive** field names. A feature that is on by default is
 turned off with `false` here, and with `0` in its variable:
@@ -58,7 +58,7 @@ type_v = "q8_0"
 cache = "8g"         # force the paged expert cache with an 8 GiB budget
 
 [kernels.vulkan]
-gemm_warp = false    # as INFR_GEMM_WARP=0 does
+mmv = false    # as INFR_MMV=0 does
 
 [multi]
 pipeline = [0, 1]    # or ["Vulkan0", "Vulkan1"]
@@ -88,7 +88,7 @@ stderr and ignored**, with a did-you-mean:
 
 ```
 [infr] config: unknown key `bogus` (ignored)
-[infr] config: unknown key `kernels.vulkan.gemm_wrap` (ignored) — did you mean `kernels.vulkan.gemm_warp`?
+[infr] config: unknown key `kernels.vulkan.fues_add` (ignored) — did you mean `kernels.vulkan.fuse_add`?
 ```
 
 That is deliberate: a config file written for a newer infr must not hard-fail on
@@ -154,7 +154,7 @@ infr run "$M" "hi" --set kv.type_k=q8_0 --set kv.type_v=q8_0
   — you typed it for this run, so silently ignoring it would give you a wrong
   answer with no second chance to notice):
   ```
-  Error: unknown config path `kernels.vulkan.gemm_wrap` — did you mean `kernels.vulkan.gemm_warp`?
+  Error: unknown config path `kernels.vulkan.fues_add` — did you mean `kernels.vulkan.fuse_add`?
   ```
 - The **same path twice** is an error, not a silent last-wins:
   ```
@@ -378,13 +378,13 @@ and these exist to force one off when bisecting a correctness or perf problem.
   AMD GCN takes on a device that can pin 32) and `subgroup_width`
   (`INFR_SUBGROUP_WIDTH`: optional subgroup width override — `4`, `8`, `16`,
   `32`, or `64` — required to opt in on 4-wide-only devices or to force a
-  supported narrower width / native 64 on a wider device), GEMM/GEMV tiers
-  (`gemm_warp`, `mmv`, `mrow`), and the plumbing switches (`push_desc`,
-  `pipeline_cache_disk`, `replay`, `vram_guard`, the BDA chunk caps). Note
-  `f16 = false` also disables coopmat regardless of `coopmat`, matching
-  `INFR_F16=0`'s effect today. The hardware-shaped numbers (split counts,
-  thresholds, rows per workgroup, subgroup pins) are per-device tuning
-  parameters, set under `[kernels.vulkan.tune]`; see the next section.
+  supported narrower width / native 64 on a wider device), GEMV tiers (`mmv`,
+  `mrow`), and the plumbing switches (`push_desc`, `pipeline_cache_disk`,
+  `replay`, `vram_guard`, the BDA chunk caps). Note `f16 = false` also disables
+  coopmat regardless of `coopmat`, matching `INFR_F16=0`'s effect today. The
+  hardware-shaped numbers (split counts, thresholds, rows per workgroup,
+  subgroup pins) are per-device tuning parameters, set under
+  `[kernels.vulkan.tune]`; see the next section.
 - **`[kernels.metal]`** — the Apple backend's native/CMM/RT kernel families per
   dtype, plus `deltanet`, `moe` and `pipeline_cache` (persist the compiled
   `MTLComputePipelineState`s as an `MTLBinaryArchive` under `~/.cache/infr`, so
@@ -461,9 +461,6 @@ read the words of every [boolean variable](#boolean-variables):
 
 | key               | env                    | default | what it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
 | ----------------- | ---------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `mmq_fallback`    | `INFR_MMQ_FALLBACK`    | on      | the non-coopmat tiled prefill GEMM tier: off turns off all three of its tiles (the dp4a `mmq`, the fp32 K-quant `kq_fma` and the fma warptile), and, in the check that decides whether a prefill is f32-only, a `Linear` no longer counts as int8 for want of the `mmq` tile. `mmq` is a different switch: it turns off the coopmat tier's Q4_K `matmul_mmq_q4k` arm                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| `f32_mrow`        | `INFR_F32_MROW`        | on      | the row-tiled builds (several rows per workgroup) of the f32 GEMV                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| `f32_v4`          | `INFR_F32_V4`          | on      | the vec4 K stream of the f32 GEMV                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | `delta_strided`   | `INFR_DELTA_STRIDED`   | off     | experimental: emit the strided `Op::DeltaNet` for decode and prefill, only on a backend that reads the strided q/k/v                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `moe_sm_pool`     | `INFR_MOE_SM_POOL`     | on      | take the small-batch MoE path's router, top-k, gate/up, activation and output scratch buffers from a pool; off, each MoE layer gets fresh zero-filled ones (an A/B correctness oracle)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `gpu_pos`         | `INFR_GPU_POS`         | on      | advance the decode position on the device, so a replay needs no host position read or params upload; off keeps those per replay                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |

@@ -196,7 +196,7 @@ fn collect_float_linear(
         if splits > 1
             && in_f.is_multiple_of(64)
             && crate::kernels::native_gemm_warp_sk_kernel_name(dt).is_some()
-            && env.vk.gemm_warp
+            && env.tuning.gemm_warp_enabled
         {
             let mpad = m.div_ceil(64) * 64;
             b.add_op_local(op_idx, "splitk_part", splits * mpad * out_f * 4);
@@ -429,7 +429,7 @@ fn collect_coopmat_gemm(
         && crate::kernels::native_gemm_warp_kernel_name(dt).is_some())
         || (out_f.is_multiple_of(64)
             && crate::kernels::native_gemm_warp_n64_kernel_name(dt).is_some()))
-        && env.vk.gemm_warp;
+        && env.tuning.gemm_warp_enabled;
     let f8_wide = out_f.is_multiple_of(256) && in_f.is_multiple_of(32);
     let f8_narrow = !f8_wide && out_f.is_multiple_of(128) && in_f.is_multiple_of(64);
     let f8cm_ok = matches!(dt, infr_core::DType::Q8_0)
@@ -515,7 +515,7 @@ fn collect_coopmat_gemm(
             && crate::kernels::native_gemm_warp_ag_kernel_name(dt).is_some())
             || (out_f.is_multiple_of(64)
                 && crate::kernels::native_gemm_warp_n64_ag_kernel_name(dt).is_some()))
-        && env.vk.gemm_warp;
+        && env.tuning.gemm_warp_enabled;
     let mpad = m.div_ceil(64) * 64;
     if use_ag {
         if env.tuning.gemm_act_scale.is_row() {

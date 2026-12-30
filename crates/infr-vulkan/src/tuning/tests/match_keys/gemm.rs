@@ -800,3 +800,46 @@ fn q2_warp_is_off_unless_set() {
         }
     }
 }
+
+/// `gemm_warp.enabled` and `gemm.mmq_fallback` default to `true` on every fixture and take
+/// overrides from `INFR_TUNE`, `[kernels.vulkan.tune]`, and `--set` (precedence: cli > env >
+/// config).
+#[test]
+fn gemm_warp_enabled_and_mmq_fallback_default_on_and_take_overrides() {
+    for (id, f) in fixtures() {
+        let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
+        assert!(r.tuning.gemm_warp_enabled, "{id}");
+        assert!(r.tuning.gemm_mmq_fallback, "{id}");
+        let off = resolve_with(
+            &f,
+            &env_cfg(&[(
+                "INFR_TUNE",
+                "gemm_warp.enabled=false,gemm.mmq_fallback=false",
+            )]),
+            table::builtin(),
+            None,
+        )
+        .unwrap();
+        assert!(!off.tuning.gemm_warp_enabled, "{id}");
+        assert!(!off.tuning.gemm_mmq_fallback, "{id}");
+    }
+    let facts = fixture("unknown");
+    let file = Config::load_from_layers(&[file_layer(
+        "[kernels.vulkan.tune]\n\"gemm_warp.enabled\" = false\n\"gemm.mmq_fallback\" = false\n",
+    )]);
+    let r = resolve_with(&facts, &file, table::builtin(), None).unwrap();
+    assert!(!r.tuning.gemm_warp_enabled);
+    assert!(!r.tuning.gemm_mmq_fallback);
+    let cli = Config::load_from_layers(&[
+        file_layer(
+            "[kernels.vulkan.tune]\n\"gemm_warp.enabled\" = false\n\"gemm.mmq_fallback\" = false\n",
+        ),
+        cli_layer(&[
+            "kernels.vulkan.tune.gemm_warp.enabled=true",
+            "kernels.vulkan.tune.gemm.mmq_fallback=true",
+        ]),
+    ]);
+    let r = resolve_with(&facts, &cli, table::builtin(), None).unwrap();
+    assert!(r.tuning.gemm_warp_enabled);
+    assert!(r.tuning.gemm_mmq_fallback);
+}

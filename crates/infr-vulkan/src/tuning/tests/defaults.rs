@@ -176,6 +176,10 @@ fn defaults_are_the_pre_table_rules() {
         // The three default-on per-route int8 switches turn a route off alone; `mmv_decode.enabled`
         // defaults off (opt-in, folded from `kernels.vulkan.mmv_decode`).
         assert!(t.gemm_mmq, "{id}");
+        assert!(t.gemm_mmq_fallback, "{id}");
+        assert!(t.gemm_warp_enabled, "{id}");
+        assert!(t.gemv_f32_mrow, "{id}");
+        assert!(t.gemv_f32_v4, "{id}");
         assert!(t.mmv_mrow_enabled, "{id}");
         assert!(t.mmv_mrow_m4, "{id}");
         assert!(t.mmv_mrow_m16, "{id}");

@@ -29,7 +29,7 @@
 //! Runs on any Vulkan device (select it with `INFR_DEV`); the route each case expects follows the
 //! device's capabilities (f16 coopmat, shaderFloat16) and its `gemm.float_coopmat` and
 //! `gemm.coopmat_fresh_acc`, which table rows set per card. It assumes the default kernel config
-//! otherwise (`kernels.vulkan.gemm_warp` among it). The prefill also runs on the float coopmat
+//! otherwise (`gemm_warp.enabled` among it). The prefill also runs on the float coopmat
 //! route with both pinned, once with the fresh accumulator off and once with it on, which keeps
 //! the plain kernels and their `_fa` twins covered on every card that has them.
 //!
@@ -131,7 +131,7 @@ impl Case {
             DType::F16 if gemm && caps.f16_coopmat() && flag(be, "gemm.float_coopmat") => {
                 // The split-K warptile where the planner splits (and its 64-wide k stage fits),
                 // else `native_gemm_f16`, either in its fresh-accumulator twin where that is on.
-                // Assumes the default `kernels.vulkan.gemm_warp`.
+                // Assumes the default `gemm_warp.enabled`.
                 let split = be.split_k_splits(self.m, self.in_f, self.out_f) > 1
                     && self.in_f.is_multiple_of(64);
                 match (split, flag(be, "gemm.coopmat_fresh_acc")) {

@@ -1,7 +1,7 @@
 //! The config-file layer: TOML → [`PartialConfig`], plus the file lookup.
 //!
 //! **Format.** Section path == struct path, and the file speaks the POSITIVE field names —
-//! `gemm_warp = false` — and so does the environment (`INFR_GEMM_WARP=0`).
+//! `mmv = false` — and so does the environment (`INFR_MMV=0`).
 //!
 //! ```toml
 //! [device]
@@ -11,7 +11,7 @@
 //! type_k = "q8_0"
 //!
 //! [kernels.vulkan]
-//! gemm_warp = false
+//! mmv = false
 //! ```
 //!
 //! **Lookup (first EXISTING file wins, no merging across files):**

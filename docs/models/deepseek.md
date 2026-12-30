@@ -651,9 +651,9 @@ dense-Linear arm a Q4_K prefill can take on this box (`nc_mmq` needs
 56-row MoE onto `linear_native_id_multi`'s native-block f32 GEMVs instead of
 `quant_q8_gather` + `matmul_mmq_experts`; the m=1 decode GEMV was already
 `linear_native` on AMD (`mmv_mw_choice` returns `None`, `mmv_decode.enabled`
-defaults off), which is why tg64 is flat across all three rows. `gemm_warp` off
-on top of the f16 row changed the output BIT-IDENTICALLY (cos 0.951823 twice),
-i.e. no warp-tile shape was in play to begin with.
+defaults off), which is why tg64 is flat across all three rows.
+`gemm_warp.enabled` off on top of the f16 row changed the output BIT-IDENTICALLY
+(cos 0.951823 twice), i.e. no warp-tile shape was in play to begin with.
 
 **2. llama.cpp's Vulkan backend uses the SAME int8 activation prepass here.**
 Read at pin 030ebb5. `ggml_vk_mul_mat_q_f16`

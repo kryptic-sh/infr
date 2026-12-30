@@ -224,29 +224,15 @@ impl<'a> Recorder<'a> {
     ///
     /// One row with a vec4-wide `in_f` takes `native_gemv_f32_mo` where the tuning parameter
     /// `gemv.kq_fma` is on (devices without an accelerated int8 dot), else `native_gemv_f32_v4`.
-    /// The two escapes govern different things: `INFR_F32_MROW=0` (`f32_mrow`) turns off the
-    /// ROW-TILED builds (several rows per workgroup, `rows > 1`), `INFR_F32_V4=0` (`f32_v4`) the
+    /// The two escapes govern different things: `gemv_f32.mrow=false` turns off the
+    /// ROW-TILED builds (several rows per workgroup, `rows > 1`), `gemv_f32.v4=false` the
     /// vec4 K stream. The one-row vec4 build has no row tiling, so only the vec4 escape reaches it.
     /// It exists because the MoE router GEMV sits on decode's critical path once per layer and
     /// launches only out_f workgroups (64 on ERNIE-4.5-21B-A3B), so it is latency-bound like the
     /// small-m prefill shapes the vec4 tiles were made for: measured 12.0 → 4.5 us per call on the
     /// RX 7900 XTX with `INFR_PROF_OPS`.
     pub fn linear_f32_kernel(&self, rows: usize, in_f: usize) -> &'static str {
-        let v4 = in_f.is_multiple_of(4) && self.vk().f32_v4;
-        let mrow = rows > 1 && self.vk().f32_mrow;
-        if rows == 1 && v4 && self.tuning().gemv_kq_fma {
-            "native_gemv_f32_mo"
-        } else if rows == 1 && v4 {
-            "native_gemv_f32_v4"
-        } else if mrow && v4 && rows <= 4 {
-            "native_gemv_f32_mrow4_v4"
-        } else if mrow && v4 {
-            "native_gemv_f32_mrow8_v4"
-        } else if mrow {
-            "native_gemv_f32_mrow8"
-        } else {
-            "native_gemv_f32"
-        }
+        f32_gemv_kernel_name(self.tuning(), rows, in_f)
     }
 
     /// Decode (m=1) f32 GEMV over `native_gemv_f32_mo.comp` with `2^tpo_log2` threads per output
@@ -298,7 +284,7 @@ impl<'a> Recorder<'a> {
     }
 
     /// Arena-addressed body of [`Self::linear_f32`] — mirrors the eager dispatcher's mrow/vec4
-    /// variant routing (same env escapes) so parity comparisons land on the same kernel.
+    /// variant routing (same tuning escapes) so parity comparisons land on the same kernel.
     /// Production routes here through [`Self::linear_f32`] (the weight's own BDA address); parity
     /// tests call it directly with an explicit arena address.
     pub fn linear_f32_at(

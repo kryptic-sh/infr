@@ -232,12 +232,24 @@ mod tests {
     fn kernel_override_preserves_device_selection() {
         let mut cfg = Config::default();
         cfg.device.dev = Some("Vulkan1".into());
-        cfg.kernels.vulkan.gemm_warp = true;
-        cfg.kernels.vulkan.mmq_fallback = false;
-        let cfg = configure(cfg, |v| v.gemm_warp = false);
+        cfg.kernels.vulkan.mmv = true;
+        cfg.kernels.vulkan.mrow = false;
+        let cfg = configure(cfg, |v| {
+            v.mmv = false;
+            v.tune.pin("gemm_warp.enabled", "false");
+        });
         assert_eq!(cfg.device.dev.as_deref(), Some("Vulkan1"));
-        assert!(!cfg.kernels.vulkan.gemm_warp);
-        assert!(!cfg.kernels.vulkan.mmq_fallback);
+        assert!(!cfg.kernels.vulkan.mmv);
+        assert!(!cfg.kernels.vulkan.mrow);
+        assert_eq!(
+            cfg.kernels
+                .vulkan
+                .tune
+                .entries
+                .last()
+                .map(|e| (e.key.as_str(), e.value.as_str())),
+            Some(("gemm_warp.enabled", "false"))
+        );
     }
 
     #[test]

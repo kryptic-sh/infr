@@ -114,3 +114,40 @@ fn kq_warp_act_defaults_f32_on_every_device_and_takes_exp_int8_by_override() {
         "gemv.kq_warp_act=f16 should be rejected"
     );
 }
+
+/// `gemv_f32.mrow` and `gemv_f32.v4` default to `true` on every fixture and take overrides from
+/// `INFR_TUNE`, `[kernels.vulkan.tune]`, and `--set` (precedence: cli > env > config).
+#[test]
+fn gemv_f32_mrow_and_v4_default_on_and_take_overrides() {
+    for (id, f) in fixtures() {
+        let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
+        assert!(r.tuning.gemv_f32_mrow, "{id}");
+        assert!(r.tuning.gemv_f32_v4, "{id}");
+        let off = resolve_with(
+            &f,
+            &env_cfg(&[("INFR_TUNE", "gemv_f32.mrow=false,gemv_f32.v4=false")]),
+            table::builtin(),
+            None,
+        )
+        .unwrap();
+        assert!(!off.tuning.gemv_f32_mrow, "{id}");
+        assert!(!off.tuning.gemv_f32_v4, "{id}");
+    }
+    let facts = fixture("unknown");
+    let file = Config::load_from_layers(&[file_layer(
+        "[kernels.vulkan.tune]\n\"gemv_f32.mrow\" = false\n\"gemv_f32.v4\" = false\n",
+    )]);
+    let r = resolve_with(&facts, &file, table::builtin(), None).unwrap();
+    assert!(!r.tuning.gemv_f32_mrow);
+    assert!(!r.tuning.gemv_f32_v4);
+    let cli = Config::load_from_layers(&[
+        file_layer("[kernels.vulkan.tune]\n\"gemv_f32.mrow\" = false\n\"gemv_f32.v4\" = false\n"),
+        cli_layer(&[
+            "kernels.vulkan.tune.gemv_f32.mrow=true",
+            "kernels.vulkan.tune.gemv_f32.v4=true",
+        ]),
+    ]);
+    let r = resolve_with(&facts, &cli, table::builtin(), None).unwrap();
+    assert!(r.tuning.gemv_f32_mrow);
+    assert!(r.tuning.gemv_f32_v4);
+}

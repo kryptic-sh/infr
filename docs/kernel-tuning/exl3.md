@@ -97,11 +97,11 @@ cooperative-matrix GEMM on a device that has it (`native_gemm_f16`, or
 activations to f16 after the `suh` rotation, which spreads a first token's
 massive activation over every lane; off, the linear takes `native_gemm_fma_f16`
 (f32 activations, the same f16 `W_hat`), the GEMM a device without f16
-cooperative matrices already runs. With `kernels.vulkan.mmq_fallback` off, the
-non-coopmat tier is off too and these rows take the per-row GEMV instead,
-slower. It reaches only this linear: no other model's GEMM choice changes. On
-the RX 7900 XTX (Vulkan0, RADV) with it on, `gpu_seam_tolerance_exl3_qwen3`
-fails at prefill position 0 and with it off passes
+cooperative matrices already runs. With `gemm.mmq_fallback` off, the non-coopmat
+tier is off too and these rows take the per-row GEMV instead, slower. It reaches
+only this linear: no other model's GEMM choice changes. On the RX 7900 XTX
+(Vulkan0, RADV) with it on, `gpu_seam_tolerance_exl3_qwen3` fails at prefill
+position 0 and with it off passes
 ([`internals/model-formats.md`](../internals/model-formats.md), "On Vulkan").
 Its cost in prefill speed on the RX 7900 XTX is the native coopmat column above
 (the fma route costs 0.72x of it at pp512, 0.88x at d16384); the RX 9060 XT is

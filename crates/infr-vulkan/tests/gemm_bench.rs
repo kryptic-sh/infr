@@ -187,7 +187,7 @@ fn gemm_builds_of_the_benches_write_zeros_from_zero_inputs() {
     const SPLITS: usize = 2;
     let pinned = |fresh: bool, wide: bool, warp: bool| {
         be_with(move |v| {
-            v.gemm_warp = warp;
+            v.tune.pin("gemm_warp.enabled", &warp.to_string());
             v.tune.pin("gemm.coopmat_fresh_acc", &fresh.to_string());
             v.tune.pin("gemm_warp.bm32_max_m", "24");
             v.tune.pin("gemm_warp.bm16_max_m", "16");
@@ -368,7 +368,7 @@ fn q4k_gemm_variants_bench() {
     }
     let reps = 20usize;
     // `mmq` = the dp4a int8 arm; `native` = `matmul_native`, whose tile pick reads
-    // `kernels.vulkan.gemm_warp` off the backend it is recorded on.
+    // `gemm_warp.enabled` off the backend it is recorded on.
     let run = |be: &VulkanBackend, name: &str, mmq: bool| {
         if !supported(
             if mmq {
@@ -430,7 +430,7 @@ fn q4k_gemm_variants_bench() {
 
     let be = be_with(|_| {});
     run(&be, "mmq", true);
-    let be64 = be_with(|v| v.gemm_warp = false);
+    let be64 = be_with(|v| v.tune.pin("gemm_warp.enabled", "false"));
     run(&be64, "no-warp-config", false);
     run(&be, "default-config", false);
 }
@@ -507,10 +507,13 @@ fn qwen3_gemm_inventory_bench() {
         (1024, 6144, 28),                // gate+up (combined)
         (3072, 1024, 28),                // down
     ];
-    // One backend per tile tier (`kernels.vulkan.gemm_warp`), each with its own buffers.
+    // One backend per tile tier (`gemm_warp.enabled`), each with its own buffers.
     for (variant, be) in [
         ("default-config", be_with(|_| {})),
-        ("no-warp-config", be_with(|v| v.gemm_warp = false)),
+        (
+            "no-warp-config",
+            be_with(|v| v.tune.pin("gemm_warp.enabled", "false")),
+        ),
     ] {
         if !supported(be.capabilities().f16_coopmat(), variant) {
             continue;

@@ -520,6 +520,7 @@ fn the_q2_warp_scratch_is_planned_only_where_the_warp_tiles_run() {
             for on in [false, true] {
                 let tuning = crate::tuning::Tuning {
                     gemm_quant_coopmat: true,
+                    gemm_warp_enabled: true,
                     gemm_q2_warp: [on; crate::tuning::Q2_DTYPES.len()],
                     split_k_fixed_grid: 128,
                     split_k_min_k: 1024,

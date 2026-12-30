@@ -1387,9 +1387,9 @@ Float runs, ERNIE):
 - **The integrated GPU**: the same, plus the dense prefill GEMM
   (`native_gemm_mmq_q4k_streamed`, `native_gemm_mmq_q5k`,
   `native_gemm_mmq_q6k_streamed`). `nc_gemm_choice` gives it the int8 `mmq` tile
-  whenever `i8_dot` is on and `gemm.mmq` is on; with
-  `kernels.vulkan.mmq_fallback` off it returns no tile and the dense prefill
-  takes the float GEMVs (`linear_native_routed_at`).
+  whenever `i8_dot` is on and `gemm.mmq` is on; with `gemm.mmq_fallback` off it
+  returns no tile and the dense prefill takes the float GEMVs
+  (`linear_native_routed_at`).
 
 **The configurations measured** (`measure_gpu_tolerance`; the last four are
 `DIAGNOSIS_CONFIGS` in `crates/infr-llama/tests/support/forced.rs`, scored by no
@@ -1408,10 +1408,10 @@ path, and all with the packed int8 dot set on over a table row):
   kernel and measures what `gpu-float-ub32` does, figure for figure; on the
   integrated GPU it leaves the dense prefill GEMM on int8 alone.
 - `gpu-ub32-both-float-nofallback`: `gpu-ub32-both-float` with
-  `kernels.vulkan.mmq_fallback` off, so the integrated GPU's dense prefill takes
-  the float GEMVs; `i8_dot` stays on. Run on the integrated GPU only (a second
-  round the same day): its kernel list is the Float run's, kernel for kernel, on
-  both models, and no int8 kernel is built.
+  `gemm.mmq_fallback` off, so the integrated GPU's dense prefill takes the float
+  GEMVs; `i8_dot` stays on. Run on the integrated GPU only (a second round the
+  same day): its kernel list is the Float run's, kernel for kernel, on both
+  models, and no int8 kernel is built.
 
 That a configuration runs the kernels it names was read off its kernel list
 (`INFR_TOL_ROWS=1`: ERNIE, one prompt, each device; the second round, both

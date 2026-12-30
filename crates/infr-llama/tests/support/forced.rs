@@ -858,7 +858,7 @@ pub const DIAGNOSIS_CONFIGS: &[GpuConfig] = &[
     // (`quant_q8.experts_hi` off). A device without cooperative matrices keeps its dense prefill
     // GEMM on int8 here too: `nc_gemm_choice` picks the int8 `mmq` tile on `i8_dot` and
     // `gemm.mmq`, which also gates the coopmat tier's Q4_K arm;
-    // only `mmq_fallback` off takes that GEMM away (the last entry).
+    // only `gemm.mmq_fallback` off takes that GEMM away (the last entry).
     GpuConfig {
         name: "gpu-ub32-dense-float",
         edit: dense_float_ub32,
@@ -871,14 +871,14 @@ pub const DIAGNOSIS_CONFIGS: &[GpuConfig] = &[
         edit: both_float_ub32,
         reference_kv: None,
     },
-    // Both halves with the non-coopmat tiled GEMM off (`mmq_fallback`), so a device without
+    // Both halves with the non-coopmat tiled GEMM off (`gemm.mmq_fallback`), so a device without
     // cooperative matrices runs its dense prefill on the float GEMVs: `i8_dot` on, no int8 kernel
     // dispatched on the routed path.
     GpuConfig {
         name: "gpu-ub32-both-float-nofallback",
         edit: |c| {
             both_float_ub32(c);
-            c.kernels.vulkan.mmq_fallback = false;
+            tune_off(c, "gemm.mmq_fallback");
         },
         reference_kv: None,
     },

@@ -1,6 +1,6 @@
 device = "Intel(R) Arc(tm) A770 Graphics (DG2) (IntelXe1, INTEL_OPEN_SOURCE_MESA)"
 match = "vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=false device_id=0x56a0 cu=32 subgroup=8-32 driver_version=0x0"
-hash = "b25aabe5"
+hash = "f0a8567d"
 rows = [
   "intel-xe1-discrete-no-dp4a-kq [class row, contributor] sets gemm.dp4a_kq",
   "intel-xe1-discrete-gemm-mmq-wide [class row, contributor] sets gemm.mmq_wide",
@@ -23,6 +23,8 @@ rows = [
 "gemv_kq_fma.rows" = { value = "auto", source = "default" }
 "gemv_kq_fma.min_wg_per_cu" = { value = "4", source = "default" }
 "gemv_f32.mo_tpo_log2" = { value = "auto", source = "default" }
+"gemv_f32.mrow" = { value = "true", source = "default" }
+"gemv_f32.v4" = { value = "true", source = "default" }
 "gemv.bf16_dot" = { value = "false", source = "default" }
 "gemv.subgroup_rotate" = { value = "false", source = "default" }
 "gemv.coopvec" = { value = "false", source = "default" }
@@ -199,11 +201,13 @@ rows = [
 "submit.ubatch_rows" = { value = "1024", source = "default" }
 "submit.early_dispatches" = { value = "64", source = "default" }
 "gemm.mmq" = { value = "true", source = "default" }
+"gemm.mmq_fallback" = { value = "true", source = "default" }
 "split_k.fixed_grid" = { value = "128", source = "default" }
 "split_k.fill_per_cu" = { value = "4", source = "default" }
 "split_k.scale_by_cu" = { value = "false", source = "default" }
 "split_k.min_k" = { value = "1024", source = "default" }
 "split_k.max_splits" = { value = "8", source = "default" }
+"gemm_warp.enabled" = { value = "true", source = "default" }
 "gemm_warp.bm32_max_m" = { value = "24", source = "default" }
 "gemm_warp.bm16_max_m" = { value = "16", source = "default" }
 "gemm_warp.wide_min_grid" = { value = "128", source = "default" }

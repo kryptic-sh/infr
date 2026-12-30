@@ -125,7 +125,7 @@ pub(in crate::adapter) fn nc_mmq_dtype_ok(dt: infr_core::DType) -> bool {
 }
 
 /// Which non-coopmat tiled GEMM serves a `dt` Linear of `m` rows whose shape passed `gemm_ok`, or
-/// `None` when the device has f16 coopmat (the coopmat tier owns it), `INFR_MMQ_FALLBACK=0`
+/// `None` when the device has f16 coopmat (the coopmat tier owns it), `gemm.mmq_fallback=false`
 /// disabled the tier, or no build covers `dt`. Shared by `quant_linear` and `float_linear`. With
 /// `gemm.mmq` off the tier keeps `NcGemm::KqFma` and `NcGemm::Fma` but never offers
 /// `NcGemm::Mmq`, so a quantised weight falls to the fp32 K-quant tile where it covers the shape
@@ -144,7 +144,7 @@ pub(in crate::adapter) fn nc_gemm_choice(
     out_f: usize,
     w_off: usize,
 ) -> Option<NcGemm> {
-    if !gemm_ok || t.caps.f16_coopmat() || !t.vk.mmq_fallback {
+    if !gemm_ok || t.caps.f16_coopmat() || !t.tuning.gemm_mmq_fallback {
         return None;
     }
     // The fp32 tile needs whole weight blocks of its format along k and a weight base aligned to

@@ -11,8 +11,8 @@
 #   2. ./infr.toml
 #   3. $XDG_CONFIG_HOME/infr/config.toml, else ~/.config/infr/config.toml
 #
-# The file speaks the POSITIVE field names: `gemm_warp = false`, which
-# `INFR_GEMM_WARP=0` also does.
+# The file speaks the POSITIVE field names: `mmv = false`, which
+# `INFR_MMV=0` also does.
 #
 # Every ACTIVE line below is set to its shipped DEFAULT, so this file as-is
 # changes nothing. Commented lines show the grammar for knobs whose default is
@@ -151,8 +151,7 @@ i8_dot = true
 force_wave64 = false # testing only: run the wave64 (AMD GCN) path on a wave32 device
 # subgroup_width = 32 # optional override: 4 (opt-in for 4-wide-only devices), 8, 16, 32, or 64 (INFR_SUBGROUP_WIDTH)
 
-# GEMM / GEMV tiers.
-gemm_warp = true
+# GEMV tiers.
 mmv = true
 mrow = true
 
@@ -240,6 +239,10 @@ replay = true # false records no decode replay tape
 # log2 of the threads per output of the one-row f32 GEMV (native_gemv_f32_mo): auto
 # or 0..8. auto takes 6 where in_f / 4 >= 128, else 5. Default: auto.
 # "gemv_f32.mo_tpo_log2" = "auto"
+# Row-tiled builds (several rows per workgroup, native_gemv_f32_mrow*) and vec4 K
+# stream of the f32 GEMV. Defaults: true, true.
+# "gemv_f32.mrow" = true
+# "gemv_f32.v4" = true
 # The subgroup expert (id-indexed) decode GEMV's own rows per workgroup (2, 4
 # or 8 have builds) and output band. Defaults: 2, 2048, 8192.
 # "gemv_id_sg.rows" = 2
@@ -552,13 +555,17 @@ replay = true # false records no decode replay tape
 # 8x8x16 f16 cooperative-matrix tile and its native_gemm_warp _cm8 prefill GEMM
 # (Intel Arc / ANV XMX; no effect where 16x16x16 exists). Default: false.
 # "gemm.cm8" = false
-# Coopmat warp-GEMM tile selection (bm32/bm16 row cutoffs, BN=256 grid floor,
-# A_GLOBAL wide tile and direct-A f32 staging opt-ins).
+# Coopmat warp-GEMM enablement and tile selection (bm32/bm16 row cutoffs, BN=256
+# grid floor, A_GLOBAL wide tile and direct-A f32 staging opt-ins).
+# "gemm_warp.enabled" = true
 # "gemm_warp.bm32_max_m" = 24
 # "gemm_warp.bm16_max_m" = 16
 # "gemm_warp.wide_min_grid" = 128
 # "gemm_warp.wide_tile" = false
 # "gemm_warp.direct_a" = false
+# Non-coopmat tiled prefill GEMM tier (off disables dp4a mmq, kq_fma, and fma
+# warptile alike). Default: true.
+# "gemm.mmq_fallback" = true
 # Coopmat prefill split-K input-width floor (`128..=65536`) and max splits (`1..=32`).
 # "split_k.min_k" = 1024
 # "split_k.max_splits" = 8

@@ -792,6 +792,10 @@ pub(crate) struct Tuning {
     /// `gemv_f32.mo_tpo_log2`: log2 of the threads per output of the one-row `native_gemv_f32_mo`
     /// GEMV, or `None` for the row-length heuristic.
     pub gemv_f32_mo_tpo_log2: Option<u32>,
+    /// `gemv_f32.mrow`: row-tiled builds (several rows per workgroup) of the f32 GEMV (`rows > 1`).
+    pub gemv_f32_mrow: bool,
+    /// `gemv_f32.v4`: vec4 K stream of the f32 GEMV (when `in_f % 4 == 0`).
+    pub gemv_f32_v4: bool,
     /// `gemv.bf16_dot`: opt-in native bfloat16 dot-product decode/mrow GEMV (`native_bf16_dot*`,
     /// requires `caps.f16 && caps.bf16 && caps.bf16_dot`; takes precedence over
     /// `gemv.subgroup_rotate` when both are enabled).
@@ -1011,8 +1015,9 @@ pub(crate) struct Tuning {
     pub split_k_scale_by_cu: bool,
     pub split_k_min_k: usize,
     pub split_k_max_splits: usize,
-    /// `gemm_warp.*`: coopmat warp-tile prefill GEMM tile selection (`recorder::matmul_native_*`
-    /// and the adapter's `native_warp_gemm`).
+    /// `gemm_warp.*`: coopmat warp-tile prefill GEMM enablement and tile selection
+    /// (`recorder::matmul_native_*` and the adapter's `native_warp_gemm`).
+    pub gemm_warp_enabled: bool,
     pub gemm_warp_bm32_max_m: usize,
     pub gemm_warp_bm16_max_m: usize,
     pub gemm_warp_wide_min_grid: usize,
@@ -1068,6 +1073,10 @@ pub(crate) struct Tuning {
     /// `gemm.mmq`: the non-coopmat tier's dense dp4a tile (`NcGemm::Mmq`) and the coopmat tier's
     /// Q4_K `matmul_mmq_q4k` arm; off falls to `gemm.kq_fma`, the fma warptile or the scalar GEMV.
     pub gemm_mmq: bool,
+    /// `gemm.mmq_fallback`: the non-coopmat tiled prefill GEMM tier; off turns off all three of
+    /// its tiles (dp4a `mmq`, fp32 K-quant `kq_fma`, and fma warptile) and makes `Linear`s stop
+    /// counting as int8 for `mmq` in `prefill_is_f32_only`.
+    pub gemm_mmq_fallback: bool,
     /// `gemm.dp4a_kq`: the non-coopmat tier's K-quant prefill GEMMs take the register-blocked
     /// packed-int8-dot kernel (`native_gemm_dp4a_kq.comp`) where its shape contract holds,
     /// rather than the per-dtype `native_gemm_mmq_*` tile.

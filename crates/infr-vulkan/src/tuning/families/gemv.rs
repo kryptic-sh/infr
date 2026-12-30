@@ -140,6 +140,33 @@ pub(super) const PARAMS: &[Param] = &[
         set: |t, _, v| t.gemv_f32_mo_tpo_log2 = v.text().parse().ok(),
     },
     Param {
+        family: "gemv_f32",
+        name: "mrow",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the row-tiled builds (several rows per workgroup, native_gemv_f32_mrow*) of the \
+              f32 GEMV when rows > 1; off keeps single-row dispatches",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.gemv_f32_mrow),
+        set: |t, _, v| t.gemv_f32_mrow = v.flag(),
+    },
+    Param {
+        family: "gemv_f32",
+        name: "v4",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the vec4 K stream of the f32 GEMV (native_gemv_f32_mo, native_gemv_f32_v4, and \
+              native_gemv_f32_mrow*_v4) when in_f is a multiple of 4; off falls back to scalar \
+              K-reads",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.gemv_f32_v4),
+        set: |t, _, v| t.gemv_f32_v4 = v.flag(),
+    },
+    Param {
         family: "gemv",
         name: "bf16_dot",
         kind: Kind::Variant,

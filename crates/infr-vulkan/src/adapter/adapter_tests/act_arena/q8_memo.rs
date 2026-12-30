@@ -493,6 +493,7 @@ fn multi_row_q8_producers_match_consumer_scratch_keys_with_zero_fallbacks() {
         let tuning_plain = crate::tuning::Tuning {
             rmsnorm_fuse_q8: true,
             gemm_mmq: true,
+            gemm_mmq_fallback: true,
             gemm_mmq_lo: [false; crate::tuning::MMQ_DTYPES.len()],
             ..Default::default()
         };
@@ -524,6 +525,7 @@ fn multi_row_q8_producers_match_consumer_scratch_keys_with_zero_fallbacks() {
         let tuning_lo = crate::tuning::Tuning {
             rmsnorm_fuse_q8: true,
             gemm_mmq: true,
+            gemm_mmq_fallback: true,
             gemm_mmq_lo: [true; crate::tuning::MMQ_DTYPES.len()],
             ..Default::default()
         };
@@ -1216,6 +1218,7 @@ fn lin_a16_memo_chain_spans_qkv_and_breaks_on_input_write() {
     let tuning = crate::tuning::Tuning {
         mmv_mrow_enabled: false,
         gemm_quant_coopmat: true,
+        gemm_warp_enabled: true,
         gemm_warp_direct_a: false,
         rmsnorm_fuse_q8: false,
         ..Default::default()
@@ -1404,6 +1407,7 @@ fn srow_memo_shares_one_arena_slot_and_refuses_mismatches() {
         let tuning = crate::tuning::Tuning {
             gemm_quant_coopmat: true,
             gemm_float_coopmat: true,
+            gemm_warp_enabled: true,
             gemm_act_scale: crate::kernels::ActScale::Row,
             ..Default::default()
         };

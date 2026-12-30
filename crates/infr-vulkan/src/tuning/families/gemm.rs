@@ -13,10 +13,26 @@ pub(super) const PARAMS: &[Param] = &[
               coopmat tier's Q4_K matmul_mmq_q4k arm; off, a Linear the non-coopmat tier would \
               give that tile takes gemm.kq_fma where its plan covers the shape, else the fma \
               warptile or the scalar GEMV",
-        rule: "true (kernels.vulkan.mmq_fallback turns the whole non-coopmat tier off)",
+        rule: "true (gemm.mmq_fallback turns the whole non-coopmat tier off)",
         default: |_, _| Value::Bool(true),
         get: |t, _| Value::Bool(t.gemm_mmq),
         set: |t, _, v| t.gemm_mmq = v.flag(),
+    },
+    Param {
+        family: "gemm",
+        name: "mmq_fallback",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the non-coopmat tiled prefill GEMM tier: off turns off all three of its tiles \
+              (the dp4a mmq, the fp32 K-quant kq_fma, and the fma warptile), and, in the check \
+              that decides whether a prefill is f32-only, a Linear no longer counts as int8 for \
+              want of the mmq tile (unlike gemm.mmq, which only removes the coopmat Q4_K \
+              matmul_mmq_q4k arm and the non-coopmat mmq tile)",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.gemm_mmq_fallback),
+        set: |t, _, v| t.gemm_mmq_fallback = v.flag(),
     },
     Param {
         family: "split_k",
@@ -78,6 +94,20 @@ pub(super) const PARAMS: &[Param] = &[
         default: |_, _| Value::Uint(8),
         get: |t, _| Value::Uint(t.split_k_max_splits as u64),
         set: |t, _, v| t.split_k_max_splits = v.usize(),
+    },
+    Param {
+        family: "gemm_warp",
+        name: "enabled",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "coopmat warp-tile prefill GEMM builds (native_gemm_warp_*, A_GLOBAL, direct-A, \
+              split-K, and f16 projection warptile); off falls back to the 64x64 cooperative-matrix \
+              tiles (or matmul_mmq_q4k for Q4_K)",
+        rule: "true",
+        default: |_, _| Value::Bool(true),
+        get: |t, _| Value::Bool(t.gemm_warp_enabled),
+        set: |t, _, v| t.gemm_warp_enabled = v.flag(),
     },
     Param {
         family: "gemm_warp",

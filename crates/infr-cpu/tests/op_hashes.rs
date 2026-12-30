@@ -83,6 +83,7 @@ struct Case {
     name: String,
     g: Graph,
     bound: Vec<(TensorId, Vec<u8>)>,
+    shared_binds: Vec<(TensorId, TensorId)>,
     hashed: Vec<TensorId>,
     reference: bool,
 }
@@ -93,9 +94,16 @@ impl Case {
             name: name.into(),
             g: Graph::new(),
             bound: Vec::new(),
+            shared_binds: Vec::new(),
             hashed: Vec::new(),
             reference: false,
         }
+    }
+
+    fn input_shared(&mut self, shape: Vec<usize>, dt: DType, target: TensorId) -> TensorId {
+        let id = self.g.input(TensorDesc::new(shape, dt));
+        self.shared_binds.push((id, target));
+        id
     }
 
     fn input(&mut self, shape: Vec<usize>, dt: DType, bytes: Vec<u8>) -> TensorId {
@@ -212,6 +220,10 @@ fn run(case: &Case, tier: SimdTier, threads: usize) -> (u64, bool, bool) {
     }
     for (id, b) in &bufs {
         binds.bind(*id, b.as_ref());
+    }
+    for &(id, target) in &case.shared_binds {
+        let (_, b) = bufs.iter().find(|(b, _)| *b == target).unwrap();
+        binds.bind(id, b.as_ref());
     }
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
@@ -728,6 +740,34 @@ fn threshold_cases() -> Vec<Case> {
         DType::F16,
         kv_bytes(DType::F16, kv_len, nkv * hd, kv_len, 142),
     );
+    let dst = c.output(vec![1, nh * hd], DType::F32);
+    v.push(c.push(Op::Attention {
+        q,
+        k_cache: k,
+        v_cache: vv,
+        dst,
+        rows: 1,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale: 0.0884,
+        mask: AttnMask::Causal,
+        pos: (kv_len - 1) as u32,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    }));
+    // Two distinct f16 KV tensors sharing one owned buffer force `kv_in_place` to widen the
+    // prefix (longer than `attn_kv::KV_WIDEN_CHUNK`) via `kv_prefix_f32` across pool chunks.
+    let mut c = Case::new("Attention decode f16, widened deep prefix");
+    let q = c.input_f32(vec![1, nh * hd], 149);
+    let k = c.input(
+        vec![kv_len * nkv * hd],
+        DType::F16,
+        kv_bytes(DType::F16, kv_len, nkv * hd, kv_len, 150),
+    );
+    let vv = c.input_shared(vec![kv_len * nkv * hd], DType::F16, k);
     let dst = c.output(vec![1, nh * hd], DType::F32);
     v.push(c.push(Op::Attention {
         q,
@@ -2503,6 +2543,10 @@ const EXPECTED: &[(&str, u64)] = &[
     ("KV Turbo4 write and attend", 0xd50dc492f7158232),
     ("Linear Q4K m1 512x1024", 0x6574d4b7dcc95f0a),
     ("Attention decode f16, deep prefix", 0x86f55bcb60383105),
+    (
+        "Attention decode f16, widened deep prefix",
+        0xec81141f8d5312f9,
+    ),
     ("LightningIndexer, several score tasks", 0x187bcf7e94afe7b1),
     (
         "LightningIndexer, score tasks sized by the thread count",

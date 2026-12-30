@@ -437,3 +437,80 @@ fn a_graph_with_an_empty_output_runs_and_leaves_its_buffer_alone() {
     be.download(yb.as_ref(), &mut after).unwrap();
     assert_eq!(after, before);
 }
+
+/// `CpuBackend::execute` selects `execute_with::<true>` under `with_tier` (obeying every host
+/// tier on a one-thread pool) and `execute_with::<false>` when uncapped (dispatching to the
+/// host's widest SIMD tier rather than falling back to scalar unseen).
+#[test]
+fn execute_runs_capped_under_with_tier_and_best_host_tier_uncapped() {
+    use infr_core::simd::{SimdTier, SimdTierGuard};
+
+    let (m, in_f, out_f) = (2usize, 256usize, 4usize);
+    let mut g = Graph::new();
+    let xi = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let wi = g.weight(TensorDesc::new(vec![out_f, in_f], DType::Q4K));
+    let dst = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x: xi,
+        weight: wi,
+        dst,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap()
+        .install(|| {
+            // Acquire on the pool thread that also calls `CpuBackend::new_with` (`set_max`).
+            let _guard = SimdTierGuard::new();
+            let be = CpuBackend::new_with(Arc::new(Config::default()));
+            let up = |bytes: &[u8], usage| {
+                let b = be.alloc(bytes.len(), usage).unwrap();
+                be.upload(b.as_ref(), bytes).unwrap();
+                b
+            };
+            let xs: Vec<f32> = (0..m * in_f)
+                .map(|i| (i % 17) as f32 * 0.125 - 1.0)
+                .collect();
+            let ws = crate::synth::synth_weights(DType::Q4K, out_f, in_f, 7, &[(1.0, 0.5)]);
+            let xb = up(&f32_bytes(&xs), BufferUsage::Activations);
+            let wb = up(&ws, BufferUsage::Weights);
+            let ob = be.alloc(m * out_f * 4, BufferUsage::Readback).unwrap();
+            let mut b = Bindings::new();
+            b.bind(xi, xb.as_ref());
+            b.bind(wi, wb.as_ref());
+            b.bind(dst, ob.as_ref());
+            let plan = be.compile(&g).unwrap();
+
+            for t in SimdTier::ALL.into_iter().filter(|t| t.supported()) {
+                let (res, capped_took, uncapped_took) =
+                    crate::simd::with_tier_observed(t, || be.execute(plan.as_ref(), &b));
+                res.unwrap();
+                assert_eq!(
+                    capped_took,
+                    (t > SimdTier::Scalar).then_some(t),
+                    "execute did not dispatch capped tier {t:?}"
+                );
+                assert_eq!(
+                    uncapped_took, None,
+                    "capped execute ran uncapped checks under {t:?}"
+                );
+            }
+
+            let best = SimdTier::best();
+            let (res, capped_took, uncapped_took) =
+                crate::simd::observe_uncapped(|| be.execute(plan.as_ref(), &b));
+            res.unwrap();
+            assert_eq!(capped_took, None, "uncapped execute asked the ceiling");
+            assert_eq!(
+                uncapped_took,
+                (best > SimdTier::Scalar).then_some(best),
+                "uncapped execute did not run host's widest SIMD tier {best:?}"
+            );
+            assert_eq!(be.pool_threads(), Some(1));
+        });
+}

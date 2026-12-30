@@ -28,7 +28,7 @@
 #[cfg(test)]
 use super::*;
 use crate::quant::{quantize_q8, quantize_q8_32};
-use crate::simd::{SimdTier, with_tier};
+use crate::simd::{SimdTier, with_tier, with_tier_observed};
 use SimdTier::{Avx2, Avx512, Avx512Vnni as Vnni};
 use infr_core::decode_spec::block_spec;
 use infr_core::tensor::DType;
@@ -532,15 +532,26 @@ fn every_kernel_family_gives_the_scalar_bits_at_every_tier() {
             let bpr = w.len() / ROWS;
             for m in ACTS {
                 let x: Vec<Vec<f32>> = (0..m).map(|r| act_row(r + m, in_f)).collect();
-                let (want, took) =
-                    with_tier(SimdTier::Scalar, || run::<true>(form, &w, bpr, &x, in_f));
+                let (want, took, uncapped_took) =
+                    with_tier_observed(SimdTier::Scalar, || run::<true>(form, &w, bpr, &x, in_f));
                 assert_eq!(took, None, "{name}: a check passed at the scalar tier");
+                assert_eq!(
+                    uncapped_took, None,
+                    "{name}: capped compilation ran an uncapped check"
+                );
                 for &t in &host {
-                    let (got, took) = with_tier(t, || run::<true>(form, &w, bpr, &x, in_f));
+                    let (got, took, uncapped_took) =
+                        with_tier_observed(t, || run::<true>(form, &w, bpr, &x, in_f));
                     assert_eq!(
                         took,
                         expected(tiers, t),
                         "{name} in_f {in_f} m {m} at {}: dispatched to a different tier",
+                        t.name()
+                    );
+                    assert_eq!(
+                        uncapped_took,
+                        None,
+                        "{name} in_f {in_f} m {m} at {}: capped compilation ran an uncapped check",
                         t.name()
                     );
                     *ran.entry(t).or_default() += 1;
@@ -564,13 +575,18 @@ fn every_kernel_family_gives_the_scalar_bits_at_every_tier() {
                     checked += 1;
                 }
                 // The uncapped compilation, the one production runs with no ceiling: the CPU's
-                // widest kernels, by the feature checks alone. It asks no ceiling, so it records
-                // no tier.
-                let (got, took) =
-                    with_tier(SimdTier::Scalar, || run::<false>(form, &w, bpr, &x, in_f));
+                // widest kernels, by the feature checks alone. It asks no ceiling, and records
+                // the widest host tier its dispatcher actually took.
+                let (got, took, uncapped_took) =
+                    with_tier_observed(SimdTier::Scalar, || run::<false>(form, &w, bpr, &x, in_f));
                 assert_eq!(
                     took, None,
                     "{name}: the uncapped compilation asked the ceiling"
+                );
+                assert_eq!(
+                    uncapped_took,
+                    expected(tiers, SimdTier::best()),
+                    "{name} in_f {in_f} m {m}: uncapped compilation fell back from host best tier"
                 );
                 if got
                     .iter()
@@ -1059,16 +1075,34 @@ fn float_dots_give_the_scalar_bits_at_every_tier() {
     let lens = [0usize, 1, 7, 8, 9, 15, 16, 17, 63, 64, 65, 128, 257];
     for &n in &lens {
         for seed in 0..3 {
-            let (want, took) = with_tier(SimdTier::Scalar, || float_dots::<true>(n, seed));
+            let (want, took, uncapped_took) =
+                with_tier_observed(SimdTier::Scalar, || float_dots::<true>(n, seed));
             assert_eq!(took, None, "n {n}: a check passed at the scalar tier");
+            assert_eq!(
+                uncapped_took, None,
+                "n {n}: capped float_dots ran an uncapped check"
+            );
             for &t in &host {
-                let (got, took) = with_tier(t, || float_dots::<true>(n, seed));
+                let (got, took, uncapped_took) =
+                    with_tier_observed(t, || float_dots::<true>(n, seed));
                 assert_eq!(took, float_expected(t), "n {n} at {}", t.name());
+                assert_eq!(
+                    uncapped_took,
+                    None,
+                    "n {n} at {}: capped float_dots ran an uncapped check",
+                    t.name()
+                );
                 assert_eq!(bits(&got), bits(&want), "n {n} seed {seed} at {}", t.name());
                 runs += 1;
             }
-            let (got, took) = with_tier(SimdTier::Scalar, || float_dots::<false>(n, seed));
+            let (got, took, uncapped_took) =
+                with_tier_observed(SimdTier::Scalar, || float_dots::<false>(n, seed));
             assert_eq!(took, None, "the uncapped compilation asked the ceiling");
+            assert_eq!(
+                uncapped_took,
+                float_expected(SimdTier::best()),
+                "n {n}: uncapped float_dots fell back from host best tier"
+            );
             assert_eq!(bits(&got), bits(&want), "n {n} seed {seed} uncapped");
         }
     }
@@ -1077,11 +1111,17 @@ fn float_dots_give_the_scalar_bits_at_every_tier() {
         let (want, _) = with_tier(SimdTier::Scalar, || dequant_dots::<true>(in_f));
         assert!(!want.is_empty(), "in_f {in_f}: no format ran");
         for &t in &host {
-            let (got, took) = with_tier(t, || dequant_dots::<true>(in_f));
+            let (got, took, uncapped_took) = with_tier_observed(t, || dequant_dots::<true>(in_f));
             assert_eq!(
                 took,
                 float_expected(t),
                 "dequant in_f {in_f} at {}",
+                t.name()
+            );
+            assert_eq!(
+                uncapped_took,
+                None,
+                "dequant in_f {in_f} at {}: capped dequant_dots ran an uncapped check",
                 t.name()
             );
             assert_eq!(
@@ -1092,7 +1132,17 @@ fn float_dots_give_the_scalar_bits_at_every_tier() {
             );
             runs += 1;
         }
-        let (got, _) = with_tier(SimdTier::Scalar, || dequant_dots::<false>(in_f));
+        let (got, took, uncapped_took) =
+            with_tier_observed(SimdTier::Scalar, || dequant_dots::<false>(in_f));
+        assert_eq!(
+            took, None,
+            "the uncapped dequant compilation asked the ceiling"
+        );
+        assert_eq!(
+            uncapped_took,
+            float_expected(SimdTier::best()),
+            "dequant in_f {in_f}: uncapped dequant_dots fell back from host best tier"
+        );
         assert_eq!(bits(&got), bits(&want), "dequant in_f {in_f} uncapped");
     }
     assert_eq!(runs, host.len() * (lens.len() * 3 + widths.len()));
@@ -1340,7 +1390,15 @@ fn production_f16_and_bf16_dots_respect_tier_and_tolerance() {
                 );
             }
         }
-        let d_uncapped = Dots::resolve::<false>();
+        let (d_uncapped, took, uncapped_took) =
+            with_tier_observed(SimdTier::Scalar, Dots::resolve::<false>);
+        assert_eq!(took, None, "uncapped Dots::resolve asked the ceiling");
+        let want_uncapped = if cfg!(target_arch = "x86_64") && SimdTier::best() >= Avx512 {
+            Some(Avx512)
+        } else {
+            float_expected(SimdTier::best())
+        };
+        assert_eq!(uncapped_took, want_uncapped, "uncapped Dots::resolve tier");
         assert!(
             (d_uncapped.dot_f16(&wf16, &x) as f64 - f16_ref).abs() <= f16_bound,
             "uncapped dot_f16 n={n}"

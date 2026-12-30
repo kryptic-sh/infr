@@ -161,3 +161,89 @@ fn mul_add_is_correctly_rounded() {
         wrong[..wrong.len().min(20)].join("\n")
     );
 }
+
+#[test]
+fn mul_add_handles_infinities_and_nans() {
+    let specials = [
+        0.0f32,
+        -0.0,
+        1.0,
+        -1.0,
+        2.0,
+        -2.0,
+        f32::MIN_POSITIVE,
+        f32::MAX,
+        -f32::MAX,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+        -f32::NAN,
+        f32::from_bits(0x7fc0_1234),
+        f32::from_bits(0x7f80_0001),
+    ];
+
+    // Explicit IEEE-754 FMA edge rules:
+    // - 0 * inf -> NaN regardless of addend
+    for zero in [0.0f32, -0.0] {
+        for inf in [f32::INFINITY, f32::NEG_INFINITY] {
+            for add in [
+                0.0f32,
+                -0.0,
+                1.0,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::NAN,
+            ] {
+                assert!(zero.mul_add(inf, add).is_nan(), "{zero} * {inf} + {add}");
+                assert!(inf.mul_add(zero, add).is_nan(), "{inf} * {zero} + {add}");
+            }
+        }
+    }
+    // - inf + (-inf) -> NaN
+    assert!(f32::INFINITY.mul_add(1.0, f32::NEG_INFINITY).is_nan());
+    assert!(f32::NEG_INFINITY.mul_add(1.0, f32::INFINITY).is_nan());
+    assert!(f32::NEG_INFINITY.mul_add(-1.0, f32::NEG_INFINITY).is_nan());
+    assert!(f32::INFINITY.mul_add(-1.0, f32::INFINITY).is_nan());
+    // - +/-inf results
+    assert_eq!(f32::INFINITY.mul_add(2.0, -1.0), f32::INFINITY);
+    assert_eq!(f32::INFINITY.mul_add(-2.0, 1.0), f32::NEG_INFINITY);
+    assert_eq!(f32::INFINITY.mul_add(1.0, f32::INFINITY), f32::INFINITY);
+    assert_eq!(
+        f32::NEG_INFINITY.mul_add(1.0, f32::NEG_INFINITY),
+        f32::NEG_INFINITY
+    );
+    assert_eq!(1.0f32.mul_add(2.0, f32::INFINITY), f32::INFINITY);
+    assert_eq!(1.0f32.mul_add(2.0, f32::NEG_INFINITY), f32::NEG_INFINITY);
+    // - FMA computes a * b with unbounded exponent before adding c: MAX * MAX is finite, so
+    //   adding -inf yields -inf (never NaN from intermediate overflow to +inf).
+    assert_eq!(
+        f32::MAX.mul_add(f32::MAX, f32::NEG_INFINITY),
+        f32::NEG_INFINITY
+    );
+    assert_eq!((-f32::MAX).mul_add(f32::MAX, f32::INFINITY), f32::INFINITY);
+
+    // Exhaustive cross-check of all non-finite combinations against f64::mul_add and fma_ref.
+    for &a in &specials {
+        for &b in &specials {
+            for &c in &specials {
+                if a.is_finite() && b.is_finite() && c.is_finite() {
+                    continue;
+                }
+                let got = a.mul_add(b, c);
+                let want_f64 = (a as f64).mul_add(b as f64, c as f64) as f32;
+                let want_ref = fma_ref(a, b, c);
+                assert!(
+                    same(got, want_f64) && same(got, want_ref),
+                    "mul_add({:#010x}, {:#010x}, {:#010x}) = {:#010x}, f64::mul_add = {:#010x}, \
+                     fma_ref = {:#010x}",
+                    a.to_bits(),
+                    b.to_bits(),
+                    c.to_bits(),
+                    got.to_bits(),
+                    want_f64.to_bits(),
+                    want_ref.to_bits()
+                );
+            }
+        }
+    }
+}

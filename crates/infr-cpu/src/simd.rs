@@ -69,6 +69,18 @@ fn at_least(t: SimdTier) -> bool {
     }
 }
 
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+#[inline(always)]
+fn uncapped(t: SimdTier, ok: bool) -> bool {
+    #[cfg(not(test))]
+    let _ = t;
+    #[cfg(test)]
+    if ok {
+        testing::record_uncapped(t);
+    }
+    ok
+}
+
 /// May this call run AVX2 code?
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
@@ -76,7 +88,7 @@ pub fn avx2<const CAPPED: bool>() -> bool {
     if CAPPED {
         at_least(SimdTier::Avx2)
     } else {
-        is_x86_feature_detected!("avx2")
+        uncapped(SimdTier::Avx2, is_x86_feature_detected!("avx2"))
     }
 }
 
@@ -103,12 +115,15 @@ pub fn avx512<const CAPPED: bool>() -> bool {
     if CAPPED {
         at_least(SimdTier::Avx512)
     } else {
-        has_avx512_features(
-            is_x86_feature_detected!("avx2"),
-            is_x86_feature_detected!("avx512f"),
-            is_x86_feature_detected!("avx512dq"),
-            is_x86_feature_detected!("avx512vl"),
-            is_x86_feature_detected!("avx512bw"),
+        uncapped(
+            SimdTier::Avx512,
+            has_avx512_features(
+                is_x86_feature_detected!("avx2"),
+                is_x86_feature_detected!("avx512f"),
+                is_x86_feature_detected!("avx512dq"),
+                is_x86_feature_detected!("avx512vl"),
+                is_x86_feature_detected!("avx512bw"),
+            ),
         )
     }
 }
@@ -120,13 +135,16 @@ pub fn vnni<const CAPPED: bool>() -> bool {
     if CAPPED {
         at_least(SimdTier::Avx512Vnni)
     } else {
-        has_vnni_features(
-            is_x86_feature_detected!("avx2"),
-            is_x86_feature_detected!("avx512f"),
-            is_x86_feature_detected!("avx512dq"),
-            is_x86_feature_detected!("avx512vl"),
-            is_x86_feature_detected!("avx512bw"),
-            is_x86_feature_detected!("avx512vnni"),
+        uncapped(
+            SimdTier::Avx512Vnni,
+            has_vnni_features(
+                is_x86_feature_detected!("avx2"),
+                is_x86_feature_detected!("avx512f"),
+                is_x86_feature_detected!("avx512dq"),
+                is_x86_feature_detected!("avx512vl"),
+                is_x86_feature_detected!("avx512bw"),
+                is_x86_feature_detected!("avx512vnni"),
+            ),
         )
     }
 }
@@ -137,7 +155,11 @@ pub fn vnni<const CAPPED: bool>() -> bool {
 #[inline(always)]
 pub fn avxvnni<const CAPPED: bool>() -> bool {
     let has = is_x86_feature_detected!("avx2") && is_x86_feature_detected!("avxvnni");
-    has && (!CAPPED || at_least(SimdTier::Avx2))
+    if CAPPED {
+        has && at_least(SimdTier::Avx2)
+    } else {
+        uncapped(SimdTier::Avx2, has)
+    }
 }
 
 /// May this call run NEON code that uses the dot-product extension (`sdot`)? NEON itself is part
@@ -150,7 +172,10 @@ pub fn dotprod<const CAPPED: bool>() -> bool {
     if CAPPED {
         at_least(SimdTier::Dotprod)
     } else {
-        cfg!(target_feature = "dotprod") || std::arch::is_aarch64_feature_detected!("dotprod")
+        uncapped(
+            SimdTier::Dotprod,
+            cfg!(target_feature = "dotprod") || std::arch::is_aarch64_feature_detected!("dotprod"),
+        )
     }
 }
 
@@ -167,7 +192,11 @@ pub fn dotprod<const CAPPED: bool>() -> bool {
 pub fn fma<const CAPPED: bool>() -> bool {
     // `fma_cpu` includes AVX2, so the uncapped answer is the flag alone; under a ceiling the
     // AVX2 tier must also be allowed (and is recorded, in test builds).
-    fma_cpu() && (!CAPPED || at_least(SimdTier::Avx2))
+    if CAPPED {
+        fma_cpu() && at_least(SimdTier::Avx2)
+    } else {
+        uncapped(SimdTier::Avx2, fma_cpu())
+    }
 }
 
 /// Whether the CPU has AVX2, FMA and F16C: detected once, then one relaxed load.
@@ -190,7 +219,7 @@ fn fma_cpu() -> bool {
 }
 
 #[cfg(test)]
-pub use testing::with_tier;
+pub use testing::{observe_uncapped, with_tier, with_tier_observed};
 
 #[cfg(test)]
 mod testing {
@@ -200,8 +229,10 @@ mod testing {
     thread_local! {
         /// This thread's own tier, overriding the process-wide one.
         static OVERRIDE: Cell<Option<SimdTier>> = const { Cell::new(None) };
-        /// The widest tier a check allowed on this thread since [`with_tier`] began.
+        /// The widest tier a capped check allowed on this thread since [`with_tier`] began.
         static WIDEST: Cell<Option<SimdTier>> = const { Cell::new(None) };
+        /// The widest tier an uncapped check allowed on this thread since observation began.
+        static WIDEST_UNCAPPED: Cell<Option<SimdTier>> = const { Cell::new(None) };
     }
 
     pub(super) fn overridden() -> bool {
@@ -218,17 +249,62 @@ mod testing {
         WIDEST.set(WIDEST.get().max(Some(t)));
     }
 
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    pub(super) fn record_uncapped(t: SimdTier) {
+        WIDEST_UNCAPPED.set(WIDEST_UNCAPPED.get().max(Some(t)));
+    }
+
+    struct TierRestore {
+        override_tier: Option<Option<SimdTier>>,
+        widest: Option<SimdTier>,
+        widest_uncapped: Option<SimdTier>,
+    }
+
+    impl Drop for TierRestore {
+        fn drop(&mut self) {
+            if let Some(prev) = self.override_tier {
+                OVERRIDE.set(prev);
+            }
+            WIDEST.set(self.widest);
+            WIDEST_UNCAPPED.set(self.widest_uncapped);
+        }
+    }
+
+    fn observe_with<R>(
+        override_tier: Option<SimdTier>,
+        f: impl FnOnce() -> R,
+    ) -> (R, Option<SimdTier>, Option<SimdTier>) {
+        let _restore = TierRestore {
+            override_tier: override_tier.map(|t| OVERRIDE.replace(Some(t))),
+            widest: WIDEST.replace(None),
+            widest_uncapped: WIDEST_UNCAPPED.replace(None),
+        };
+        let r = f();
+        (r, WIDEST.get(), WIDEST_UNCAPPED.get())
+    }
+
+    /// Run `f` on this thread at `tier` (which the CPU must support), and return its result with
+    /// `(capped_widest, uncapped_widest)`.
+    pub fn with_tier_observed<R>(
+        tier: SimdTier,
+        f: impl FnOnce() -> R,
+    ) -> (R, Option<SimdTier>, Option<SimdTier>) {
+        assert!(tier.supported(), "{tier:?}: this CPU cannot run it");
+        observe_with(Some(tier), f)
+    }
+
     /// Run `f` on this thread at `tier` (which the CPU must support), and return its result with
     /// the widest tier any check allowed meanwhile: `None` when every dispatcher took its scalar
     /// path. Other threads, the pool's included, keep the process-wide tier.
     pub fn with_tier<R>(tier: SimdTier, f: impl FnOnce() -> R) -> (R, Option<SimdTier>) {
-        assert!(tier.supported(), "{tier:?}: this CPU cannot run it");
-        let outer = (OVERRIDE.replace(Some(tier)), WIDEST.replace(None));
-        let r = f();
-        let widest = WIDEST.get();
-        OVERRIDE.set(outer.0);
-        WIDEST.set(outer.1);
+        let (r, widest, _) = with_tier_observed(tier, f);
         (r, widest)
+    }
+
+    /// Run `f` on this thread without overriding its active tier, returning its result with
+    /// `(capped_widest, uncapped_widest)`.
+    pub fn observe_uncapped<R>(f: impl FnOnce() -> R) -> (R, Option<SimdTier>, Option<SimdTier>) {
+        observe_with(None, f)
     }
 }
 
@@ -265,18 +341,51 @@ mod tests {
         let tiers: Vec<SimdTier> = checks().iter().map(|c| c.0).collect();
         assert_eq!(tiers, SimdTier::ALL[1..], "a tier without a check");
         for t in SimdTier::ALL.into_iter().filter(|t| t.supported()) {
-            let (allowed, took) = with_tier(t, || {
+            let (allowed, took, uncapped_took) = with_tier_observed(t, || {
                 assert!(capped());
                 checks().iter().map(|c| c.1[1]()).collect::<Vec<_>>()
             });
             let want: Vec<bool> = checks().iter().map(|c| t >= c.0).collect();
             assert_eq!(allowed, want, "{t:?}");
             assert_eq!(took, (t > SimdTier::Scalar).then_some(t), "{t:?}");
+            assert_eq!(uncapped_took, None, "{t:?}");
         }
         let best = SimdTier::best();
-        let uncapped: Vec<bool> = checks().iter().map(|c| c.1[0]()).collect();
+        let (uncapped, capped_took, uncapped_took) =
+            observe_uncapped(|| checks().iter().map(|c| c.1[0]()).collect::<Vec<_>>());
         let want: Vec<bool> = checks().iter().map(|c| best >= c.0).collect();
         assert_eq!(uncapped, want);
+        assert_eq!(capped_took, None);
+        assert_eq!(uncapped_took, (best > SimdTier::Scalar).then_some(best));
+
+        let (_, outer_capped, outer_uncapped) = with_tier_observed(SimdTier::Scalar, || {
+            let _ = std::panic::catch_unwind(|| {
+                with_tier_observed(best, || {
+                    let _ = avx2_or_dotprod_check::<true>();
+                    let _ = avx2_or_dotprod_check::<false>();
+                    panic!("planted panic inside with_tier_observed");
+                });
+            });
+            let _ = std::panic::catch_unwind(|| {
+                observe_uncapped(|| {
+                    let _ = avx2_or_dotprod_check::<true>();
+                    let _ = avx2_or_dotprod_check::<false>();
+                    panic!("planted panic inside observe_uncapped");
+                });
+            });
+            assert!(capped());
+            assert_eq!(testing::current(), SimdTier::Scalar);
+        });
+        assert_eq!(outer_capped, None);
+        assert_eq!(outer_uncapped, None);
+        assert!(!capped());
+    }
+
+    fn avx2_or_dotprod_check<const CAPPED: bool>() -> bool {
+        #[cfg(target_arch = "x86_64")]
+        return avx2::<CAPPED>();
+        #[cfg(target_arch = "aarch64")]
+        return dotprod::<CAPPED>();
     }
 
     /// Uncapped `avx512::<false>()` and `vnni::<false>()` must match `SimdTier::supported()` on

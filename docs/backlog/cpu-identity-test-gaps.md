@@ -2,18 +2,9 @@
 
 2026-11-17.
 
-- **`CpuBackend::execute` could always take the uncapped copy:** outside the F16
-  and BF16 dots from AVX-512 up, every tier gives the same bits, so an
-  output-based test of anything else would not show it. Test: run it under
-  `with_tier` on a one-thread pool and assert the recorded tier.
-- **The uncapped copy could fall to scalar unseen:** `tier_tests` records no
-  tier for it.
 - **`op_hashes.rs`, lightning indexer:** splits into the same tasks at every
   thread count.
-- **`deltanet_scan_bit_identical_to_serial`:** every shape has `kd == vd`, so a
-  transposed index would pass.
-- **`mul_add_exact`:** double rounding is tested only by the constructed cases;
-  infinity and NaN inputs not at all.
+- **`mul_add_exact`:** double rounding is tested only by the constructed cases.
 - **`powf` is not proven correctly rounded** (math.md, "What it guarantees");
   needs a worst-case search over RoPE's pairs.
 - **Never run through a model on the new math:** the final-logit softcap, MTP's

@@ -21,7 +21,3 @@ confirmed: 8 tasks over 6 threads instead of 16. To do:
 
 **Not measured:** decode at d32768, prefill at d16384 and d32768,
 Ternary-Bonsai-1.7B since the fix.
-
-**Missing test:** no `op_hashes` case widens an f16 KV prefix longer than
-`KV_WIDEN_CHUNK`. The emulated paths, the quantized KV types and the compressed
-segments still use that code.

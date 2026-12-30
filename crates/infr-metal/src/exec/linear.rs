@@ -1,7 +1,7 @@
 //! `run_op`'s arms for `Linear`.
 
 use super::float_shapes::{
-    FloatLinearPath, FloatShapes, MRV_BAND, float_shapes, select_float_linear,
+    FloatLinearPath, FloatShapes, MRV_BAND, f16_cmm_ksplit, float_shapes, select_float_linear,
 };
 use super::*;
 
@@ -938,6 +938,69 @@ impl MetalBackend {
         Ok(())
     }
 
+    /// Split-K cooperative F16 GEMM (`linear_f16_cmm_ks` + `cmm_ks_reduce_unscaled`) for deep-K
+    /// shapes. Activations stay in `float` (matching `linear_f16_cmm`), so no `row_scale_f16`
+    /// pass is needed. Returns `Ok(false)` when the pipeline cap is below 128 threads, letting
+    /// `linear_float` fall back cleanly to single-pass `linear_f16_cmm`.
+    fn linear_f16_cmm_ks(
+        &self,
+        r: &mut Resident,
+        args: &LinearArgs,
+        bw: &MtlBuffer,
+        dummy: &MtlBuffer,
+        bd: &MtlBuffer,
+        (ksplit, kchunk): (usize, usize),
+    ) -> Result<bool> {
+        let ks_pso = self.pipelines.get("linear_f16_cmm_ks")?;
+        if ks_pso.max_total_threads_per_threadgroup() < 128 {
+            return Ok(false);
+        }
+        let LinearArgs {
+            ref bx,
+            ref p,
+            m,
+            out_f,
+            w_off,
+            ..
+        } = *args;
+        let parts = self.scratch_buf(ksplit * m * out_f, 8)?;
+        let mut kp = p.clone();
+        kp.extend_from_slice(&0u32.to_ne_bytes());
+        kp.extend_from_slice(&(ksplit as u32).to_ne_bytes());
+        kp.extend_from_slice(&(kchunk as u32).to_ne_bytes());
+        if let Some(label) = counter_linear_label(self.counter_set.is_some(), "linear_f16_cmm_ks") {
+            r.cur_op = label;
+        }
+        let nto = out_f / 64;
+        let ntm = m.div_ceil(32);
+        self.encode_tg_off(
+            r,
+            &ks_pso,
+            &[
+                (bx.as_ref(), 0),
+                (bw, w_off as u64 * 2),
+                (dummy, 0),
+                (dummy, 0),
+                (parts.as_ref(), 0),
+                (dummy, 0),
+            ],
+            1 << 4,
+            &kp,
+            ntm * nto * ksplit * 128,
+            128,
+        );
+        let rp_pso = self.pipelines.get("cmm_ks_reduce_unscaled")?;
+        let mut rp = ((m * out_f) as u32).to_ne_bytes().to_vec();
+        rp.extend_from_slice(&(ksplit as u32).to_ne_bytes());
+        if let Some(label) =
+            counter_linear_label(self.counter_set.is_some(), "cmm_ks_reduce_unscaled")
+        {
+            r.cur_op = label;
+        }
+        self.encode_w(r, &rp_pso, &[parts.as_ref(), bd], 1 << 1, &rp, m * out_f);
+        Ok(true)
+    }
+
     /// A float weight: a native-read kernel where its dtype's switches allow one, else the f32
     /// device cache.
     fn linear_float(&self, cx: RunCtx<'_, '_>, args: &LinearArgs, wdt: DType) -> Result<()> {
@@ -1006,11 +1069,18 @@ impl MetalBackend {
         match select_float_linear(wdt, m, out_f, w_off, &shapes, mcfg, native_cmm.is_some()) {
             FloatLinearPath::Cmm => {
                 let (cmm_kern, cmm) = native_cmm.expect("FloatLinearPath::Cmm implies native_cmm");
+                let bw = metal_buf(bindings.get(weight).expect("metal backend: unbound Weight"));
+                let dummy = self.scratch_buf(1, 14)?;
+                if wdt == DType::F16
+                    && let Some(ks) = f16_cmm_ksplit(m, in_f, out_f)
+                    && self.linear_f16_cmm_ks(r, args, &bw.raw, dummy.as_ref(), bd.as_ref(), ks)?
+                {
+                    r.loc[dst.0 as usize] = Loc::Device;
+                    return Ok(());
+                }
                 if let Some(label) = counter_linear_label(self.counter_set.is_some(), cmm_kern) {
                     r.cur_op = label;
                 }
-                let bw = metal_buf(bindings.get(weight).expect("metal backend: unbound Weight"));
-                let dummy = self.scratch_buf(1, 14)?;
                 let mut cp = p.clone();
                 cp.extend_from_slice(&0u32.to_ne_bytes());
                 self.encode_tg_off(

@@ -21,7 +21,7 @@ use exec_source::{exec_files, exec_src};
 /// `max_total_threads_per_threadgroup()`. A new read
 /// site is a new cap check, which [`cap_checked_kernels`] must list: the count moving fails the
 /// test, so the list cannot silently fall behind the executor.
-const CAP_READ_SITES: usize = 36;
+const CAP_READ_SITES: usize = 37;
 
 /// The kernels whose pipeline cap the executor reads, each with the threads it needs. The need is
 /// what the executor compares against, so a `SHORT` kernel is one the executor refuses to launch,
@@ -113,7 +113,12 @@ fn cap_checked_kernels() -> Vec<(String, u64)> {
 
     // Linear: the cooperative and per-simdgroup tiles need the full 128-thread group. The
     // quantized bases are read off `qui_linear_kerns`, so a new base is covered with no list here.
-    for name in ["linear_f16_cmm", "linear_bf16_cmm", "linear_f32_cmm"] {
+    for name in [
+        "linear_f16_cmm",
+        "linear_f16_cmm_ks",
+        "linear_bf16_cmm",
+        "linear_f32_cmm",
+    ] {
         add(name.into(), 128);
     }
     for name in [

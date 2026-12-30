@@ -1859,3 +1859,69 @@ fn linear_float_mrv_matches_reference() {
         assert_close(&reference, &mtl, 1e-3, &format!("float mrv {dtype:?}"));
     }
 }
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn linear_f16_cmm_ks_deep_k_matches_reference() {
+    const TEST: &str = "linear_f16_cmm_ks_deep_k_matches_reference";
+    let out_f = 128usize;
+    let be = MetalBackend::new_with(Arc::new(Config::default())).expect("metal backend");
+    // Cover even split-K (`32_768 = 8 * 4096`) at both partial (`m = 16`) and full+partial
+    // (`m = 37`) token tiles, plus `32_800` (`ksplit = 8, kchunk = 4128`) whose last split is
+    // shorter (`3904` elements). Activations mimic `sc_embT` softmax probabilities: each row has a
+    // non-half-exact ~0.5 peak (which catches `half` staging against the `1e-4` tolerance, since
+    // half's step on `[0.5, 1)` is `~4.9e-4`) plus a small `~1.5e-5` tail mimicking softmax shape.
+    for (m, in_f, seed) in [
+        (16usize, 32_768usize, 0xA11Cu64),
+        (37, 32_768, 0xA11D),
+        (16, 32_800, 0xA11E),
+    ] {
+        let wf_raw = rand_f32(out_f * in_f, seed);
+        let wbytes = f16_bytes(&wf_raw);
+        let wref: Vec<f32> = wf_raw
+            .iter()
+            .map(|&v| half::f16::from_f32(v).to_f32())
+            .collect();
+        let mut xs: Vec<f32> = rand_f32(m * in_f, seed ^ 0x5555)
+            .into_iter()
+            .map(|v| (v.abs() + 0.5) * 1.5e-5)
+            .collect();
+        for r in 0..m {
+            xs[r * in_f + (r * 997) % in_f] = 0.5 + 1.0e-4 * (r as f32);
+        }
+        let reference = ref_linear(&xs, &wref, m, in_f, out_f);
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![out_f, in_f], DType::F16));
+        let dst = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+        g.push(Op::Linear {
+            x,
+            weight: w,
+            dst,
+            m: m as u32,
+            in_f: in_f as u32,
+            out_f: out_f as u32,
+            w_off: 0,
+        });
+        let bound = vec![(x, f32_bytes(&xs)), (w, wbytes)];
+        be.observe_dispatches(true);
+        let mtl = run(&be, &g, &bound, dst, m * out_f);
+        assert_close(
+            &reference,
+            &mtl,
+            1e-4,
+            &format!("f16 cmm_ks m={m} in_f={in_f}"),
+        );
+        match be.kernel_fits("linear_f16_cmm_ks", 128) {
+            Err(why) => infr_testkit::not_exercised(TEST, &why),
+            Ok(()) => {
+                be.assert_kernel_dispatched("linear_f16_cmm_ks");
+                be.assert_kernel_dispatched("cmm_ks_reduce_unscaled");
+                assert!(
+                    !be.dispatched_kernel_names().contains(&"row_scale_f16"),
+                    "float-staged linear_f16_cmm_ks should not run row_scale_f16"
+                );
+            }
+        }
+    }
+}

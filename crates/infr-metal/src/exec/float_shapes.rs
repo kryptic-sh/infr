@@ -138,3 +138,31 @@ pub fn float_shapes(
         rt,
     }
 }
+
+/// Choose `(ksplit, kchunk)` for split-K cooperative F16 GEMM (`linear_f16_cmm_ks` +
+/// `cmm_ks_reduce_unscaled`) on deep-K shapes such as DiffusionGemma's `sc_embT`
+/// (`[128, 262144] x [262144, 2816]`).
+///
+/// Returns `Some((ksplit, kchunk))` with `ksplit >= 2`, `kchunk % 32 == 0`,
+/// `ksplit * kchunk >= in_f`, and partial scratch `ksplit * m * out_f * 4 <= 32 MiB`, or `None`
+/// when the shape should stay on single-pass `linear_f16_cmm`.
+pub fn f16_cmm_ksplit(m: usize, in_f: usize, out_f: usize) -> Option<(usize, usize)> {
+    const MIN_K: usize = 32_768;
+    const MAX_SPLITS: usize = 8;
+    const MIN_KCHUNK: usize = 4_096;
+    const PARTIAL_MAX_BYTES: usize = 32 * 1024 * 1024;
+
+    if m == 0 || out_f == 0 || in_f < MIN_K || !in_f.is_multiple_of(32) || !out_f.is_multiple_of(64)
+    {
+        return None;
+    }
+    let bytes_per_plane = m.checked_mul(out_f)?.checked_mul(4)?;
+    let max_by_mem = PARTIAL_MAX_BYTES / bytes_per_plane;
+    let max_by_k = in_f / MIN_KCHUNK;
+    let ksplit = MAX_SPLITS.min(max_by_k).min(max_by_mem);
+    if ksplit < 2 {
+        return None;
+    }
+    let kchunk = (in_f / 32).div_ceil(ksplit) * 32;
+    Some((ksplit, kchunk))
+}

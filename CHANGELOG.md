@@ -113,6 +113,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Metal split-K F16 linear for deep-K shapes (DiffusionGemma S4d)** — added
+  float-staged `linear_f16_cmm_ks` + `cmm_ks_reduce_unscaled`, which split the K
+  dimension of DiffusionGemma's `sc_embT` projection
+  (`[128, 262144] × [262144, 2816]`) across 8 partial planes so the GPU fills
+  instead of running a few long threadgroups; activations stay exact `float` (no
+  half rounding of softmax probabilities). `DEC16_F16` now decodes with `half4`
+  loads. The LM head and other shallow-K linears keep `linear_f16_cmm` (#224).
 - **Metal zero-copy F32 graph-input binding and 4-row tiled `head_dim = 512`
   canvas attention (DiffusionGemma S4b)** — direct-bound `DType::F32`
   `TensorKind::Input` `MTLBuffer`s in `MetalBackend::execute` (eliminating the

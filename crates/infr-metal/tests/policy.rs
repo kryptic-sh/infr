@@ -448,6 +448,47 @@ fn sc_embt_f16_linear_routes_to_native_f16_kernels_not_f32_fallback() {
     );
 }
 
+#[test]
+fn f16_cmm_ksplit_triggers_only_on_deep_k_shapes_within_scratch_budget() {
+    // DiffusionGemma sc_embT: [128, 262144] x [262144, 2816] -> ksplit=8, kchunk=32768 (11 MiB).
+    let (ksplit, kchunk) = float_shapes::f16_cmm_ksplit(128, 262_144, 2816)
+        .expect("sc_embT should engage split-K F16 CMM");
+    assert_eq!((ksplit, kchunk), (8, 32_768));
+    assert_eq!(kchunk % 32, 0);
+    assert!(ksplit * kchunk >= 262_144);
+    assert!(ksplit * 128 * 2816 * 4 <= 32 * 1024 * 1024);
+
+    // Threshold deep-K shapes (including non-multiple-of-ksplit k-blocks) keep kchunk % 32 == 0
+    // and cover all of in_f.
+    for (m, in_f, out_f) in [(16, 32_768, 128), (37, 32_768, 128), (32, 32_800, 128)] {
+        let (ks, kc) = float_shapes::f16_cmm_ksplit(m, in_f, out_f)
+            .unwrap_or_else(|| panic!("expected split-K for m={m} in_f={in_f} out_f={out_f}"));
+        assert!(ks >= 2, "m={m} in_f={in_f}");
+        assert_eq!(kc % 32, 0, "m={m} in_f={in_f}");
+        assert!(ks * kc >= in_f, "m={m} in_f={in_f}");
+        assert!(ks * m * out_f * 4 <= 32 * 1024 * 1024, "m={m} in_f={in_f}");
+    }
+
+    // LM head ([128, 2816] x [2816, 262144]) and small-K shapes never split.
+    assert_eq!(float_shapes::f16_cmm_ksplit(128, 2816, 262_144), None);
+    assert_eq!(float_shapes::f16_cmm_ksplit(128, 16_384, 2816), None);
+    assert_eq!(float_shapes::f16_cmm_ksplit(128, 32_736, 2816), None);
+
+    // Unaligned widths or zero dimensions are refused.
+    assert_eq!(float_shapes::f16_cmm_ksplit(16, 32_784, 128), None);
+    assert_eq!(float_shapes::f16_cmm_ksplit(16, 32_768, 96), None);
+    assert_eq!(float_shapes::f16_cmm_ksplit(0, 32_768, 128), None);
+    assert_eq!(float_shapes::f16_cmm_ksplit(16, 32_768, 0), None);
+
+    // Large partial planes are capped to <= 32 MiB, and refused once even ksplit=2 would exceed it.
+    let (ks_capped, kc_capped) = float_shapes::f16_cmm_ksplit(1024, 32_768, 2048)
+        .expect("8 MiB/plane fits ksplit=4 within 32 MiB");
+    assert_eq!(ks_capped, 4);
+    assert_eq!(kc_capped % 32, 0);
+    assert!(ks_capped * kc_capped >= 32_768);
+    assert_eq!(float_shapes::f16_cmm_ksplit(2048, 32_768, 2816), None);
+}
+
 /// A code with no arm in the shader's `gated_act` yields NaN there, and two activations on one
 /// code would run one of them as the other.
 #[test]

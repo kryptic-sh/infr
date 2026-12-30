@@ -21,10 +21,15 @@ struct QLinParams { uint m; uint in_f; uint out_f; uint dshift; };
 
 // Native f16 weights for the cooperative multi-row tile. `codes` is the raw half buffer;
 // scm/dd/dshift are unused so this decoder can share the quantized CMM template unchanged.
+// Vectorized `half4` loads (4 x 64-bit = 32 B per 16-element block); every tiled shape aligns
+// `in_f` (and any `w_off` row offset) to >= 16 elements (32 B).
 #define DEC16_F16(wk)                                                                             \
-    device const half* hp = (device const half*)codes + (ulong)bi * 16ul;                         \
-    _Pragma("clang loop unroll(full)")                                                            \
-    for (uint i = 0; i < 16u; i++) wk[i] = (float)hp[i];
+    device const half4* hp = (device const half4*)codes + (ulong)bi * 4ul;                        \
+    half4 hv0 = hp[0], hv1 = hp[1], hv2 = hp[2], hv3 = hp[3];                                     \
+    wk[0]  = (float)hv0.x; wk[1]  = (float)hv0.y; wk[2]  = (float)hv0.z; wk[3]  = (float)hv0.w;   \
+    wk[4]  = (float)hv1.x; wk[5]  = (float)hv1.y; wk[6]  = (float)hv1.z; wk[7]  = (float)hv1.w;   \
+    wk[8]  = (float)hv2.x; wk[9]  = (float)hv2.y; wk[10] = (float)hv2.z; wk[11] = (float)hv2.w;   \
+    wk[12] = (float)hv3.x; wk[13] = (float)hv3.y; wk[14] = (float)hv3.z; wk[15] = (float)hv3.w;
 
 #define DEC16_BF16(wk)                                                                            \
     device const ushort* bp = (device const ushort*)codes + (ulong)bi * 16ul;                     \

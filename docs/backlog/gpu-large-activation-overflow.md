@@ -13,12 +13,12 @@ The Vulkan int8 quantizers store a block's sum as an integer (the fix, tests
   activations directly and stay safe from half overflow. Overflow past 65504 is
   limited to the four `half`-cast prefill GEMM paths: `MOE_CMM_KERNEL`
   (`linear_q4k_cmm_id*`, `linear_q6k_cmm_id*`), `CMM_KERNEL` (`linear_*_cmm` for
-  quantized formats), `CMMKS_KERNEL` (`linear_*_cmm_ks`), and `HGEMM_KERNEL`
-  (`linear_*_hmm`, pre-cast by `cast_f32_f16`). `CMM_F16_KERNEL`,
-  `CMM_BF16_KERNEL`, and `CMM_F32_KERNEL` already stage activations as `float`
-  (`simdgroup_float8x8`). None of Metal's float casts were run on hardware;
-  row-level power-of-two scaling (or `float` staging) and Metal twins of the
-  large-activation tests are left.
+  quantized formats), `CMMKS_KERNEL` (`linear_*_cmm_ks` for quantized formats),
+  and `HGEMM_KERNEL` (`linear_*_hmm`, pre-cast by `cast_f32_f16`).
+  `CMM_F16_KERNEL`, `CMMKS_F16_KERNEL`, `CMM_BF16_KERNEL`, and `CMM_F32_KERNEL`
+  already stage activations as `float` (`simdgroup_float8x8`). None of Metal's
+  float casts were run on hardware; row-level power-of-two scaling (or `float`
+  staging) and Metal twins of the large-activation tests are left.
 - **Vulkan cooperative-matrix GEMMs:** S1–S4 landed (`5e58f6ae6`, `7dde14264`,
   `55c07e8fb`), adding opt-in row-level power-of-two scaling behind
   `gemm.act_scale = row` (default `off`) across the pre-cast

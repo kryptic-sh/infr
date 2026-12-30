@@ -146,3 +146,32 @@ total GPU device time):
   (`rows = 1, 4, 10, 17` across all 4 masks + sinks), `device_facts`,
   `kernel_names`, `msl_shader_lint`, `aarch64-apple-darwin` cross-clippy, and
   before/after M3 Max `infr bench` numbers on `#224`.
+
+### S4d — Float-staged split-K cooperative F16 GEMM (`linear_f16_cmm_ks`) for deep-K `sc_embT` _(implemented)_
+
+- **Code (targets `sc_embT` `[128, 262144] × [262144, 2816]` — 5.57s / 8.23% in
+  the S0 baseline table above; 5.05s, now 17.2% of M3 Max GPU time in the
+  post-S4b `cd2b7f2` `INFR_PROF_OPS` run on `#224`):**
+  - Vectorize `DEC16_F16` (`crates/infr-metal/shaders/linear_decode.metal`) to
+    4× 64-bit `half4` loads with 64-bit `ulong` block indexing.
+  - Generalize `CMMKS_KERNEL` in `crates/infr-metal/shaders/moe.metal` into
+    `CMMKS_KERNEL_TYPED` (keeping all quantized `CMMKS_KERNEL` instantiations
+    identical) and add float-staged
+    `CMMKS_F16_KERNEL(linear_f16_cmm_ks, DEC16_F16)` plus
+    `cmm_ks_reduce_unscaled` so `x` stays in `float` (`simdgroup_float8x8`,
+    preserving small softmax probabilities without a `row_scale_f16` pass).
+  - Add pure `f16_cmm_ksplit(m, in_f, out_f)` in
+    `crates/infr-metal/src/exec/float_shapes.rs` (triggers for `in_f >= 32768`,
+    `in_f % 32 == 0`, `out_f % 64 == 0`, capping partial scratch at 32 MiB;
+    selects `ksplit = 8, kchunk = 32768` for `sc_embT`, skipping LM head) and
+    wire `linear_float` in `crates/infr-metal/src/exec/linear.rs` to dispatch
+    `linear_f16_cmm_ks` + `cmm_ks_reduce_unscaled` with clean fallback to
+    `linear_f16_cmm`.
+- **Verified by:**
+  `f16_cmm_ksplit_triggers_only_on_deep_k_shapes_within_scratch_budget` in
+  `crates/infr-metal/tests/policy.rs`,
+  `linear_f16_cmm_ks_deep_k_matches_reference` in
+  `crates/infr-metal/tests/parity/linear.rs` (`in_f = 32768` at `m = 16, 37` and
+  `in_f = 32800` at `m = 16` with non-half-exact softmax-like activations),
+  `device_facts`, `kernel_names`, `msl_shader_lint`, `aarch64-apple-darwin`
+  cross-clippy, and `cargo doc -p infr-metal`.

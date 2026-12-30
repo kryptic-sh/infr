@@ -608,6 +608,22 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
         "CLI-only, NOT a Config field: the `infr launch --bin` flag's clap `env =` fallback \
          names the harness binary `infr launch` runs (infr-cli/src/cli.rs).",
     ),
+    (
+        "INFR_API_KEY",
+        "exported child-harness env, NOT a Config field: `infr launch` passes the resolved API \
+         key to child harnesses (`pi`, `omp`, `crush`, `vibe`) in \
+         `infr-cli/src/cmd/launch/harnesses.rs`.",
+    ),
+    (
+        "INFR_BASE_URL",
+        "exported child-harness env, NOT a Config field: `infr launch` exports the local server \
+         base URL to `exec` child processes in `infr-cli/src/cmd/launch/harnesses.rs`.",
+    ),
+    (
+        "INFR_MODEL",
+        "exported child-harness env, NOT a Config field: `infr launch` exports the served model \
+         id to `exec` child processes in `infr-cli/src/cmd/launch/harnesses.rs`.",
+    ),
 ];
 
 /// `INFR_*` spellings the tree may name that are NOT knobs at all. A name containing `_TEST_`

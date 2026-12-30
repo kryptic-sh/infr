@@ -1103,6 +1103,11 @@ const FOREIGN_ENV_NAMES: &[&str] = &[
     "VULKAN_SDK",
 ];
 
+/// Prefixes of names other tools own, read from the environment by the tree (such as Cargo's
+/// `CARGO_FEATURE_<NAME>` feature flags in build scripts). Checked by
+/// `every_allowed_foreign_env_name_is_still_read` so unused prefixes do not linger.
+const FOREIGN_ENV_PREFIXES: &[&str] = &["CARGO_FEATURE_"];
+
 /// Every literal name `text` reads from the process environment or, in a build script, hands
 /// to cargo.
 ///
@@ -1181,11 +1186,19 @@ fn env_names_read(text: &str) -> Vec<String> {
     out
 }
 
+/// Whether `name` is owned by another tool rather than the project.
+fn is_foreign_env_name(name: &str) -> bool {
+    FOREIGN_ENV_NAMES.contains(&name)
+        || FOREIGN_ENV_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
 /// The names [`env_names_read`] finds that are neither `INFR_`-prefixed nor in
-/// [`FOREIGN_ENV_NAMES`].
+/// [`FOREIGN_ENV_NAMES`] or [`FOREIGN_ENV_PREFIXES`].
 fn unprefixed_env_names(text: &str) -> Vec<String> {
     let mut names = env_names_read(text);
-    names.retain(|n| !n.starts_with("INFR_") && !FOREIGN_ENV_NAMES.contains(&n.as_str()));
+    names.retain(|n| !n.starts_with("INFR_") && !is_foreign_env_name(n));
     names
 }
 
@@ -1230,8 +1243,8 @@ fn scan_trees_for_unprefixed_env_names(out: &mut Vec<String>) {
 }
 
 /// Every environment variable the project reads or sets for rustc starts with `INFR_`, a test
-/// knob, a probe, a bench and a build script included. Only [`FOREIGN_ENV_NAMES`] are exempt.
-/// This file is not scanned (see `walk_file`).
+/// knob, a probe, a bench and a build script included. Only [`FOREIGN_ENV_NAMES`] and
+/// [`FOREIGN_ENV_PREFIXES`] are exempt. This file is not scanned (see `walk_file`).
 #[test]
 fn every_env_name_the_project_owns_starts_with_infr() {
     let mut offenders = Vec::new();
@@ -1284,6 +1297,7 @@ fn the_env_prefix_scanner_flags_each_read_form() {
         let trailing = 1; // std::env::var("COMMENTED_TRAILING")
         let ok = std::env::var("@OK");
         let tool = std::env::var_os("HOME");
+        let feature = std::env::var_os("CARGO_FEATURE_EXAMPLE");
         let all = std::env::vars();
         let dynamic = std::env::var(name);
         cmd.env("CHILD_ONLY", "1");
@@ -1295,8 +1309,9 @@ fn the_env_prefix_scanner_flags_each_read_form() {
     assert!(clean.is_empty(), "{clean:?}");
 }
 
-/// A [`FOREIGN_ENV_NAMES`] entry nothing reads is a hole in the guard: drop it. This file is
-/// left out of the scan, since its allow-list and its planted samples name them without reading.
+/// A [`FOREIGN_ENV_NAMES`] or [`FOREIGN_ENV_PREFIXES`] entry nothing reads is a hole in the
+/// guard: drop it. This file is left out of the scan, since its allow-list and its planted samples
+/// name them without reading.
 #[test]
 fn every_allowed_foreign_env_name_is_still_read() {
     let Some(crates) = repo_crates_dir() else {
@@ -1326,6 +1341,14 @@ fn every_allowed_foreign_env_name_is_still_read() {
         .filter(|n| !read.iter().any(|r| r == **n))
         .collect();
     assert!(unread.is_empty(), "no longer read anywhere: {unread:?}");
+    let unread_prefixes: Vec<&&str> = FOREIGN_ENV_PREFIXES
+        .iter()
+        .filter(|p| !read.iter().any(|r| r.starts_with(**p)))
+        .collect();
+    assert!(
+        unread_prefixes.is_empty(),
+        "prefix no longer read anywhere: {unread_prefixes:?}"
+    );
 }
 
 // ── `--set` path validation ──────────────────────────────────────────────────

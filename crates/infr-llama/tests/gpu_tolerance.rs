@@ -783,7 +783,10 @@ fn a_metal_run_off_macos_is_an_error() {
         .map(|_| ())
         .expect_err("no Metal backend here")
         .to_string();
-    assert!(err.contains("runs on macOS only"), "{err}");
+    assert!(
+        err.contains("the Metal backend is not available in this build"),
+        "{err}"
+    );
 }
 
 /// The deep case's host-memory check refuses a host without the room and admits one with it, on

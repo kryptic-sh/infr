@@ -17,7 +17,7 @@ use tests_support::byte_tokenizer;
 #[test]
 fn forced_tool_requests_share_one_constraint_env() {
     let tok = byte_tokenizer();
-    let vocab = tok.get_vocab_size(true);
+    let vocab = tok.vocab_size();
     let tools = serde_json::json!([{
         "type": "function",
         "function": {"name": "get_weather", "parameters": {
@@ -48,7 +48,7 @@ fn forced_tool_requests_share_one_constraint_env() {
 #[test]
 fn forced_tool_named_like_a_policy_forces_that_tool() {
     let tok = byte_tokenizer();
-    let vocab = tok.get_vocab_size(true);
+    let vocab = tok.vocab_size();
     let tool = |name: &str| {
         serde_json::json!({
             "type": "function",
@@ -71,9 +71,8 @@ fn forced_tool_named_like_a_policy_forces_that_tool() {
             .expect("named function forces a call");
         tok.encode(text, false)
             .expect("encode")
-            .get_ids()
-            .iter()
-            .all(|&t| c.try_accept(t).expect("try_accept"))
+            .into_iter()
+            .all(|t| c.try_accept(t.as_u32()).expect("try_accept"))
             && c.accepting().expect("accepting")
     };
     for name in ["auto", "none", "required"] {
@@ -124,8 +123,8 @@ fn pushed_down(penalties: &crate::sampling::Penalties, ids: &[u32], vocab: usize
 #[test]
 fn a_constrained_step_applies_and_records_penalties() {
     let tok = byte_tokenizer();
-    let vocab = tok.get_vocab_size(true);
-    let id = |s: &str| tok.token_to_id(s).expect("single-byte token");
+    let vocab = tok.vocab_size();
+    let id = |s: &str| tok.token_to_id(s).expect("single-byte token").as_u32();
     let (a, b, eos) = (id("a"), id("b"), id("z"));
     let greedy = crate::sampling::Sampler {
         temp: 0.0,
@@ -190,8 +189,8 @@ c: \"a\" | \"b\""
 #[test]
 fn a_constrained_step_applies_logit_bias() {
     let tok = byte_tokenizer();
-    let vocab = tok.get_vocab_size(true);
-    let id = |s: &str| tok.token_to_id(s).expect("single-byte token");
+    let vocab = tok.vocab_size();
+    let id = |s: &str| tok.token_to_id(s).expect("single-byte token").as_u32();
     let (a, b, eos) = (id("a"), id("b"), id("z"));
     let run = |bias: Vec<(u32, f32)>, sampler: crate::sampling::Sampler, seed: u64| {
         let ctx = crate::sampling::RequestCtx::new(crate::sampling::RequestSampling {
@@ -261,18 +260,26 @@ c: \"a\" | \"b\""
 /// fast-forward (see [`a_forced_run_is_cut_to_the_budget`]).
 #[test]
 fn forced_tokens_reach_the_penalty_state() {
+    struct CanonicalEnv(TokEnv);
+    impl llguidance::toktrie::TokenizerEnv for CanonicalEnv {
+        fn tok_trie(&self) -> &TokTrie {
+            self.0.tok_trie()
+        }
+        fn tokenize_bytes(&self, s: &[u8]) -> Vec<llguidance::toktrie::TokenId> {
+            self.0.tokenize_bytes(s)
+        }
+        fn tokenize_is_canonical(&self) -> bool {
+            true
+        }
+    }
+
     // No prefix space: llguidance tokenizes the literal to fast-forward it, and a leading
     // space token would not be the grammar's first byte.
-    let mut tok = byte_tokenizer();
-    tok.with_pre_tokenizer(Some(
-        tokenizers::pre_tokenizers::byte_level::ByteLevel::default().add_prefix_space(false),
-    ));
-    let vocab = tok.get_vocab_size(true);
-    let eos = tok.token_to_id("z").expect("single-byte token");
-    let json = tok.to_string(false).expect("serialize tokenizer");
-    let mut bt = ByteTokenizer::from_json_bytes(json.as_bytes()).expect("byte tokenizer");
-    bt.set_eos_tokens(&[eos]);
-    let env: TokEnv = Arc::new(ByteTokenizerEnv::new(bt, Some(vocab)).expect("canonical tok env"));
+    let tok = byte_tokenizer();
+    let vocab = tok.vocab_size();
+    let eos = tok.token_to_id("z").expect("single-byte token").as_u32();
+    let base_env = build_tok_env(&tok, vocab, &[eos]).expect("tok env");
+    let env: TokEnv = Arc::new(CanonicalEnv(base_env));
     let grammar = TopLevelGrammar::from_lark("start: \"abab\"".to_string());
     let mut c = Constraint::new(env, grammar).expect("constraint");
     let ctx = frequency_penalty(1.0);
@@ -472,11 +479,20 @@ fn a_forced_run_is_cut_to_the_budget() {
     let g = infr_gguf::Gguf::open(&path).expect("open gguf");
     let cfg = crate::Config::from_gguf(&g).expect("config");
     let tok = crate::tokenizer::build_tokenizer(&g).expect("tokenizer");
-    let json = tok.to_string(false).expect("serialize tokenizer");
-    let mut bt = ByteTokenizer::from_json_bytes(json.as_bytes()).expect("byte tokenizer");
-    bt.set_eos_tokens(&cfg.eos_ids);
-    let env: TokEnv =
-        Arc::new(ByteTokenizerEnv::new(bt, Some(cfg.vocab)).expect("canonical tok env"));
+    struct CanonicalEnv(TokEnv);
+    impl llguidance::toktrie::TokenizerEnv for CanonicalEnv {
+        fn tok_trie(&self) -> &TokTrie {
+            self.0.tok_trie()
+        }
+        fn tokenize_bytes(&self, s: &[u8]) -> Vec<llguidance::toktrie::TokenId> {
+            self.0.tokenize_bytes(s)
+        }
+        fn tokenize_is_canonical(&self) -> bool {
+            true
+        }
+    }
+    let base_env = build_tok_env(&tok, cfg.vocab, &cfg.eos_ids).expect("tok env");
+    let env: TokEnv = Arc::new(CanonicalEnv(base_env));
     let new_constraint = || {
         let grammar = TopLevelGrammar::from_lark(
             r#"start: "{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\"}}""#
@@ -548,8 +564,8 @@ fn a_forced_run_is_cut_to_the_budget() {
 #[test]
 fn a_constrained_step_tells_stuck_from_a_legal_end_and_a_spent_budget() {
     let tok = byte_tokenizer();
-    let vocab = tok.get_vocab_size(true);
-    let id = |s: &str| tok.token_to_id(s).expect("single-byte token");
+    let vocab = tok.vocab_size();
+    let id = |s: &str| tok.token_to_id(s).expect("single-byte token").as_u32();
     let (a, b, eos) = (id("a"), id("b"), id("z"));
     let greedy = crate::sampling::Sampler {
         temp: 0.0,
@@ -676,7 +692,8 @@ fn forced_grammar_constrains_first_token() {
         };
         out.push(picked);
     }
-    let text = tok.decode(&out, false).expect("decode");
+    let tids: Vec<TokenId> = out.iter().copied().map(TokenId::new).collect();
+    let text = tok.decode(&tids, false).expect("decode");
     // `drops` counts superset-member rejections recovered via retry. With the canonical GGUF-built
     // tokenizer the mask is usually exact (drops==0); the SUPERSET only appears with the live model
     // tokenizer (the server test exercises that), so we don't assert drops>0 here — we assert the
@@ -740,9 +757,9 @@ fn judge(
     let mut c = ToolConstrainer::default()
         .response_constraint(tok, vocab, &[eos], schema, tools, false)
         .expect("constraint");
-    let ids = tok.encode(text, false).expect("encode").get_ids().to_vec();
+    let ids = tok.encode(text, false).expect("encode");
     for t in ids {
-        if !c.try_accept(t).expect("try_accept") {
+        if !c.try_accept(t.as_u32()).expect("try_accept") {
             return None;
         }
     }
@@ -755,13 +772,7 @@ fn judge(
 /// behave the same.
 #[test]
 fn a_tagged_response_grammar_with_single_tool_call_stops_at_one_call() {
-    use tokenizers::AddedToken;
-
-    let mut special = byte_tokenizer();
-    special.add_special_tokens(&[
-        AddedToken::from("<tool_call>", true),
-        AddedToken::from("</tool_call>", true),
-    ]);
+    let special = tests_support::byte_tokenizer_with_specials(&["<tool_call>", "</tool_call>"]);
     let tools = weather_tools();
     let person = person_schema();
     let call = "<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\"}}\n\
@@ -769,16 +780,16 @@ fn a_tagged_response_grammar_with_single_tool_call_stops_at_one_call() {
     let answer = r#"{"name": "Ada", "age": 36}"#;
 
     for tok in [byte_tokenizer(), special] {
-        let vocab = tok.get_vocab_size(true);
+        let vocab = tok.vocab_size();
         let eos = 0;
         let run = |single: bool, text: &str| -> (bool, bool, bool) {
             let mut c = ToolConstrainer::default()
                 .response_constraint(&tok, vocab, &[eos], &person, Some(&tools), single)
                 .expect("constraint");
-            let ids = tok.encode(text, false).expect("encode").get_ids().to_vec();
+            let ids = tok.encode(text, false).expect("encode");
             let accepted = ids
                 .into_iter()
-                .all(|id| c.try_accept(id).expect("try_accept"));
+                .all(|id| c.try_accept(id.as_u32()).expect("try_accept"));
             (
                 accepted,
                 accepted && c.accepting().expect("accepting"),
@@ -804,7 +815,7 @@ fn a_tagged_response_grammar_with_single_tool_call_stops_at_one_call() {
 #[test]
 fn the_response_grammar_admits_answers_and_calls_and_nothing_else() {
     let tok = byte_tokenizer();
-    let vocab = tok.get_vocab_size(true);
+    let vocab = tok.vocab_size();
     let eos = 0;
     let tools = weather_tools();
     let person = person_schema();
@@ -927,7 +938,7 @@ fn the_response_grammar_admits_answers_and_calls_and_nothing_else() {
 #[test]
 fn number_bounds_respect_the_schema_and_refuse_what_cannot_be_enforced() {
     let tok = byte_tokenizer();
-    let vocab = tok.get_vocab_size(true);
+    let vocab = tok.vocab_size();
     let j = |schema: Value, text: &str| judge(&tok, vocab, 0, &schema, None, text);
 
     assert_eq!(
@@ -1186,7 +1197,7 @@ fn number_bounds_respect_the_schema_and_refuse_what_cannot_be_enforced() {
 #[test]
 fn accepted_dialects_resolve_definitions_and_draft_04_is_refused() {
     let tok = byte_tokenizer();
-    let vocab = tok.get_vocab_size(true);
+    let vocab = tok.vocab_size();
     let eos = vocab as u32 - 1;
     let schema = |dialect: &str| {
         serde_json::json!({
@@ -1235,7 +1246,7 @@ fn accepted_dialects_resolve_definitions_and_draft_04_is_refused() {
 #[test]
 fn keyword_lookalikes_in_names_and_data_compile_as_written() {
     let tok = byte_tokenizer();
-    let vocab = tok.get_vocab_size(true);
+    let vocab = tok.vocab_size();
     let params = serde_json::json!({"type": "object",
         "properties": {
             "$ref": {"type": "string"},
@@ -1262,9 +1273,8 @@ fn keyword_lookalikes_in_names_and_data_compile_as_written() {
             .expect("forced");
         tok.encode(text, false)
             .expect("encode")
-            .get_ids()
-            .iter()
-            .all(|&t| c.try_accept(t).expect("try_accept"))
+            .into_iter()
+            .all(|t| c.try_accept(t.as_u32()).expect("try_accept"))
             && c.accepting().expect("accepting")
     };
     assert!(feed(good));
@@ -1276,7 +1286,7 @@ fn keyword_lookalikes_in_names_and_data_compile_as_written() {
 #[test]
 fn a_tool_with_local_defs_compiles_in_the_call_schema() {
     let tok = byte_tokenizer();
-    let vocab = tok.get_vocab_size(true);
+    let vocab = tok.vocab_size();
     let tools = serde_json::json!([
         {"type": "function", "function": {"name": "other", "parameters": {"type": "object"}}},
         {"type": "function", "function": {"name": "adopt", "parameters": {
@@ -1298,9 +1308,8 @@ fn a_tool_with_local_defs_compiles_in_the_call_schema() {
                 .expect("forced");
             tok.encode(text, false)
                 .expect("encode")
-                .get_ids()
-                .iter()
-                .all(|&t| c.try_accept(t).expect("try_accept"))
+                .into_iter()
+                .all(|t| c.try_accept(t.as_u32()).expect("try_accept"))
                 && c.accepting().expect("accepting")
         };
         assert!(feed(good), "{choice:?}");
@@ -1319,7 +1328,7 @@ fn a_tool_with_local_defs_compiles_in_the_call_schema() {
 #[test]
 fn tools_in_their_own_dialects_compile_together_and_mean_the_same() {
     let tok = byte_tokenizer();
-    let vocab = tok.get_vocab_size(true);
+    let vocab = tok.vocab_size();
     let adopt = serde_json::json!({
         "$schema": "http://json-schema.org/draft-07/schema#",
         "type": "object",
@@ -1349,9 +1358,8 @@ fn tools_in_their_own_dialects_compile_together_and_mean_the_same() {
             .expect("forced");
         tok.encode(text, false)
             .expect("encode")
-            .get_ids()
-            .iter()
-            .all(|&t| c.try_accept(t).expect("try_accept"))
+            .into_iter()
+            .all(|t| c.try_accept(t.as_u32()).expect("try_accept"))
             && c.accepting().expect("accepting")
     };
     let call = |name: &str, args: &str| format!(r#"{{"name": "{name}", "arguments": {args}}}"#);
@@ -1415,7 +1423,7 @@ fn tools_in_their_own_dialects_compile_together_and_mean_the_same() {
 #[test]
 fn a_rejected_schema_is_typed_and_blames_its_field() {
     let tok = byte_tokenizer();
-    let vocab = tok.get_vocab_size(true);
+    let vocab = tok.vocab_size();
     let tc = ToolConstrainer::default();
     let rejected = |r: Result<Constraint>| -> GrammarRejected {
         let e = r.err().expect("must be refused");
@@ -1491,7 +1499,7 @@ fn qwen_markers_and_end_states() {
     let call = "<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": \"Oslo\"}}\n\
                     </tool_call>";
     let open = tok.encode("<tool_call>", false).expect("encode");
-    assert_eq!(open.get_ids().len(), 1, "`<tool_call>` is one token here");
+    assert_eq!(open.len(), 1, "`<tool_call>` is one token here");
     for text in [call.to_string(), format!("{call}\n")] {
         assert_eq!(
             judge(&tok, vocab, eos, &person_schema(), Some(&tools), &text),
@@ -1510,15 +1518,15 @@ fn qwen_mask_after_a_digit(schema: Value, comma: bool) {
     };
     let id = |s: &str| {
         let e = tok.encode(s, false).expect("encode");
-        assert_eq!(e.get_ids().len(), 1, "{s:?}");
-        e.get_ids()[0]
+        assert_eq!(e.len(), 1, "{s:?}");
+        e[0].as_u32()
     };
     let fresh = || {
         let mut c = ToolConstrainer::default()
             .response_constraint(&tok, vocab, &[eos], &schema, None, false)
             .expect("constraint");
-        for t in tok.encode(r#"{"age": 3"#, false).expect("encode").get_ids() {
-            assert!(c.try_accept(*t).expect("try_accept"));
+        for t in tok.encode(r#"{"age": 3"#, false).expect("encode") {
+            assert!(c.try_accept(t.as_u32()).expect("try_accept"));
         }
         c
     };
@@ -1936,7 +1944,7 @@ fn any_of_nest(n: usize) -> Value {
 /// error>` for the parent to read; a stack overflow kills the child instead.
 fn run_depth_case(case: &str) {
     let tok = byte_tokenizer();
-    let vocab = tok.get_vocab_size(true);
+    let vocab = tok.vocab_size();
     let case = case.to_string();
     let outcome = std::thread::Builder::new()
         .stack_size(2 << 20)
@@ -2243,12 +2251,12 @@ fn deep_schemas_never_abort_the_process() {
 }
 
 /// `build_tok_env` rejects any out-of-range EOS ID with an explicit error instead of panicking
-/// inside `toktrie_hf_tokenizers::ByteTokenizer::set_eos_tokens`, and accepts duplicate valid
+/// inside `build_tok_env`, and accepts duplicate valid
 /// EOS IDs cleanly.
 #[test]
 fn build_tok_env_rejects_out_of_range_eos_id() {
     let tok = byte_tokenizer();
-    let vocab = tok.get_vocab_size(true);
+    let vocab = tok.vocab_size();
     for (req_vocab, bad_id) in [
         (vocab, vocab as u32),
         (vocab, vocab as u32 + 10),
@@ -2280,7 +2288,7 @@ fn build_tok_env_rejects_out_of_range_eos_id() {
 #[test]
 fn constraint_new_rejects_oversized_and_too_deep_json_schemas() {
     let tok = byte_tokenizer();
-    let vocab = tok.get_vocab_size(true);
+    let vocab = tok.vocab_size();
     let env = build_tok_env(&tok, vocab, &[0]).expect("tok env");
 
     // Exceeds `MAX_SCHEMA_DEPTH` without exceeding `MAX_REFS`.
@@ -2328,8 +2336,8 @@ fn custom_tool_grammar_supports_lark_and_regex_and_rejects_malformed_definitions
     use infr_chat::GrammarSyntax;
 
     let tok = byte_tokenizer();
-    let vocab = tok.get_vocab_size(true);
-    let eos = tok.token_to_id("z").unwrap_or(0);
+    let vocab = tok.vocab_size();
+    let eos = tok.token_to_id("z").map_or(0, TokenId::as_u32);
     // Use an out-of-ASCII EOS by appending a control token? Wait: byte_tokenizer has 256 byte
     // tokens (0..255). Token 0 is `\x00` (not in our grammars), so use 0 as EOS.
     let tc = ToolConstrainer::default();
@@ -2341,7 +2349,12 @@ fn custom_tool_grammar_supports_lark_and_regex_and_rejects_malformed_definitions
     };
     let drive = |mut c: Constraint, preferred: &str| -> String {
         let mut out = Vec::new();
-        let pref_ids = tok.encode(preferred, false).unwrap().get_ids().to_vec();
+        let pref_ids: Vec<u32> = tok
+            .encode(preferred, false)
+            .unwrap()
+            .into_iter()
+            .map(TokenId::as_u32)
+            .collect();
         let mut pos = 0;
         for _ in 0..256 {
             let mut logits = vec![-100.0f32; vocab];
@@ -2371,7 +2384,8 @@ fn custom_tool_grammar_supports_lark_and_regex_and_rejects_malformed_definitions
                 break;
             }
         }
-        tok.decode(&out, false).unwrap()
+        let tids: Vec<TokenId> = out.iter().copied().map(TokenId::new).collect();
+        tok.decode(&tids, false).unwrap()
     };
 
     let patch_lark = "\

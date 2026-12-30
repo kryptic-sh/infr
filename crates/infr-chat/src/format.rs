@@ -1,6 +1,6 @@
 //! Which way a model writes its tool calls, told from its chat template and vocabulary.
 
-use tokenizers::Tokenizer;
+use tknz::Tokenizer;
 
 use crate::harmony::template_is_harmony;
 use crate::markers::{Marker, MarkerIds};

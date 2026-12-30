@@ -10,7 +10,7 @@ use infr_core::backend::Backend;
 use infr_cpu::CpuBackend;
 use infr_gguf::Gguf;
 use std::path::Path;
-use tokenizers::Tokenizer;
+use tknz::{TokenId, Tokenizer};
 
 mod bench;
 mod cpu;
@@ -666,8 +666,9 @@ impl SeamModel {
             .tokenizer
             .encode(text, false)
             .map_err(|e| anyhow!("encode: {e}"))?
-            .get_ids()
-            .to_vec())
+            .into_iter()
+            .map(TokenId::as_u32)
+            .collect())
     }
 
     /// Tokenize `text` for embeddings using the GGUF's `add_bos_token` / `add_eos_token` rules.
@@ -693,8 +694,9 @@ impl SeamModel {
     /// for callers that drive a decode loop directly on token ids (the diffusion decode loop's own
     /// tests) instead of through one of the `generate_*` string-in/string-out helpers.
     pub fn decode(&self, ids: &[u32]) -> Result<String> {
+        let tids: Vec<TokenId> = ids.iter().copied().map(TokenId::new).collect();
         self.tokenizer
-            .decode(ids, true)
+            .decode(&tids, true)
             .map_err(|e| anyhow!("decode: {e}"))
     }
 

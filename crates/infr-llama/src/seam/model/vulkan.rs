@@ -465,9 +465,7 @@ impl SeamModel {
             max_new,
             |_| {},
         )?;
-        self.tokenizer
-            .decode(&generated, true)
-            .map_err(|e| anyhow!("decode: {e}"))
+        self.decode(&generated)
     }
 
     /// Token-level Vulkan greedy generation: prefill the given prompt token ids and stream each

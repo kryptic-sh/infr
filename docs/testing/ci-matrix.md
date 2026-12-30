@@ -123,10 +123,10 @@ build jobs skips a release.
   compiled out on macOS); `ring` (via rustls → reqwest → infr-hub, used by
   `infr-cli` and `infr-llama`'s dev-dependencies) is C/assembly and needs an
   Apple toolchain, which rules out those crates (`infr-chat` and `infr-server`
-  are pure Rust now that `tokenizers` uses `fancy-regex`, though `metal-check`
-  still lists the original eight crates). Those are covered by the native jobs.
-  Keeping this job is about latency, not coverage: an arch-conditional problem
-  fails here in about a minute instead of three.
+  are pure Rust via `tknz`, though `metal-check` still lists the original eight
+  crates). Those are covered by the native jobs. Keeping this job is about
+  latency, not coverage: an arch-conditional problem fails here in about a
+  minute instead of three.
 - **`linux-arm-check`** runs `cargo-zigbuild check` over the whole workspace,
   all targets, for `aarch64-unknown-linux-gnu`, on pull requests and pushes to
   `main` (not tags). `dist` is the only other job that compiles that target, and
@@ -239,9 +239,9 @@ replaces `.cargo/config.toml`'s `target-cpu=native` (see below).
   on `x86_64-pc-windows-msvc` from Linux (`AGENTS.md`), while the `infr-hub`
   dependents (`infr-llama` dev-dependencies, `infr-cli`) pull `ring`
   (C/assembly), which needs `lib.exe` on `msvc` and stays covered by the native
-  `windows` job (`infr-chat` and `infr-server` are pure Rust now that
-  `tokenizers` uses `fancy-regex`). A local cross-lint is therefore a fast
-  pre-check and not a substitute for the runner.
+  `windows` job (`infr-chat` and `infr-server` are pure Rust via `tknz`). A
+  local cross-lint is therefore a fast pre-check and not a substitute for the
+  runner.
 - **`dist`'s only matrix value is `target`, and its name is the static
   `Package, dry run on main and release on tags`.** GitHub names each leg
   `Package, dry run on main and release on tags (<target>)` from that. A name

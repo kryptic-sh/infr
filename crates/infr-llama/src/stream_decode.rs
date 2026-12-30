@@ -7,7 +7,7 @@
 //! text.
 use infr_chat::{Marker, MarkerIds};
 use std::borrow::Cow;
-use tokenizers::{DecoderWrapper, Tokenizer};
+use tknz::{Decoder, DecoderRoute, TokenId, Tokenizer};
 
 /// Where a streaming decode stands. Its size does not grow with the reply.
 #[derive(Debug, Default)]
@@ -54,20 +54,23 @@ pub trait StreamDecode {
 /// The token `id` stands for, or `None` for a special token or an id that names no token, which
 /// [`StreamDecode::decode_ids`] leaves out too. Change the two together, so that they agree on
 /// which tokens produce text. A byte token's text comes from its [`Piece`], not from `decode_ids`.
-fn decoded_token(tokenizer: &Tokenizer, id: u32) -> Option<String> {
-    tokenizer
-        .id_to_token(id)
-        .filter(|token| !tokenizer.get_added_vocabulary().is_special_token(token))
+fn decoded_token(tokenizer: &Tokenizer, id: u32) -> Option<&str> {
+    let tid = TokenId::new(id);
+    if tokenizer.vocab().is_special(tid) {
+        return None;
+    }
+    tokenizer.id_to_token(tid)
 }
 
 impl StreamDecode for Tokenizer {
     fn decode_ids(&self, ids: &[u32]) -> Option<String> {
-        self.decode(ids, true).ok()
+        let tids: Vec<TokenId> = ids.iter().copied().map(TokenId::new).collect();
+        self.decode(&tids, true).ok()
     }
 
     fn route(&self) -> Route {
         // `load_tokenizer` refuses a decoder without a route.
-        decoder_route(self.get_decoder()).unwrap_or(Route::Text)
+        decoder_route(self.decoder()).unwrap_or(Route::Text)
     }
 
     fn piece(&self, id: u32, route: Route) -> Piece {
@@ -79,10 +82,10 @@ impl StreamDecode for Tokenizer {
             return Piece::Skipped;
         };
         match route {
-            Route::ByteLevel => {
-                Piece::ByteLevel(byte_level_bytes(&token).unwrap_or_else(|| token.into_bytes()))
-            }
-            Route::ByteFallback => hex_byte_token(&token).map_or(Piece::Text, Piece::ByteFallback),
+            Route::ByteLevel => Piece::ByteLevel(
+                byte_level_bytes(token).unwrap_or_else(|| token.as_bytes().to_vec()),
+            ),
+            Route::ByteFallback => hex_byte_token(token).map_or(Piece::Text, Piece::ByteFallback),
             Route::Text => Piece::Text,
         }
     }
@@ -101,74 +104,24 @@ pub enum Route {
 
 /// The route of `decoder`, or `None` when it has a byte decoder among steps that reading its
 /// byte tokens here would leave out: see [`check_decoder`] for the shapes that have one.
-pub fn decoder_route(decoder: Option<&DecoderWrapper>) -> Option<Route> {
-    fn flatten<'a>(decoder: &'a DecoderWrapper, steps: &mut Vec<&'a DecoderWrapper>) {
-        match decoder {
-            DecoderWrapper::Sequence(seq) => {
-                for d in seq.get_decoders() {
-                    flatten(d, steps);
-                }
-            }
-            d => steps.push(d),
-        }
+pub fn decoder_route(decoder: &Decoder) -> Option<Route> {
+    match decoder.stream_route().ok()? {
+        DecoderRoute::Text => Some(Route::Text),
+        DecoderRoute::ByteLevel => Some(Route::ByteLevel),
+        DecoderRoute::ByteFallback => Some(Route::ByteFallback),
     }
-    let mut steps = Vec::new();
-    if let Some(decoder) = decoder {
-        flatten(decoder, &mut steps);
-    }
-    let byte_decoder = |d: &&DecoderWrapper| {
-        matches!(
-            d,
-            DecoderWrapper::ByteLevel(_) | DecoderWrapper::ByteFallback(_)
-        )
-    };
-    let Some(at) = steps.iter().position(byte_decoder) else {
-        return Some(Route::Text);
-    };
-    let (before, after) = (&steps[..at], &steps[at + 1..]);
-    let fuses = after
-        .iter()
-        .take_while(|d| matches!(d, DecoderWrapper::Fuse(_)))
-        .count();
-    match steps[at] {
-        DecoderWrapper::ByteLevel(_) if before.is_empty() && fuses == after.len() => {
-            Some(Route::ByteLevel)
-        }
-        DecoderWrapper::ByteFallback(_) if before.iter().all(|d| replaces_word_boundary(d)) => {
-            let kept = match &after[fuses..] {
-                [] => true,
-                [DecoderWrapper::Strip(s)] => {
-                    fuses > 0 && s.content == ' ' && s.start <= 1 && s.stop == 0
-                }
-                _ => false,
-            };
-            kept.then_some(Route::ByteFallback)
-        }
-        _ => None,
-    }
-}
-
-/// Whether `decoder` is SentencePiece's `Replace` of `\u{2581}` by a space, which no `<0xXX>`
-/// token contains. Its fields show only through serialization.
-fn replaces_word_boundary(decoder: &DecoderWrapper) -> bool {
-    let DecoderWrapper::Replace(replace) = decoder else {
-        return false;
-    };
-    serde_json::to_value(replace)
-        .is_ok_and(|v| v["pattern"]["String"] == "\u{2581}" && v["content"] == " ")
 }
 
 /// Refuse a tokenizer whose decoder cannot be streamed as it reads.
 pub fn check_decoder(tokenizer: &Tokenizer) -> anyhow::Result<()> {
-    let decoder = tokenizer.get_decoder();
-    if decoder_route(decoder).is_some() {
+    if decoder_route(tokenizer.decoder()).is_some() {
         return Ok(());
     }
     anyhow::bail!(
-        "unsupported decoder {}: a ByteLevel decoder may only be followed by Fuse; ByteFallback \
+        "unsupported decoder {:?}: a ByteLevel decoder may only be followed by Fuse; ByteFallback \
          may only follow a Replace of \"\u{2581}\" by \" \", and may only be followed by Fuse and then \
          a Strip of one leading space",
-        serde_json::to_string(&decoder)?
+        tokenizer.decoder()
     )
 }
 
@@ -185,30 +138,7 @@ pub fn hex_byte_token(raw: &str) -> Option<u8> {
 /// `None` when any char is outside the alphabet (an SPM token, a literal Unicode piece), so the
 /// caller falls back to the decoder.
 pub fn byte_level_bytes(raw: &str) -> Option<Vec<u8>> {
-    use std::collections::HashMap;
-    use std::sync::OnceLock;
-    static INVERSE: OnceLock<HashMap<char, u8>> = OnceLock::new();
-    let inverse = INVERSE.get_or_init(|| {
-        let mut bytes: Vec<u8> = Vec::new();
-        bytes.extend(b'!'..=b'~');
-        bytes.extend(0xA1..=0xAC);
-        bytes.extend(0xAE..=0xFF);
-        let mut chars: Vec<u32> = bytes.iter().map(|&b| u32::from(b)).collect();
-        let mut next = 0u32;
-        for b in 0..=u8::MAX {
-            if !bytes.contains(&b) {
-                bytes.push(b);
-                chars.push(256 + next);
-                next += 1;
-            }
-        }
-        bytes
-            .into_iter()
-            .zip(chars)
-            .filter_map(|(b, c)| char::from_u32(c).map(|c| (c, b)))
-            .collect()
-    });
-    raw.chars().map(|c| inverse.get(&c).copied()).collect()
+    raw.chars().map(tknz::char_to_byte).collect()
 }
 
 /// UTF-8-safe incremental detokenizer for streaming: emits the text `ids` complete, in one
@@ -396,33 +326,44 @@ fn push_text(tokenizer: &impl StreamDecode, last: Option<u32>, id: u32, out: &mu
 mod stream_tests {
     use super::*;
     use std::cell::Cell;
-    use tokenizers::DecoderWrapper;
-    use tokenizers::decoders::byte_fallback::ByteFallback;
-    use tokenizers::decoders::byte_level::ByteLevel as ByteLevelDecoder;
-    use tokenizers::decoders::fuse::Fuse;
-    use tokenizers::decoders::sequence::Sequence as DecoderSequence;
-    use tokenizers::models::bpe::BPE;
-    use tokenizers::pre_tokenizers::byte_level::ByteLevel;
+    use tknz::{BpeConfig, BpeModel, Decoder, PreTokenizer, TokenId, TokenKind, Tokenizer, Vocab};
+
+    fn encode_u32(tok: &Tokenizer, text: &str) -> Vec<u32> {
+        tok.encode(text, false)
+            .unwrap()
+            .into_iter()
+            .map(TokenId::as_u32)
+            .collect()
+    }
+
+    fn decode_u32(tok: &Tokenizer, ids: &[u32]) -> String {
+        let tids: Vec<TokenId> = ids.iter().copied().map(TokenId::new).collect();
+        tok.decode(&tids, true).unwrap()
+    }
 
     /// A byte-level BPE with one token per byte and no merges, so every multi-byte character is
     /// split across tokens.
     fn byte_level() -> Tokenizer {
-        let mut chars: Vec<char> = ByteLevel::alphabet().into_iter().collect();
+        byte_level_with_specials(&[])
+    }
+
+    fn byte_level_with_specials(specials: &[&str]) -> Tokenizer {
+        let mut chars: Vec<char> = (0u8..=255).map(tknz::byte_to_char).collect();
         chars.sort_unstable();
-        let vocab = chars
-            .iter()
-            .enumerate()
-            .map(|(i, c)| (c.to_string(), i as u32))
-            .collect();
-        let mut tok = Tokenizer::new(
-            BPE::builder()
-                .vocab_and_merges(vocab, vec![])
-                .build()
-                .unwrap(),
-        );
-        tok.with_pre_tokenizer(Some(ByteLevel::default()));
-        tok.with_decoder(Some(ByteLevelDecoder::default()));
-        tok
+        let mut vb = Vocab::builder();
+        for c in chars {
+            vb.add_token(c.to_string(), TokenKind::Normal, None)
+                .unwrap();
+        }
+        for &s in specials {
+            vb.add_token(s, TokenKind::Control, None).unwrap();
+        }
+        let model = BpeModel::without_merges(vb.build().unwrap(), BpeConfig::default()).unwrap();
+        Tokenizer::builder(model)
+            .pre_tokenizer(Some(PreTokenizer::byte_level(true, true)))
+            .decoder(Decoder::ByteLevel)
+            .build()
+            .unwrap()
     }
 
     /// A SentencePiece vocabulary as a GGUF describes it: `▁`-prefixed pieces, `<0xXX>` byte
@@ -478,16 +419,35 @@ mod stream_tests {
     /// first token's space is dropped and every later one is kept — a decoder whose output depends
     /// on where the decode starts, which is what a windowed decode has to get right.
     fn spm_sidecar() -> Tokenizer {
-        use tokenizers::decoders::strip::Strip;
-        use tokenizers::normalizers::replace::Replace;
-        let mut tok = spm_gguf(false);
-        tok.with_decoder(Some(DecoderSequence::new(vec![
-            DecoderWrapper::Replace(Replace::new("▁", " ").unwrap()),
-            DecoderWrapper::ByteFallback(ByteFallback::default()),
-            DecoderWrapper::Fuse(Fuse::default()),
-            DecoderWrapper::Strip(Strip::new(' ', 1, 0)),
-        ])));
-        tok
+        spm_sidecar_with_extra(&[])
+    }
+
+    fn spm_sidecar_with_extra(extra_specials: &[&str]) -> Tokenizer {
+        let mut md = spm_metadata(false);
+        if !extra_specials.is_empty() {
+            use infr_core::MetaValue;
+            if let Some(MetaValue::Arr(toks)) = md.kv.get_mut("tokenizer.ggml.tokens") {
+                toks.extend(extra_specials.iter().map(|s| MetaValue::Str((*s).into())));
+            }
+            if let Some(MetaValue::Arr(types)) = md.kv.get_mut("tokenizer.ggml.token_type") {
+                types.extend(extra_specials.iter().map(|_| MetaValue::U64(3)));
+            }
+            if let Some(MetaValue::Arr(scores)) = md.kv.get_mut("tokenizer.ggml.scores") {
+                scores.extend(extra_specials.iter().map(|_| MetaValue::F64(0.0)));
+            }
+        }
+        let base = crate::tokenizer::tokenizer_from_metadata(&md).unwrap();
+        Tokenizer::builder(base.model().clone())
+            .normalizer(base.normalizer().clone())
+            .pre_tokenizer(base.pre_tokenizer().cloned())
+            .decoder(Decoder::sequence(vec![
+                Decoder::replace_literal("▁", " "),
+                Decoder::ByteFallback,
+                Decoder::Fuse,
+                Decoder::strip(' ', 1, 0),
+            ]))
+            .build()
+            .unwrap()
     }
 
     /// The previous algorithm, kept as the oracle: decode the whole accumulator on every token and
@@ -496,7 +456,7 @@ mod stream_tests {
         let mut chunks = Vec::new();
         let mut printed = 0usize;
         for n in 1..=ids.len() {
-            let full = tok.decode(&ids[..n], true).unwrap();
+            let full = decode_u32(tok, &ids[..n]);
             if !full.ends_with('\u{FFFD}') && full.len() > printed && full.is_char_boundary(printed)
             {
                 chunks.push(full[printed..].to_string());
@@ -569,10 +529,9 @@ mod stream_tests {
         let bl = byte_level();
         let spms = [spm_gguf(false), spm_gguf(true), spm_sidecar()];
         let text = "h\u{e9}llo \u{1F601} \u{4E16}\u{754C}, na\u{ef}ve caf\u{e9} \u{2014} ok";
-        let mut cases: Vec<(&Tokenizer, Vec<u32>)> =
-            vec![(&bl, bl.encode(text, false).unwrap().get_ids().to_vec())];
+        let mut cases: Vec<(&Tokenizer, Vec<u32>)> = vec![(&bl, encode_u32(&bl, text))];
         for spm in &spms {
-            cases.push((spm, spm.encode(text, false).unwrap().get_ids().to_vec()));
+            cases.push((spm, encode_u32(spm, text)));
             cases.push((spm, vec![2, 3, 1, 4, 1, 1, 5, 3]));
             cases.push((spm, vec![byte_id(b' '), 1, byte_id(b' '), 6, 2, 4]));
             cases.push((spm, vec![2, 4, byte_id(b' '), 3]));
@@ -584,23 +543,22 @@ mod stream_tests {
         }
         let unstripped = spm_gguf(false);
         for seed in 1..=6u64 {
-            let ids = random_ids(bl.get_vocab_size(true) as u32, 600, seed);
+            let ids = random_ids(bl.vocab_size() as u32, 600, seed);
             let got = stream_and_finish(&bl, &ids, true).concat();
-            assert_eq!(got, bl.decode(&ids, true).unwrap(), "seed {seed}");
+            assert_eq!(got, decode_u32(&bl, &ids), "seed {seed}");
             for (i, spm) in spms.iter().enumerate() {
-                let ids = random_ids(spm.get_vocab_size(true) as u32, 600, seed);
+                let ids = random_ids(spm.vocab_size() as u32, 600, seed);
                 let got = stream_and_finish(spm, &ids, true).concat();
                 let sent: Vec<usize> = ids
                     .iter()
                     .map(|&id| match spm.piece(id, spm.route()) {
                         Piece::ByteFallback(_) => 1,
-                        _ => unstripped.decode(&[id], true).unwrap().len(),
+                        _ => decode_u32(&unstripped, &[id]).len(),
                     })
                     .collect();
-                // The sidecar strips the space a reply starts with.
+                // `spm_gguf(true)` and `spm_sidecar` both strip the space a reply starts with.
                 let first = ids.iter().find(|&&id| id != 1).unwrap();
-                let stripped =
-                    i == 2 && unstripped.decode(&[*first], true).unwrap().starts_with(' ');
+                let stripped = i >= 1 && decode_u32(&unstripped, &[*first]).starts_with(' ');
                 let sent: usize = sent.iter().sum();
                 assert_eq!(bytes_of(&got) + usize::from(stripped), sent, "seed {seed}");
             }
@@ -615,17 +573,17 @@ mod stream_tests {
         let spm = spm_gguf(false);
         let text = "\u{65E5}\u{672C}\u{8A9E}\u{3002}\u{13000}\u{716}\u{13000}J\u{1F4FA}";
         let mut cases: Vec<(&Tokenizer, Vec<u32>)> = vec![
-            (&bl, bl.encode(text, false).unwrap().get_ids().to_vec()),
+            (&bl, encode_u32(&bl, text)),
             (&spm, spelled(text)),
-            (&spm, spm.encode(text, false).unwrap().get_ids().to_vec()),
+            (&spm, encode_u32(&spm, text)),
             (&bl, random_ids(256, 200, 7)),
-            (&spm, random_ids(spm.get_vocab_size(true) as u32, 200, 7)),
+            (&spm, random_ids(spm.vocab_size() as u32, 200, 7)),
         ];
         cases.push((&spm, spelled("\u{FFFD}\u{13000}")));
         for (i, (tok, ids)) in cases.iter().enumerate() {
             let want = stream_and_finish(*tok, ids, true).concat();
             if i != 3 && i != 4 {
-                assert_eq!(want, tok.decode(ids, true).unwrap(), "case {i}");
+                assert_eq!(want, decode_u32(tok, ids), "case {i}");
             }
             for cut in 0..=ids.len() {
                 let (a, b) = ids.split_at(cut);
@@ -648,21 +606,16 @@ mod stream_tests {
     /// Special tokens between the parts of a character neither add to it nor break it.
     #[test]
     fn a_special_token_inside_a_character_is_skipped() {
-        let mut bl = byte_level();
-        bl.add_special_tokens(&[tokenizers::AddedToken::from("<s>", true)]);
-        let special = bl.token_to_id("<s>").unwrap();
+        let bl = byte_level_with_specials(&["<s>"]);
+        let special = bl.token_to_id("<s>").unwrap().as_u32();
         let spm = spm_gguf(false);
         for (tok, special, ids) in [
-            (
-                &bl,
-                special,
-                bl.encode("\u{4E16}", false).unwrap().get_ids().to_vec(),
-            ),
+            (&bl, special, encode_u32(&bl, "\u{4E16}")),
             (&spm, 1, spelled("\u{4E16}")),
         ] {
             let ids: Vec<u32> = ids.iter().flat_map(|&id| [id, special]).collect();
             let got = stream_and_finish(tok, &ids, true).concat();
-            assert_eq!(got, tok.decode(&ids, true).unwrap(), "{ids:?}");
+            assert_eq!(got, decode_u32(tok, &ids), "{ids:?}");
             assert!(got.ends_with('\u{4E16}'), "{got:?}");
         }
     }
@@ -671,10 +624,8 @@ mod stream_tests {
     /// before it, so a decoder that strips a reply's first space keeps this one.
     #[test]
     fn a_marker_is_not_left_context() {
-        let mut spm = spm_sidecar();
-        let markers = ["[TOOL_CALLS]", "[ARGS]"];
-        spm.add_special_tokens(&markers.map(|t| tokenizers::AddedToken::from(t, true)));
-        let args = spm.token_to_id("[ARGS]").unwrap();
+        let spm = spm_sidecar_with_extra(&["[TOOL_CALLS]", "[ARGS]"]);
+        let args = spm.token_to_id("[ARGS]").unwrap().as_u32();
         let got = stream_and_finish(&spm, &[3, args, 4], false).concat();
         assert_eq!(got, "Hello\u{FDD1} world");
     }
@@ -686,37 +637,26 @@ mod stream_tests {
         let ids = [byte_id(0xE4), byte_id(0xB8), 6, byte_id(0x96)];
         let got = stream_and_finish(&spm, &ids, false);
         assert_eq!(got, ["\u{FFFD}\u{FFFD}a", "\u{FFFD}"]);
-        assert_eq!(got.concat(), spm.decode(&ids, true).unwrap());
+        assert_eq!(got.concat(), decode_u32(&spm, &ids));
     }
 
     /// A byte-level vocabulary of single bytes and of tokens that end one character and start the
     /// next. `\u{4E16}` is `\u{E4} \u{B8} \u{138}` in its alphabet.
-    fn straddling() -> Tokenizer {
-        let vocab = ["\u{E4}\u{B8}", "\u{138}\u{E4}\u{B8}", "\u{138}"]
-            .iter()
-            .enumerate()
-            .map(|(i, t)| (t.to_string(), i as u32))
-            .collect();
-        let mut tok = Tokenizer::new(
-            BPE::builder()
-                .vocab_and_merges(vocab, vec![])
-                .build()
-                .unwrap(),
-        );
-        tok.with_decoder(Some(ByteLevelDecoder::default()));
-        tok
+    fn straddling(decoder: Decoder) -> Tokenizer {
+        let mut vb = Vocab::builder();
+        for t in ["\u{E4}\u{B8}", "\u{138}\u{E4}\u{B8}", "\u{138}"] {
+            vb.add_token(t, TokenKind::Normal, None).unwrap();
+        }
+        let model = BpeModel::without_merges(vb.build().unwrap(), BpeConfig::default()).unwrap();
+        Tokenizer::builder(model).decoder(decoder).build().unwrap()
     }
 
     /// A character goes out with the token that completes it, though that token starts the next,
     /// also through a byte-level decoder nested in a sequence.
     #[test]
     fn a_character_goes_out_although_its_last_token_starts_another() {
-        let mut nested = straddling();
-        nested.with_decoder(Some(DecoderSequence::new(vec![
-            DecoderWrapper::ByteLevel(ByteLevelDecoder::default()),
-            DecoderWrapper::Fuse(Fuse::default()),
-        ])));
-        for tok in [straddling(), nested] {
+        let nested = straddling(Decoder::sequence(vec![Decoder::ByteLevel, Decoder::Fuse]));
+        for tok in [straddling(Decoder::ByteLevel), nested] {
             let got = stream_and_finish(&tok, &[0, 1, 1, 1, 2], false);
             assert_eq!(got, ["\u{4E16}"; 4]);
         }
@@ -725,43 +665,41 @@ mod stream_tests {
     /// A decoder that rewrites text already sent does not swallow the token that made it do so.
     #[test]
     fn a_decoder_that_rewrites_sent_text_sends_the_new_token_alone() {
-        use tokenizers::normalizers::replace::Replace;
-        let mut tok = spm_gguf(false);
-        tok.with_decoder(Some(DecoderSequence::new(vec![
-            DecoderWrapper::Fuse(Fuse::default()),
-            DecoderWrapper::Replace(Replace::new("a!", "?").unwrap()),
-        ])));
+        let tok = with_steps(vec![Decoder::Fuse, Decoder::replace_literal("a!", "?")]);
         assert_eq!(stream_and_finish(&tok, &[6, 5], false), ["a", "!"]);
     }
 
     /// `spm_gguf` with `steps` as its decoder.
-    fn with_steps(mut steps: Vec<DecoderWrapper>) -> Tokenizer {
-        let mut tok = spm_gguf(false);
-        match steps.len() {
-            0 => tok.with_decoder(None::<DecoderWrapper>),
-            1 => tok.with_decoder(steps.pop()),
-            _ => tok.with_decoder(Some(DecoderSequence::new(steps))),
+    fn with_steps(mut steps: Vec<Decoder>) -> Tokenizer {
+        let base = spm_gguf(false);
+        let decoder = match steps.len() {
+            0 => Decoder::Sequence(Vec::new()),
+            1 => steps.pop().unwrap(),
+            _ => Decoder::sequence(steps),
         };
-        tok
+        Tokenizer::builder(base.model().clone())
+            .normalizer(base.normalizer().clone())
+            .pre_tokenizer(base.pre_tokenizer().cloned())
+            .decoder(decoder)
+            .build()
+            .unwrap()
     }
 
-    fn replace(from: &str, to: &str) -> DecoderWrapper {
-        use tokenizers::normalizers::replace::Replace;
-        DecoderWrapper::Replace(Replace::new(from, to).unwrap())
+    fn replace(from: &str, to: &str) -> Decoder {
+        Decoder::replace_literal(from, to)
     }
 
-    fn strip(content: char, start: usize, stop: usize) -> DecoderWrapper {
-        use tokenizers::decoders::strip::Strip;
-        DecoderWrapper::Strip(Strip::new(content, start, stop))
+    fn strip(content: char, start: usize, stop: usize) -> Decoder {
+        Decoder::strip(content, start, stop)
     }
 
     #[test]
     fn a_decoder_whose_every_step_is_kept_has_its_route() {
-        let level = || DecoderWrapper::ByteLevel(ByteLevelDecoder::default());
-        let fallback = || DecoderWrapper::ByteFallback(ByteFallback::default());
-        let fuse = || DecoderWrapper::Fuse(Fuse::default());
+        let level = || Decoder::ByteLevel;
+        let fallback = || Decoder::ByteFallback;
+        let fuse = || Decoder::Fuse;
         let word = || replace("\u{2581}", " ");
-        let nested = DecoderWrapper::Sequence(DecoderSequence::new(vec![fallback(), fuse()]));
+        let nested = Decoder::sequence(vec![fallback(), fuse()]);
         let wrong: Vec<usize> = [
             (vec![], Route::Text),
             (vec![fuse(), replace("a", "b")], Route::Text),
@@ -780,7 +718,7 @@ mod stream_tests {
         .enumerate()
         .filter_map(|(i, (steps, route))| {
             let tok = with_steps(steps);
-            let routed = decoder_route(tok.get_decoder()) == Some(route);
+            let routed = decoder_route(tok.decoder()) == Some(route);
             (!routed || check_decoder(&tok).is_err()).then_some(i)
         })
         .collect();
@@ -789,11 +727,11 @@ mod stream_tests {
 
     #[test]
     fn a_decoder_with_a_step_that_would_be_left_out_is_refused() {
-        let level = || DecoderWrapper::ByteLevel(ByteLevelDecoder::default());
-        let fallback = || DecoderWrapper::ByteFallback(ByteFallback::default());
-        let fuse = || DecoderWrapper::Fuse(Fuse::default());
+        let level = || Decoder::ByteLevel;
+        let fallback = || Decoder::ByteFallback;
+        let fuse = || Decoder::Fuse;
         let word = || replace("\u{2581}", " ");
-        let nested = DecoderWrapper::Sequence(DecoderSequence::new(vec![level(), word()]));
+        let nested = Decoder::sequence(vec![level(), word()]);
         let wrong: Vec<usize> = [
             vec![level(), strip(' ', 1, 0)],
             vec![level(), word()],
@@ -818,7 +756,7 @@ mod stream_tests {
         .filter_map(|(i, steps)| {
             let refusal = check_decoder(&with_steps(steps)).map_err(|e| e.to_string());
             let named = refusal
-                .is_err_and(|e| e.starts_with("unsupported decoder {") && e.contains("may only"));
+                .is_err_and(|e| e.starts_with("unsupported decoder ") && e.contains("may only"));
             (!named).then_some(i)
         })
         .collect();
@@ -851,8 +789,8 @@ mod stream_tests {
     fn the_decode_work_per_token_is_bounded() {
         let bl = byte_level();
         let spm = spm_gguf(false);
-        let straddling = straddling();
-        let bl_id = |c: &str| bl.token_to_id(c).unwrap();
+        let straddling = straddling(Decoder::ByteLevel);
+        let bl_id = |c: &str| bl.token_to_id(c).unwrap().as_u32();
         let cases: Vec<(&Tokenizer, Vec<u32>)> = vec![
             (&spm, vec![1]),
             // Whole characters: a decoder that holds its tail is bounded here too.
@@ -879,7 +817,7 @@ mod stream_tests {
             if std::ptr::eq(*tok, &spm) {
                 assert!(!got.is_empty() || *cycle == [1], "case {i}");
             } else {
-                assert_eq!(got, tok.decode(&ids, true).unwrap(), "case {i}");
+                assert_eq!(got, decode_u32(tok, &ids), "case {i}");
             }
             let decoded = counting.1.get();
             assert!(decoded <= 5 * n, "case {i}: {decoded} ids decoded");
@@ -896,7 +834,7 @@ mod stream_tests {
             ["\u{FFFD}", "\u{FFFD}"]
         );
         let bl = byte_level();
-        let lead = [bl.token_to_id("\u{E4}").unwrap(); 3];
+        let lead = [bl.token_to_id("\u{E4}").unwrap().as_u32(); 3];
         assert_eq!(
             stream_and_finish(&bl, &lead, false),
             ["\u{FFFD}", "\u{FFFD}"]
@@ -920,7 +858,7 @@ mod stream_tests {
     #[test]
     fn a_byte_level_stream_ending_mid_character_flushes_one_replacement() {
         let tok = byte_level();
-        let ids = tok.encode("a世", false).unwrap().get_ids().to_vec();
+        let ids = encode_u32(&tok, "a世");
         // The pre-tokenizer's prefix space, "a", then the three bytes of 世, a token each.
         assert_eq!(ids.len(), 5);
         let cut = &ids[..4]; // the first two bytes of 世
@@ -947,7 +885,7 @@ mod stream_tests {
     fn flushing_a_complete_stream_emits_nothing_more() {
         let byte_level = byte_level();
         let spm = spm_gguf(false);
-        let whole = byte_level.encode("a世", false).unwrap().get_ids().to_vec();
+        let whole = encode_u32(&byte_level, "a世");
         let spm_whole = [6, 7 + 0xE4, 7 + 0xB8, 7 + 0x96];
         for (tok, ids) in [(&byte_level, &whole[..]), (&spm, &spm_whole[..])] {
             let without = stream_and_finish(tok, ids, false);
@@ -964,7 +902,7 @@ mod stream_tests {
     fn a_span_tells_the_request_of_each_token() {
         use crate::sampling::{RequestCtx, RequestSampling};
         let tok = byte_level();
-        let ids = tok.encode("a\u{e9}b", false).unwrap().get_ids().to_vec();
+        let ids = encode_u32(&tok, "a\u{e9}b");
         let req = RequestCtx::new(RequestSampling::default()).with_reply_tokens();
         let mut pieces = Vec::new();
         let mut at = StreamOffsets::default();

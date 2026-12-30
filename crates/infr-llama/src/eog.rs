@@ -1,7 +1,7 @@
 //! The token ids that end a generation.
 use crate::{Config, md_str, md_u32, md_u64_arr};
 use anyhow::Result;
-use tokenizers::Tokenizer;
+use tknz::{TokenId, Tokenizer};
 
 /// The model's primary EOS token id from `tokenizer.ggml.eos_token_id`, or llama.cpp's
 /// per-tokenizer-model fallback when the file omits it (`llama_vocab::impl::load`): `2` for
@@ -117,10 +117,11 @@ pub fn eog_ids(tokenizer: &Tokenizer, md: &infr_core::Metadata, vocab: usize) ->
         || (types.is_some()
             && tokenizer
                 .token_to_id("<|tool_response>")
+                .map(TokenId::as_u32)
                 .is_some_and(is_control));
     let matched: Vec<(&str, u32)> = names
         .iter()
-        .filter_map(|&name| Some((name, tokenizer.token_to_id(name)?)))
+        .filter_map(|&name| Some((name, tokenizer.token_to_id(name)?.as_u32())))
         .filter(|&(name, id)| is_control(id) || (gemma4 && name == "<eos>"))
         .collect();
     let has = |name: &str| matched.iter().any(|&(n, _)| n == name);
@@ -142,16 +143,16 @@ pub fn eog_ids(tokenizer: &Tokenizer, md: &infr_core::Metadata, vocab: usize) ->
 mod eog_tests {
     use super::*;
     use infr_core::{MetaValue, Metadata};
-    use tokenizers::models::bpe::BPE;
+    use tknz::{BpeConfig, BpeModel, TokenKind, Vocab};
 
     /// A tokenizer whose vocabulary is exactly `names`, id = position.
     fn vocab(names: &[&str]) -> Tokenizer {
-        let v = names
-            .iter()
-            .enumerate()
-            .map(|(i, n)| (n.to_string(), i as u32))
-            .collect();
-        Tokenizer::new(BPE::builder().vocab_and_merges(v, vec![]).build().unwrap())
+        let mut vb = Vocab::builder();
+        for &n in names {
+            vb.add_token(n, TokenKind::Normal, None).unwrap();
+        }
+        let model = BpeModel::without_merges(vb.build().unwrap(), BpeConfig::default()).unwrap();
+        Tokenizer::builder(model).build().unwrap()
     }
 
     fn sorted(mut v: Vec<u32>) -> Vec<u32> {

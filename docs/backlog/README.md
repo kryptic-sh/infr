@@ -343,7 +343,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Run the Mistral tool-call round trip on a real model](mistral-tool-call-real-model.md)
 - [Sampling and constrained decoding: what a first full read found](sampling-constrained-read.md)
 - [`%Z` in `strftime_now` was never run on a non-English Windows](strftime-zone-name-windows.md)
-- [Pre-tokenizers infr does not have](tokenizer-llama-cpp-differences.md)
+- [Tokenizer differences from llama.cpp](tokenizer-llama-cpp-differences.md)
 - [XML tool calls: values that contain a closing tag](xml-tool-call-values.md)
 
 ## Server and CLI

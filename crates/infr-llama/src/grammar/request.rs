@@ -8,7 +8,7 @@ use infr_chat::{GrammarSyntax, Marker, MarkerIds, OutputFormat, ToolChoice};
 use llguidance::api::TopLevelGrammar;
 use serde_json::Value;
 use std::fmt::Write;
-use tokenizers::Tokenizer;
+use tknz::Tokenizer;
 
 /// `e` blamed on the request's `tools` when it is a [`GrammarRejected`]; any other error as is.
 fn blame_tools(e: anyhow::Error) -> anyhow::Error {

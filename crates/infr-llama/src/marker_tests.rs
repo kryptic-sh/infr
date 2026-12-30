@@ -3,8 +3,7 @@
 use super::*;
 use infr_chat::{ChatStream, Delta, Marker, OutputFormat, ToolSchemas};
 use infr_core::MetaValue;
-use tokenizers::Tokenizer;
-use tokenizers::pre_tokenizers::byte_level::ByteLevel;
+use tknz::{TokenId, Tokenizer};
 
 /// The control tokens of [`marked_tokenizer`], a few of them markers.
 const CONTROL: [&str; 7] = [
@@ -19,10 +18,9 @@ const CONTROL: [&str; 7] = [
 
 /// A byte-level vocabulary, one token per byte, plus `control` as CONTROL tokens, built by the
 /// loader as a GGUF's is.
-fn tokenizer_with(control: &[&str]) -> Tokenizer {
-    let mut tokens: Vec<String> = ByteLevel::alphabet()
-        .into_iter()
-        .map(String::from)
+pub fn tokenizer_with(control: &[&str]) -> Tokenizer {
+    let mut tokens: Vec<String> = (0u8..=255)
+        .map(|b| tknz::byte_to_char(b).to_string())
         .collect();
     tokens.sort_unstable();
     let mut types = vec![MetaValue::U64(1); tokens.len()];
@@ -52,7 +50,11 @@ pub fn marked_tokenizer() -> Tokenizer {
 
 /// The ids of `text`, its control-token spellings as their tokens.
 fn ids(tok: &Tokenizer, text: &str) -> Vec<u32> {
-    tok.encode(text, false).unwrap().get_ids().to_vec()
+    tok.encode(text, false)
+        .unwrap()
+        .into_iter()
+        .map(TokenId::as_u32)
+        .collect()
 }
 
 /// The pieces `ids` stream as, a token at a time.
@@ -174,9 +176,8 @@ fn the_output_format_is_read_from_the_template_in_use() {
     let mistral = "[TOOL_CALLS][ARGS]";
     let other = "<tool_call>";
     let mistral_format = OutputFormat::Mistral { call_id: false };
-    let tokens: Vec<String> = ByteLevel::alphabet()
-        .into_iter()
-        .map(String::from)
+    let tokens: Vec<String> = (0u8..=255)
+        .map(|b| tknz::byte_to_char(b).to_string())
         .chain(CONTROL.map(str::to_owned))
         .collect();
     let mut types = vec![1; tokens.len() - CONTROL.len()];

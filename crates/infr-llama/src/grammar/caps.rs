@@ -617,7 +617,7 @@ mod tests {
     #[test]
     fn the_keyword_lists_match_the_installed_llguidance() {
         let tok = crate::grammar::tests_support::byte_tokenizer();
-        let vocab = tok.get_vocab_size(true);
+        let vocab = tok.vocab_size();
         let env = crate::grammar::ConstraintEnv::new(&tok, vocab, &[0]).expect("env");
         let compiles = |schema: Value| {
             env.constraint_unchecked(llguidance::api::TopLevelGrammar::from_json_schema(

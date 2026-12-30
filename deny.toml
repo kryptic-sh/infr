@@ -27,8 +27,8 @@ unmaintained = "all"
 # fails the job. Re-derive with `cargo deny check advisories`.
 ignore = [
   # `paste`, archived by its author with no successor selected. Reaches us
-  # through `tokenizers` (via `macro_rules_attribute`) and `metal`; the
-  # suggested replacements are other people's crates to adopt, not ours.
+  # through `metal`; the suggested replacements are other people's crates to
+  # adopt, not ours.
   "RUSTSEC-2024-0436",
   # `number_prefix`, unmaintained. A transitive dependency of `indicatif`, the
   # progress-bar crate the weight loader draws with.
@@ -71,14 +71,10 @@ unused-allowed-license = "allow"
 wildcards = "deny"
 allow-wildcard-paths = true
 # NOT gated, deliberately, and this is the one place worth explaining rather
-# than pretending. The duplicate set is dominated by pairs we do not control:
-# `tokenizers` 0.20 and 0.21 are both in the graph because `infr-chat` pins one
-# and `llguidance`'s `toktrie_hf_tokenizers` pins the other, and each drags its
-# own `rayon-cond`, `itertools`, `rand`, `getrandom` and `base64`. The Windows
-# `windows-sys` families duplicate for the same reason one layer down. Turning
-# this to `deny` today means a ~20-entry skip list that is mostly other
-# people's version pins, which is a list nobody would keep honest. Revisit when
-# the tokenizers split resolves upstream — `cargo deny check bans` prints the
+# than pretending. The duplicate set is dominated by pairs we do not control
+# (such as the Windows `windows-sys` families and transitive version pins from
+# `reqwest`, `llguidance`, and `axum`). Turning this to `deny` today means a
+# skip list of other people's version pins — `cargo deny check bans` prints the
 # current set.
 multiple-versions = "allow"
 

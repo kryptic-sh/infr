@@ -3,8 +3,7 @@
 
 use infr_chat::{ChatStream, Delta, Marker, OutputFormat, ToolSchemas};
 use infr_core::loader::{MetaValue, Metadata};
-use tokenizers::Tokenizer;
-use tokenizers::pre_tokenizers::byte_level::ByteLevel;
+use tknz::{TokenId, Tokenizer};
 
 use crate::{StreamOffsets, stream_reply};
 
@@ -21,7 +20,7 @@ const SPECIALS: [&str; 7] = [
 
 /// A byte-level vocabulary of one token per byte and [`SPECIALS`].
 fn vocabulary() -> Tokenizer {
-    let mut chars: Vec<char> = ByteLevel::alphabet().into_iter().collect();
+    let mut chars: Vec<char> = (0u8..=255).map(tknz::byte_to_char).collect();
     chars.sort_unstable();
     let mut tokens: Vec<MetaValue> = chars
         .iter()
@@ -77,16 +76,17 @@ fn read<'a>(pieces: impl IntoIterator<Item = &'a str>, tools: bool, single: bool
 /// The reply `text` spells, as token ids, decoded and read three ways that must agree.
 fn reply(text: &str, tools: bool, single: bool) -> Read {
     let tokenizer = vocabulary();
-    let ids = tokenizer
+    let ids: Vec<u32> = tokenizer
         .encode(text, false)
         .expect("encode")
-        .get_ids()
-        .to_vec();
+        .into_iter()
+        .map(TokenId::as_u32)
+        .collect();
     assert!(
         SPECIALS
             .iter()
             .filter(|s| text.contains(*s))
-            .all(|s| ids.contains(&tokenizer.token_to_id(s).expect("a special"))),
+            .all(|s| ids.contains(&tokenizer.token_to_id(s).expect("a special").as_u32())),
         "the specials of {text:?} are tokens"
     );
 

@@ -6,24 +6,6 @@ use std::path::{Path, PathBuf};
 
 const SEP: &str = "\n__ggml_vocab_test__\n";
 
-/// Fixtures whose `tokenizer.ggml.model` is intentionally unsupported (no `tokenizer.json`
-/// sidecar exists beside the vocab-only GGUF).
-const UNSUPPORTED_MODELS: &[(&str, &str)] = &[("ggml-vocab-bert-bge.gguf", "bert")];
-
-/// `gpt2`-model fixtures whose `tokenizer.ggml.pre` is not yet in `BPE_PRE_TYPES` (tracked in
-/// `docs/backlog/tokenizer-llama-cpp-differences.md`), paired with the exact `.inp` case indices
-/// where the GPT-2 fallback regex diverges from llama.cpp's pre-tokenizer. Every other case
-/// still runs under parity assertion so regressions on passing rows fail immediately, and fixing
-/// one of these pre-tokenizers alerts here to promote the fixture to full parity.
-const KNOWN_MISSING_PRE_FAILURES: &[(&str, &[usize])] = &[
-    (
-        "ggml-vocab-falcon.gguf",
-        &[30, 32, 37, 38, 39, 40, 41, 42, 45],
-    ),
-    ("ggml-vocab-refact.gguf", &[0]),
-    ("ggml-vocab-starcoder.gguf", &[0]),
-];
-
 /// Resolve `ref/llama.cpp/models`, checking `INFR_TEST_LLAMA_VOCAB_DIR` first, then the workspace
 /// root (`<repo>/ref/llama.cpp/models`), and finally the git common-dir's parent when running from
 /// a linked worktree.
@@ -137,6 +119,7 @@ fn llama_cpp_vocab_fixtures_match_golden_token_ids() {
     );
 
     let mut full_parity_count = 0usize;
+    let mut total_cases = 0usize;
     let mut errors = Vec::new();
 
     for gguf_path in fixtures {
@@ -164,17 +147,6 @@ fn llama_cpp_vocab_fixtures_match_golden_token_ids() {
             .unwrap_or("<missing>");
         let pre_kind = g.metadata().str("tokenizer.ggml.pre").unwrap_or("<none>");
 
-        if let Some((_, expected_model)) = UNSUPPORTED_MODELS.iter().find(|(n, _)| *n == name) {
-            assert_eq!(model_kind, *expected_model, "{name}: model kind changed");
-            let err = build_tokenizer(&g).err().unwrap_or_else(|| {
-                panic!("{name} now builds cleanly; remove it from UNSUPPORTED_MODELS")
-            });
-            eprintln!(
-                "{name} (model={model_kind}, pre={pre_kind}): unsupported as expected ({err})"
-            );
-            continue;
-        }
-
         let tok = match build_tokenizer(&g) {
             Ok(t) => t,
             Err(e) => {
@@ -188,46 +160,31 @@ fn llama_cpp_vocab_fixtures_match_golden_token_ids() {
         let mut failed_indices = Vec::new();
         let mut mismatch_details = Vec::new();
         for (idx, (text, want)) in cases.iter().enumerate() {
-            let got = tok
+            let got: Vec<u32> = tok
                 .encode(text.as_str(), false)
                 .unwrap_or_else(|e| panic!("{name} case {idx} encode: {e}"))
-                .get_ids()
-                .to_vec();
+                .into_iter()
+                .map(TokenId::as_u32)
+                .collect();
             if got != *want {
                 failed_indices.push(idx);
                 mismatch_details.push(format!("  case {idx} {text:?}: got={got:?}, want={want:?}"));
             }
         }
         let passed = cases.len() - failed_indices.len();
-
-        if let Some((_, known_indices)) =
-            KNOWN_MISSING_PRE_FAILURES.iter().find(|(n, _)| *n == name)
-        {
-            eprintln!(
-                "{name} (model={model_kind}, pre={pre_kind}): {passed}/{} passed, {} known missing-pre diffs",
-                cases.len(),
-                failed_indices.len()
-            );
-            if failed_indices != *known_indices {
-                errors.push(format!(
-                    "{name} (model={model_kind}, pre={pre_kind}): failed indices {failed_indices:?} != expected known missing-pre indices {known_indices:?}\n{}",
-                    mismatch_details.join("\n")
-                ));
-            }
+        total_cases += cases.len();
+        eprintln!(
+            "{name} (model={model_kind}, pre={pre_kind}): {passed}/{} passed",
+            cases.len()
+        );
+        if failed_indices.is_empty() {
+            full_parity_count += 1;
         } else {
-            eprintln!(
-                "{name} (model={model_kind}, pre={pre_kind}): {passed}/{} passed",
-                cases.len()
-            );
-            if failed_indices.is_empty() {
-                full_parity_count += 1;
-            } else {
-                errors.push(format!(
-                    "{name} (model={model_kind}, pre={pre_kind}): {passed}/{} passed\n{}",
-                    cases.len(),
-                    mismatch_details.join("\n")
-                ));
-            }
+            errors.push(format!(
+                "{name} (model={model_kind}, pre={pre_kind}): {passed}/{} passed\n{}",
+                cases.len(),
+                mismatch_details.join("\n")
+            ));
         }
     }
 
@@ -237,7 +194,7 @@ fn llama_cpp_vocab_fixtures_match_golden_token_ids() {
         errors.join("\n")
     );
     assert!(
-        full_parity_count >= 11,
-        "expected at least 11 full-parity vocab fixtures, checked {full_parity_count}"
+        full_parity_count >= 15,
+        "expected at least 15 full-parity vocab fixtures, checked {full_parity_count} ({total_cases} cases)"
     );
 }

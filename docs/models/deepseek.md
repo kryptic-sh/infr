@@ -209,10 +209,10 @@ llama.cpp maps three DeepSeek pre-tokenizers (`src/llama-vocab.cpp`):
 V3 uses `deepseek-v3`; V4 reuses it (there is no `deepseek-v4` pre-type).
 
 llama.cpp applies these as an **ordered list of successive splits**. `infr`
-implements this in `build_multi_split_seq` (`infr-llama/src/tokenizer.rs`): N
-`Split` pre-tokenizers in `Isolated` mode followed by `ByteLevel`, with the
-regex lists in `infr-llama/src/tokenizer/pre_patterns.rs`
-(`DEEPSEEK_LLM_PRE_RES`, `DEEPSEEK_CODER_PRE_RES`, `DEEPSEEK_V3_PRE_RES`).
+delegates GGUF pre-tokenization to `tknz` (`tknz::Tokenizer::from_gguf`), which
+implements each DeepSeek pre-type as N `Split` pre-tokenizers in `Isolated` mode
+followed by `ByteLevel`, using the three regex lists transcribed from
+`llama-vocab.cpp` (`deepseek-llm`, `deepseek-coder`, `deepseek-v3`).
 
 **Collapsing the list into one alternation is not equivalent** — and the
 successive form is no longer an assumption either. It was checked against
@@ -239,11 +239,11 @@ before `?!.,`, strips a lone apostrophe between spaces, and closes up
 `clean_up_tokenization_spaces`) and never runs during encoding, so it cannot
 affect token ids. llama.cpp defaults the flag to `false`, turns it ON for every
 BPE vocab, and the DeepSeek arms turn it back off. `infr` detokenizes through
-`tokenizers::Tokenizer::decode`, and that crate contains no such pass at all —
-so `infr` is unconditionally in the `clean_spaces = false` state DeepSeek wants.
-(It is therefore also unconditionally in that state for BPE pre-types where
-llama.cpp leaves the flag ON. That is a display-only divergence, not an id one,
-and it is out of scope here.)
+`tknz::Tokenizer::decode`, which has no such pass for BPE decoders — so `infr`
+is unconditionally in the `clean_spaces = false` state DeepSeek wants. (It is
+therefore also unconditionally in that state for BPE pre-types where llama.cpp
+leaves the flag ON. That is a display-only divergence, not an id one, and it is
+out of scope here.)
 
 The lists are guarded by
 `deepseek_pre_split_boundaries_match_the_reference_lists` in `tokenizer.rs`,

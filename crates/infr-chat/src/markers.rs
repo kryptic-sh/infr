@@ -9,7 +9,7 @@
 
 use std::borrow::Cow;
 
-use tokenizers::Tokenizer;
+use tknz::{TokenId, Tokenizer};
 
 /// One control token an output parser reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,7 +115,7 @@ impl MarkerIds {
     /// have both `[TOOL_CALLS]` and `[ARGS]` as tokens, or all of harmony's `<|start|>`,
     /// `<|channel|>` and `<|message|>`.
     pub fn of(tokenizer: &Tokenizer) -> Option<Self> {
-        let id = |m: Marker| tokenizer.token_to_id(m.token_text());
+        let id = |m: Marker| tokenizer.token_to_id(m.token_text()).map(TokenId::as_u32);
         let has_all = |markers: &[Marker]| markers.iter().all(|&m| id(m).is_some());
         if !has_all(&[Marker::ToolCalls, Marker::Args])
             && !has_all(&[Marker::Start, Marker::Channel, Marker::Message])

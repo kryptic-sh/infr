@@ -152,15 +152,18 @@ impl<B: Backend> ChatModel for DiffusionGemmaChat<B> {
         crate::with_profiling_suppressed(|| -> Result<()> {
             let plan = self.plan(0, 0)?;
             self.ensure_sess(&plan)?;
-            let enc = self
+            let enc: Vec<u32> = self
                 .model
                 .tokenizer()
                 .encode("Hi", false)
-                .map_err(|e| anyhow::anyhow!("encode: {e}"))?;
+                .map_err(|e| anyhow::anyhow!("encode: {e}"))?
+                .into_iter()
+                .map(tknz::TokenId::as_u32)
+                .collect();
             self.sess
                 .as_mut()
                 .expect("ensure_sess opened it")
-                .prefill(&self.model, enc.get_ids())
+                .prefill(&self.model, &enc)
         })
     }
 

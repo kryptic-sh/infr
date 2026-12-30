@@ -165,33 +165,26 @@ fn seam_render_chat_refuses_bad_bos_token_id() {
 
     let over = u64::from(u32::MAX) + 1;
     let over_gguf = write_with_bos("seam-bos-over", Meta::U64(over));
-    let over_m =
-        SeamModel::load_with(over_gguf.path(), None, ecfg.clone()).expect("load seam model");
-    for err in [
-        over_m.render_chat("hi").unwrap_err(),
-        over_m.render_chat_messages(&[("user", "hi")]).unwrap_err(),
-    ] {
-        let msg = format!("{err:#}");
-        assert!(
-            msg.contains("tokenizer.ggml.bos_token_id")
-                && msg.contains(&over.to_string())
-                && msg.contains("u32::MAX"),
-            "{msg}"
-        );
-    }
+    let err = SeamModel::load_with(over_gguf.path(), None, ecfg.clone())
+        .err()
+        .expect("overflowing bos_token_id must be refused");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("tokenizer.ggml.bos_token_id")
+            && msg.contains(&over.to_string())
+            && msg.contains("u32::MAX"),
+        "{msg}"
+    );
 
     let bad_gguf = write_with_bos("seam-bos-str", Meta::Str("0".into()));
-    let bad_m = SeamModel::load_with(bad_gguf.path(), None, ecfg).expect("load seam model");
-    for err in [
-        bad_m.render_chat("hi").unwrap_err(),
-        bad_m.render_chat_messages(&[("user", "hi")]).unwrap_err(),
-    ] {
-        let msg = format!("{err:#}");
-        assert!(
-            msg.contains("tokenizer.ggml.bos_token_id") && msg.contains("not a non-negative"),
-            "{msg}"
-        );
-    }
+    let err = SeamModel::load_with(bad_gguf.path(), None, ecfg)
+        .err()
+        .expect("mistyped bos_token_id must be refused");
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("tokenizer.ggml.bos_token_id") && msg.contains("not a non-negative"),
+        "{msg}"
+    );
 }
 
 /// A chat template that fails to render reaches the caller of `SeamModel::render_chat` and

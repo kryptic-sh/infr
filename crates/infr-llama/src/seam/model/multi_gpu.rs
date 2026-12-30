@@ -28,10 +28,7 @@ impl SeamModel {
             max_new,
             |_| {},
         )?;
-        let text = self
-            .tokenizer
-            .decode(&generated, true)
-            .map_err(|e| anyhow!("decode: {e}"))?;
+        let text = self.decode(&generated)?;
         Ok((text, stats))
     }
 
@@ -82,10 +79,7 @@ impl SeamModel {
             max_new,
             |_| {},
         )?;
-        let text = self
-            .tokenizer
-            .decode(&generated, true)
-            .map_err(|e| anyhow!("decode: {e}"))?;
+        let text = self.decode(&generated)?;
         Ok((text, stats))
     }
 
@@ -136,10 +130,7 @@ impl SeamModel {
             max_new,
             |_| {},
         )?;
-        let text = self
-            .tokenizer
-            .decode(&generated, true)
-            .map_err(|e| anyhow!("decode: {e}"))?;
+        let text = self.decode(&generated)?;
         Ok((text, stats))
     }
 

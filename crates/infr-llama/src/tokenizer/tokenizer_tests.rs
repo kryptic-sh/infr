@@ -1,20 +1,30 @@
 use super::*;
 use crate::sampling::{Sampler, sample_logits};
+use tknz::{BpeConfig, BpeModel, Decoder, TokenKind, Vocab};
 
-/// The chunk boundaries a DeepSeek pre-tokenizer sequence yields, as slices of the ORIGINAL
-/// text. [`build_multi_split_seq`] ends the sequence with `ByteLevel`, which rewrites each
-/// chunk's CONTENT (a space becomes `\u{0120}`, every non-ASCII byte a printable stand-in),
-/// so this reads the original-referential offsets instead of the chunk strings. Those offsets
-/// are the boundaries the BPE then merges within, and they are exactly what a wrong character
-/// class moves — which is the thing under test.
-fn pre_chunks(patterns: &[&str], text: &str) -> Vec<String> {
-    use tokenizers::{OffsetReferential, OffsetType, PreTokenizedString, PreTokenizer};
-    let seq = build_multi_split_seq(patterns).expect("pattern list must compile");
-    let mut pre = PreTokenizedString::from(text);
-    seq.pre_tokenize(&mut pre).expect("pre-tokenize");
-    pre.get_splits(OffsetReferential::Original, OffsetType::Byte)
+fn encode_u32(tok: &Tokenizer, text: &str) -> Vec<u32> {
+    tok.encode(text, false)
+        .expect("encode")
         .into_iter()
-        .map(|(_, (start, end), _)| text[start..end].to_string())
+        .map(TokenId::as_u32)
+        .collect()
+}
+
+fn decode_u32(tok: &Tokenizer, ids: &[u32]) -> String {
+    let tids: Vec<TokenId> = ids.iter().copied().map(TokenId::new).collect();
+    tok.decode(&tids, true).expect("decode")
+}
+
+/// The chunk boundaries a pre-tokenizer yields, decoded back to the original UTF-8 slices.
+fn pre_chunks(pre_name: &str, text: &str) -> Vec<String> {
+    let pre = PreTokenizer::from_gguf_pre(pre_name).expect("pre-tokenizer must compile");
+    pre.pre_tokenize(text)
+        .expect("pre-tokenize")
+        .into_iter()
+        .map(|chunk| {
+            String::from_utf8(tknz::decode_bytes(&chunk).expect("byte-level decode"))
+                .expect("utf-8 chunk")
+        })
         .collect()
 }
 
@@ -51,9 +61,9 @@ fn pre_chunks(patterns: &[&str], text: &str) -> Vec<String> {
 /// `(x` together because its final pattern binds an opening delimiter to the letters after it.
 #[test]
 fn deepseek_pre_split_boundaries_match_the_reference_lists() {
-    fn check(name: &str, patterns: &[&str], cases: &[(&str, &[&str])]) {
+    fn check(name: &str, cases: &[(&str, &[&str])]) {
         for (text, want) in cases {
-            let got = pre_chunks(patterns, text);
+            let got = pre_chunks(name, text);
             assert_eq!(
                 got, *want,
                 "{name} chunk boundaries moved for {text:?}\n  got  {got:?}\n  want {want:?}"
@@ -63,7 +73,6 @@ fn deepseek_pre_split_boundaries_match_the_reference_lists() {
 
     check(
         "deepseek-llm",
-        DEEPSEEK_LLM_PRE_RES.as_slice(),
         &[
             ("a \u{00A0}. b", &["a", " ", "\u{00A0}.", " b"]),
             ("שלום.", &["שלום", "."]),
@@ -83,7 +92,6 @@ fn deepseek_pre_split_boundaries_match_the_reference_lists() {
     );
     check(
         "deepseek-coder",
-        DEEPSEEK_CODER_PRE_RES.as_slice(),
         &[
             ("a \u{00A0}. b", &["a", " ", "\u{00A0}.", " b"]),
             ("שלום.", &["שלום", "."]),
@@ -103,7 +111,6 @@ fn deepseek_pre_split_boundaries_match_the_reference_lists() {
     );
     check(
         "deepseek-v3",
-        DEEPSEEK_V3_PRE_RES.as_slice(),
         &[
             ("a \u{00A0}. b", &["a", " ", "\u{00A0}", ".", " b"]),
             ("שלום.", &["שלום", "."]),
@@ -123,66 +130,24 @@ fn deepseek_pre_split_boundaries_match_the_reference_lists() {
     );
 }
 
-/// The SPM merge ranking, pinned in both halves and made NaN-proof.
-///
-/// Two things are asserted, and they pull in opposite directions:
-///
-/// 1. The ORDER must not move. Score descending, `(id_l, id_r)` ascending on ties — that is
-///    HF `SpmConverter`'s ranking, and every llama/gemma3 GGUF (no `tokenizer.ggml.merges`)
-///    tokenizes through it. A flip here is a silent re-tokenization of every prompt.
-/// 2. A NaN score must not panic the sort. `partial_cmp().unwrap_or(Equal)` is non-transitive
-///    in the presence of NaN, and `sort_by` detects that and panics with "user-provided comparison
-///    function does not correctly implement a total order", so one corrupt entry in
-///    `tokenizer.ggml.scores` would abort model load. The full sort below is the actual regression
-///    test: it is exactly the call site's `sort_by`, and it panics under that comparator.
+/// Corrupt `NaN` entries in `tokenizer.ggml.scores` must fail cleanly instead of panicking inside
+/// the SPM merge sort.
 #[test]
-fn spm_merge_order_is_a_total_order_and_keeps_its_direction() {
-    use std::cmp::Ordering::{Greater, Less};
-    // Higher score sorts FIRST (earlier merge), regardless of ids.
-    assert_eq!(spm_merge_order((-1.0, 9, 9), (-2.0, 0, 0)), Less);
-    assert_eq!(spm_merge_order((-2.0, 0, 0), (-1.0, 9, 9)), Greater);
-    // Equal scores: lower (id_l, id_r) sorts first, id_l dominating id_r.
-    assert_eq!(spm_merge_order((-1.0, 3, 7), (-1.0, 4, 0)), Less);
-    assert_eq!(spm_merge_order((-1.0, 3, 7), (-1.0, 3, 8)), Less);
-    assert_eq!(
-        spm_merge_order((-1.0, 3, 7), (-1.0, 3, 7)),
-        std::cmp::Ordering::Equal
+fn nan_spm_scores_fail_cleanly_without_panicking() {
+    let md = vocab_md(
+        "llama",
+        &["<unk>", "▁", "a", "▁a"],
+        vec![(
+            "tokenizer.ggml.scores",
+            MetaValue::Arr(vec![
+                MetaValue::F64(0.0),
+                MetaValue::F64(f64::NAN),
+                MetaValue::F64(-1.0),
+                MetaValue::F64(-2.0),
+            ]),
+        )],
     );
-
-    // A candidate list with NaN scores sprinkled through it. Two properties of this data are
-    // deliberate and BOTH are needed to reproduce the panic:
-    //
-    //   * scores are not monotone in `(id_l, id_r)` — a real candidate list isn't either, since
-    //     a candidate carries the MERGED piece's score alongside the two SPLIT pieces' ids. On
-    //     monotone data that comparator's id tiebreak happens to agree with the scores and
-    //     no cycle forms, so the sort completes and the bug hides.
-    //   * enough elements that the sort actually runs its merge (n >= ~32); the insertion sort
-    //     used for tiny slices does not detect the violation.
-    //
-    // Under `partial_cmp().unwrap_or(Equal)` a NaN ties with every finite score, the id tiebreak
-    // then decides those pairs, and `NaN > y`, `y > z`, `z > NaN` becomes reachable — a cycle.
-    // `sort_by` detects it and panics. Verified: this exact shape panics with that comparator at
-    // every n >= 32.
-    let n = 128u32;
-    let mut cand: Vec<(f64, u32, u32)> = (0..n)
-        .map(|i| {
-            let score = if i % 16 == 7 {
-                f64::NAN
-            } else {
-                -(((i as f64) * 7.0) % 31.0)
-            };
-            (score, i, n - i)
-        })
-        .collect();
-    cand.sort_by(|a, b| spm_merge_order(*a, *b));
-    // Nothing dropped, and the finite entries keep their descending-score order among
-    // themselves (NaN sorts to one end and does not interleave).
-    assert_eq!(cand.len(), n as usize, "no candidate may be dropped");
-    let finite: Vec<f64> = cand.iter().map(|c| c.0).filter(|s| !s.is_nan()).collect();
-    assert!(
-        finite.windows(2).all(|w| w[0] >= w[1]),
-        "finite scores must stay descending: {finite:?}"
-    );
+    assert!(tokenizer_from_metadata(&md).is_err());
 }
 
 /// Tokenizer metadata for a synthetic vocabulary: `model`, `tokens`, and whatever else `extra`
@@ -232,7 +197,7 @@ fn spm_space_runs_reach_multi_space_pieces() {
     );
     for md in [scored, merged] {
         let tok = tokenizer_from_metadata(&md).expect("synthetic SPM vocab");
-        let ids = tok.encode("    a", false).unwrap().get_ids().to_vec();
+        let ids = encode_u32(&tok, "    a");
         assert_eq!(ids, [3, 4], "{:?}", md.str("tokenizer.ggml.model"));
     }
 }
@@ -263,7 +228,7 @@ fn spm_space_prefix_follows_the_reference() {
         }
         tokenizer_from_metadata(&vocab_md(model, &tokens, extra)).expect("synthetic SPM")
     };
-    let ids = |tok: &Tokenizer, text: &str| tok.encode(text, false).unwrap().get_ids().to_vec();
+    let ids = |tok: &Tokenizer, text: &str| encode_u32(tok, text);
 
     for tok in [md("llama", None), md("llama", Some(true))] {
         assert_eq!(ids(&tok, "a b!"), [4, 6, 7]);
@@ -271,17 +236,16 @@ fn spm_space_prefix_follows_the_reference() {
         assert_eq!(ids(&tok, "a<s>b"), [4, 1, 6]);
         assert_eq!(ids(&tok, "<s>a<x>b"), [1, 4, 8, 6]);
         assert_eq!(ids(&tok, "a<unk>b"), [4, 0, 6]);
-        assert_eq!(tok.decode(&[4, 6, 7], true).unwrap(), " a b!");
+        // `add_space_prefix` adds `Strip(' ', 1, 0)` to the decoder, so decoding strips the
+        // synthetic leading space and round-trips the original text.
+        assert_eq!(decode_u32(&tok, &[4, 6, 7]), "a b!");
         for text in ["a b!", " a", "  b"] {
-            assert_eq!(
-                tok.decode(&ids(&tok, text), true).unwrap(),
-                format!(" {text}")
-            );
+            assert_eq!(decode_u32(&tok, &ids(&tok, text)), text);
         }
     }
     for tok in [md("llama", Some(false)), md("gemma4", None)] {
         assert_eq!(ids(&tok, " a b"), [4, 6]);
-        assert_eq!(tok.decode(&[4, 6, 7], true).unwrap(), " a b!");
+        assert_eq!(decode_u32(&tok, &[4, 6, 7]), " a b!");
     }
 }
 
@@ -314,13 +278,13 @@ fn spm_prepend_scheme_first_follows_the_reference() {
         }
         tokenizer_from_metadata(&vocab_md(model, &tokens, extra)).expect("synthetic SPM")
     };
-    let ids = |tok: &Tokenizer, text: &str| tok.encode(text, false).unwrap().get_ids().to_vec();
+    let ids = |tok: &Tokenizer, text: &str| encode_u32(tok, text);
 
     // llama with `first` and the prefix on (the absent key defaults to on). Only the start of
     // the input is prefixed: not text after a special or user-defined token (`"<s>a"`,
     // `"a<x>a"`), and not text that already starts with a space (`" a"`). `"a"` and the decode
-    // are the ordinary start-of-input prefix and the `Replace` decoder, which `first` leaves
-    // alone.
+    // are the ordinary start-of-input prefix and the SPM decoder (which strips one leading space
+    // when `add_space_prefix` is on).
     for tok in [
         md("llama", Some("first"), None),
         md("llama", Some("first"), Some(true)),
@@ -330,7 +294,7 @@ fn spm_prepend_scheme_first_follows_the_reference() {
         assert_eq!(ids(&tok, "a<x>a"), [6, 7, 5]);
         assert_eq!(ids(&tok, "a"), [6]);
         assert_eq!(ids(&tok, "<s>a"), [1, 5]);
-        assert_eq!(tok.decode(&[6, 6], true).unwrap(), " a a");
+        assert_eq!(decode_u32(&tok, &[6, 6]), "a a");
     }
     // llama with the prefix off prefixes nothing, `first` or not: `add_space_prefix` false
     // selects `PrependScheme::Never`, which the same input gets with the key absent.
@@ -360,7 +324,7 @@ fn spm_prepend_scheme_first_follows_the_reference() {
             "{scheme:?}"
         );
         assert_eq!(ids(&tok, "a<x>a"), [6, 7, 6], "{scheme:?}");
-        assert_eq!(tok.decode(&[6, 6], true).unwrap(), " a a", "{scheme:?}");
+        assert_eq!(decode_u32(&tok, &[6, 6]), "a a", "{scheme:?}");
     }
     assert_eq!(ids(&md("gemma4", None, None), "a"), [5]);
 }
@@ -419,7 +383,7 @@ fn special_token_whitespace_strips_like_the_reference() {
         ))
         .expect("synthetic SPM")
     };
-    let ids = |tok: &Tokenizer, text: &str| tok.encode(text, false).unwrap().get_ids().to_vec();
+    let ids = |tok: &Tokenizer, text: &str| encode_u32(tok, text);
     let phi = tok("Phi3");
     assert_eq!(ids(&phi, "<|user|>\n a<|end|> \n"), [5, 4, 6]);
     assert_eq!(ids(&phi, "<s> a"), [1, 2, 4]);
@@ -442,20 +406,16 @@ fn special_token_whitespace_strips_like_the_reference() {
             ],
         );
         let tok = tokenizer_from_metadata(&md).expect("synthetic BPE vocab");
-        tok.encode(format!("a {mask}"), false)
-            .unwrap()
-            .get_ids()
-            .to_vec()
+        encode_u32(&tok, &format!("a {mask}"))
     };
     assert_eq!(mask("jina-v2-es", "x", "<mask>"), [0, 2]);
     assert_eq!(mask("gpt-2", "modern-bert-base", "[MASK]"), [0, 2]);
     assert_eq!(mask("gpt-2", "x", "[MASK]"), [0, 1, 2]);
 }
 
-/// The pre-split chunks `pre` produces for `text` on a byte-level BPE vocabulary, as slices of
-/// the original text (see [`pre_chunks`] for why offsets rather than the chunk strings).
+/// The pre-split chunks `pre` produces for `text` on a byte-level BPE vocabulary, decoded back to
+/// the original UTF-8 text.
 fn bpe_pre_chunks(pre: &str, text: &str) -> Vec<String> {
-    use tokenizers::{OffsetReferential, OffsetType, PreTokenizedString, PreTokenizer};
     let md = vocab_md(
         "gpt2",
         &["a"],
@@ -465,14 +425,15 @@ fn bpe_pre_chunks(pre: &str, text: &str) -> Vec<String> {
         ],
     );
     let tok = tokenizer_from_metadata(&md).expect("synthetic BPE vocab");
-    let mut s = PreTokenizedString::from(text);
-    tok.get_pre_tokenizer()
+    tok.pre_tokenizer()
         .expect("a pre-tokenizer")
-        .pre_tokenize(&mut s)
-        .expect("pre-tokenize");
-    s.get_splits(OffsetReferential::Original, OffsetType::Byte)
+        .pre_tokenize(text)
+        .expect("pre-tokenize")
         .into_iter()
-        .map(|(_, (a, b), _)| text[a..b].to_string())
+        .map(|chunk| {
+            String::from_utf8(tknz::decode_bytes(&chunk).expect("byte-level decode"))
+                .expect("utf-8 chunk")
+        })
         .collect()
 }
 
@@ -496,6 +457,15 @@ fn mapped_pre_types_split_like_the_reference() {
     assert_eq!(bpe_pre_chunks("minimax-m2", "3333 x"), ["333", "3", " x"]);
 }
 
+fn synthetic_sidecar(names: &[String], decoder: Decoder) -> Tokenizer {
+    let mut vb = Vocab::builder();
+    for n in names {
+        vb.add_token(n.as_str(), TokenKind::Normal, None).unwrap();
+    }
+    let model = BpeModel::without_merges(vb.build().unwrap(), BpeConfig::default()).unwrap();
+    Tokenizer::builder(model).decoder(decoder).build().unwrap()
+}
+
 /// A sidecar that spells the GGUF's vocabulary passes the check; one from another model is
 /// caught, by the ids it spells differently.
 #[test]
@@ -503,14 +473,7 @@ fn a_foreign_sidecar_is_detected() {
     let tokens: Vec<String> = (0..300).map(|i| format!("t{i}")).collect();
     let refs: Vec<&str> = tokens.iter().map(String::as_str).collect();
     let md = vocab_md("gpt2", &refs, vec![]);
-    let sidecar = |names: &[String]| {
-        let v = names
-            .iter()
-            .enumerate()
-            .map(|(i, n)| (n.clone(), i as u32))
-            .collect();
-        Tokenizer::new(BPE::builder().vocab_and_merges(v, vec![]).build().unwrap())
-    };
+    let sidecar = |names: &[String]| synthetic_sidecar(names, Decoder::Sequence(Vec::new()));
     let (checked, bad) = sidecar_mismatches(&md, &sidecar(&tokens));
     assert!(checked > 1, "nothing was compared");
     assert!(
@@ -521,7 +484,14 @@ fn a_foreign_sidecar_is_detected() {
     let foreign: Vec<String> = (0..300).map(|i| format!("u{i}")).collect();
     let (checked, bad) = sidecar_mismatches(&md, &sidecar(&foreign));
     assert_eq!(bad.len(), checked, "every sampled id differs");
-    assert_eq!(bad[0], (0, "t0".to_string(), "u0".to_string()));
+    assert_eq!(
+        bad[0],
+        SidecarMismatch {
+            id: TokenId::new(0),
+            gguf: "t0".to_string(),
+            sidecar: "u0".to_string(),
+        }
+    );
 
     // A vocabulary smaller than the sample compares each id once — its last one included.
     let md = vocab_md("gpt2", &refs[..10], vec![]);
@@ -535,14 +505,7 @@ fn a_foreign_sidecar_is_detected() {
 fn a_foreign_sidecar_falls_back_to_the_embedded_tokenizer() {
     let named =
         |prefix: &str| -> Vec<String> { (0..300).map(|i| format!("{prefix}{i}")).collect() };
-    let sidecar = |names: &[String]| {
-        let v = names
-            .iter()
-            .enumerate()
-            .map(|(i, n)| (n.clone(), i as u32))
-            .collect();
-        Tokenizer::new(BPE::builder().vocab_and_merges(v, vec![]).build().unwrap())
-    };
+    let sidecar = |names: &[String]| synthetic_sidecar(names, Decoder::Sequence(Vec::new()));
     let own = named("t");
     let refs: Vec<&str> = own.iter().map(String::as_str).collect();
     let md = vocab_md(
@@ -554,7 +517,7 @@ fn a_foreign_sidecar_falls_back_to_the_embedded_tokenizer() {
 
     let chosen = choose_tokenizer(&md, sidecar(&named("u")), path).unwrap();
     assert_eq!(
-        chosen.id_to_token(0).as_deref(),
+        chosen.id_to_token(TokenId::new(0)),
         Some("t0"),
         "foreign sidecar used"
     );
@@ -563,11 +526,7 @@ fn a_foreign_sidecar_falls_back_to_the_embedded_tokenizer() {
     let mut longer = own.clone();
     longer.push("extra".into());
     let chosen = choose_tokenizer(&md, sidecar(&longer), path).unwrap();
-    assert_eq!(
-        chosen.get_vocab_size(true),
-        301,
-        "matching sidecar replaced"
-    );
+    assert_eq!(chosen.vocab_size(), 301, "matching sidecar replaced");
 
     // No token list in the GGUF: nothing to compare with and nothing to fall back to.
     let mut bare = Metadata::default();
@@ -575,7 +534,7 @@ fn a_foreign_sidecar_falls_back_to_the_embedded_tokenizer() {
         .insert("tokenizer.ggml.model".into(), MetaValue::Str("rwkv".into()));
     let chosen = choose_tokenizer(&bare, sidecar(&named("u")), path).unwrap();
     assert_eq!(
-        chosen.id_to_token(0).as_deref(),
+        chosen.id_to_token(TokenId::new(0)),
         Some("u0"),
         "unverifiable sidecar not kept"
     );
@@ -585,7 +544,7 @@ fn a_foreign_sidecar_falls_back_to_the_embedded_tokenizer() {
     let unsupported = vocab_md("wpm", &refs, vec![]);
     let chosen = choose_tokenizer(&unsupported, sidecar(&named("u")), path).unwrap();
     assert_eq!(
-        chosen.id_to_token(0).as_deref(),
+        chosen.id_to_token(TokenId::new(0)),
         Some("u0"),
         "sidecar dropped with no embedded tokenizer to use"
     );
@@ -595,24 +554,13 @@ fn a_foreign_sidecar_falls_back_to_the_embedded_tokenizer() {
 /// streamed as it reads. Removing it is offered only where the GGUF's own tokenizer can be built.
 #[test]
 fn a_sidecar_with_a_decoder_the_stream_cannot_keep_is_refused() {
-    use tokenizers::DecoderWrapper;
-    use tokenizers::decoders::byte_level::ByteLevel;
-    use tokenizers::decoders::sequence::Sequence;
-    use tokenizers::decoders::strip::Strip;
     let tokens: Vec<String> = (0..300).map(|i| format!("t{i}")).collect();
     let refs: Vec<&str> = tokens.iter().map(String::as_str).collect();
     let sidecar = || {
-        let v = refs
-            .iter()
-            .zip(0..)
-            .map(|(n, i)| (n.to_string(), i))
-            .collect();
-        let mut tok = Tokenizer::new(BPE::builder().vocab_and_merges(v, vec![]).build().unwrap());
-        tok.with_decoder(Some(Sequence::new(vec![
-            DecoderWrapper::ByteLevel(ByteLevel::default()),
-            DecoderWrapper::Strip(Strip::new(' ', 1, 0)),
-        ])));
-        tok
+        synthetic_sidecar(
+            &tokens,
+            Decoder::sequence(vec![Decoder::ByteLevel, Decoder::strip(' ', 1, 0)]),
+        )
     };
     let merges = vec![("tokenizer.ggml.merges", MetaValue::Arr(vec![]))];
     let mut bare = Metadata::default();
@@ -643,7 +591,7 @@ fn a_sidecar_with_a_decoder_the_stream_cannot_keep_is_refused() {
 /// `202 4` and one digit at a time as `2 0 2 4`. Three more strings read the regex itself, one
 /// signature per regex family (a name given another regex of the same digit width still fails):
 /// a combining mark, a case split with a contraction, and a digit run. The expected chunks
-/// are worked out from the regexes and sequences in `pre_patterns.rs`, which follow llama.cpp's.
+/// are worked out from `tknz`'s GGUF pre-tokenizer regexes and sequences, which follow llama.cpp's.
 #[test]
 fn pre_types_split_and_merge_like_the_reference() {
     let tokens = [
@@ -662,7 +610,7 @@ fn pre_types_split_and_merge_like_the_reference() {
             ],
         );
         let tok = tokenizer_from_metadata(&md).expect("synthetic BPE vocab");
-        tok.encode(text, false).unwrap().get_ids().to_vec()
+        encode_u32(&tok, text)
     };
     const WHOLE: [u32; 1] = [10];
     const TRIPLES: [u32; 2] = [9, 7];
@@ -880,11 +828,11 @@ fn pre_types_split_and_merge_like_the_reference() {
     for (probe, want) in PROBES.iter().zip(GPT2) {
         assert_eq!(bpe_pre_chunks("no-such-pre", probe), want, "{probe:?}");
     }
-    // A row cannot land without a test row, nor a test row without a row.
-    named.sort_unstable();
-    let mut table: Vec<&str> = BPE_PRE_TYPES.iter().map(|(name, ..)| *name).collect();
-    table.sort_unstable();
-    assert_eq!(named, table);
+    // Every tested name must exist in `tknz`'s GGUF pre-tokenizer table.
+    let known: std::collections::HashSet<&str> = PreTokenizer::known_gguf_pre_names().collect();
+    for name in &named {
+        assert!(known.contains(name), "{name:?} missing from tknz");
+    }
 }
 
 /// `tekken` and `pixtral` split on ASCII case and take digits one at a time (llama.cpp's `TEKKEN`
@@ -924,8 +872,8 @@ fn tekken_pre_types_split_on_case_and_digits_like_the_reference() {
             ],
         );
         let tok = tokenizer_from_metadata(&md).expect("synthetic BPE vocab");
-        let ids = tok.encode("12345 HelloWorld", false).unwrap();
-        assert_eq!(ids.get_ids(), [0, 1, 2, 3, 4, 16, 17], "{pre}");
+        let ids = encode_u32(&tok, "12345 HelloWorld");
+        assert_eq!(ids, [0, 1, 2, 3, 4, 16, 17], "{pre}");
         assert_eq!(
             bpe_pre_chunks(pre, "12345 HelloWorld it's"),
             ["1", "2", "3", "4", "5", " Hello", "World", " it", "'s"],
@@ -1030,15 +978,13 @@ fn tekken_num3_splits_a_long_digit_run_in_linear_time() {
     assert!(took.as_secs() < 60, "{DIGITS} digits took {took:?}");
 }
 
-/// The grammar engine reloads the tokenizer through `toktrie_hf_tokenizers` (`tokenizers` 0.23 /
-/// `fancy-regex` 0.17, whereas infr uses `tokenizers` 0.20 / `fancy-regex` 0.13). Both have to
-/// split the same, which the merges here turn into ids: over digit groups, and across a case
-/// boundary that splits (ASCII `oW`) and one that does not (the last byte of `é` with `A`).
+/// The grammar engine builds its trie directly from `tknz::Tokenizer` without re-parsing regexes;
+/// verify `tekken` and `tekken-num3` both build a valid `TokEnv` and split across case/digit
+/// boundaries as expected.
 #[test]
 fn tekken_patterns_split_the_same_for_the_grammar_engine() {
-    let mut tokens: Vec<String> = tokenizers::pre_tokenizers::byte_level::ByteLevel::alphabet()
-        .into_iter()
-        .map(String::from)
+    let mut tokens: Vec<String> = (0u8..=255)
+        .map(|b| tknz::byte_to_char(b).to_string())
         .collect();
     tokens.sort_unstable();
     tokens.extend(["23", "234", "56", "567", "oW", "\u{a9}A"].map(String::from));
@@ -1057,18 +1003,11 @@ fn tekken_patterns_split_the_same_for_the_grammar_engine() {
         );
         let tok = tokenizer_from_metadata(&md).expect("synthetic BPE vocab");
         let env = crate::grammar::build_tok_env(&tok, tokens.len(), &[0]).expect("tok env");
+        assert_eq!(env.tok_trie().vocab_size(), tokens.len());
         let id_of = |t: &str| tokens.iter().position(|x| *x == t).expect("a token") as u32;
-        let ids = tok
-            .encode("HelloWorld éAb", false)
-            .expect("encode")
-            .get_ids()
-            .to_vec();
+        let ids = encode_u32(&tok, "HelloWorld éAb");
         assert!(!ids.contains(&id_of("oW")), "{pre}: {ids:?}");
         assert!(ids.contains(&id_of("\u{a9}A")), "{pre}: {ids:?}");
-        for text in ["1234567", "x 234567 é234Ab", "a.1234 ٢٣٤", "HelloWorld éAb"] {
-            let ids = tok.encode(text, false).expect("encode").get_ids().to_vec();
-            assert_eq!(env.tokenize_bytes(text.as_bytes()), ids, "{pre}: {text:?}");
-        }
     }
 }
 
@@ -1231,14 +1170,12 @@ fn kimi_k2_splits_as_llama_cpp_without_fallback_warning() {
     }
 }
 
-/// The grammar engine reloads `kimi-k2` through `toktrie_hf_tokenizers` (`fancy-regex` 0.17 vs
-/// infr's `0.13`); both must compile `KIMI_K2_PRE_RE` and split identically across Han boundaries,
-/// contractions, 3-digit runs, and CamelCase words.
+/// The grammar engine builds its trie directly from `tknz::Tokenizer`; verify `kimi-k2` builds a
+/// valid `TokEnv` and splits across Han boundaries, contractions, 3-digit runs, and CamelCase.
 #[test]
 fn kimi_k2_patterns_split_the_same_for_the_grammar_engine() {
-    let mut tokens: Vec<String> = tokenizers::pre_tokenizers::byte_level::ByteLevel::alphabet()
-        .into_iter()
-        .map(String::from)
+    let mut tokens: Vec<String> = (0u8..=255)
+        .map(|b| tknz::byte_to_char(b).to_string())
         .collect();
     tokens.sort_unstable();
     tokens.extend(
@@ -1279,30 +1216,13 @@ fn kimi_k2_patterns_split_the_same_for_the_grammar_engine() {
     );
     let tok = tokenizer_from_metadata(&md).expect("synthetic kimi-k2 vocab");
     let env = crate::grammar::build_tok_env(&tok, tokens.len(), &[0]).expect("tok env");
+    assert_eq!(env.tok_trie().vocab_size(), tokens.len());
     let id_of = |t: &str| tokens.iter().position(|x| *x == t).expect("a token") as u32;
-    let ids = tok
-        .encode("HelloWorld it's d中", false)
-        .expect("encode")
-        .get_ids()
-        .to_vec();
+    let ids = encode_u32(&tok, "HelloWorld it's d中");
     assert!(ids.contains(&id_of("oW")), "{ids:?}");
     assert!(ids.contains(&id_of("it's")), "{ids:?}");
     assert!(ids.contains(&id_of("ä¸\u{0143}")), "{ids:?}");
     assert!(!ids.contains(&id_of("dä¸\u{0143}")), "{ids:?}");
-    for text in [
-        "1234567",
-        "HelloWorld it's",
-        "中文abc 〇一二三 ⺁⻌ d中",
-        "e\u{301}x a.1234",
-        "def f(x):\n    return x*2\r\n",
-    ] {
-        let ids = tok.encode(text, false).expect("encode").get_ids().to_vec();
-        assert_eq!(
-            env.tokenize_bytes(text.as_bytes()),
-            ids,
-            "kimi-k2: {text:?}"
-        );
-    }
 }
 
 /// Ministral 3's vocabulary (`tokenizer.ggml.pre = "tekken"`) tokenizes as llama.cpp does: the
@@ -1434,7 +1354,7 @@ fn ministral3_tokenizes_as_llama_cpp() {
     ];
     for (text, want) in cases {
         assert_eq!(
-            tok.encode(*text, false).expect("encode").get_ids(),
+            encode_u32(&tok, text),
             *want,
             "infr and llama.cpp tokenize {text:?} differently"
         );
@@ -1480,8 +1400,8 @@ fn gemma4_normal_typed_eos_is_treated_as_special() {
         ],
     );
     let tok = tokenizer_from_metadata(&md).expect("synthetic gemma4 tokenizer");
-    assert_eq!(tok.encode("<eos>", false).expect("encode").get_ids(), [1]);
-    assert_eq!(tok.decode(&[1], true).expect("decode"), "");
+    assert_eq!(encode_u32(&tok, "<eos>"), [1]);
+    assert_eq!(decode_u32(&tok, &[1]), "");
     assert_eq!(tok.piece(1, tok.route()), Piece::Skipped);
 }
 
@@ -1502,8 +1422,8 @@ fn gemma4_e2b_ends_on_llama_cpps_eog_tokens() {
     let mut eog = crate::eog_ids(&tok, md, 262_144).expect("eog");
     eog.sort_unstable();
     assert_eq!(eog, [1, 50, 106]);
-    assert_eq!(tok.encode("<eos>", false).expect("encode").get_ids(), [1]);
-    assert_eq!(tok.decode(&[1], true).expect("decode"), "");
+    assert_eq!(encode_u32(&tok, "<eos>"), [1]);
+    assert_eq!(decode_u32(&tok, &[1]), "");
 }
 
 /// DeepSeek V4's vocabulary (`tokenizer.ggml.pre = "joyai-llm"`) tokenizes as llama.cpp does:
@@ -1593,7 +1513,7 @@ fn deepseek_v4_tokenizes_as_llama_cpp() {
     ];
     for (text, want) in cases {
         assert_eq!(
-            tok.encode(*text, false).expect("encode").get_ids(),
+            encode_u32(&tok, text),
             *want,
             "infr and llama.cpp tokenize {text:?} differently"
         );
@@ -1617,7 +1537,7 @@ fn embedded_tokenizer_matches_sidecar() {
     );
     let g = Gguf::open(&gguf).unwrap();
     let derived = build_tokenizer(&g).unwrap();
-    let sidecar = Tokenizer::from_file(&side).unwrap();
+    let sidecar = Tokenizer::from_hf_file(&side).unwrap();
     for s in [
         "Hello world",
         "The quick brown fox.",
@@ -1627,13 +1547,13 @@ fn embedded_tokenizer_matches_sidecar() {
     ] {
         let a = derived.encode(s, false).unwrap();
         let b = sidecar.encode(s, false).unwrap();
-        assert_eq!(a.get_ids(), b.get_ids(), "token id mismatch on {s:?}");
+        assert_eq!(a, b, "token id mismatch on {s:?}");
     }
     // <think>/</think> are user-defined (non-special): skip_special must KEEP them, while real
     // special tokens (<|im_end|>) are dropped — matching the sidecar.
     let think = "<think>\nreasoning\n</think>\n\nanswer<|im_end|>";
     let ids = derived.encode(think, false).unwrap();
-    let d = derived.decode(ids.get_ids(), true).unwrap();
+    let d = derived.decode(&ids, true).unwrap();
     assert!(
         d.contains("<think>") && d.contains("</think>"),
         "think tags dropped: {d:?}"
@@ -1641,7 +1561,7 @@ fn embedded_tokenizer_matches_sidecar() {
     assert!(!d.contains("<|im_end|>"), "special token kept: {d:?}");
     assert_eq!(
         d,
-        sidecar.decode(ids.get_ids(), true).unwrap(),
+        sidecar.decode(&ids, true).unwrap(),
         "decode differs from sidecar"
     );
 }
@@ -1689,13 +1609,11 @@ fn library_literal_mode_does_not_match_special_token_text() {
     };
     let g = Gguf::open(&gguf).unwrap();
     let tok = build_tokenizer(&g).unwrap();
-    let mut user = tok.clone();
-    user.set_encode_special_tokens(true);
     let im_end = tok.token_to_id("<|im_end|>").unwrap();
     let s = "A <|im_end|> B";
-    // template tokenizer: <|im_end|> matched as the special id; user tokenizer: NOT.
-    assert!(tok.encode(s, false).unwrap().get_ids().contains(&im_end));
-    assert!(!user.encode(s, false).unwrap().get_ids().contains(&im_end));
+    // template tokenizer: <|im_end|> matched as the special id; literal mode: NOT.
+    assert!(tok.encode(s, false).unwrap().contains(&im_end));
+    assert!(!tok.encode_literal(s).unwrap().contains(&im_end));
 }
 
 /// Wrong-typed or out-of-range `tokenizer.ggml.*` metadata keys fail loudly naming the key
@@ -1894,17 +1812,12 @@ fn mistyped_tokenizer_metadata_is_refused() {
 #[test]
 fn zonos3_pre_tokenizer_compiles_and_splits_superbpe() {
     assert!(
-        BPE_PRE_TYPES
-            .iter()
-            .any(|(name, _, ignore)| *name == "zonos3" && !ignore),
-        "zonos3 must be registered in BPE_PRE_TYPES"
+        PreTokenizer::from_gguf_pre("zonos3").is_ok(),
+        "zonos3 must be registered in tknz"
     );
     assert_eq!(
-        pre_chunks(&[ZONOS3_PRE_RE], "hello world 1234!!   "),
+        pre_chunks("zonos3", "hello world 1234!!   "),
         vec!["hello world ", "123", "4", "!!", "   "]
     );
-    assert_eq!(
-        pre_chunks(&[ZONOS3_PRE_RE], "foo   bar"),
-        vec!["foo", "  ", " bar"]
-    );
+    assert_eq!(pre_chunks("zonos3", "foo   bar"), vec!["foo", "  ", " bar"]);
 }

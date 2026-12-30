@@ -1,15 +1,14 @@
 use super::*;
-use tokenizers::AddedToken;
-use tokenizers::models::bpe::BPE;
+use tknz::{BpeConfig, BpeModel, TokenKind, Vocab};
 
 fn vocabulary(special: &[&str]) -> Tokenizer {
-    let mut tokenizer = Tokenizer::new(BPE::default());
-    let tokens: Vec<_> = special
-        .iter()
-        .map(|t| AddedToken::from((*t).to_owned(), true))
-        .collect();
-    tokenizer.add_special_tokens(&tokens);
-    tokenizer
+    let mut vb = Vocab::builder();
+    for &t in special {
+        vb.add_token(t, TokenKind::Control, None).unwrap();
+    }
+    let vocab = vb.build().unwrap();
+    let model = BpeModel::without_merges(vocab, BpeConfig::default()).unwrap();
+    Tokenizer::builder(model).build().unwrap()
 }
 
 #[test]

@@ -143,7 +143,7 @@ infr/
 │   ├── infr-metal      # Backend impl: native MSL (Apple GPUs)
 │   ├── infr-gguf       # WeightSource impl: GGUF parse, plus HF safetensors/EXL3 directories (+ `examples/dump.rs`)
 │   ├── infr-hub        # model resolve + download into the shared HuggingFace Hub cache
-│   ├── infr-llama      # Config, arch table, the unified seam runner, tokenizer, sampling, diffusion
+│   ├── infr-llama      # Config, arch table, the unified seam runner, tokenizer (`tknz`), sampling, diffusion
 │   ├── infr-chat       # chat templating + the tool-call dialects
 │   ├── infr-server     # axum HTTP + SSE: the OpenAI and Anthropic APIs
 │   ├── infr-cli        # the `infr` binary (clap subcommands)

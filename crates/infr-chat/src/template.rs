@@ -15,7 +15,7 @@ use infr_core::config::Config;
 use infr_core::loader::MetaValue;
 use infr_gguf::Gguf;
 use serde_json::Value;
-use tokenizers::Tokenizer;
+use tknz::{TokenId, Tokenizer};
 
 use crate::{ChatMessage, ThinkingVars};
 
@@ -962,10 +962,10 @@ fn render_core(
         .get("tokenizer.ggml.bos_token_id")
         .and_then(MetaValue::as_u64)
         .and_then(|id| u32::try_from(id).ok())
-        .and_then(|id| tokenizer.id_to_token(id))
+        .and_then(|id| tokenizer.id_to_token(TokenId::new(id)))
         .unwrap_or_default();
     let eos_s = eos
-        .and_then(|id| tokenizer.id_to_token(id))
+        .and_then(|id| tokenizer.id_to_token(TokenId::new(id)))
         .unwrap_or_default();
     // Thinking is ON by default for every model whose template supports it — the key is simply
     // ignored by non-thinking templates, and thinking-capable models (Qwen3, Qwen3.5)
@@ -977,8 +977,8 @@ fn render_core(
         template,
         msgs,
         tools,
-        &bos,
-        &eos_s,
+        bos,
+        eos_s,
         add_generation_prompt,
         thinking,
         now,

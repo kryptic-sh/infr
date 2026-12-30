@@ -2,15 +2,21 @@
 
 use infr_chat::{OutputFormat, ToolChoice};
 use serde_json::{Value, json};
-use tokenizers::{AddedToken, Tokenizer};
+use tknz::{TokenId, Tokenizer};
 
 use crate::grammar::{Constraint, ToolConstrainer};
-use crate::marker_tests::marked_tokenizer;
+use crate::marker_tests::tokenizer_with;
 
-/// [`marked_tokenizer`] with harmony's markers as control tokens.
+/// Byte-level tokenizer with Mistral and harmony markers as control tokens.
 fn tokenizer() -> Tokenizer {
-    let mut tokenizer = marked_tokenizer();
-    let specials = [
+    tokenizer_with(&[
+        "<s>",
+        "</s>",
+        "[INST]",
+        "[TOOL_CALLS]",
+        "[ARGS]",
+        "[THINK]",
+        "[/THINK]",
         "<|start|>",
         "<|end|>",
         "<|channel|>",
@@ -18,9 +24,7 @@ fn tokenizer() -> Tokenizer {
         "<|constrain|>",
         "<|return|>",
         "<|call|>",
-    ];
-    tokenizer.add_special_tokens(&specials.map(|t| AddedToken::from(t, true)));
-    tokenizer
+    ])
 }
 
 fn tools() -> Value {
@@ -37,8 +41,8 @@ fn tools() -> Value {
 
 fn constrainer() -> (Tokenizer, usize, Vec<u32>, ToolConstrainer) {
     let tokenizer = tokenizer();
-    let vocab = tokenizer.get_vocab_size(true);
-    let eos = vec![tokenizer.token_to_id("<|call|>").expect("eos")];
+    let vocab = tokenizer.vocab_size();
+    let eos = vec![tokenizer.token_to_id("<|call|>").expect("eos").as_u32()];
     (
         tokenizer,
         vocab,
@@ -49,7 +53,12 @@ fn constrainer() -> (Tokenizer, usize, Vec<u32>, ToolConstrainer) {
 
 /// Whether the grammar takes every token of `text` and may then stop.
 fn takes(constraint: &mut Constraint, tokenizer: &Tokenizer, text: &str) -> bool {
-    let ids = tokenizer.encode(text, false).unwrap().get_ids().to_vec();
+    let ids: Vec<u32> = tokenizer
+        .encode(text, false)
+        .unwrap()
+        .into_iter()
+        .map(TokenId::as_u32)
+        .collect();
     ids.into_iter().all(|id| constraint.try_accept(id).unwrap()) && constraint.accepting().unwrap()
 }
 

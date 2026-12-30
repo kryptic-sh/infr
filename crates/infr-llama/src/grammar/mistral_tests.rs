@@ -1,9 +1,23 @@
 //! The call grammars of a model that marks its calls with control tokens.
 
 use super::*;
-use crate::marker_tests::marked_tokenizer;
+use crate::marker_tests::{marked_tokenizer, tokenizer_with};
 use infr_chat::ToolSchemas;
 use serde_json::json;
+use tknz::TokenId;
+
+fn marked_tokenizer_with_call_id() -> Tokenizer {
+    tokenizer_with(&[
+        "<s>",
+        "</s>",
+        "[INST]",
+        "[TOOL_CALLS]",
+        "[ARGS]",
+        "[THINK]",
+        "[/THINK]",
+        "[CALL_ID]",
+    ])
+}
 
 fn tools() -> Value {
     json!([
@@ -19,15 +33,20 @@ fn tools() -> Value {
 
 fn constrainer() -> (Tokenizer, usize, Vec<u32>, ToolConstrainer) {
     let tokenizer = marked_tokenizer();
-    let vocab = tokenizer.get_vocab_size(true);
-    let eos = vec![tokenizer.token_to_id("</s>").expect("eos")];
+    let vocab = tokenizer.vocab_size();
+    let eos = vec![tokenizer.token_to_id("</s>").expect("eos").as_u32()];
     let format = OutputFormat::Mistral { call_id: false };
     (tokenizer, vocab, eos, ToolConstrainer::for_format(format))
 }
 
 /// Whether the grammar takes every token of `text` and may then stop.
 fn takes(constraint: &mut Constraint, tokenizer: &Tokenizer, text: &str) -> bool {
-    let ids = tokenizer.encode(text, false).unwrap().get_ids().to_vec();
+    let ids: Vec<u32> = tokenizer
+        .encode(text, false)
+        .unwrap()
+        .into_iter()
+        .map(TokenId::as_u32)
+        .collect();
     ids.into_iter().all(|id| constraint.try_accept(id).unwrap()) && constraint.accepting().unwrap()
 }
 
@@ -85,10 +104,9 @@ fn a_json_reply_or_calls_that_open_with_their_marker() {
 
 #[test]
 fn a_mistral_response_grammar_with_call_id_and_single_tool_call_stops_at_one_call() {
-    let mut tok = marked_tokenizer();
-    tok.add_special_tokens(&[tokenizers::AddedToken::from("[CALL_ID]", true)]);
-    let vocab = tok.get_vocab_size(true);
-    let eos = vec![tok.token_to_id("</s>").expect("eos")];
+    let tok = marked_tokenizer_with_call_id();
+    let vocab = tok.vocab_size();
+    let eos = vec![tok.token_to_id("</s>").expect("eos").as_u32()];
     let tools_of = ToolConstrainer::for_format(OutputFormat::Mistral { call_id: true });
     let schema = json!({"type": "object", "required": ["n"], "additionalProperties": false,
                         "properties": {"n": {"type": "integer"}}});
@@ -105,10 +123,9 @@ fn a_mistral_response_grammar_with_call_id_and_single_tool_call_stops_at_one_cal
 
 #[test]
 fn a_call_id_is_nine_characters_before_the_arguments() {
-    let mut tokenizer = marked_tokenizer();
-    tokenizer.add_special_tokens(&[tokenizers::AddedToken::from("[CALL_ID]", true)]);
-    let vocab = tokenizer.get_vocab_size(true);
-    let eos = vec![tokenizer.token_to_id("</s>").expect("eos")];
+    let tokenizer = marked_tokenizer_with_call_id();
+    let vocab = tokenizer.vocab_size();
+    let eos = vec![tokenizer.token_to_id("</s>").expect("eos").as_u32()];
     let tools_of = ToolConstrainer::for_format(OutputFormat::Mistral { call_id: true });
     for (reply, ok) in [
         (
@@ -171,12 +188,17 @@ fn what_the_grammar_takes_reads_back_as_the_call() {
             let reply = format!("{name}[ARGS]{{\"a\": 1}}");
             assert!(takes(&mut grammar(), &tok, &reply), "{params}: {reply}");
             let marked = format!("[TOOL_CALLS]{reply}");
-            let ids = tok.encode(marked, false).unwrap();
+            let ids: Vec<u32> = tok
+                .encode(&marked, false)
+                .unwrap()
+                .into_iter()
+                .map(TokenId::as_u32)
+                .collect();
             let mut decoded = String::new();
             crate::stream_tokens(
                 &tok,
                 &mut crate::StreamOffsets::default(),
-                ids.get_ids(),
+                &ids,
                 &mut |piece: &str| decoded.push_str(piece),
             );
             let format = OutputFormat::Mistral { call_id: false };

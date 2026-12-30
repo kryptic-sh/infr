@@ -988,8 +988,8 @@ fn grammar_constrained_decode_emits_logprobs() {
     use llguidance::api::TopLevelGrammar;
 
     let tok = crate::grammar::tests_support::byte_tokenizer();
-    let vocab = tok.get_vocab_size(true);
-    let id = |s: &str| tok.token_to_id(s).expect("single-byte token");
+    let vocab = tok.vocab_size();
+    let id = |s: &str| tok.token_to_id(s).expect("single-byte token").as_u32();
     let (a, b, eos) = (id("a"), id("b"), id("z"));
 
     const NE: usize = 32;
@@ -1111,13 +1111,20 @@ fn grammar_constrained_decode_emits_logprobs() {
 
     // 2. Forced fast-forward constrained decode (canonical env + fixed literal): each forced
     //    token receives certainty (logprob 0.0) before on_token runs.
-    let json = tok.to_string(false).expect("serialize tokenizer");
-    let mut bt = toktrie_hf_tokenizers::ByteTokenizer::from_json_bytes(json.as_bytes())
-        .expect("byte tokenizer");
-    bt.set_eos_tokens(&[eos]);
-    let canon_env: llguidance::toktrie::TokEnv = std::sync::Arc::new(
-        toktrie_hf_tokenizers::ByteTokenizerEnv::new(bt, Some(vocab)).expect("canonical env"),
-    );
+    struct CanonicalEnv(llguidance::toktrie::TokEnv);
+    impl llguidance::toktrie::TokenizerEnv for CanonicalEnv {
+        fn tok_trie(&self) -> &llguidance::toktrie::TokTrie {
+            self.0.tok_trie()
+        }
+        fn tokenize_bytes(&self, s: &[u8]) -> Vec<llguidance::toktrie::TokenId> {
+            self.0.tokenize_bytes(s)
+        }
+        fn tokenize_is_canonical(&self) -> bool {
+            true
+        }
+    }
+    let base_env = crate::grammar::build_tok_env(&tok, vocab, &[eos]).expect("base env");
+    let canon_env: llguidance::toktrie::TokEnv = std::sync::Arc::new(CanonicalEnv(base_env));
     let mut forced_cst = crate::grammar::Constraint::new(
         canon_env,
         TopLevelGrammar::from_lark("start: \"ab\"".to_string()),
@@ -2256,8 +2263,8 @@ fn on_token_runs_after_gate_pass_is_released() {
 
     // 2. Grammar-constrained decode.
     let tok = crate::grammar::tests_support::byte_tokenizer();
-    let vocab = tok.get_vocab_size(true);
-    let id = |s: &str| tok.token_to_id(s).expect("single-byte token");
+    let vocab = tok.vocab_size();
+    let id = |s: &str| tok.token_to_id(s).expect("single-byte token").as_u32();
     let (a, eos) = (id("a"), id("z"));
     let mut cst_model = llama_gguf("llama", None);
     cst_model.meta.iter_mut().for_each(|(k, v)| {

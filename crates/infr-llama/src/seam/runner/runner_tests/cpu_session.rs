@@ -668,9 +668,7 @@ const BYTE_VOCAB: usize = 257;
 
 fn byte_model(tag: &str, also: impl FnOnce(&mut EngineConfig)) -> crate::SeamModel {
     let mut model = llama_vocab_model(BYTE_VOCAB);
-    let mut chars: Vec<char> = tokenizers::pre_tokenizers::byte_level::ByteLevel::alphabet()
-        .into_iter()
-        .collect();
+    let mut chars: Vec<char> = (0u8..=255).map(tknz::byte_to_char).collect();
     chars.sort_unstable();
     with_tokenizer(&mut model, BYTE_VOCAB);
     for (k, v) in &mut model.meta {

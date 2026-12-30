@@ -120,16 +120,8 @@ reqwest = { version = "0.12", default-features = false, features = [
 sha2 = "0.10"
 indicatif = "0.17"
 dirs = "5"
-# `esaxx_fast` (trainer-only suffix arrays in C++) and `progressbar` (trainer
-# progress) are off: infr never trains, and the C++ build links the static CRT on
-# MSVC, which clashes with the dynamic one (LNK4098).
-# `unstable_wasm` selects the pure-Rust `fancy-regex` engine instead of C `onig`
-# (`fancy-regex` alone leaves `onig` active in `tokenizers` 0.20, and `getrandom/js`
-# only pulls JS crates on wasm targets).
-# Known issue: docs/known-issues.md, "`tokenizers`' trainer code breaks the MSVC link".
-tokenizers = { version = "0.20", default-features = false, features = ["unstable_wasm"] }
+tknz = "0.1"
 llguidance = "1"
-toktrie_hf_tokenizers = "1"
 
 # The shared lints: a member takes them with `workspace = true` under `[lints]`.
 # A member not clean yet usually keeps `[lints]` empty, since cargo warns about one without and CI denies it.

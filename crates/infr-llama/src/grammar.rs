@@ -5,18 +5,15 @@
 //! play the grammar forces syntactically-valid, schema-conforming `<tool_call>` JSON, so even tiny
 //! models can't emit malformed calls.
 //!
-//! The tokenizer bridge uses [`ByteTokenizer::from_json_bytes`] (the tokenizer's serialized JSON)
-//! rather than `from_tokenizer`, so it's immune to the `tokenizers` crate-version skew between infr
-//! (0.20) and toktrie (0.21).
-//!
-//! The GGUF→`tokenizers`→serialized-JSON tokenizer bridge is not canonical in toktrie's sense, so
-//! `NonCanonicalEnv` reports `tokenize_is_canonical() == false` (disabling token-healing) and the
-//! decode loop validates each sampled token before committing ([`Constraint::try_accept`]),
-//! re-picking on a superset rejection. If the grammar reaches a non-accepting state that allows no
-//! token (`StepEnd::Stuck`), generation ends with [`crate::GenStats::grammar_stuck`] and the server
-//! fails the forced-tool or `response_format` request rather than falling back to unconstrained
-//! generation. Backends without constraint support fail with [`ConstraintUnsupported`], and
-//! grammars llguidance cannot compile fail with [`GrammarRejected`].
+//! The tokenizer bridge builds a [`TokTrie`] directly from [`tknz::Tokenizer::token_bytes`] and
+//! wraps it in [`ApproximateTokEnv`] (`tokenize_is_canonical() == false`, disabling token-healing)
+//! without serializing or round-tripping through JSON. The decode loop validates each sampled
+//! token before committing ([`Constraint::try_accept`]), re-picking on a superset rejection. If
+//! the grammar reaches a non-accepting state that allows no token (`StepEnd::Stuck`), generation
+//! ends with [`crate::GenStats::grammar_stuck`] and the server fails the forced-tool or
+//! `response_format` request rather than falling back to unconstrained generation. Backends
+//! without constraint support fail with [`ConstraintUnsupported`], and grammars llguidance cannot
+//! compile fail with [`GrammarRejected`].
 
 use anyhow::{Result, anyhow};
 
@@ -26,52 +23,51 @@ mod request;
 mod shape;
 
 use llguidance::api::TopLevelGrammar;
-use llguidance::toktrie::{TokEnv, TokTrie, TokenId, TokenizerEnv};
+use llguidance::toktrie::{ApproximateTokEnv, TokEnv, TokRxInfo, TokTrie};
 use llguidance::{Matcher, ParserFactory};
 pub use request::{
     ToolConstrainer, custom_tool_grammar, forced_tool_call_grammar, forces_tool_call,
 };
 use std::sync::Arc;
-use tokenizers::Tokenizer;
-use toktrie_hf_tokenizers::{ByteTokenizer, ByteTokenizerEnv};
+use tknz::{TokenId, TokenKind, Tokenizer};
 
-/// Wraps a [`ByteTokenizerEnv`] to report itself NON-canonical. `ByteTokenizerEnv` inherits the trait
-/// default `tokenize_is_canonical() == true`, which makes llguidance enable token-healing: it computes
-/// a byte-forced prefix and returns a HEALED mask that's only exact for a truly-canonical tokenizer.
-/// The GGUF→`tokenizers`→serialized-JSON bridge is NOT canonical, so the healed mask is a SUPERSET that
-/// `consume_token` then rejects (the live "forced bytes: got '{'; applying '!'" bug). Forcing the flag
-/// to `false` makes llguidance use the conservative, non-canonical-safe masking path where
+/// Build an llguidance [`TokEnv`] directly from infr's in-memory [`tknz::Tokenizer`].
+/// `eos_ids` mark stop tokens; `vocab` is the model's logit width so the token trie matches the
+/// logits exactly. Wrapped in [`ApproximateTokEnv`] (`tokenize_is_canonical() == false`) so
 /// `compute_mask` and `consume_token` agree.
-struct NonCanonicalEnv(ByteTokenizerEnv);
-
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
-impl TokenizerEnv for NonCanonicalEnv {
-    fn tok_trie(&self) -> &TokTrie {
-        self.0.tok_trie()
-    }
-    fn tokenize_bytes(&self, s: &[u8]) -> Vec<TokenId> {
-        self.0.tokenize_bytes(s)
-    }
-    fn tokenize_is_canonical(&self) -> bool {
-        false
-    }
-}
-
-/// Build an llguidance [`TokEnv`] from infr's in-memory tokenizer. Serializes the tokenizer to JSON
-/// and reparses it on toktrie's side (decoupling the `tokenizers` versions); `eos_ids` mark stop
-/// tokens; `vocab` is the model's logit width so the token trie matches the logits exactly. Wrapped in
-/// `NonCanonicalEnv` so the mask is consistent with `consume` (see that type's docs).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn build_tok_env(tokenizer: &Tokenizer, vocab: usize, eos_ids: &[u32]) -> Result<TokEnv> {
-    let json = tokenizer
-        .to_string(false)
-        .map_err(|e| anyhow!("serialize tokenizer: {e}"))?;
-    let mut bt = ByteTokenizer::from_json_bytes(json.as_bytes())
-        .map_err(|e| anyhow!("byte tokenizer: {e}"))?;
+    let tok_vocab = tokenizer.vocab_size();
+    if vocab < tok_vocab {
+        anyhow::bail!("vocab size too small; {vocab} vs {tok_vocab}");
+    }
+    let mut token_bytes = Vec::with_capacity(vocab);
+    for (id, piece) in tokenizer.iter_vocab() {
+        let is_special = tokenizer.vocab().is_special(id)
+            || (tokenizer.vocab().kind(id) == Some(TokenKind::UserDefined)
+                && piece.starts_with('<')
+                && piece.ends_with('>'));
+        if is_special {
+            let mut bytes = Vec::with_capacity(piece.len() + 1);
+            bytes.push(TokTrie::SPECIAL_TOKEN_MARKER);
+            bytes.extend_from_slice(piece.as_bytes());
+            token_bytes.push(bytes);
+        } else {
+            let bytes = tokenizer
+                .token_bytes(id)
+                .map_err(|e| anyhow!("token_bytes({id}): {e}"))?;
+            token_bytes.push(bytes);
+        }
+    }
+    while token_bytes.len() < vocab {
+        let mut name = format!(".<[{}]>", token_bytes.len()).into_bytes();
+        name[0] = TokTrie::SPECIAL_TOKEN_MARKER;
+        token_bytes.push(name);
+    }
+
+    let mut deduped = Vec::with_capacity(eos_ids.len());
     if !eos_ids.is_empty() {
-        let bt_vocab = usize::try_from(bt.tokrx_info().vocab_size).unwrap_or(usize::MAX);
-        let limit = bt_vocab.min(vocab);
-        let mut deduped = Vec::with_capacity(eos_ids.len());
+        let limit = tok_vocab.min(vocab);
         for &tok in eos_ids {
             if (tok as usize) >= limit {
                 anyhow::bail!("EOS token id {tok} is out of range for vocabulary size {limit}");
@@ -80,10 +76,25 @@ pub fn build_tok_env(tokenizer: &Tokenizer, vocab: usize, eos_ids: &[u32]) -> Re
                 deduped.push(tok);
             }
         }
-        bt.set_eos_tokens(&deduped);
     }
-    let env = ByteTokenizerEnv::new(bt, Some(vocab)).map_err(|e| anyhow!("tok env: {e}"))?;
-    Ok(Arc::new(NonCanonicalEnv(env)))
+
+    let vocab_u32 = u32::try_from(vocab).map_err(|_| anyhow!("vocab size {vocab} exceeds u32"))?;
+    let primary_eos = deduped
+        .first()
+        .copied()
+        .or_else(|| tokenizer.eos_id().map(TokenId::as_u32))
+        .unwrap_or(0);
+    let mut info = TokRxInfo::new(vocab_u32, primary_eos);
+    info.tok_bos = tokenizer.bos_id().map(TokenId::as_u32);
+    info.tok_pad = tokenizer.pad_id().map(TokenId::as_u32);
+    info.tok_unk = tokenizer.unk_id().map(TokenId::as_u32);
+    info.tok_end_of_turn = tokenizer.eot_id().map(TokenId::as_u32);
+
+    let mut tok_trie = TokTrie::from(&info, &token_bytes);
+    if deduped.len() > 1 {
+        tok_trie = tok_trie.with_eos_tokens(&deduped);
+    }
+    Ok(Arc::new(ApproximateTokEnv::new(tok_trie)))
 }
 
 /// Force every id at or beyond `vocab` to -inf. Those ids sit past the token trie, so they can
@@ -96,8 +107,8 @@ fn mask_padding_tail(logits: &mut [f32], vocab: usize) {
 }
 
 /// The per-MODEL half of a [`Constraint`]: the llguidance parser factory over one tokenizer, with
-/// its token trie. Building it serialises and re-parses the whole tokenizer, so it is built once
-/// and shared; only the parser is per request ([`ConstraintEnv::constraint`]).
+/// its token trie. Building the [`TokTrie`] and [`ParserFactory`] walks the whole vocabulary, so
+/// it is built once and shared; only the parser is per request ([`ConstraintEnv::constraint`]).
 pub struct ConstraintEnv {
     factory: ParserFactory,
     vocab: usize,
@@ -461,31 +472,33 @@ pub(crate) fn constrained_step(
 /// Fixtures the crate's tests share.
 #[cfg(test)]
 pub(crate) mod tests_support {
-    use tokenizers::Tokenizer;
+    use tknz::{BpeConfig, BpeModel, Decoder, PreTokenizer, TokenKind, Tokenizer, Vocab};
 
     /// A byte-level tokenizer of one token per byte: enough for llguidance to build a trie and a
     /// JSON grammar over, with no model file.
     pub fn byte_tokenizer() -> Tokenizer {
-        use tokenizers::decoders::byte_level::ByteLevel as ByteLevelDecoder;
-        use tokenizers::models::bpe::BPE;
-        use tokenizers::pre_tokenizers::byte_level::ByteLevel;
-        let mut chars: Vec<char> = ByteLevel::alphabet().into_iter().collect();
+        byte_tokenizer_with_specials(&[])
+    }
+
+    /// [`byte_tokenizer`] with extra `Control` special tokens appended.
+    pub fn byte_tokenizer_with_specials(specials: &[&str]) -> Tokenizer {
+        let mut chars: Vec<char> = (0u8..=255).map(tknz::byte_to_char).collect();
         chars.sort_unstable();
-        let vocab = chars
-            .iter()
-            .enumerate()
-            .map(|(i, c)| (c.to_string(), i as u32))
-            .collect();
-        let mut tok = Tokenizer::new(
-            BPE::builder()
-                .vocab_and_merges(vocab, vec![])
-                .build()
-                .unwrap(),
-        );
+        let mut vb = Vocab::builder();
+        for c in chars {
+            vb.add_token(c.to_string(), TokenKind::Normal, None)
+                .unwrap();
+        }
+        for &s in specials {
+            vb.add_token(s, TokenKind::Control, None).unwrap();
+        }
+        let model = BpeModel::without_merges(vb.build().unwrap(), BpeConfig::default()).unwrap();
         // No prefix space: the tests' texts are tokenized as a model would emit them.
-        tok.with_pre_tokenizer(Some(ByteLevel::default().add_prefix_space(false)));
-        tok.with_decoder(Some(ByteLevelDecoder::default()));
-        tok
+        Tokenizer::builder(model)
+            .pre_tokenizer(Some(PreTokenizer::byte_level(false, true)))
+            .decoder(Decoder::ByteLevel)
+            .build()
+            .unwrap()
     }
 }
 

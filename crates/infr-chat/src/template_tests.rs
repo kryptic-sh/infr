@@ -842,7 +842,7 @@ fn raised_is_found_through_a_wrapping_error() {
 #[test]
 fn overflowing_bos_token_id_does_not_wrap_to_token_zero() {
     use std::sync::atomic::{AtomicU64, Ordering};
-    use tokenizers::models::bpe::BPE;
+    use tknz::{BpeConfig, BpeModel, TokenKind, Vocab};
 
     struct TempFile(std::path::PathBuf);
     impl Drop for TempFile {
@@ -880,15 +880,11 @@ fn overflowing_bos_token_id_does_not_wrap_to_token_zero() {
         TempFile(path)
     };
 
-    let vocab = [("<bos>".to_string(), 0u32), ("hi".to_string(), 1u32)]
-        .into_iter()
-        .collect();
-    let tok = Tokenizer::new(
-        BPE::builder()
-            .vocab_and_merges(vocab, vec![])
-            .build()
-            .unwrap(),
-    );
+    let mut vb = Vocab::builder();
+    vb.add_token("<bos>", TokenKind::Control, None).unwrap();
+    vb.add_token("hi", TokenKind::Normal, None).unwrap();
+    let model = BpeModel::without_merges(vb.build().unwrap(), BpeConfig::default()).unwrap();
+    let tok = Tokenizer::builder(model).build().unwrap();
     let cfg = Config::default();
 
     // Sanity check: id 0 resolves to `<bos>`.
@@ -978,7 +974,7 @@ fn load_template_file_reads_valid_file_and_names_path_on_errors() {
 #[test]
 fn template_override_replaces_embedded_template_and_allows_templateless_gguf() {
     use std::sync::atomic::{AtomicU64, Ordering};
-    use tokenizers::models::bpe::BPE;
+    use tknz::{BpeConfig, BpeModel, TokenKind, Vocab};
 
     struct TempFile(std::path::PathBuf);
     impl Drop for TempFile {
@@ -1013,13 +1009,10 @@ fn template_override_replaces_embedded_template_and_allows_templateless_gguf() {
         TempFile(path)
     };
 
-    let vocab = [("hi".to_string(), 0u32)].into_iter().collect();
-    let tok = Tokenizer::new(
-        BPE::builder()
-            .vocab_and_merges(vocab, vec![])
-            .build()
-            .unwrap(),
-    );
+    let mut vb = Vocab::builder();
+    vb.add_token("hi", TokenKind::Normal, None).unwrap();
+    let model = BpeModel::without_merges(vb.build().unwrap(), BpeConfig::default()).unwrap();
+    let tok = Tokenizer::builder(model).build().unwrap();
     let cfg = Config::default();
     let custom = "CUSTOM:{{ messages[0].content }}";
 

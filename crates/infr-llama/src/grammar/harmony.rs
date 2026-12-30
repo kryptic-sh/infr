@@ -8,7 +8,7 @@ use std::fmt::Write;
 use anyhow::{Result, anyhow};
 use infr_chat::{Marker, MarkerIds};
 use serde_json::Value;
-use tokenizers::Tokenizer;
+use tknz::Tokenizer;
 
 use super::GrammarRejected;
 use super::request::{call_schema, object_schema, with_json_options};

@@ -3,7 +3,7 @@
 
 use crate::sampling::RequestCtx;
 use crate::{StreamOffsets, finish_stream, stream_reply, tail_flush};
-use tokenizers::Tokenizer;
+use tknz::Tokenizer;
 
 /// One reply's stream: [`push`](Self::push) each generated id, then
 /// [`finish`](Self::finish) once the decode has succeeded.

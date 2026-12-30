@@ -40,7 +40,7 @@ pub fn output_format_of(
 /// just to render.
 pub struct OaiRenderer {
     gguf: infr_gguf::Gguf,
-    tokenizer: tokenizers::Tokenizer,
+    tokenizer: tknz::Tokenizer,
     /// The tokenizer's route (see [`crate::decoder_route`]), which decides how a token's text
     /// maps back to bytes in [`token_bytes`].
     route: Route,
@@ -96,7 +96,7 @@ impl OaiRenderer {
             use infr_core::WeightSource;
             crate::eos_token_id(gguf.metadata())?
         };
-        let vocab = tokenizer.get_vocab_size(true);
+        let vocab = tokenizer.vocab_size();
         let mut eos_ids = Vec::new();
         if let Some(id) = eos
             && (id as usize) < vocab
@@ -167,9 +167,9 @@ impl OaiRenderer {
             .add_bos
             .then_some(self.bos_id)
             .flatten()
-            .and_then(|id| self.tokenizer.id_to_token(id));
+            .and_then(|id| self.tokenizer.id_to_token(tknz::TokenId::new(id)));
         match bos {
-            Some(b) if !prompt.starts_with(&b) => format!("{b}{prompt}"),
+            Some(b) if !prompt.starts_with(b) => format!("{b}{prompt}"),
             _ => prompt.to_string(),
         }
     }
@@ -297,7 +297,7 @@ impl OaiRenderer {
         tools: Option<&serde_json::Value>,
         tool_choice: Option<&infr_chat::ToolChoice>,
     ) -> Result<Option<crate::grammar::Constraint>> {
-        let vocab = self.tokenizer.get_vocab_size(true);
+        let vocab = self.tokenizer.vocab_size();
         self.tools
             .constraint(&self.tokenizer, vocab, &self.eos_ids, tools, tool_choice)
     }
@@ -316,7 +316,7 @@ impl OaiRenderer {
         tools: Option<&serde_json::Value>,
         single_tool_call: bool,
     ) -> Result<crate::grammar::Constraint> {
-        let vocab = self.tokenizer.get_vocab_size(true);
+        let vocab = self.tokenizer.vocab_size();
         self.tools.response_constraint(
             &self.tokenizer,
             vocab,
@@ -338,7 +338,7 @@ impl OaiRenderer {
         syntax: infr_chat::GrammarSyntax,
         definition: &str,
     ) -> Result<crate::grammar::Constraint> {
-        let vocab = self.tokenizer.get_vocab_size(true);
+        let vocab = self.tokenizer.vocab_size();
         self.tools
             .custom_constraint(&self.tokenizer, vocab, &self.eos_ids, syntax, definition)
     }
@@ -355,7 +355,7 @@ impl OaiRenderer {
         syntax: infr_chat::GrammarSyntax,
         definition: &str,
     ) -> Result<()> {
-        let vocab = self.tokenizer.get_vocab_size(true);
+        let vocab = self.tokenizer.vocab_size();
         self.tools.validate_custom_grammar(
             &self.tokenizer,
             vocab,
@@ -381,14 +381,16 @@ impl OaiRenderer {
             .tokenizer
             .encode(text, false)
             .map_err(|e| anyhow::anyhow!("encode: {e}"))?
-            .get_ids()
-            .to_vec())
+            .into_iter()
+            .map(tknz::TokenId::as_u32)
+            .collect())
     }
 
     /// Detokenize ids (markers preserved) — the serve-side parse of a constrained tool-call body.
     pub fn decode_ids(&self, ids: &[u32]) -> Result<String> {
+        let tids: Vec<tknz::TokenId> = ids.iter().copied().map(tknz::TokenId::new).collect();
         self.tokenizer
-            .decode(ids, false)
+            .decode(&tids, false)
             .map_err(|e| anyhow::anyhow!("decode: {e}"))
     }
 
@@ -404,7 +406,8 @@ impl OaiRenderer {
     /// special tokens skipped, so such a token adds nothing to a reply. A token that decodes to
     /// nothing either way (a lone word-boundary marker) is not one.
     pub fn token_is_hidden(&self, id: u32) -> bool {
-        let text = |skip: bool| self.tokenizer.decode(&[id], skip).ok();
+        let tid = tknz::TokenId::new(id);
+        let text = |skip: bool| self.tokenizer.decode(&[tid], skip).ok();
         text(true).is_some_and(|t| t.is_empty()) && text(false).is_some_and(|t| !t.is_empty())
     }
 }
@@ -423,18 +426,19 @@ fn close_prefilled_think(mut prompt: String) -> String {
 /// back where the decoder is byte-level, and everything else decoded through the decoder. A
 /// SentencePiece piece such as `ón` is spelled with characters that also sit in the byte-level
 /// alphabet, so the decoder, not the characters, picks the mapping.
-fn token_bytes(tok: &tokenizers::Tokenizer, route: Route, id: u32) -> Option<Vec<u8>> {
-    if let Some(raw) = tok.id_to_token(id) {
+fn token_bytes(tok: &tknz::Tokenizer, route: Route, id: u32) -> Option<Vec<u8>> {
+    let tid = tknz::TokenId::new(id);
+    if let Some(raw) = tok.id_to_token(tid) {
         let bytes = match route {
-            Route::ByteFallback => hex_byte_token(&raw).map(|byte| vec![byte]),
-            Route::ByteLevel => byte_level_bytes(&raw),
+            Route::ByteFallback => hex_byte_token(raw).map(|byte| vec![byte]),
+            Route::ByteLevel => byte_level_bytes(raw),
             Route::Text => None,
         };
         if bytes.is_some() {
             return bytes;
         }
     }
-    tok.decode(&[id], true).ok().map(String::into_bytes)
+    tok.decode(&[tid], true).ok().map(String::into_bytes)
 }
 
 #[cfg(test)]
@@ -459,7 +463,7 @@ mod tests {
         model: &str,
         tokens: &[&str],
         extra: Vec<(&str, MetaValue)>,
-    ) -> tokenizers::Tokenizer {
+    ) -> tknz::Tokenizer {
         let mut md = Metadata::default();
         md.kv
             .insert("tokenizer.ggml.model".into(), MetaValue::Str(model.into()));
@@ -491,8 +495,12 @@ mod tests {
             )],
         );
         assert_eq!(token_bytes(&spm, spm.route(), 1), Some(vec![0x41]));
-        let mut plain = spm.clone();
-        plain.with_decoder(Some(tokenizers::decoders::fuse::Fuse::default()));
+        let plain = tknz::Tokenizer::builder(spm.model().clone())
+            .normalizer(spm.normalizer().clone())
+            .pre_tokenizer(spm.pre_tokenizer().cloned())
+            .decoder(tknz::Decoder::Fuse)
+            .build()
+            .unwrap();
         assert_eq!(
             token_bytes(&plain, plain.route(), 1),
             Some(b"<0x41>".to_vec())
@@ -679,9 +687,8 @@ mod tests {
     #[test]
     fn oai_renderer_constraints_allow_all_eog_tokens() {
         use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};
-        use tokenizers::pre_tokenizers::byte_level::ByteLevel;
 
-        let mut chars: Vec<char> = ByteLevel::alphabet().into_iter().collect();
+        let mut chars: Vec<char> = (0u8..=255).map(tknz::byte_to_char).collect();
         chars.sort_unstable();
         let mut tokens: Vec<String> = chars.into_iter().map(|c| c.to_string()).collect();
         let eos_id = tokens.len() as u32;
@@ -731,12 +738,13 @@ mod tests {
         );
 
         let feed_text = |r: &OaiRenderer, c: &mut crate::grammar::Constraint, text: &str| {
-            let ids = r
+            let ids: Vec<u32> = r
                 .tokenizer
                 .encode(text, false)
                 .expect("encode")
-                .get_ids()
-                .to_vec();
+                .into_iter()
+                .map(tknz::TokenId::as_u32)
+                .collect();
             for id in ids {
                 assert!(
                     c.try_accept(id).expect("try_accept"),

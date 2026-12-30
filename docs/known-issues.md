@@ -87,19 +87,6 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
 - **Upstream:** not reported.
 - **Delete when:** unknown, retry at the next upgrade.
 
-## `tokenizers`' trainer code breaks the MSVC link
-
-- **Affects:** Windows MSVC builds with `tokenizers` 0.20's `esaxx_fast`
-  feature.
-- **Looks like:** the `LNK4098` linker warning, which fails a build that denies
-  linker warnings, as CI did.
-- **Cause:** its C++ build links the static C runtime, which clashes with the
-  dynamic one.
-- **Avoid it:** keep `default-features = false` without `esaxx_fast` (the root
-  `Cargo.toml`).
-- **Upstream:** not reported.
-- **Delete when:** unknown, retry at the next upgrade.
-
 ## Miri rejects a retag inside `rayon_core`
 
 - **Affects:** Miri under its default Stacked Borrows model, with `rayon`.

@@ -2,8 +2,8 @@
 
 2026-12-12.
 
-**Blocked on** a Mac for the measurement; start from
-[`metal-perf-sweep`](metal-perf-sweep.md).
+**Blocked on** a Mac for the measurement; current standard numbers are in
+[`apple-m3-pro-metal.md`](../perf/devices/apple-m3-pro-metal.md).
 
 Metal reads f16, f32, Q8_0 and coupled Q4_0 / IQ4_NL caches in the kernel.
 Everything else is expanded to f16 first, about 3x slower than f16 in decode at

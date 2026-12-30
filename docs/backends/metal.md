@@ -8,40 +8,29 @@ serve, native-read KV, MTP, and the replay-tape correctness fix all landed).
 profiling-first; this doc records the architecture that emerged and the measured
 reasoning behind it.
 
-## Numbers (M3 Pro 18-core, `infr compare --sweep --dev MTL0`, same GGUFs)
+## Numbers
 
-**Provenance.** The table was recorded in commit `e95d74b9` (2026-07-04) from an
-M3 Pro measured at the time; `4dce39ba` (2026-07-05) only realigned it, and was
-written blind on Linux. Nothing here has been re-measured, and many changes have
-landed since: read the ratios as a July snapshot, not as current. Fresh numbers
-are owed by [`metal-perf-sweep`](../backlog/metal-perf-sweep.md).
+Current per-cell figures on the Apple M3 Pro (18 GB unified, Metal 4) are in the
+device page,
+[`perf/devices/apple-m3-pro-metal.md`](../perf/devices/apple-m3-pro-metal.md):
+the 2026-12-30 `infr compare --standard` sweep of six model files against
+llama.cpp (`7b923e60a`).
 
-| model                 | pp512 | tg128 | tg64@d4096 |
-| --------------------- | ----- | ----- | ---------- |
-| Qwen3-0.6B Q4_K_M     | 0.88× | 1.00× | **1.02×**  |
-| Qwen3-4B Q4_K_M       | 0.92× | 1.00× | 0.97×      |
-| Qwen3-8B Q4_K_M       | 0.88× | 0.99× | 0.98×      |
-| Qwen3-0.6B Q8_0       | 0.85× | 0.97× | 0.98×      |
-| Qwen3-MoE-2.4B Q4_K_M | 0.87× | 0.97× | 0.97×      |
-| gemma3-1b Q4_K_M      | 0.82× | 0.95× | 0.95×      |
-| TinyLlama-1.1B Q4_0   | 0.86× | 1.00× | 0.97×      |
-| Qwen3.5-4B Q4_K_M     | 0.80× | 0.96× | 0.97×      |
-| Qwen2.5-0.5B Q4_K_M   | 0.82× | 0.95× | 0.99×      |
-| Qwen3-4B IQ4_XS       | 0.89× | 0.89× | 0.87×      |
+The notes below are from the July 2026 sweep (`e95d74b9`, 2026-07-04; ratios
+`infr / llama.cpp`, >1 = infr ahead; recorded then, not re-measured here):
 
 The SHORT TURN shape (a tiny suffix prefill on a warm session — multi-turn serve
 TTFT) is healthy too: pp4@d4096 = 0.89× (0.6B) and 1.45× (4B, ahead) — the
 m=2..8 multi-row GEMV and small-m attention routing cover it.
 
-(ratios = infr / llama.cpp; >1 = infr ahead. Sweep-internal rows run a few
-percent hot — a back-to-back sweep heats the chip; only trust a SOLO re-probe
-for a regression call.) **Decode is at parity.** The prefill band decomposes by
-ablation (strip the dequant scale math: −2.4% of GEMM time; strip ALL weight
-loads + decode: −9%) to a tile floor of ~6.9 TFLOPS — ~53% of the f16
-`simdgroup_matrix` peak and about llama.cpp's own effective rate — so what
-remains there is MMA/tile scheduling margin, not an addressable component.
-Decode was weight-stream + launch-latency bound; the levers that closed it are
-recorded below in the order the profiler surfaced them.
+Sweep-internal rows run a few percent hot — a back-to-back sweep heats the chip;
+only trust a SOLO re-probe for a regression call. **Decode is at parity.** The
+prefill band decomposes by ablation (strip the dequant scale math: −2.4% of GEMM
+time; strip ALL weight loads + decode: −9%) to a tile floor of ~6.9 TFLOPS —
+~53% of the f16 `simdgroup_matrix` peak and about llama.cpp's own effective rate
+— so what remains there is MMA/tile scheduling margin, not an addressable
+component. Decode was weight-stream + launch-latency bound; the levers that
+closed it are recorded below in the order the profiler surfaced them.
 
 From the naive reference implementation: decode ~44×, prefill ~250×+. Model load
 is ~10× faster than the repack era and resident weight memory is the raw mmap

@@ -287,7 +287,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [DiffusionGemma has never run on an Apple GPU](metal-diffusion-gemma-unvalidated.md)
 - [Metal's pipeline archive saves leave folders in the GPU archiver cache](metal-gpuarchiver-folders.md)
 - [Q4_1, Q5_0 and Q5_1 KV caches take the f16 prepass on Metal](metal-kv-quant-prepass.md)
-- [Metal's only numbers are from July, with no device page](metal-perf-sweep.md)
+- [Q2_K and Q3_K: `kernels.metal.kquant_native` on and off are unmeasured](metal-perf-sweep.md)
 - [Metal's prefill levers, in order, once a Mac can measure them](metal-prefill-levers.md)
 - [Metal: what the slice written without a Mac left](metal-replay-leftovers.md)
 - [Metal's notice for untimed replays awaits macOS CI execution](metal-replay-notice.md)

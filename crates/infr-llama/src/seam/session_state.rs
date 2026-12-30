@@ -241,8 +241,7 @@ pub struct SeamKv {
     /// download+reupload. Kept across `denoise_cache` rebuilds (block boundaries, the sc off→on
     /// plan-shape transition) and reallocated only when the canvas length changes
     /// (`sc::ensure_sc_ping`). `None` until the first such denoise call; stays `None` forever on
-    /// Metal and a plain CPU run (they keep the per-plan-owned
-    /// `DenoiseCache::logits_buf`, and Metal its `sc_logits_buf`).
+    /// a plain CPU run (which keeps the per-plan-owned `DenoiseCache::logits_buf`).
     pub(super) sc_ping: Option<[Box<dyn Buffer>; 2]>,
     /// Which `sc_ping` slot the NEXT denoise call's LM-head output lands in (flips every call —
     /// the OTHER slot holds the value to read as that call's self-conditioning input, already
@@ -253,7 +252,7 @@ pub struct SeamKv {
     /// start of every denoise step before execution; set only at the flip after a step succeeds.
     pub(super) sc_ping_valid: bool,
     /// The entropy-bound sampler's plan, built by the first denoise call that asks for the reduced
-    /// outcome and rebuilt only when the canvas length changes. `None` forever on Metal/CPU.
+    /// outcome and rebuilt only when the canvas length changes. `None` forever on CPU.
     pub(super) eb_plan: Option<super::sc::EbPlan>,
     /// 4-byte device scalar holding the CURRENT call's self-conditioning `temp_inv`, read by the
     /// dynamic-scale softmax (`Op::Softmax::scale_buf`) instead of a per-step host premultiply of

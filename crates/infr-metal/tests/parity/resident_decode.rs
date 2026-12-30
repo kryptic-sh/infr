@@ -414,8 +414,9 @@ fn embed_gather_grid_iquant_matches_cpu() {
     }
 }
 
-// `Op::EbSample` on Metal is the reference's row function run on the host over unified memory, so
-// its three results carry the CPU's bits.
+// `Op::EbSample` on Metal dispatches `dg_eb_sample` on GPU (with host fallback only if the
+// device cannot fit a 256-thread threadgroup): argmax and sampled token ids match CPU bit-for-bit
+// (including lowest-index tie-breaking), and entropy matches within 1e-4.
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn eb_sample_matches_cpu() {
@@ -434,21 +435,30 @@ fn eb_sample_matches_cpu() {
         rows: rows as u32,
         n: n as u32,
     });
-    let logits: Vec<f32> = rand_f32(rows * n, 11).iter().map(|v| v * 8.0).collect();
+    let mut logits: Vec<f32> = rand_f32(rows * n, 11).iter().map(|v| v * 8.0).collect();
+    // Row 1: tied maxima both within the same lane (17, 273) and across different lanes (17, 145)
+    // — lowest index must win in both the per-lane scan and the threadgroup tree reduction.
+    logits[n + 17] = 20.0;
+    logits[n + 145] = 20.0;
+    logits[n + 273] = 20.0;
     let bound = [
         (x, f32_bytes(&logits)),
         (draws, f32_bytes(&[0.125, 0.5, 0.875, 1.3])),
     ];
+    let reads = [(argmax, rows), (entropy, rows), (sampled, rows)];
+    let cpu = run_multi(&CpuBackend::new(), &g, &bound, &reads);
     let metal = MetalBackend::new().expect("metal backend");
-    for out in [argmax, entropy, sampled] {
-        let bits = |be: &dyn Backend| -> Vec<u32> {
-            run(be, &g, &bound, out, rows)
-                .iter()
-                .map(|v| v.to_bits())
-                .collect()
-        };
-        assert_eq!(bits(&metal), bits(&CpuBackend::new()), "tensor {}", out.0);
-    }
+    let mtl = run_multi(&metal, &g, &bound, &reads);
+    let names = metal.dispatched_kernel_names();
+    assert!(
+        names.contains(&"dg_eb_sample"),
+        "expected `dg_eb_sample` to dispatch; saw {names:?}"
+    );
+    let bits = |vals: &[f32]| -> Vec<u32> { vals.iter().map(|v| v.to_bits()).collect() };
+    assert_eq!(bits(&mtl[0]), bits(&cpu[0]), "eb_sample argmax");
+    assert_eq!(mtl[0][1].to_bits(), 17, "eb_sample lowest tied argmax");
+    assert_close(&cpu[1], &mtl[1], 1e-4, "eb_sample entropy");
+    assert_eq!(bits(&mtl[2]), bits(&cpu[2]), "eb_sample sampled");
 }
 
 /// Multi-row `Op::Argmax` (`rows > 1`, MTP verify accept) matches CPU on both the single-stage

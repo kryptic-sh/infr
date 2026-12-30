@@ -293,6 +293,23 @@ fn sample_stage1_tracks_selected_logits_per_lane() {
 }
 
 #[test]
+fn dg_eb_sample_msl_entrypoint_present() {
+    let src = include_str!("../../shaders/elementwise_norms.metal");
+    assert!(src.contains("kernel void dg_eb_sample("));
+    assert!(src.contains("simd_is_first()"));
+}
+
+#[test]
+fn eb_sample_tier_requires_full_256_threadgroup() {
+    use super::sample::{EbSampleTier, eb_sample_tier};
+    assert_eq!(eb_sample_tier(0), EbSampleTier::HostFallback);
+    assert_eq!(eb_sample_tier(128), EbSampleTier::HostFallback);
+    assert_eq!(eb_sample_tier(255), EbSampleTier::HostFallback);
+    assert_eq!(eb_sample_tier(256), EbSampleTier::Gpu);
+    assert_eq!(eb_sample_tier(1024), EbSampleTier::Gpu);
+}
+
+#[test]
 fn qknormrope_uses_combined_sincos() {
     let src = include_str!("../../shaders/rope_ffn.metal");
     assert_eq!(src.matches("rope_sincos(ang)").count(), 3);
@@ -710,8 +727,9 @@ fn push_moe(g: &mut Graph, c: MoeCase) {
 /// host, since the tape records only device dispatches and would replay without the op.
 /// `RmsNormAdd` and device-path `MoeFfn` (including `fused_gate_up`, `down_scale`, and
 /// `router_x != x`) run on the GPU and replay; a `MoeFfn` sent to the host (`in_scale`,
-/// `F32` expert banks, `n_expert > 1024`, or `kernels.metal.moe=false`), a host `EbSample`,
-/// and a graph that opted out of replay are refused.
+/// `F32` expert banks, `n_expert > 1024`, or `kernels.metal.moe=false`), an `EbSample`
+/// (multi-row DiffusionGemma op not admitted to single-token decode replay), and a graph that
+/// opted out of replay are refused.
 #[test]
 fn replay_refuses_graphs_with_host_computed_ops() {
     let mut cfg = infr_core::config::Config::default();
@@ -784,7 +802,10 @@ fn replay_refuses_graphs_with_host_computed_ops() {
         rows: 1,
         n: 64,
     });
-    assert!(!replay_shape(&g, &b, m), "EbSample runs on the host");
+    assert!(
+        !replay_shape(&g, &b, m),
+        "EbSample is not admitted to single-token decode replay"
+    );
 
     for (label, case) in [
         (

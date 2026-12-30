@@ -33,12 +33,12 @@ use infr_cpu::eb_sample_rows;
 /// exists so the loop's tests can drive a mock, and [`DiffusionGemmaSession`] is its one
 /// implementation.
 ///
-/// `sample_temp_inv`/`u` make a Vulkan session reduce THIS step on the GPU with `Op::EbSample` (see
-/// [`DenoiseOutcome`]) — `sample_temp_inv` is the CURRENT step's sampler temperature divisor
-/// (`denoise_block`'s local `temp_inv`, NOT the 4th arg, which is the PREVIOUS step's
-/// self-conditioning divisor) and `u` is `canvas_tokens.len()` host-drawn uniform `[0,1)` floats
-/// (the seeded CDF-inversion draw — see `Rng::next_f32_01`). CPU/Metal ignore both and always
-/// return `DenoiseOutcome::Logits`.
+/// `sample_temp_inv`/`u` make a GPU session (Vulkan or Metal) reduce THIS step on the GPU with
+/// `Op::EbSample` (see [`DenoiseOutcome`]) — `sample_temp_inv` is the CURRENT step's sampler
+/// temperature divisor (`denoise_block`'s local `temp_inv`, NOT the 4th arg, which is the PREVIOUS
+/// step's self-conditioning divisor) and `u` is `canvas_tokens.len()` host-drawn uniform `[0,1)`
+/// floats (the seeded CDF-inversion draw — see `Rng::next_f32_01`). CPU ignores both and always
+/// returns `DenoiseOutcome::Logits`.
 pub trait DiffusionSession {
     fn prefill(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<()>;
     fn denoise(
@@ -52,8 +52,8 @@ pub trait DiffusionSession {
     ) -> Result<DenoiseOutcome>;
 }
 
-/// CPU and Metal ignore `sample_temp_inv` and `u` (the session passes the reducer nothing there)
-/// and always return `DenoiseOutcome::Logits`; Vulkan forwards both.
+/// CPU ignores `sample_temp_inv` and `u` (the session passes the reducer nothing there) and always
+/// returns `DenoiseOutcome::Logits`; Vulkan and Metal forward both.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<B: infr_core::backend::Backend> DiffusionSession for DiffusionGemmaSession<B> {
     fn prefill(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<()> {
@@ -306,7 +306,7 @@ fn denoise_block(
             DenoiseOutcome::Logits(logits) => {
                 // Per-position argmax / entropy(softmax(raw*temp_inv)) / one multinomial draw from
                 // that softmax using the pre-drawn `u[pos]` (`diffusion.cpp:583-612`'s `worker`) —
-                // the host reduction, which the CPU and Metal sessions take.
+                // the host reduction, which the CPU session takes.
                 // The arithmetic is `Op::EbSample`'s reference, one row per position.
                 //
                 // Its `exp`/`ln` over a whole vocabulary per position is a large share of a step,
@@ -331,9 +331,9 @@ fn denoise_block(
                 entropy = r.entropy;
                 denoiser = r.sampled;
                 // Presence-only marker for the NEXT call's `sc_on` gate (`Some` = "not the first
-                // step") — the Vulkan `dyn_sc` path this outcome only ever occurs on never reads
-                // the VALUES (the previous step's raw logits are already GPU-resident in
-                // `sc_ping` — see `ScMode::Ping` in `seam/runner/denoise.rs`), so an empty
+                // step") — the GPU `dyn_sc` path (Vulkan & Metal) this outcome only ever occurs on
+                // never reads the VALUES (the previous step's raw logits are already GPU-resident
+                // in `sc_ping` — see `ScMode::Ping` in `seam/runner/denoise.rs`), so an empty
                 // placeholder is correct, not just convenient.
                 sc_buffer = Some(Vec::new());
             }

@@ -60,7 +60,7 @@ Each slice ships independently through coder + reviewer with parity tests.
 - **Does not block S1–S3**, which eliminate known host-round-trip and rebuild
   gaps directly visible in the code; S0 prioritizes S4's shader work.
 
-### S1 — Metal GPU `Op::EbSample` kernel (`dg_eb_sample`)
+### S1 — Metal GPU `Op::EbSample` kernel (`dg_eb_sample`) — **implemented**
 
 - **Code:**
   - Add a 256-thread-per-row MSL compute kernel `dg_eb_sample` (mirroring
@@ -79,7 +79,7 @@ Each slice ships independently through coder + reviewer with parity tests.
   `crates/infr-llama/tests/seam_op_parity/eb_sample.rs`, and Linux
   `aarch64-apple-darwin` cross-clippy + Metal static MSL lints.
 
-### S2 — GPU-resident ping-pong self-conditioning on Metal (`ScMode::Ping`)
+### S2 — GPU-resident ping-pong self-conditioning on Metal (`ScMode::Ping`) — **implemented**
 
 - **Code:**
   - Switch `"metal"` in `sc_mode`

@@ -113,6 +113,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Metal GPU `dg_eb_sample` kernel and `ScMode::Ping` self-conditioning
+  (DiffusionGemma S1–S2)** — added a 256-thread-per-row `dg_eb_sample` MSL
+  compute kernel in `infr-metal` (mirroring Vulkan's 3-pass argmax / entropy /
+  forward-CDF reduction), switched Metal DiffusionGemma sessions from
+  `ScMode::Uploaded` to GPU-resident `ScMode::Ping`, and enabled GPU `EbPlan`
+  reduction on Metal, eliminating per-step `[canvas, vocab]` host download, CPU
+  `temp_inv` premultiply, and re-upload (#224).
 - **Per-device residency ledger, shares, placement verification, and failure
   paths (Model Manager Slice M3)** — added per-device residency tracking
   (`crates/infr-server/src/manager/ledger.rs`) with `share_bytes` co-residency

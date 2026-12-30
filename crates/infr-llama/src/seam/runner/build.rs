@@ -155,14 +155,14 @@ pub(super) struct BuildCx<'a> {
 /// execute time. `h_tap` (MTP, issue #33): also expose the LM-head input as a second graph Output
 /// (`DecodeHandles::h_out`) — see that field's doc. `true` only from the decode loop and the
 /// speculative-VERIFY call, when their caller passed `h_out: Some(_)` to `generate_dense_backend`.
-/// `dyn_sc_scale` (Vulkan-only perf, which keeps the self-conditioning logits on the device between
-/// steps): only meaningful when `gpu_sc == Some(true)`. `true` declares an EXTRA 1-element Input
-/// (`DecodeHandles::temp_inv`) and wires it as the SC subgraph's `Op::Softmax::scale_buf` instead
-/// of baking `scale: 1.0` — the denoise call site uploads a 4-byte scalar there each step instead
-/// of premultiplying + reuploading the whole `[batch, vocab]` `sc_logits_in`. `false` for every
-/// other call site (Metal keeps the original host-premultiply path). What remains here is one-time
-/// wiring of handles into the prologue's, the layers' and the head's contexts, so it is not cut
-/// further.
+/// `dyn_sc_scale` (Vulkan & Metal perf, which keeps the self-conditioning logits on the device
+/// between steps via `ScMode::Ping`): only meaningful when `gpu_sc == Some(true)`. `true` declares
+/// an EXTRA 1-element Input (`DecodeHandles::temp_inv`) and wires it as the SC subgraph's
+/// `Op::Softmax::scale_buf` instead of baking `scale: 1.0` — the denoise call site uploads a
+/// 4-byte scalar there each step instead of premultiplying + reuploading the whole
+/// `[batch, vocab]` `sc_logits_in`. `false` for every other call site. What remains here is
+/// one-time wiring of handles into the prologue's, the layers' and the head's contexts, so it is
+/// not cut further.
 pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHandles) {
     let BuildCx {
         c,

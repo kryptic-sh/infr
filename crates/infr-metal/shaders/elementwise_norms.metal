@@ -1054,6 +1054,151 @@ kernel void sample_f32_stage2_dyn(device const float* values    [[buffer(0)]],
     );
 }
 
+// DiffusionGemma entropy-bound sampler reduction (`Op::EbSample`), mirroring
+// `infr-vulkan/shaders/dg_eb_sample.comp`: one 256-thread (8-simdgroup) threadgroup per canvas
+// row runs three passes over that row's `dim` logits on device so only `[rows]`-sized argmax,
+// entropy, and sampled-id outputs read back instead of `[rows, dim]` logits.
+// `draws` holds `u[0..rows]` followed by `temp_inv` at `draws[rows]`.
+struct EbSampleParams { uint rows; uint dim; };
+kernel void dg_eb_sample(device const float* logits     [[buffer(0)]],
+                         device const float* draws      [[buffer(1)]],
+                         device uint*        argmax_id  [[buffer(2)]],
+                         device float*       entropy    [[buffer(3)]],
+                         device uint*        sampled_id [[buffer(4)]],
+                         constant EbSampleParams& p     [[buffer(5)]],
+                         uint t   [[thread_position_in_threadgroup]],
+                         uint row [[threadgroup_position_in_grid]],
+                         uint sg  [[simdgroup_index_in_threadgroup]]) {
+    if (row >= p.rows || p.dim == 0u) return;
+    uint dim = p.dim;
+    device const float* row_logits = logits + (ulong)row * dim;
+    float temp_inv = draws[p.rows];
+
+    threadgroup float sval[256];
+    threadgroup uint  sidx[256];
+    threadgroup float part[8];
+    threadgroup float sh_m;
+    threadgroup float sh_zsum;
+    threadgroup uint  sh_sel;
+    threadgroup float sh_running;
+
+    // Pass 1: strided argmax over z = logits[row, i] * temp_inv with lowest-index tie-breaking.
+    float best = -INFINITY;
+    uint bi = 0xFFFFFFFFu;
+    for (uint i = t; i < dim; i += 256u) {
+        float z = row_logits[i] * temp_inv;
+        if (z > best || (z == best && i < bi)) { best = z; bi = i; }
+    }
+    sval[t] = best;
+    sidx[t] = bi;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+        if (t < s) {
+            float v = sval[t + s];
+            uint idx = sidx[t + s];
+            if (v > sval[t] || (v == sval[t] && idx < sidx[t])) {
+                sval[t] = v;
+                sidx[t] = idx;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (t == 0u) {
+        sh_m = sval[0];
+        argmax_id[row] = (sidx[0] == 0xFFFFFFFFu) ? 0u : sidx[0];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float m = sh_m;
+
+    // Pass 2: simdgroup-reduced Z = sum(exp(z - m)) and S = sum(exp(z - m) * (z - m)),
+    // writing entropy[row] = log(Z) - S / Z.
+    float sum_e = 0.0f;
+    float sum_ez = 0.0f;
+    for (uint i = t; i < dim; i += 256u) {
+        float z = row_logits[i] * temp_inv;
+        float e = exp(z - m);
+        sum_e += e;
+        sum_ez += e * (z - m);
+    }
+    sum_e = simd_sum(sum_e);
+    if (simd_is_first()) { part[sg] = sum_e; }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float tot_e = 0.0f;
+    for (uint s = 0u; s < 8u; s++) { tot_e += part[s]; }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    sum_ez = simd_sum(sum_ez);
+    if (simd_is_first()) { part[sg] = sum_ez; }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float tot_ez = 0.0f;
+    for (uint s = 0u; s < 8u; s++) { tot_ez += part[s]; }
+
+    if (t == 0u) {
+        sh_zsum = tot_e;
+        entropy[row] = log(tot_e) - tot_ez / tot_e;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float zs = sh_zsum;
+
+    // Pass 3: deterministic forward CDF inversion over 256 contiguous vocab chunks in thread order.
+    uint csz = (dim + 255u) / 256u;
+    uint c0 = min(t * csz, dim);
+    uint c1 = min(c0 + csz, dim);
+    float local_sum = 0.0f;
+    for (uint i = c0; i < c1; i++) {
+        float z = row_logits[i] * temp_inv;
+        local_sum += exp(z - m);
+    }
+    sval[t] = local_sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    float target = draws[row] * zs;
+    if (t == 0u) {
+        float running = 0.0f;
+        uint sel = 256u;
+        float sel_running = 0.0f;
+        for (uint b = 0u; b < 256u; b++) {
+            float nxt = running + sval[b];
+            if (nxt >= target) {
+                sel = b;
+                sel_running = running;
+                break;
+            }
+            running = nxt;
+        }
+        sh_sel = sel;
+        sh_running = sel_running;
+        if (sel == 256u) {
+            sampled_id[row] = dim - 1u;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint sel = sh_sel;
+    float base_cum = sh_running;
+
+    if (t == sel) {
+        if (c0 < c1) {
+            float cum = 0.0f;
+            uint chosen = c0;
+            for (uint i = c0; i < c1; i++) {
+                float z = row_logits[i] * temp_inv;
+                float e = exp(z - m);
+                cum += e;
+                if (e > 0.0f) {
+                    chosen = i;
+                }
+                if (base_cum + cum >= target) {
+                    chosen = i;
+                    break;
+                }
+            }
+            sampled_id[row] = chosen;
+        } else {
+            sampled_id[row] = dim - 1u;
+        }
+    }
+}
+
 // ---- DeepSeek V4 Sinkhorn hyper-connections (`Op::HyperConnectMix` / `Pre` / `Post`).
 //
 // Ports of the Vulkan `hyper_mix.comp`, `hyper_pre.comp` and `hyper_post.comp` — same arithmetic,

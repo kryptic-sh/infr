@@ -89,12 +89,8 @@ impl Binding<infr_metal::MetalBackend> for MetalBinding {
 
     fn after_prefill(&self, _be: &infr_metal::MetalBackend) {}
 
-    fn reducer<'u>(
-        &self,
-        _sample_temp_inv: f32,
-        _u: Option<&'u [f32]>,
-    ) -> (f32, Option<&'u [f32]>) {
-        (0.0, None)
+    fn reducer<'u>(&self, sample_temp_inv: f32, u: Option<&'u [f32]>) -> (f32, Option<&'u [f32]>) {
+        (sample_temp_inv, u)
     }
 }
 
@@ -267,12 +263,12 @@ impl<B: infr_core::backend::Backend> DiffusionGemmaSession<B> {
     /// instead of panicking before [`prefill`](Self::prefill) is ever called (an empty prompt,
     /// P=0).
     ///
-    /// When the session asks for the reduced outcome (Vulkan) and `u` is `Some`, the
+    /// When the session asks for the reduced outcome (Vulkan & Metal) and `u` is `Some`, the
     /// runner runs `Op::EbSample` on this step's logits (see [`DenoiseOutcome`]) —
     /// `sample_temp_inv` is THIS step's sampler temperature divisor (`denoise_block`'s local
     /// `temp_inv`, distinct from `temp_inv`, the PREVIOUS step's self-conditioning divisor) and
     /// `u` is `canvas_tokens.len()` host-drawn uniform `[0,1)` floats (the seeded CDF-inversion
-    /// draw). `u: None` always takes the full-logits path, and so do the CPU and Metal sessions,
+    /// draw). `u: None` always takes the full-logits path, and so does the CPU session,
     /// whatever `u` is. Callers handle both outcomes.
     pub fn denoise(
         &mut self,
@@ -360,10 +356,9 @@ impl SeamModel {
     }
 
     /// [`diffusion_gemma_vulkan_session`](Self::diffusion_gemma_vulkan_session)'s Metal twin
-    /// (see docs/models/diffusion-gemma.md's Metal note). The denoise path
-    /// (`generate_dense_backend`'s `denoise_req` branch) is backend-generic, so the session is the
-    /// CPU one on a Metal backend: native-dtype weight upload, no placement pins, no pager stats
-    /// and no GPU reducer.
+    /// (see docs/models/diffusion-gemma.md's Metal note): native-dtype weight upload, no placement
+    /// pins, no pager stats, GPU-resident `sc_ping` self-conditioning, and GPU `Op::EbSample`
+    /// reduction.
     #[cfg(metal_backend)]
     pub fn diffusion_gemma_metal_session(
         &self,

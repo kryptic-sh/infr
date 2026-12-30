@@ -29,16 +29,12 @@ pub(super) struct DenoiseCache {
     pub(super) dh: DecodeHandles,
     pub(super) hidden_buf: Box<dyn Buffer>,
     pub(super) pos_buf: Box<dyn Buffer>,
-    /// `None` on Vulkan and on a CPU backend that asked for the canvas in its graph
+    /// `None` on Vulkan, Metal, and on a CPU backend that asked for the canvas in its graph
     /// (docs/models/diffusion-gemma.md), which bind `dh.logits` to `SeamKv::sc_ping` (a
     /// session-persistent ping-pong pair) instead of a buffer owned by this per-plan cache — see
-    /// the denoise call site. `Some` on Metal and a plain CPU run, which keep the per-plan-owned
-    /// output buffer.
+    /// the denoise call site. `Some` on a plain CPU run, which keeps the per-plan-owned output
+    /// buffer.
     pub(super) logits_buf: Option<Box<dyn Buffer>>,
-    /// Per-step host-premultiplied previous canvas logits `[cc, vocab]` — `Some` only on the
-    /// Metal `sc` path (`plan_sc && !dyn_sc`). Vulkan's `dyn_sc` path reads `SeamKv::sc_ping`
-    /// directly instead (no per-plan buffer, no host premultiply) — see the denoise call site.
-    pub(super) sc_logits_buf: Option<Box<dyn Buffer>>,
 }
 
 /// The one-op graph of [`Op::EbSample`] over `[rows, vocab]` canvas logits, run on each step's
@@ -358,13 +354,14 @@ pub(super) fn build_sc_embt(
 pub enum ScLogits<'a> {
     /// Self-conditioning off (`sc_use = 0`, matching the reference's step-0 gate).
     Off,
-    /// Self-conditioning on, reading the backend's kept ping slot on Vulkan and on an emulated
-    /// ping-path CPU backend (zero host upload; the slice may be empty on those paths past the
-    /// slot's first call), or the given `[C * vocab]` slice on the host and Metal paths.
+    /// Self-conditioning on, reading the backend's kept ping slot on Vulkan, Metal, and on an
+    /// emulated ping-path CPU backend (zero host upload; the slice may be empty on those paths
+    /// past the slot's first call), or the given `[C * vocab]` slice on the plain host path.
     Kept(&'a [f32]),
     /// Self-conditioning on, writing the given `[C * vocab]` host logits into the backend's ping
-    /// read slot before executing (on Vulkan and emulated ping-path CPU) or using them directly on
-    /// host/Metal paths, so every side conditions on the exact same reference logits.
+    /// read slot before executing (on Vulkan, Metal, and emulated ping-path CPU) or using them
+    /// directly on the plain host path, so every side conditions on the exact same reference
+    /// logits.
     Supplied(&'a [f32]),
 }
 
@@ -404,7 +401,7 @@ pub struct DenoiseReq<'a> {
     /// reduced on the backend into {argmax, entropy, sampled} instead of downloaded whole (see
     /// [`Op::EbSample`]) — `Some(u)` where `u` is `canvas_tokens.len()` host-drawn uniform
     /// `[0,1)` floats (the seeded CDF-inversion draw, `Rng::next_f32_01` per canvas row). `None`
-    /// takes the ordinary full-logits path, as the CPU and Metal sessions do.
+    /// takes the ordinary full-logits path, as the CPU session does.
     pub u: Option<&'a [f32]>,
     /// This step's sampler temperature divisor (`softmax(raw * sample_temp_inv)`, i.e.
     /// `denoise_block`'s local `temp_inv` — NOT `Self::temp_inv`, which is the PREVIOUS step's
@@ -431,8 +428,8 @@ pub struct EbReduced {
 }
 
 /// A [`crate::diffusion::DiffusionSession::denoise`] call's outcome — either the ordinary full
-/// `[C, vocab]` raw logits (CPU/Metal always; Vulkan when the reducer wasn't requested) or this
-/// step's sampler state already reduced on the GPU (Vulkan).
+/// `[C, vocab]` raw logits (CPU always; GPU when the reducer wasn't requested) or this step's
+/// sampler state already reduced on the GPU (Vulkan & Metal).
 pub enum DenoiseOutcome {
     Logits(Vec<f32>),
     Reduced(EbReduced),

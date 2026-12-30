@@ -23,9 +23,9 @@
 
 use infr_core::error::{Error, Result};
 use reqwest::blocking::Client;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::{sync::OnceLock, time::Duration};
+use std::sync::{Mutex, Once, OnceLock};
+use std::time::Duration;
 
 /// TCP+TLS handshake budget. Generous enough for a slow link, short enough to fail rather than hang.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -124,6 +124,20 @@ pub fn head_client() -> Result<&'static Client> {
     })
 }
 
+/// Install `rustls-graviola` as the process-wide `rustls` `CryptoProvider` once before building
+/// any `reqwest` client.
+///
+/// `reqwest` is configured with `rustls-tls-webpki-roots-no-provider` so the workspace avoids
+/// `ring`'s C/asm build dependency; `rustls` therefore requires an explicit default provider
+/// before any TLS client is constructed. Ignoring `Err(_)` is deliberate: a caller or earlier
+/// test may already have installed a provider.
+fn ensure_tls_provider() {
+    static INIT: Once = Once::new();
+    INIT.call_once(|| {
+        let _ = rustls_graviola::default_provider().install_default();
+    });
+}
+
 /// Build-once accessor for one of the shared clients. The build result (including a failure) is
 /// cached, so a broken TLS backend reports the same error every time instead of being retried per
 /// request; the error is returned, never panicked, so a pull can still fail gracefully.
@@ -133,6 +147,7 @@ fn shared(
     extra: impl FnOnce(reqwest::blocking::ClientBuilder) -> reqwest::blocking::ClientBuilder,
 ) -> Result<&'static Client> {
     cell.get_or_init(|| {
+        ensure_tls_provider();
         extra(
             Client::builder()
                 .user_agent("infr-hub/0.1")
@@ -410,5 +425,16 @@ mod tests {
         let mut claim = b.claim();
         claim.stand_aside();
         assert_eq!(claim.take_share(10).len(), 4);
+    }
+
+    /// Installing the `rustls-graviola` provider is idempotent and allows `reqwest` to build a
+    /// blocking TLS client without `ring` or `aws-lc-rs`.
+    #[test]
+    fn ensure_tls_provider_allows_building_a_reqwest_client() {
+        ensure_tls_provider();
+        ensure_tls_provider();
+        Client::builder()
+            .build()
+            .expect("reqwest blocking client must build with rustls-graviola installed");
     }
 }

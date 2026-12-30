@@ -552,6 +552,12 @@ pub enum Cmd {
     /// figure (`device.llc_bytes`) where a setting, a table row or a kept measurement gives it,
     /// without opening the device; `infr tune show` measures a device that has none.
     Devices,
+    /// Print host, backend, GPU, and multi-GPU P2P diagnostics for support and testing.
+    Doctor {
+        /// Emit machine-readable JSON instead of human-readable text.
+        #[arg(long)]
+        json: bool,
+    },
     /// The per-device Vulkan kernel tuning parameters: which value each one has on a device and
     /// where it came from (`show`), every parameter with its range and default rule (`list`),
     /// whether the device is still within tolerance of the CPU reference with them (`check`), or

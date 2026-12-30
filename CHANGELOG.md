@@ -113,6 +113,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`infr doctor [--json]` diagnostics and multi-GPU P2P probe** — prints
+  build/host/CPU/SIMD/RAM info, compiled backends, Vulkan/Metal GPU
+  capabilities, a live 64 KiB `DmaBuf` P2P export→import matrix across GPU
+  pairs, Linux PCIe/ReBAR/IOMMU hints, and multi-GPU mode guidance when P2P
+  falls back to host-bounce (plus P2P troubleshooting docs in `docs/setup.md`).
 - **Per-device residency ledger, budgets, and lease protection (Model Manager
   Slice T3)** — added `DeviceKey`, `ResidencyBudget`, `DeviceLedger`,
   `Residency::with_budget` / `with_device_budget` /

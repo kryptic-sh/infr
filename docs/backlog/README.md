@@ -175,6 +175,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Audit existing capability usage and add next-gen NVIDIA/AMD probes & opt-in kernels](nextgen-vulkan-capabilities.md)
 - [The shader-core count exists on every vendor; of the occupancy constants, only the prefill GEMM split-K uses it](occupancy-constants-core-count.md)
 - [The GPU idles between chains of decode steps](overlap-decode-chains.md)
+- [Shared system-memory `dma-buf` fallback between VRAM P2P and host-bounce](p2p-shared-sysmem-dmabuf-fallback.md)
 - [Values can now be tuned per architecture; a per-kernel subgroup width only for converted kernels](per-architecture-tuning-left.md)
 - [Review findings on the PR 105 to 107 follow-ups, not yet fixed](pr-followup-review-findings.md)
 - [What the packed Q4_K header load left](q4k-packed-metadata-left.md)

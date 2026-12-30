@@ -828,3 +828,13 @@ fn rope_flags_refuse_invalid_values_cleanly() {
         assert!(cfg.rope.yarn_opt_in().is_err(), "{argv:?}");
     }
 }
+
+#[test]
+fn doctor_subcommand_parses_default_and_json_flag() {
+    let plain = Cli::try_parse_from(["infr", "doctor"]).expect("parses `infr doctor`");
+    assert!(matches!(plain.cmd, Some(Cmd::Doctor { json: false })));
+
+    let json =
+        Cli::try_parse_from(["infr", "doctor", "--json"]).expect("parses `infr doctor --json`");
+    assert!(matches!(json.cmd, Some(Cmd::Doctor { json: true })));
+}

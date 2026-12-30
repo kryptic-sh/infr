@@ -27,6 +27,7 @@ use chat_model::build_chat_model;
 use cli::{Cli, Cmd, TuneCmd, WorkloadArg};
 use cmd::bench::{DgBenchResult, MTP_SENTENCE, cmd_bench, dg_bench_run};
 use cmd::devices::cmd_devices;
+use cmd::doctor::cmd_doctor;
 use cmd::launch::{LaunchExit, cmd_launch};
 use cmd::run::cmd_run;
 use cmd::serve::{cmd_multi, cmd_serve};
@@ -263,7 +264,7 @@ fn cli_flag_layer(cmd: &Cmd) -> anyhow::Result<PartialConfig> {
                 }
             }
         }
-        Cmd::Pull { .. } | Cmd::Devices | Cmd::Compare { .. } => {}
+        Cmd::Pull { .. } | Cmd::Devices | Cmd::Doctor { .. } | Cmd::Compare { .. } => {}
     }
     Ok(layer)
 }
@@ -284,6 +285,7 @@ fn dispatch(
     match cmd {
         Cmd::Pull { model } => cmd_pull(&model, cfg),
         Cmd::Devices => cmd_devices(cfg),
+        Cmd::Doctor { json } => cmd_doctor(json, cfg),
         Cmd::Tune { action } => cmd_tune(&action, cfg),
         Cmd::Run {
             model,
@@ -523,7 +525,7 @@ fn runs_a_model(cmd: &Cmd) -> bool {
             TuneCmd::Check { .. } => true,
             TuneCmd::Show { .. } | TuneCmd::List { .. } | TuneCmd::Audit => false,
         },
-        Cmd::Pull { .. } | Cmd::Devices | Cmd::Compare { .. } => false,
+        Cmd::Pull { .. } | Cmd::Devices | Cmd::Doctor { .. } | Cmd::Compare { .. } => false,
     }
 }
 

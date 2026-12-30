@@ -242,6 +242,67 @@ driver truncates, declares round-to-nearest-even on every kernel that uses f16
 (`infr_vulkan::spirv`); the log says so. The same driver reports 32 KB of
 compute shared memory where Mesa RADV reports 64 KB on the same hardware.
 
+## Diagnostics and multi-GPU P2P (`infr doctor`)
+
+Run `infr doctor` to inspect host, backend, GPU, and multi-GPU PCIe P2P health
+in one command, or `infr doctor --json` for a machine-readable report to attach
+to support issues:
+
+```bash
+infr doctor
+infr doctor --json
+```
+
+`infr doctor` reports:
+
+- **Build & Host:** `infr` version, git revision, OS/arch, compiled backends
+  (`cpu`, `vulkan`, `metal`), CPU SIMD tier, core counts, and total/available
+  host RAM.
+- **GPUs:** enumerated Vulkan devices (index, vendor/driver, discrete vs
+  integrated, VRAM total/free and whether `VK_EXT_memory_budget` is live,
+  subgroup range, `f16`/`i8_dot`/`coopmat`/`bda`/`external_memory_fd`/
+  `dma_buf`/`external_semaphore_fd`), Metal device info on macOS, or a clear
+  note on CPU-only builds (`--no-default-features`).
+- **Multi-GPU P2P Matrix:** when two or more Vulkan GPUs are present, every
+  ordered `(src, dst)` pair runs a live 64 KiB `dma-buf` export/import probe
+  (`VulkanBackend::p2p_export` -> `VulkanBackend::p2p_import`) and reports
+  either `direct P2P` or `host-bounce (<exact error>)`.
+- **Linux PCIe / IOMMU / ReBAR Hints:** read-only inspection of
+  `/proc/sys/kernel/osrelease`, `/proc/cmdline` (`iommu=pt`, `intel_iommu=`,
+  `amd_iommu=`), and `/sys/class/drm/card*/device/{driver,iommu_group,resource}`
+  (kernel driver `xe`/`i915`/`amdgpu`/`nvidia`, IOMMU group count, and whether
+  any memory BAR is ≥ 1 GiB as a Resizable BAR indicator).
+
+### Linux PCIe P2P checklist
+
+When `infr doctor` reports `host-bounce` on Linux, check:
+
+1. **Driver support:** Mesa RADV (`amdgpu`) supports cross-device VRAM `dma-buf`
+   import on cards that can reach each other over PCIe. Mesa ANV on Linux `xe`
+   currently rejects cross-device VRAM `dma-buf` import with
+   `ERROR_INVALID_EXTERNAL_HANDLE`
+   ([`anv-dmabuf-p2p-import-rejected`](backlog/anv-dmabuf-p2p-import-rejected.md));
+   `infr` automatically falls back to host-bounce transport.
+2. **Resizable BAR (ReBAR):** enable Resizable BAR and Above 4G Decoding in BIOS
+   so GPU VRAM BARs are ≥ 1 GiB (`rebar=yes` in `infr doctor`).
+3. **PCIe topology:** GPUs should share a PCIe switch or report
+   `pci_p2pdma_distance >= 0`; direct CPU root-port routing often prevents P2P
+   DMA.
+4. **IOMMU / ACS:** test `iommu=pt` on the kernel command line and verify PCIe
+   ACS is not forcing peer traffic up through the root complex.
+
+### Choosing a multi-GPU mode without direct P2P
+
+When direct VRAM P2P falls back to host-bounce, pick the multi-GPU layout that
+minimizes cross-GPU transfers:
+
+- **Models that fit on one GPU:** use `infr multi model@Vulkan0 model@Vulkan1`
+  to serve load-balanced independent replicas — zero inter-GPU traffic and
+  roughly 2× aggregate throughput for concurrent requests.
+- **Models larger than one GPU:** prefer `pipeline` (one handoff per stage
+  boundary) or `expert_parallel` (for MoE models) over `tensor_parallel` (which
+  performs two host-bounce all-reduces per layer).
+
 ## Tests
 
 ```bash

@@ -866,6 +866,7 @@ dependencies = [
  "infr-testkit",
  "infr-vulkan",
  "rayon",
+ "serde",
  "serde_json",
  "tokio",
  "toml",

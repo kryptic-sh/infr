@@ -377,7 +377,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [One KV buffer of placement granularity, unmeasured on large-buffer devices](kv-granularity-cost.md)
 - [What the KV allocation-cost probe fix leaves open](kv-probe-chunk-followups.md)
 - [What the overflow spill still leaves open](kv-spill-left.md)
-- [Loader and host pager: ARM I2_S files, and a poisoned lock](loader-and-host-pager-leftovers.md)
+- [Loader: ARM I2_S files](loader-and-host-pager-leftovers.md)
 - [Releasing mapped weights on the discrete GPU: commit charge and what is not released](mapped-weight-release.md)
 - [What is still ESTIMATED after the measured-fit slice](memory-fit-estimates-left.md)
 - [What the first memory-path slice leaves](memory-path-s1-left.md)

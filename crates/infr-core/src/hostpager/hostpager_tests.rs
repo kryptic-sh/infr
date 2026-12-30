@@ -871,3 +871,100 @@ fn dropping_pin_after_poisoned_mutex_does_not_abort() {
         "Pin::drop did not release its pin after poison recovery"
     );
 }
+
+#[test]
+fn a_poisoned_mutex_fails_later_callers_without_panicking() {
+    let io = Arc::new(FakeIo::new());
+    let p = Arc::new(pager_with(2, 16, io, &[1, 2]));
+    drop(p.pin(1, Insert::Mru).expect("pin before poison"));
+
+    let poisoner = {
+        let p = Arc::clone(&p);
+        std::thread::spawn(move || {
+            let _guard = p.inner.lock().unwrap();
+            panic!("poison inner mutex");
+        })
+    };
+    assert!(poisoner.join().is_err());
+    assert!(p.inner.is_poisoned());
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let trace_file =
+        crate::pager::trace::TraceFile::open(&dir.path().join("paging.trace")).expect("open trace");
+    let mut dst = [0u8; 16];
+
+    for err in [
+        p.register(desc(3, 16)).expect_err("register after poison"),
+        p.pin(1, Insert::Mru)
+            .map(|_| ())
+            .expect_err("pin after poison"),
+        p.fill(1, &mut dst)
+            .map(|_| ())
+            .expect_err("fill after poison"),
+        p.read(1, &mut dst)
+            .map(|_| ())
+            .expect_err("read after poison"),
+        p.trace_to(&trace_file, "poisoned".into(), 2)
+            .expect_err("trace_to after poison"),
+        p.flush_trace().expect_err("flush_trace after poison"),
+    ] {
+        assert!(
+            err.to_string().contains("poisoned"),
+            "unexpected error: {err}"
+        );
+    }
+    assert!(p.try_pin(1).is_none());
+    assert!(p.block_bytes(1).is_none());
+    p.begin_batch();
+    p.demote(1);
+    let _ = p.stats();
+}
+
+#[test]
+fn a_waiter_wakes_with_an_error_when_the_mutex_is_poisoned() {
+    let io = Arc::new(GateIo::new(1));
+    let p = Arc::new(HostPager::new(2, 16, io.clone()).expect("host pager"));
+    p.register(desc(1, 16)).expect("register");
+
+    io.shut();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let filler = {
+        let p = Arc::clone(&p);
+        let tx = tx.clone();
+        std::thread::spawn(move || {
+            let res = p.pin(1, Insert::Mru).map(|_| ()).map_err(|e| e.to_string());
+            tx.send(("filler", res)).unwrap();
+        })
+    };
+    assert!(io.wait_started(), "gated fill never started");
+
+    let waiter = {
+        let p = Arc::clone(&p);
+        std::thread::spawn(move || {
+            let res = p.pin(1, Insert::Mru).map(|_| ()).map_err(|e| e.to_string());
+            tx.send(("waiter", res)).unwrap();
+        })
+    };
+    // Give the waiter a moment to enter `wait_for_fill` before poisoning and opening the gate.
+    std::thread::sleep(std::time::Duration::from_millis(20));
+
+    let poisoner = {
+        let p = Arc::clone(&p);
+        std::thread::spawn(move || {
+            let _guard = p.inner.lock().unwrap();
+            panic!("poison inner mutex while fill is in flight");
+        })
+    };
+    assert!(poisoner.join().is_err());
+
+    io.open();
+    for _ in 0..2 {
+        let (who, res) = rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("thread stranded after poison");
+        let msg = res.expect_err(&format!("{who} should fail cleanly after poison"));
+        assert!(msg.contains("poisoned"), "{who} got unexpected: {msg}");
+    }
+    filler.join().unwrap();
+    waiter.join().unwrap();
+}

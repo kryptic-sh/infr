@@ -123,24 +123,23 @@ pub struct HostPager {
     reread_ns: AtomicU64,
 }
 
+fn poison_error() -> Error {
+    Error::backend("host pager: residency lock poisoned by an earlier panic")
+}
+
 impl HostPager {
     /// The residency lock. Poisoned only by a panic while it was held, on another thread or one
     /// this thread has caught, which is a broken pager invariant: nothing here can serve bytes
-    /// after that.
-    fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner
-            .lock()
-            .expect("no thread panicked holding the host pager's residency lock")
+    /// after that, so callers fail with an error rather than panicking.
+    fn lock(&self) -> Result<MutexGuard<'_, Inner>> {
+        self.inner.lock().map_err(|_| poison_error())
     }
 
     /// Release the lock until a fill finishes (or fails). The caller takes it again and re-reads
     /// the state.
-    fn wait_for_fill(&self, inner: MutexGuard<'_, Inner>) {
-        drop(
-            self.ready
-                .wait(inner)
-                .expect("no thread panicked holding the host pager's residency lock"),
-        );
+    fn wait_for_fill(&self, inner: MutexGuard<'_, Inner>) -> Result<()> {
+        drop(self.ready.wait(inner).map_err(|_| poison_error())?);
+        Ok(())
     }
 
     /// `n_slots` slots of `slot_bytes` each — the tier's whole budget, allocated up front so a
@@ -254,7 +253,7 @@ impl HostPager {
                 desc.id, self.slot_bytes
             )));
         }
-        match self.lock().descs.entry(desc.id) {
+        match self.lock()?.descs.entry(desc.id) {
             Entry::Vacant(v) => {
                 v.insert(desc);
             }
@@ -272,7 +271,7 @@ impl HostPager {
     /// How many bytes `id` occupies, or `None` if it was never registered. A tier above sizes its
     /// own slot against this rather than re-deriving the group's byte total from the model.
     pub fn block_bytes(&self, id: BlockId) -> Option<usize> {
-        self.lock().descs.get(&id).map(|d| d.nbytes())
+        self.inner.lock().ok()?.descs.get(&id).map(|d| d.nbytes())
     }
 
     /// Record this tier's residency calls into `file` (`paging.trace`; see
@@ -293,22 +292,28 @@ impl HostPager {
             label,
             n_blocks,
         };
-        Ok(self.lock().pager.trace_to(file, info)?)
+        Ok(self.lock()?.pager.trace_to(file, info)?)
     }
 
     /// Flush this tier's trace, if it has one (see [`Pager::flush_trace`]).
     pub fn flush_trace(&self) -> Result<()> {
-        Ok(self.lock().pager.flush_trace()?)
+        Ok(self.lock()?.pager.flush_trace()?)
     }
 
     /// Open a new touch batch — same meaning as [`Pager::begin_batch`].
     pub fn begin_batch(&self) {
-        self.lock().pager.begin_batch();
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.pager.begin_batch();
+        }
     }
 
     pub fn stats(&self) -> HostPagerStats {
+        let pager = self
+            .inner
+            .lock()
+            .map_or_default(|inner| inner.pager.stats());
         HostPagerStats {
-            pager: self.lock().pager.stats(),
+            pager,
             reads: self.reads.load(Ordering::Relaxed),
             bytes_read: self.bytes_read.load(Ordering::Relaxed),
             streamed: self.streamed.load(Ordering::Relaxed),
@@ -359,7 +364,7 @@ impl HostPager {
             )));
         }
         let (slot, desc) = loop {
-            let mut inner = self.lock();
+            let mut inner = self.lock()?;
             if !inner.descs.contains_key(&id) {
                 return Err(Error::backend(format!(
                     "host pager: block {id} was never registered"
@@ -367,7 +372,7 @@ impl HostPager {
             }
             // Being filled by someone else: wait for them rather than read a half-written slot.
             if inner.state.get(&id) == Some(&SlotState::Loading) {
-                self.wait_for_fill(inner);
+                self.wait_for_fill(inner)?;
                 continue;
             }
             // A hit goes through `resolve_and_pin` too, not the hit-only probe: it is what applies
@@ -420,8 +425,8 @@ impl HostPager {
         // the arena's count, and `len <= slot_bytes` per `register`.
         let dst = unsafe { std::slice::from_raw_parts_mut(self.arena.slot_ptr(slot, len), len) };
         let ns = self.read_below(&desc, dst)?;
+        let mut inner = self.lock()?;
         std::mem::forget(claim);
-        let mut inner = self.lock();
         inner.state.insert(id, SlotState::Ready);
         if !inner.read_once.insert(id) {
             self.rereads.fetch_add(1, Ordering::Relaxed);
@@ -468,7 +473,7 @@ impl HostPager {
     pub fn fill(&self, id: BlockId, dst: &mut [u8]) -> Result<Fill> {
         // `(admitted slot, descriptor)` — the slot is `None` when this call will stream.
         let (slot, desc) = loop {
-            let mut inner = self.lock();
+            let mut inner = self.lock()?;
             let Some(desc) = inner.descs.get(&id).cloned() else {
                 return Err(Error::backend(format!(
                     "host pager: block {id} was never registered"
@@ -490,7 +495,7 @@ impl HostPager {
                 return Ok(Fill::Hit);
             }
             if inner.state.get(&id) == Some(&SlotState::Loading) {
-                self.wait_for_fill(inner);
+                self.wait_for_fill(inner)?;
                 continue;
             }
             // Room to admit, and has this block earned admission? Only a FREE slot counts —
@@ -532,8 +537,8 @@ impl HostPager {
         // SAFETY: see `pin`'s fill — identical claim, identical proof.
         let arena = unsafe { std::slice::from_raw_parts_mut(self.arena.slot_ptr(slot, n), n) };
         self.read_below(&desc, arena)?;
+        let mut inner = self.lock()?;
         std::mem::forget(claim);
-        let mut inner = self.lock();
         inner.state.insert(id, SlotState::Ready);
         self.reads.fetch_add(1, Ordering::Relaxed);
         self.bytes_read.fetch_add(n as u64, Ordering::Relaxed);
@@ -564,7 +569,7 @@ impl HostPager {
     /// the block's length; only that prefix is written.
     pub fn read(&self, id: BlockId, dst: &mut [u8]) -> Result<Fill> {
         let desc = loop {
-            let inner = self.lock();
+            let inner = self.lock()?;
             let Some(desc) = inner.descs.get(&id).cloned() else {
                 return Err(Error::backend(format!(
                     "host pager: block {id} was never registered"
@@ -579,7 +584,7 @@ impl HostPager {
             }
             match inner.state.get(&id) {
                 Some(SlotState::Loading) => {
-                    self.wait_for_fill(inner);
+                    self.wait_for_fill(inner)?;
                     continue;
                 }
                 Some(SlotState::Ready) => {
@@ -617,7 +622,7 @@ impl HostPager {
         if !self.caches() {
             return None; // nothing is ever resident on an arena-less tier
         }
-        let mut inner = self.lock();
+        let mut inner = self.inner.lock().ok()?;
         if inner.state.get(&id) != Some(&SlotState::Ready) {
             return None;
         }
@@ -632,7 +637,9 @@ impl HostPager {
         if !self.caches() {
             return; // nothing is ever resident on an arena-less tier
         }
-        self.lock().pager.demote(id);
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.pager.demote(id);
+        }
     }
 
     /// Build the `Pin` for an already-pinned, `Ready` block. Takes the guard by reference to make

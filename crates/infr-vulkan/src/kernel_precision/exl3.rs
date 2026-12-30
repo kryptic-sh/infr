@@ -45,8 +45,8 @@
 //! precision-class plants); a forward Hadamard scored as the inverse exceeds the bound.
 
 use super::direct::{
-    DirectCase, Judged, down, down_f32, measure_direct_orders, record, run_direct_family, up,
-    up_f32, zeros,
+    DirectCase, Judged, down, down_f32, measure_direct_orders, record, run_direct_cases,
+    run_direct_family, run_direct_on, up, up_f32, zeros,
 };
 use super::elementwise::Bounded;
 use super::moe::{
@@ -83,17 +83,37 @@ fn cases() -> Vec<DirectCase> {
     }
     out.extend(mmvs().into_iter().map(mmv_case));
     out.extend(mmvs().into_iter().filter(|c| c.rotated).map(reduce_case));
-    for (rows, n, block) in HADS {
-        for inverse in [false, true] {
-            out.push(had_case(Had {
-                rows,
-                n,
-                block,
-                inverse,
-            }));
-        }
-    }
     out
+}
+
+fn had_cases(be: &crate::VulkanBackend, only_shuffle_blocks: bool) -> Vec<DirectCase> {
+    HADS.into_iter()
+        .filter(|&(_, _, block)| {
+            !only_shuffle_blocks
+                || block == crate::recorder::HADAMARD_S512_BLOCK
+                || block == crate::recorder::HADAMARD_S1024_BLOCK
+        })
+        .flat_map(|(rows, n, block)| {
+            [false, true].into_iter().map(move |inverse| {
+                had_case(
+                    Had {
+                        rows,
+                        n,
+                        block,
+                        inverse,
+                    },
+                    be,
+                )
+            })
+        })
+        .collect()
+}
+
+fn without_shuffle(mut be: crate::VulkanBackend) -> crate::VulkanBackend {
+    std::sync::Arc::get_mut(&mut be.shared)
+        .expect("nothing else holds a new backend's shared state")
+        .subgroup_shuffle = false;
+    be
 }
 
 #[test]
@@ -117,16 +137,39 @@ fn exl3_reduce_had_matches_its_emulation() {
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn hadamard_matches_its_emulation() {
-    run_direct_family("hadamard", cases());
+    let Some(be) = super::elementwise::backend(&[]) else {
+        infr_testkit::note_skip(&"hadamard: no Vulkan device");
+        return;
+    };
+    let device_cases = had_cases(&be, false);
+    drop(be);
+    run_direct_family("hadamard", device_cases);
+
+    let wide = without_shuffle(
+        super::elementwise::backend(&[]).expect("a second backend on the device that just opened"),
+    );
+    let wide_cases = had_cases(&wide, true);
+    drop(wide);
+    assert!(
+        wide_cases.iter().all(|c| c.judged == "hadamard"),
+        "without subgroup_shuffle every shuffle block must pick `hadamard`"
+    );
+    run_direct_cases("hadamard", &wide_cases, |case| {
+        let wide = without_shuffle(super::elementwise::backend(case.tune)?);
+        Some(run_direct_on(case, &wide))
+    });
 }
 
 /// MEASUREMENT: the order figures of the GEMV and the Hadamard kernels (the dequant is exact and
 /// has none).
 pub(super) fn measure_exl3_orders() {
-    let ordered = cases()
+    let mut ordered: Vec<DirectCase> = cases()
         .into_iter()
         .filter(|c| c.family != "exl3_dequant")
         .collect();
+    if let Some(be) = super::elementwise::backend(&[]) {
+        ordered.extend(had_cases(&be, false));
+    }
     measure_direct_orders("exl3", ordered);
 }
 

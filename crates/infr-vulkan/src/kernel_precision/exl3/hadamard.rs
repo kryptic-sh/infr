@@ -104,14 +104,18 @@ pub(super) struct Had {
 }
 
 impl Had {
-    /// The build `Recorder::hadamard` takes for the block.
-    fn stem(self) -> &'static str {
+    /// The build `Recorder::hadamard` takes for the block on `be`: the narrow build up to
+    /// [`BLOCK`], the shuffle builds where `takes_shuffle_build` admits them, and the wide
+    /// `hadamard` build otherwise.
+    fn stem(self, be: &crate::VulkanBackend) -> &'static str {
         if self.block <= BLOCK {
             "hadamard_s128"
-        } else if self.block == crate::recorder::HADAMARD_S512_BLOCK {
-            "hadamard_s512"
-        } else if self.block == crate::recorder::HADAMARD_S1024_BLOCK {
-            "hadamard_s1024"
+        } else if crate::recorder::takes_shuffle_build(be, self.block, false) {
+            match self.block {
+                crate::recorder::HADAMARD_S512_BLOCK => "hadamard_s512",
+                crate::recorder::HADAMARD_S1024_BLOCK => "hadamard_s1024",
+                _ => unreachable!("only blocks 512 and 1024 take a shuffle build"),
+            }
         } else {
             "hadamard"
         }
@@ -189,7 +193,8 @@ pub(super) const HADS: [(usize, usize, usize); 8] = [
     (1, 4096, 4096),
 ];
 
-pub(super) fn had_case(h: Had) -> DirectCase {
+pub(super) fn had_case(h: Had, be: &crate::VulkanBackend) -> DirectCase {
+    let stem = h.stem(be);
     DirectCase {
         family: "hadamard",
         label: format!(
@@ -199,8 +204,8 @@ pub(super) fn had_case(h: Had) -> DirectCase {
             h.n,
             h.block
         ),
-        stems: vec![h.stem()],
-        judged: h.stem(),
+        stems: vec![stem],
+        judged: stem,
         tune: &[],
         prec: None,
         run: Box::new(move |be| {

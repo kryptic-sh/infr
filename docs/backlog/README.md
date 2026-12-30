@@ -71,7 +71,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [GLM-4.7-Flash fails its emulated comparison on the RX 9060 XT](glm47-shadow-findings.md)
 - [Three ops the GPU computes by another formula than the CPU reference](gpu-cpu-formula-splits.md)
 - [Large activations still overflow on Metal and in coopmat GEMMs](gpu-large-activation-overflow.md)
-- [The Hadamard emulation test expects the shuffle builds on every device](hadamard-emulation-without-shuffle.md)
 - [The Raphael's int8 deep verdicts sit on their bounds](igpu-deep-int8-one-position.md)
 - [One int8 decode row of Qwen3-0.6B crosses its shadow limit on the Raphael](igpu-qwen3-decode-position-39.md)
 - [The order floor cannot cover the int8 GEMV's own valid lane layouts](int8-floor-lane-layouts.md)

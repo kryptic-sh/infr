@@ -120,11 +120,12 @@ fn check_tags(be: &VulkanBackend, judged: &str, prec: Option<Precision>) -> Resu
     Ok(())
 }
 
-/// Run `case` on a fresh backend: check its row, the stems it dispatched, and what it measured.
-/// `None` where no device opens.
-pub(super) fn run_direct(case: &DirectCase) -> Option<(Result<Judged, String>, String)> {
-    let be = backend(case.tune)?;
-    let device = device_of(&be);
+/// Run `case` on `be`: check its row, the stems it dispatched, and what it measured.
+pub(super) fn run_direct_on(
+    case: &DirectCase,
+    be: &VulkanBackend,
+) -> (Result<Judged, String>, String) {
+    let device = device_of(be);
     let checked = (|| {
         let row = row_of(TABLE, case.judged)?;
         if row.case != Some(case.family) {
@@ -133,26 +134,37 @@ pub(super) fn run_direct(case: &DirectCase) -> Option<(Result<Judged, String>, S
                 case.judged, row.case, case.family
             ));
         }
-        open_op(&be);
-        let (out, grids) = crate::recorder::capture_test_grids(|| (case.run)(&be));
+        open_op(be);
+        let (out, grids) = crate::recorder::capture_test_grids(|| (case.run)(be));
         let ran: BTreeSet<&str> = grids.iter().map(|(k, _)| *k).collect();
         let want: BTreeSet<&str> = case.stems.iter().copied().collect();
         if ran != want {
             return Err(format!("dispatched {ran:?}, expected {want:?}"));
         }
-        check_tags(&be, case.judged, case.prec)?;
+        check_tags(be, case.judged, case.prec)?;
         out
     })();
-    Some((checked, device))
+    (checked, device)
 }
 
-/// Run every case of `cases` (the family `id`) and hold each to its checks.
-pub(super) fn run_direct_family(id: &str, cases: Vec<DirectCase>) {
+/// Run `case` on a fresh backend: check its row, the stems it dispatched, and what it measured.
+/// `None` where no device opens.
+pub(super) fn run_direct(case: &DirectCase) -> Option<(Result<Judged, String>, String)> {
+    let be = backend(case.tune)?;
+    Some(run_direct_on(case, &be))
+}
+
+/// Run every case of `cases` (the family `id`) with `run_one` and hold each to its checks.
+pub(super) fn run_direct_cases(
+    id: &str,
+    cases: &[DirectCase],
+    mut run_one: impl FnMut(&DirectCase) -> Option<(Result<Judged, String>, String)>,
+) {
     let (mut ran, mut failures) = (0, Vec::new());
     let (mut worst, mut worst_rms) = (0.0f64, 0.0f64);
     let mut device = None;
     for case in cases.iter().filter(|c| c.family == id) {
-        let Some((result, dev)) = run_direct(case) else {
+        let Some((result, dev)) = run_one(case) else {
             assert!(
                 ran == 0,
                 "{id}: no device opened for `{}` after {ran} cases",
@@ -199,6 +211,11 @@ pub(super) fn run_direct_family(id: &str, cases: Vec<DirectCase>) {
         device.as_deref().unwrap_or("no device")
     );
     assert!(failures.is_empty(), "{id}:\n{}", failures.join("\n"));
+}
+
+/// Run every case of `cases` (the family `id`) and hold each to its checks.
+pub(super) fn run_direct_family(id: &str, cases: Vec<DirectCase>) {
+    run_direct_cases(id, &cases, run_direct);
 }
 
 /// MEASUREMENT: each case of `cases` that reports order figures, printed per model of the

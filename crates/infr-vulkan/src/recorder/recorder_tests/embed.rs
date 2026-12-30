@@ -212,7 +212,7 @@ const HADAMARD_TEST_PADDING: usize = 2 * HADAMARD_TEST_SPLIT as usize - HADAMARD
 /// Whether `be` takes the shuffle build for `block`: the device has subgroup shuffle and the
 /// build's workgroup is within its limits. Read from the device, not from `hadamard_build`, which
 /// the tests hold to it.
-fn takes_shuffle_build(be: &VulkanBackend, block: usize, q8: bool) -> bool {
+pub fn takes_shuffle_build(be: &VulkanBackend, block: usize, q8: bool) -> bool {
     let spv = match (block, q8) {
         (HADAMARD_S512_BLOCK, false) => crate::kernels::hadamard_s512_spv(),
         (HADAMARD_S512_BLOCK, true) => crate::kernels::hadamard_s512_q8_spv(),

@@ -36,6 +36,7 @@ mod attention_split_kv;
 mod barriers;
 #[path = "recorder_tests/embed.rs"]
 mod embed;
+pub use embed::takes_shuffle_build;
 #[path = "recorder_tests/grids.rs"]
 mod grids;
 #[path = "recorder_tests/lease.rs"]

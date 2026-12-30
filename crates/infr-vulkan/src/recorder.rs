@@ -77,6 +77,8 @@ mod submit;
 #[cfg(test)]
 #[path = "recorder/recorder_tests.rs"]
 mod tests;
+#[cfg(test)]
+pub use tests::takes_shuffle_build;
 mod work_cut;
 use work_cut::{WatchStamps, account_work};
 

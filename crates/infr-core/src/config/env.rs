@@ -421,6 +421,12 @@ fn multi(get: Get, p: &mut PartialMultiCfg) -> Result<(), ConfigError> {
     p.pipeline_p2p = switch(get, "INFR_PIPELINE_P2P")?;
     p.tp_p2p = switch(get, "INFR_TP_P2P")?;
     p.ep_p2p = switch(get, "INFR_EP_P2P")?;
+    if let Some(v) = get("INFR_MULTI_ALLREDUCE_DTYPE") {
+        p.allreduce_dtype = Some(
+            v.parse::<super::AllReduceDType>()
+                .map_err(|()| bad_value("INFR_MULTI_ALLREDUCE_DTYPE", "f32, f16 or bf16", &v))?,
+        );
+    }
     Ok(())
 }
 

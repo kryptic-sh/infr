@@ -1,11 +1,29 @@
 #version 460
 // Elementwise add: y[i] = a[i] + b[i]. Four elements per thread (256 elements per workgroup).
+// Optional variants for half-precision all-reduce accumulation in f32:
+//   -DB_F16  : `b` is packed f16 (2 elements per uint32), unpacked via core `unpackHalf2x16`.
+//   -DB_BF16 : `b` is packed bf16 (2 elements per uint32), unpacked via bit shift `<< 16`.
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform PC { uint n; } pc;
 layout(binding = 0) readonly buffer AB { float a[]; };
+#if defined(B_F16) || defined(B_BF16)
+layout(binding = 1) readonly buffer BB { uint b[]; };
+#else
 layout(binding = 1) readonly buffer BB { float b[]; };
+#endif
 layout(binding = 2) buffer YB { float y[]; };
+
+#ifdef B_F16
+vec2 unpack_b_pair(uint p) {
+    return unpackHalf2x16(b[p]);
+}
+#elif defined(B_BF16)
+vec2 unpack_b_pair(uint p) {
+    uint w = b[p];
+    return vec2(uintBitsToFloat((w & 0xFFFFu) << 16u), uintBitsToFloat(w & 0xFFFF0000u));
+}
+#endif
 
 void main() {
     // Flat index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
@@ -15,7 +33,12 @@ void main() {
     uint base = idx * 4u;
     if (base + 3u < pc.n) {
         vec4 va = vec4(a[base], a[base + 1u], a[base + 2u], a[base + 3u]);
+#if defined(B_F16) || defined(B_BF16)
+        uint p = base >> 1u;
+        vec4 vb = vec4(unpack_b_pair(p), unpack_b_pair(p + 1u));
+#else
         vec4 vb = vec4(b[base], b[base + 1u], b[base + 2u], b[base + 3u]);
+#endif
         vec4 vy = va + vb;
         y[base]      = vy.x;
         y[base + 1u] = vy.y;
@@ -24,7 +47,13 @@ void main() {
     } else {
         for (uint k = 0u; k < 4u && base + k < pc.n; k++) {
             uint i = base + k;
+#if defined(B_F16) || defined(B_BF16)
+            vec2 pair = unpack_b_pair(i >> 1u);
+            float bv = ((i & 1u) == 0u) ? pair.x : pair.y;
+            y[i] = a[i] + bv;
+#else
             y[i] = a[i] + b[i];
+#endif
         }
     }
 }

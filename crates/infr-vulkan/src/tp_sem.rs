@@ -29,8 +29,10 @@ use std::time::Duration;
 
 use ash::vk;
 
+use crate::tp_allreduce::wire_alloc_bytes;
 use crate::{VulkanBackend, VulkanShared, as_own_vk_buf, be, check_extent};
 use infr_core::backend::Buffer;
+use infr_core::config::AllReduceDType;
 use infr_core::error::{Error, Result};
 
 /// A reusable host-visible fence owned by one rank's backend for bounded tensor-parallel
@@ -335,19 +337,103 @@ impl VulkanBackend {
         self.tp_submit_fenced(cmd, submit, Some(fence), "tp_submit_publish_fenced")
     }
 
+    /// Record and execute a half-precision P2P publish: cast f32 `own` into packed f16/bf16
+    /// `export`, release `export` to `QUEUE_FAMILY_EXTERNAL` (`COMPUTE_SHADER / SHADER_WRITE ->
+    /// BOTTOM_OF_PIPE`), and wait on the recorder's bounded fence.
+    pub(crate) fn tp_publish_cast(
+        &self,
+        own: &dyn Buffer,
+        export: &dyn Buffer,
+        elems: usize,
+        wire_dtype: AllReduceDType,
+    ) -> Result<()> {
+        self.shared.live()?;
+        if wire_dtype == AllReduceDType::F32 {
+            return Err(be("tp_publish_cast: called with F32 wire dtype"));
+        }
+        let own_bytes = elems
+            .checked_mul(4)
+            .ok_or_else(|| be("tp_publish_cast: element count overflow"))?;
+        let dst_bytes = wire_alloc_bytes(elems, wire_dtype)?;
+        check_extent(
+            "tp_publish_cast",
+            "out of",
+            own_bytes,
+            as_own_vk_buf(&self.shared, own)?.size,
+        )?;
+        check_extent(
+            "tp_publish_cast",
+            "into",
+            dst_bytes,
+            as_own_vk_buf(&self.shared, export)?.size,
+        )?;
+        let rec = self.recorder()?;
+        match wire_dtype {
+            AllReduceDType::F32 => unreachable!("F32 rejected above"),
+            AllReduceDType::F16 => rec.cast_f32_to_f16(own, export, elems),
+            AllReduceDType::Bf16 => rec.cast_f32_to_bf16(own, export, elems),
+        }
+        rec.release_external_buffers(
+            &[export],
+            vk::PipelineStageFlags::COMPUTE_SHADER,
+            vk::AccessFlags::SHADER_WRITE,
+        )?;
+        rec.finish()
+    }
+
+    /// Record and execute a half-precision cast (`own` f32 -> `dst` packed f16/bf16) for
+    /// host-bounce staging before downloading the halved wire payload.
+    pub(crate) fn tp_cast_to_wire(
+        &self,
+        own: &dyn Buffer,
+        dst: &dyn Buffer,
+        elems: usize,
+        wire_dtype: AllReduceDType,
+    ) -> Result<()> {
+        self.shared.live()?;
+        if wire_dtype == AllReduceDType::F32 {
+            return Err(be("tp_cast_to_wire: called with F32 wire dtype"));
+        }
+        let own_bytes = elems
+            .checked_mul(4)
+            .ok_or_else(|| be("tp_cast_to_wire: element count overflow"))?;
+        let dst_bytes = wire_alloc_bytes(elems, wire_dtype)?;
+        check_extent(
+            "tp_cast_to_wire",
+            "out of",
+            own_bytes,
+            as_own_vk_buf(&self.shared, own)?.size,
+        )?;
+        check_extent(
+            "tp_cast_to_wire",
+            "into",
+            dst_bytes,
+            as_own_vk_buf(&self.shared, dst)?.size,
+        )?;
+        let rec = self.recorder()?;
+        match wire_dtype {
+            AllReduceDType::F32 => unreachable!("F32 rejected above"),
+            AllReduceDType::F16 => rec.cast_f32_to_f16(own, dst, elems),
+            AllReduceDType::Bf16 => rec.cast_f32_to_bf16(own, dst, elems),
+        }
+        rec.finish()
+    }
+
     /// Record and execute P2P gather copies + ascending peer-order f32 Add reduction in a single
     /// command buffer and a single bounded fence wait:
     /// 1. Acquire every imported `src` buffer from `QUEUE_FAMILY_EXTERNAL` (`TOP_OF_PIPE ->
     ///    TRANSFER`, `TRANSFER_READ`).
     /// 2. Copy each `(src, dst, bytes)` into this rank's local scratch `dst`.
     /// 3. Barrier `TRANSFER_WRITE -> COMPUTE_SHADER / SHADER_READ` (emitted by `Recorder`'s hazard
-    ///    tracker on the first `add`) and run `own += dst` for each peer in `copies` order.
+    ///    tracker on the first `add`) and run `own += cast_to_f32(dst)` for each peer in `copies`
+    ///    order (`add` for `F32`, `add_f16` for `F16`, `add_bf16` for `Bf16`).
     /// 4. Submit once and wait on the recorder's bounded fence (`Recorder::finish`).
     pub(crate) fn tp_gather_and_reduce(
         &self,
         copies: &[(&dyn Buffer, &dyn Buffer, usize)],
         own: &dyn Buffer,
         elems: usize,
+        wire_dtype: AllReduceDType,
     ) -> Result<()> {
         self.shared.live()?;
         if copies.is_empty() {
@@ -356,6 +442,7 @@ impl VulkanBackend {
         let own_bytes = elems
             .checked_mul(4)
             .ok_or_else(|| be("tp_gather_and_reduce: element count overflow"))?;
+        let scratch_bytes = wire_alloc_bytes(elems, wire_dtype)?;
         check_extent(
             "tp_gather_and_reduce",
             "in",
@@ -371,7 +458,7 @@ impl VulkanBackend {
             )?;
             let dst_size = as_own_vk_buf(&self.shared, dst)?.size;
             check_extent("tp_gather_and_reduce", "into", bytes, dst_size)?;
-            check_extent("tp_gather_and_reduce", "from", own_bytes, dst_size)?;
+            check_extent("tp_gather_and_reduce", "from", scratch_bytes, dst_size)?;
         }
         let rec = self.recorder()?;
         let acquire: Vec<&dyn Buffer> = copies.iter().map(|(s, _, _)| *s).collect();
@@ -380,18 +467,23 @@ impl VulkanBackend {
             rec.copy(src, 0, dst, 0, bytes);
         }
         for &(_, dst, _) in copies {
-            rec.add(own, dst, own, elems);
+            match wire_dtype {
+                AllReduceDType::F32 => rec.add(own, dst, own, elems),
+                AllReduceDType::F16 => rec.add_f16(own, dst, own, elems),
+                AllReduceDType::Bf16 => rec.add_bf16(own, dst, own, elems),
+            }
         }
         rec.finish()
     }
 
-    /// Record and execute the ascending peer-order f32 Add reduction (`own += scratch` for each
-    /// peer in `scratches`) in a single command buffer and a single bounded fence wait.
+    /// Record and execute the ascending peer-order f32 Add reduction (`own += cast_to_f32(scratch)`
+    /// for each peer in `scratches`) in a single command buffer and a single bounded fence wait.
     pub(crate) fn tp_reduce_scratches(
         &self,
         scratches: &[&dyn Buffer],
         own: &dyn Buffer,
         elems: usize,
+        wire_dtype: AllReduceDType,
     ) -> Result<()> {
         self.shared.live()?;
         if scratches.is_empty() {
@@ -400,6 +492,7 @@ impl VulkanBackend {
         let own_bytes = elems
             .checked_mul(4)
             .ok_or_else(|| be("tp_reduce_scratches: element count overflow"))?;
+        let scratch_bytes = wire_alloc_bytes(elems, wire_dtype)?;
         check_extent(
             "tp_reduce_scratches",
             "in",
@@ -410,13 +503,17 @@ impl VulkanBackend {
             check_extent(
                 "tp_reduce_scratches",
                 "from",
-                own_bytes,
+                scratch_bytes,
                 as_own_vk_buf(&self.shared, sc)?.size,
             )?;
         }
         let rec = self.recorder()?;
         for &sc in scratches {
-            rec.add(own, sc, own, elems);
+            match wire_dtype {
+                AllReduceDType::F32 => rec.add(own, sc, own, elems),
+                AllReduceDType::F16 => rec.add_f16(own, sc, own, elems),
+                AllReduceDType::Bf16 => rec.add_bf16(own, sc, own, elems),
+            }
         }
         rec.finish()
     }

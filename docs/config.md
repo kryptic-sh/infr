@@ -581,7 +581,10 @@ devices) and `expert_parallel` (≥ 1); too few devices is a hard error. The thr
 through host RAM; they are `pipeline_p2p` (`INFR_PIPELINE_P2P`), `tp_p2p`
 (`INFR_TP_P2P`) and `ep_p2p` (`INFR_EP_P2P`); `0` turns one off. Two GPUs on
 different Vulkan drivers always stage through host RAM: sharing memory across
-drivers is refused.
+drivers is refused. `allreduce_dtype` (`INFR_MULTI_ALLREDUCE_DTYPE`, default
+`f32`) chooses the wire dtype for TP and EP all-reduce transport: `f32` keeps
+the zero-cast full-precision path, while `f16` and `bf16` halve PCIe and
+host-bounce traffic and accumulate in `f32`.
 
 **`[prof]`** — every key is `INFR_PROF_*`, and every one is settable three ways
 (env, `--set prof.<name>=…`, or a `[prof]` section in the file):

@@ -199,6 +199,10 @@ pub(super) const MISC: &[Entry] = &[
     ("mul_sigmoid", "mul_sigmoid", &[]),
     ("mul_sigmoid", "mul_sigmoid_q8", &["-DQ8"]),
     ("add", "add", &[]),
+    ("add", "add_f16", &["-DB_F16"]),
+    ("add", "add_bf16", &["-DB_BF16"]),
+    ("cast_half", "cast_f32_to_f16", &["-DF16"]),
+    ("cast_half", "cast_f32_to_bf16", &["-DBF16"]),
     ("add_bias", "add_bias", &[]),
     ("mul_vec", "mul_vec", &[]),
     // Prism's block Walsh-Hadamard transform (Op::Hadamard / Op::HadamardPerm): `-DHAD_S` is the

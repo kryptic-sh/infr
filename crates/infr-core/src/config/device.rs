@@ -38,6 +38,53 @@ cfg_struct! {
     }
 }
 
+/// Wire dtype for multi-GPU tensor-parallel and expert-parallel all-reduce transport
+/// (`multi.allreduce_dtype`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum AllReduceDType {
+    /// Full-precision f32 wire transport (the default; exact bit-identity, zero cast overhead).
+    #[default]
+    F32,
+    /// IEEE 754 f16 wire transport (half PCIe/host-bounce bandwidth, reduced in f32).
+    F16,
+    /// bfloat16 wire transport (half PCIe/host-bounce bandwidth, full f32 exponent range, reduced
+    /// in f32).
+    Bf16,
+}
+
+impl AllReduceDType {
+    /// Wire element width in bytes (`4` for `F32`, `2` for `F16` and `Bf16`).
+    pub const fn bytes_per_elem(self) -> usize {
+        match self {
+            Self::F32 => 4,
+            Self::F16 | Self::Bf16 => 2,
+        }
+    }
+}
+
+impl std::str::FromStr for AllReduceDType {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, ()> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "f32" => Ok(Self::F32),
+            "f16" => Ok(Self::F16),
+            "bf16" => Ok(Self::Bf16),
+            _ => Err(()),
+        }
+    }
+}
+
+impl std::fmt::Display for AllReduceDType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::F32 => "f32",
+            Self::F16 => "f16",
+            Self::Bf16 => "bf16",
+        })
+    }
+}
+
 cfg_struct! {
     /// Multi-GPU splits and their host/P2P transport. There are no per-device configs: every
     /// backend in a multi-GPU process gets the SAME `Arc<Config>`.
@@ -54,6 +101,10 @@ cfg_struct! {
         tp_p2p: bool = true,
         /// `INFR_EP_P2P`.
         ep_p2p: bool = true,
+        /// `INFR_MULTI_ALLREDUCE_DTYPE`: wire dtype for TP/EP all-reduce (`f32`, `f16`, or
+        /// `bf16`). `f32` (default) keeps the zero-cast f32 path; `f16`/`bf16` halve PCIe and
+        /// host-bounce bus traffic while reducing in f32.
+        allreduce_dtype: AllReduceDType = AllReduceDType::F32,
     }
 }
 

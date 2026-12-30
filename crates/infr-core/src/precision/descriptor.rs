@@ -416,6 +416,7 @@ impl Precision {
             (Rounds::ActF16RowScaled, Self::Linear { act, .. }) => act == Act::F16RowScaled,
             (Rounds::WeightFp8, Self::Linear { weight, .. }) => weight == Weight::Fp8,
             (Rounds::F16, Self::Linear { act, .. }) => act == Act::F16,
+            (Rounds::Bf16, Self::Linear { act, .. }) => act == Act::Bf16,
             (Rounds::ProbsF16, Self::Attention { p, .. }) => p == Round::F16,
             (Rounds::KvDequantF16, Self::Attention { k, v, .. }) => {
                 k == KvRead::Stored && v == KvRead::Stored
@@ -425,7 +426,7 @@ impl Precision {
                 Self::Attention { .. },
             )
             | (Rounds::ProbsF16 | Rounds::KvDequantF16, Self::Linear { .. }) => false,
-            (Rounds::F16 | Rounds::Kv { .. }, _) => true,
+            (Rounds::F16 | Rounds::Bf16 | Rounds::Kv { .. }, _) => true,
         }
     }
 
@@ -457,6 +458,8 @@ pub enum Rounds {
     WeightFp8,
     /// f32 values stored as f16: a cast, RoPE or a norm writing f16.
     F16,
+    /// f32 values stored as bf16: a cast writing bf16.
+    Bf16,
     /// Values stored into the KV cache in its format `dst` from a source rounded to `src`.
     Kv { src: Round, dst: DType },
     /// A quantized KV cache expanded into an f16 scratch for attention to read.

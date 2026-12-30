@@ -2064,6 +2064,76 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// Elementwise add reading packed f16 `b` and accumulating in f32: `y[i] = a[i] + f32(b[i])`.
+    /// In-place allowed (`a` may equal `y`). `b` must be at least `ceil(n / 2) * 4` bytes.
+    pub fn add_f16(&self, a: &dyn Buffer, b: &dyn Buffer, y: &dyn Buffer, n: usize) {
+        let k = self
+            .be
+            .kernel("add_f16", crate::kernels::add_f16_spv(), 3, 4);
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(a), Self::vkb(b), Self::vkb(y)],
+            1,
+            &(n as u32).to_ne_bytes(),
+            (n as u32).div_ceil(256),
+        );
+    }
+
+    /// Elementwise add reading packed bf16 `b` and accumulating in f32: `y[i] = a[i] + f32(b[i])`.
+    /// In-place allowed (`a` may equal `y`). `b` must be at least `ceil(n / 2) * 4` bytes.
+    pub fn add_bf16(&self, a: &dyn Buffer, b: &dyn Buffer, y: &dyn Buffer, n: usize) {
+        let k = self
+            .be
+            .kernel("add_bf16", crate::kernels::add_bf16_spv(), 3, 4);
+        self.neutral();
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(a), Self::vkb(b), Self::vkb(y)],
+            1,
+            &(n as u32).to_ne_bytes(),
+            (n as u32).div_ceil(256),
+        );
+    }
+
+    /// Cast f32 `src[0..n]` into packed f16 `dst` (2 elements per u32). `dst` must be at least
+    /// `ceil(n / 2) * 4` bytes.
+    pub fn cast_f32_to_f16(&self, src: &dyn Buffer, dst: &dyn Buffer, n: usize) {
+        let k = self.be.kernel(
+            "cast_f32_to_f16",
+            crate::kernels::cast_f32_to_f16_spv(),
+            2,
+            4,
+        );
+        self.rounds(Rounds::F16);
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(src), Self::vkb(dst)],
+            1,
+            &(n as u32).to_ne_bytes(),
+            (n as u32).div_ceil(256),
+        );
+    }
+
+    /// Cast f32 `src[0..n]` into packed bf16 `dst` (2 elements per u32, round-to-nearest-even).
+    /// `dst` must be at least `ceil(n / 2) * 4` bytes.
+    pub fn cast_f32_to_bf16(&self, src: &dyn Buffer, dst: &dyn Buffer, n: usize) {
+        let k = self.be.kernel(
+            "cast_f32_to_bf16",
+            crate::kernels::cast_f32_to_bf16_spv(),
+            2,
+            4,
+        );
+        self.rounds(Rounds::Bf16);
+        self.dispatch_wide(
+            k,
+            &[Self::vkb(src), Self::vkb(dst)],
+            1,
+            &(n as u32).to_ne_bytes(),
+            (n as u32).div_ceil(256),
+        );
+    }
+
     /// Broadcast bias add: `y[i] = x[i] + bias[i % n]` over `rows*n` elements (Qwen2 q/k/v `Wx+b`).
     pub fn add_bias(
         &self,

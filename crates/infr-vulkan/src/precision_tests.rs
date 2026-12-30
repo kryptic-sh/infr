@@ -1272,6 +1272,10 @@ const NARROW: &[(&str, Narrow)] = &[
             "rope_f16_addressed_dyn",
         ]),
     ),
+    (
+        "cast_half",
+        Narrow::Methods(&["cast_f32_to_f16", "cast_f32_to_bf16"]),
+    ),
     ("silu_mul", Narrow::Methods(&["gated_mul_q8"])),
     ("silu_mul_fused", Narrow::Methods(&["gated_mul_fused_q8"])),
     (

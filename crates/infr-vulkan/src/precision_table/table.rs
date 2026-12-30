@@ -2040,6 +2040,8 @@ pub static TABLE: &[Row] = &[
     Row {
         stems: &[
             Stem::Exact("add"),
+            Stem::Exact("add_f16"),
+            Stem::Exact("add_bf16"),
             Stem::Exact("add_bias"),
             Stem::Exact("mul_vec"),
             Stem::Exact("scale"),
@@ -2051,6 +2053,30 @@ pub static TABLE: &[Row] = &[
         orders: &[],
         case: Some("plumbing"),
         reason: None,
+    },
+    Row {
+        stems: &[Stem::Exact("cast_f32_to_f16")],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[Store::F16],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "opt-in half-precision all-reduce wire cast (`multi.allreduce_dtype = f16`), not a matmul or attention kernel",
+        ),
+    },
+    Row {
+        stems: &[Stem::Exact("cast_f32_to_bf16")],
+        unit: Some(ComputeUnit::Scalar),
+        allowed: &[],
+        narrow: &[Store::Bf16],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "opt-in half-precision all-reduce wire cast (`multi.allreduce_dtype = bf16`), not a matmul or attention kernel",
+        ),
     },
     Row {
         stems: &[

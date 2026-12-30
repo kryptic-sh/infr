@@ -147,9 +147,10 @@ impl TensorParallelBackend {
                 )));
             }
         }
+        let wire_dtype = ranks[0].cfg().multi.allreduce_dtype;
         Ok(Self {
             ranks,
-            allreduce_cache: AllReduceCache::new(use_p2p),
+            allreduce_cache: AllReduceCache::new(use_p2p, wire_dtype),
         })
     }
 

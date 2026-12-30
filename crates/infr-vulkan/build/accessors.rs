@@ -459,8 +459,13 @@ const ACCESSORS: &[Accessor] = &[
     // SPIR-V for the 256-thread subgroup row-softmax (`y=softmax(x*scale)`). Used by the recorder's
     // `softmax` (diffusion-gemma's in-graph self-conditioning).
     profiled("softmax"),
-    // SPIR-V for the elementwise add (`y=a+b`).
+    // SPIR-V for the elementwise add (`y=a+b`) and its half-precision all-reduce accumulate twins.
     profiled("add"),
+    profiled("add_f16"),
+    profiled("add_bf16"),
+    // SPIR-V for packed f32 -> f16 / bf16 casts (half-precision all-reduce publish).
+    profiled("cast_f32_to_f16"),
+    profiled("cast_f32_to_bf16"),
     // SPIR-V for the scaled add / axpy (`acc += scale*x`).
     profiled("add_scaled"),
     // SPIR-V for the broadcast bias add (`dst[i] = x[i] + bias[i % n]`; Qwen2 q/k/v projections).

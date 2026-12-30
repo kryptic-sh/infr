@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 
 use ash::vk;
 use infr_core::backend::{Backend, Buffer, BufferUsage};
+use infr_core::config::AllReduceDType;
 use infr_core::error::{Error, Result};
 use infr_core::tensor::DType;
 
@@ -92,6 +93,27 @@ pub(crate) fn allreduce_elems(bytes: usize, dtype: DType) -> Result<usize> {
         )));
     }
     Ok(bytes / esize)
+}
+
+/// Wire payload byte count for `elems` elements transported in `wire_dtype`: `elems * 4` for
+/// `F32`, `elems * 2` for `F16` and `Bf16`.
+pub(crate) fn wire_bytes(elems: usize, wire_dtype: AllReduceDType) -> Result<usize> {
+    elems
+        .checked_mul(wire_dtype.bytes_per_elem())
+        .ok_or_else(|| be("tp all-reduce: wire byte size overflow"))
+}
+
+/// Backing GPU buffer byte size for `elems` elements in `wire_dtype`. Half-precision shaders pack
+/// two 16-bit elements per 32-bit word (`uint[]`), so an odd element count needs 2 extra padding
+/// bytes at the tail while still transferring only [`wire_bytes`] (`elems * 2`) over the bus.
+pub(crate) fn wire_alloc_bytes(elems: usize, wire_dtype: AllReduceDType) -> Result<usize> {
+    let wb = wire_bytes(elems, wire_dtype)?;
+    match wire_dtype {
+        AllReduceDType::F32 => Ok(wb),
+        AllReduceDType::F16 | AllReduceDType::Bf16 => wb
+            .checked_next_multiple_of(4)
+            .ok_or_else(|| be("tp all-reduce: wire allocation size overflow")),
+    }
 }
 
 /// Require every boundary tensor to be the SAME byte size and return it. The transport allocates
@@ -150,14 +172,21 @@ const ALLREDUCE_CACHE_CAPACITY: usize = 4;
 /// latches `false` so later size transitions (e.g. prefill → decode) never re-probe the rejected
 /// path.
 pub(crate) struct AllReduceCache {
+    wire_dtype: AllReduceDType,
     inner: TransportCache<AllReduce>,
 }
 
 impl AllReduceCache {
-    pub(crate) fn new(use_p2p: bool) -> Self {
+    pub(crate) fn new(use_p2p: bool, wire_dtype: AllReduceDType) -> Self {
         Self {
+            wire_dtype,
             inner: TransportCache::new(use_p2p, ALLREDUCE_CACHE_CAPACITY),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wire_dtype(&self) -> AllReduceDType {
+        self.wire_dtype
     }
 
     pub(crate) fn get_or_init(
@@ -166,15 +195,16 @@ impl AllReduceCache {
         bytes: usize,
         dtype: DType,
     ) -> Result<Arc<AllReduce>> {
-        self.inner.get_or_init(bytes, dtype, |try_p2p| {
-            let ar = AllReduce::new(ranks, bytes, dtype, try_p2p)?;
+        let wire_dtype = self.wire_dtype;
+        self.inner.get_or_init(bytes, dtype, wire_dtype, |try_p2p| {
+            let ar = AllReduce::new(ranks, bytes, dtype, try_p2p, wire_dtype)?;
             let mode = ar.mode();
             Ok((ar, mode))
         })
     }
 }
 
-type CacheKey = (usize, DType);
+type CacheKey = (usize, DType, AllReduceDType);
 type CacheEntry<T> = (CacheKey, Arc<T>);
 
 /// Generic core of [`AllReduceCache`] so multi-step decode reuse, P2P-rejection latching across
@@ -194,11 +224,17 @@ impl<T> TransportCache<T> {
         }
     }
 
-    fn get_or_init<F>(&self, bytes: usize, dtype: DType, build: F) -> Result<Arc<T>>
+    fn get_or_init<F>(
+        &self,
+        bytes: usize,
+        dtype: DType,
+        wire_dtype: AllReduceDType,
+        build: F,
+    ) -> Result<Arc<T>>
     where
         F: FnOnce(bool) -> Result<(T, AllReduceMode)>,
     {
-        let key = (bytes, dtype);
+        let key = (bytes, dtype, wire_dtype);
         let mut entries = self.entries.lock().expect("allreduce cache poisoned");
         if let Some(idx) = entries.iter().position(|(k, _)| *k == key) {
             entries[..=idx].rotate_right(1);
@@ -221,7 +257,9 @@ impl<T> TransportCache<T> {
 /// The per-rank all-reduce transport for ONE boundary size, set up once and reused every layer.
 pub struct AllReduce {
     mode: AllReduceMode,
-    bytes: usize,
+    wire_dtype: AllReduceDType,
+    /// Wire byte length transferred per peer (`elems * 4` for `F32`, `elems * 2` for `F16`/`Bf16`).
+    wire_bytes: usize,
     /// f32 element count of the boundary tensor (`bytes / 4`).
     elems: usize,
     /// `imported[r][p]` — rank `r`'s import alias of rank `p`'s export (`p != r`; `None` at `p==r`).
@@ -231,13 +269,18 @@ pub struct AllReduce {
     /// Rank `p`'s exported publish buffer (`Some` in a P2P mode). Indexed by producer rank.
     exports: Vec<Option<P2pExport>>,
     /// `scratch[r][p]` — rank `r`'s local buffer holding peer `p`'s partial before the sum
-    /// (`None` at `p==r`).
+    /// (`None` at `p==r`). Sized to `wire_alloc_bytes(elems, wire_dtype)`.
     scratch: Vec<Vec<Option<Box<dyn Buffer>>>>,
-    /// Per-rank reusable publish fences (P2P mode). Indexed by rank.
+    /// Per-rank half-precision staging buffer for Host-bounce mode when `wire_dtype != F32`
+    /// (`None` in P2P mode or when `wire_dtype == F32`). Each producer casts f32 -> half here
+    /// before downloading `wire_bytes` over PCIe.
+    host_staging: Vec<Option<Box<dyn Buffer>>>,
+    /// Per-rank reusable publish fences (P2P F32 mode). Indexed by rank.
     pub_fences: Vec<TpFence>,
-    /// Host-bounce scratch, ONE buffer per producer rank (Host mode only). Each producer is
-    /// downloaded ONCE into `host_bufs[p]` in parallel across ranks, then uploaded concurrently to
-    /// every peer's scratch, instead of re-downloading the same producer `W-1` times.
+    /// Host-bounce scratch, ONE buffer per producer rank (Host mode only), sized to `wire_bytes`.
+    /// Each producer is downloaded ONCE into `host_bufs[p]` in parallel across ranks, then
+    /// uploaded concurrently to every peer's scratch, instead of re-downloading the same producer
+    /// `W-1` times.
     host_bufs: Vec<RwLock<Vec<u8>>>,
     /// Serializes concurrent `reduce` calls when multiple `TpPlan` / `EpPlan` instances share this
     /// transport via `AllReduceCache`, protecting the reusable per-rank fences, export/import
@@ -252,6 +295,17 @@ impl AllReduce {
     /// The transport mode chosen for the report.
     pub fn mode(&self) -> AllReduceMode {
         self.mode
+    }
+
+    /// The wire dtype used for cross-device transport (`F32`, `F16`, or `Bf16`).
+    pub fn wire_dtype(&self) -> AllReduceDType {
+        self.wire_dtype
+    }
+
+    /// Wire byte length transferred per peer per all-reduce (`elems * 4` for `F32`, `elems * 2`
+    /// for `F16`/`Bf16`).
+    pub fn wire_bytes(&self) -> usize {
+        self.wire_bytes
     }
 
     /// Has a failed or timed-out rank poisoned this all-reduce world?
@@ -271,13 +325,22 @@ impl AllReduce {
         be(first)
     }
 
-    /// Build the all-reduce transport over `ranks` for a boundary of `bytes` bytes in `dtype`. Sets
-    /// up the P2P export/import ring (when every rank supports dma-buf and `use_p2p`) + per-rank
-    /// scratches for the direct recorder-based f32 Add reduction. `dtype` MUST be f32 (the reduce
-    /// Add is f32); any other boundary is rejected up front by `allreduce_elems`.
-    pub fn new(ranks: &[VulkanBackend], bytes: usize, dtype: DType, use_p2p: bool) -> Result<Self> {
+    /// Build the all-reduce transport over `ranks` for a boundary of `bytes` bytes in `dtype`,
+    /// transferring elements on the wire in `wire_dtype` (`F32`, `F16`, or `Bf16`) while always
+    /// accumulating in `F32` in ascending peer order. Sets up the P2P export/import ring (when
+    /// every rank supports dma-buf and `use_p2p`) + per-rank scratches. `dtype` MUST be f32 (the
+    /// boundary activation is f32); any other boundary is rejected up front by `allreduce_elems`.
+    pub fn new(
+        ranks: &[VulkanBackend],
+        bytes: usize,
+        dtype: DType,
+        use_p2p: bool,
+        wire_dtype: AllReduceDType,
+    ) -> Result<Self> {
         let w = ranks.len();
         let elems = allreduce_elems(bytes, dtype)?;
+        let wb = wire_bytes(elems, wire_dtype)?;
+        let alloc_bytes = wire_alloc_bytes(elems, wire_dtype)?;
 
         // ── choose the data + sync mode ────────────────────────────────────────────────────────
         let all_dma = use_p2p && ranks.iter().all(|b| b.p2p_supported(P2pHandleType::DmaBuf));
@@ -288,9 +351,9 @@ impl AllReduce {
         let mut p2p_ok = all_dma;
 
         if all_dma {
-            // Publish buffer per producer rank.
+            // Publish buffer per producer rank (sized to `alloc_bytes`, half-size for F16/Bf16).
             for (p, ex) in exports.iter_mut().enumerate() {
-                match ranks[p].p2p_export(bytes, P2pHandleType::DmaBuf) {
+                match ranks[p].p2p_export(alloc_bytes, P2pHandleType::DmaBuf) {
                     Ok(e) => *ex = Some(e),
                     Err(e) => {
                         tracing::warn!(
@@ -331,10 +394,10 @@ impl AllReduce {
             exports = (0..w).map(|_| None).collect();
         }
 
-        // Reusable per-rank publish fences for P2P mode (sliced host waits before gather+reduce so
-        // no cross-device wait is ever pending on a lost rank).
+        // Reusable per-rank publish fences for P2P F32 mode (sliced host waits before
+        // gather+reduce so no cross-device wait is ever pending on a lost rank).
         let mut pub_fences = Vec::new();
-        if p2p_ok && w > 1 {
+        if p2p_ok && w > 1 && wire_dtype == AllReduceDType::F32 {
             pub_fences.reserve(w);
             for rank in ranks {
                 pub_fences.push(rank.tp_create_fence()?);
@@ -354,12 +417,12 @@ impl AllReduce {
             };
             let data = if p2p_ok { "P2P dma-buf" } else { "host RAM" };
             tracing::info!(
-                "tp all-reduce: {w}-way, {} bytes/boundary — data path: {data}, cross-device sync: {sync}",
-                bytes
+                "tp all-reduce: {w}-way, {wb} wire bytes/boundary ({wire_dtype}, {bytes} f32 bytes) \
+                 — data path: {data}, cross-device sync: {sync}"
             );
         }
 
-        // ── per-rank scratches (hold each peer's partial before the sum) ───────────────────────
+        // ── per-rank scratches (hold each peer's partial in wire_dtype before the f32 sum) ─────
         let mut scratch: Vec<Vec<Option<Box<dyn Buffer>>>> = Vec::with_capacity(w);
         #[expect(
             clippy::needless_range_loop,
@@ -371,21 +434,33 @@ impl AllReduce {
                 if p == r {
                     row.push(None);
                 } else {
-                    row.push(Some(ranks[r].alloc(bytes, BufferUsage::Activations)?));
+                    row.push(Some(ranks[r].alloc(alloc_bytes, BufferUsage::Activations)?));
                 }
             }
             scratch.push(row);
         }
 
+        // Host-bounce half-precision staging buffer per producer rank (only when Host + half wire).
+        let mut host_staging: Vec<Option<Box<dyn Buffer>>> = Vec::with_capacity(w);
+        for rank in ranks {
+            if !p2p_ok && w > 1 && wire_dtype != AllReduceDType::F32 {
+                host_staging.push(Some(rank.alloc(alloc_bytes, BufferUsage::Activations)?));
+            } else {
+                host_staging.push(None);
+            }
+        }
+
         Ok(Self {
             mode,
-            bytes,
+            wire_dtype,
+            wire_bytes: wb,
             elems,
             imported,
             exports,
             scratch,
+            host_staging,
             pub_fences,
-            host_bufs: (0..w).map(|_| RwLock::new(vec![0u8; bytes])).collect(),
+            host_bufs: (0..w).map(|_| RwLock::new(vec![0u8; wb])).collect(),
             reduce_lock: Mutex::new(()),
             poison: OnceLock::new(),
         })
@@ -416,6 +491,12 @@ impl AllReduce {
         if w == 1 {
             return Ok(()); // world=1: the partial IS the full sum, nothing to reduce.
         }
+        if w != self.scratch.len() {
+            return Err(be(format!(
+                "tp all-reduce: rank count {w} != transport rank count {}",
+                self.scratch.len()
+            )));
+        }
         if bufs.len() != w {
             return Err(be(format!(
                 "tp all-reduce: buffer count {} != rank count {w}",
@@ -424,7 +505,11 @@ impl AllReduce {
         }
         match self.mode {
             AllReduceMode::P2pSemaphore | AllReduceMode::P2pHostFence => {
-                self.reduce_p2p_fenced(ranks, bufs)
+                if self.wire_dtype == AllReduceDType::F32 {
+                    self.reduce_p2p_fenced(ranks, bufs)
+                } else {
+                    self.reduce_p2p_cast(ranks, bufs)
+                }
             }
             AllReduceMode::Host => {
                 for (r, rank) in ranks.iter().enumerate() {
@@ -437,6 +522,51 @@ impl AllReduce {
                 self.reduce_host(ranks, bufs)
             }
         }
+    }
+
+    /// Half-precision (`F16` / `Bf16`) P2P all-reduce: each rank casts its f32 partial directly
+    /// into its half-size exported dma-buf and releases ownership to `QUEUE_FAMILY_EXTERNAL` in
+    /// parallel (with bounded per-rank fence waits), then once every publish completes cleanly,
+    /// each rank acquires peer exports, copies `wire_bytes` (`elems * 2`) into local half
+    /// scratches, and accumulates in `F32` in exact ascending peer order.
+    fn reduce_p2p_cast(&self, ranks: &[VulkanBackend], bufs: &[Box<dyn Buffer>]) -> Result<()> {
+        let w = ranks.len();
+        for (r, rank) in ranks.iter().enumerate() {
+            if let Err(e) = rank.shared.live() {
+                return Err(
+                    self.poison_with(format!("tp all-reduce: rank {r} is already poisoned: {e}"))
+                );
+            }
+        }
+        if let Err(msg) = crate::multi::run_ranks_parallel(w, |r| {
+            let ex = self.exports[r]
+                .as_ref()
+                .expect("P2P mode exports every producer");
+            ranks[r]
+                .tp_publish_cast(bufs[r].as_ref(), ex.buffer(), self.elems, self.wire_dtype)
+                .map_err(|e| format!("tp all-reduce (publish cast) on rank {r} failed: {e}"))
+        }) {
+            return Err(self.poison_with(msg));
+        }
+        if let Err(msg) = crate::multi::run_ranks_parallel(w, |r| {
+            let copies: Vec<(&dyn Buffer, &dyn Buffer, usize)> = peer_ranks(r, w)
+                .map(|p| {
+                    let imp = self.imported[r][p]
+                        .as_deref()
+                        .expect("P2P mode imports every peer");
+                    let sc = self.scratch[r][p]
+                        .as_deref()
+                        .expect("every rank and peer has a scratch buffer");
+                    (imp, sc, self.wire_bytes)
+                })
+                .collect();
+            ranks[r]
+                .tp_gather_and_reduce(&copies, bufs[r].as_ref(), self.elems, self.wire_dtype)
+                .map_err(|e| format!("tp all-reduce (gather+reduce) on rank {r} failed: {e}"))
+        }) {
+            return Err(self.poison_with(msg));
+        }
+        Ok(())
     }
 
     /// P2P data path ordered by host-waited publish fences: submit every rank's publish copy with a
@@ -620,9 +750,21 @@ impl AllReduce {
         // ── download each producer once (concurrently across ranks) ────────────────────────────
         if let Err(msg) = crate::multi::run_ranks_parallel(w, |p| {
             let mut dst = self.host_bufs[p].write().expect("tp host buf poisoned");
-            ranks[p]
-                .download(bufs[p].as_ref(), &mut dst)
-                .map_err(|e| format!("tp all-reduce (host download) on rank {p} failed: {e}"))
+            if self.wire_dtype == AllReduceDType::F32 {
+                ranks[p]
+                    .download(bufs[p].as_ref(), &mut dst)
+                    .map_err(|e| format!("tp all-reduce (host download) on rank {p} failed: {e}"))
+            } else {
+                let stage = self.host_staging[p]
+                    .as_deref()
+                    .expect("host half-precision mode allocates per-rank staging");
+                ranks[p]
+                    .tp_cast_to_wire(bufs[p].as_ref(), stage, self.elems, self.wire_dtype)
+                    .map_err(|e| format!("tp all-reduce (host cast) on rank {p} failed: {e}"))?;
+                ranks[p]
+                    .download(stage, &mut dst)
+                    .map_err(|e| format!("tp all-reduce (host download) on rank {p} failed: {e}"))
+            }
         }) {
             return Err(self.poison_with(msg));
         }
@@ -666,7 +808,7 @@ impl AllReduce {
                 })
                 .collect();
             ranks[r]
-                .tp_reduce_scratches(&scratches, bufs[r].as_ref(), self.elems)
+                .tp_reduce_scratches(&scratches, bufs[r].as_ref(), self.elems, self.wire_dtype)
                 .map_err(|e| format!("tp all-reduce (reduce) on rank {r} failed: {e}"))
         }) {
             return Err(self.poison_with(msg));
@@ -750,7 +892,7 @@ impl P2pWorld for VulkanP2pWorld<'_> {
         self.ranks[rank].tp_submit_publish_fenced(
             self.bufs[rank].as_ref(),
             ex.buffer(),
-            self.ar.bytes,
+            self.ar.wire_bytes,
             &self.ar.pub_fences[rank],
         )
     }
@@ -796,10 +938,15 @@ impl P2pWorld for VulkanP2pWorld<'_> {
                 let sc = self.ar.scratch[rank][p]
                     .as_deref()
                     .expect("every rank and peer has a scratch buffer");
-                (imp, sc, self.ar.bytes)
+                (imp, sc, self.ar.wire_bytes)
             })
             .collect();
-        self.ranks[rank].tp_gather_and_reduce(&copies, self.bufs[rank].as_ref(), self.ar.elems)
+        self.ranks[rank].tp_gather_and_reduce(
+            &copies,
+            self.bufs[rank].as_ref(),
+            self.ar.elems,
+            self.ar.wire_dtype,
+        )
     }
 }
 
@@ -847,11 +994,13 @@ mod tests {
         fn new_for_test() -> Self {
             Self {
                 mode: AllReduceMode::P2pHostFence,
-                bytes: 64,
+                wire_dtype: AllReduceDType::F32,
+                wire_bytes: 64,
                 elems: 16,
                 imported: Vec::new(),
                 exports: Vec::new(),
                 scratch: Vec::new(),
+                host_staging: Vec::new(),
                 pub_fences: Vec::new(),
                 host_bufs: Vec::new(),
                 reduce_lock: Mutex::new(()),
@@ -1453,7 +1602,7 @@ mod tests {
 
         // Step 0: prefill (16 tokens = 131_072 bytes). P2P is probed and rejected → Host mode.
         let prefill = cache
-            .get_or_init(131_072, DType::F32, |try_p2p| {
+            .get_or_init(131_072, DType::F32, AllReduceDType::F32, |try_p2p| {
                 let id = init_calls.len();
                 init_calls.push((131_072, try_p2p));
                 Ok((id, AllReduceMode::Host))
@@ -1467,7 +1616,7 @@ mod tests {
         let mut first_decode = None;
         for _ in 0..97 {
             let dec = cache
-                .get_or_init(8192, DType::F32, |try_p2p| {
+                .get_or_init(8192, DType::F32, AllReduceDType::F32, |try_p2p| {
                     let id = init_calls.len();
                     init_calls.push((8192, try_p2p));
                     Ok((id, AllReduceMode::Host))
@@ -1495,7 +1644,7 @@ mod tests {
         let inits = std::sync::atomic::AtomicUsize::new(0);
         let get = |bytes: usize| {
             cache
-                .get_or_init(bytes, DType::F32, |try_p2p| {
+                .get_or_init(bytes, DType::F32, AllReduceDType::F32, |try_p2p| {
                     assert!(!try_p2p);
                     let id = inits.fetch_add(1, Ordering::Relaxed) + 1;
                     Ok((id, AllReduceMode::Host))
@@ -1517,5 +1666,69 @@ mod tests {
         // 65_536 was evicted so requesting it again rebuilds it.
         let _pf1_again = get(65_536);
         assert_eq!(inits.load(Ordering::Relaxed), 4);
+    }
+
+    #[test]
+    fn wire_bytes_halves_for_f16_and_bf16_and_pads_odd_allocs() {
+        assert_eq!(wire_bytes(1024, AllReduceDType::F32).unwrap(), 4096);
+        assert_eq!(wire_bytes(1024, AllReduceDType::F16).unwrap(), 2048);
+        assert_eq!(wire_bytes(1024, AllReduceDType::Bf16).unwrap(), 2048);
+
+        assert_eq!(wire_alloc_bytes(1024, AllReduceDType::F32).unwrap(), 4096);
+        assert_eq!(wire_alloc_bytes(1024, AllReduceDType::F16).unwrap(), 2048);
+        assert_eq!(wire_alloc_bytes(1024, AllReduceDType::Bf16).unwrap(), 2048);
+
+        // Odd element count: wire payload is elems * 2, backing GPU buffer rounds up to 4 bytes
+        // for packed uint32 shader loads/stores.
+        assert_eq!(wire_bytes(3, AllReduceDType::F16).unwrap(), 6);
+        assert_eq!(wire_alloc_bytes(3, AllReduceDType::F16).unwrap(), 8);
+        assert_eq!(wire_bytes(3, AllReduceDType::Bf16).unwrap(), 6);
+        assert_eq!(wire_alloc_bytes(3, AllReduceDType::Bf16).unwrap(), 8);
+        assert_eq!(wire_alloc_bytes(3, AllReduceDType::F32).unwrap(), 12);
+    }
+
+    #[test]
+    fn transport_cache_separates_entries_by_wire_dtype() {
+        let cache: TransportCache<AllReduceDType> =
+            TransportCache::new(false, ALLREDUCE_CACHE_CAPACITY);
+        let inits = std::sync::atomic::AtomicUsize::new(0);
+        let get = |wd: AllReduceDType| {
+            cache
+                .get_or_init(8192, DType::F32, wd, |_| {
+                    inits.fetch_add(1, Ordering::Relaxed);
+                    Ok((wd, AllReduceMode::Host))
+                })
+                .expect("init")
+        };
+
+        let f32_entry = get(AllReduceDType::F32);
+        let f16_entry = get(AllReduceDType::F16);
+        let bf16_entry = get(AllReduceDType::Bf16);
+        assert_eq!(inits.load(Ordering::Relaxed), 3);
+        assert_eq!(*f32_entry, AllReduceDType::F32);
+        assert_eq!(*f16_entry, AllReduceDType::F16);
+        assert_eq!(*bf16_entry, AllReduceDType::Bf16);
+
+        // Repeating each wire dtype hits its own cached entry.
+        assert!(Arc::ptr_eq(&f32_entry, &get(AllReduceDType::F32)));
+        assert!(Arc::ptr_eq(&f16_entry, &get(AllReduceDType::F16)));
+        assert!(Arc::ptr_eq(&bf16_entry, &get(AllReduceDType::Bf16)));
+        assert_eq!(inits.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn allreduce_cache_propagates_configured_wire_dtype() {
+        assert_eq!(
+            AllReduceCache::new(true, AllReduceDType::F32).wire_dtype(),
+            AllReduceDType::F32
+        );
+        assert_eq!(
+            AllReduceCache::new(true, AllReduceDType::F16).wire_dtype(),
+            AllReduceDType::F16
+        );
+        assert_eq!(
+            AllReduceCache::new(false, AllReduceDType::Bf16).wire_dtype(),
+            AllReduceDType::Bf16
+        );
     }
 }

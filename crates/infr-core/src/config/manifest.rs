@@ -228,12 +228,13 @@ knobs! {
     "INFR_GPU_EMBED"       => "spec.gpu_embed",       Switch, Error,   "1";
 
     // ── multi ────────────────────────────────────────────────────────────────
-    "INFR_PIPELINE"        => "multi.pipeline",        DeviceList, Error, "0,1";
-    "INFR_TENSOR_PARALLEL" => "multi.tensor_parallel", DeviceList, Error, "0,1";
-    "INFR_EXPERT_PARALLEL" => "multi.expert_parallel", DeviceList, Error, "0";
-    "INFR_PIPELINE_P2P"    => "multi.pipeline_p2p",    Switch,     Error, "1";
-    "INFR_TP_P2P"          => "multi.tp_p2p",          Switch,     Error, "1";
-    "INFR_EP_P2P"          => "multi.ep_p2p",          Switch,     Error, "1";
+    "INFR_PIPELINE"              => "multi.pipeline",        DeviceList, Error, "0,1";
+    "INFR_TENSOR_PARALLEL"       => "multi.tensor_parallel", DeviceList, Error, "0,1";
+    "INFR_EXPERT_PARALLEL"       => "multi.expert_parallel", DeviceList, Error, "0";
+    "INFR_PIPELINE_P2P"          => "multi.pipeline_p2p",    Switch,     Error, "1";
+    "INFR_TP_P2P"                => "multi.tp_p2p",          Switch,     Error, "1";
+    "INFR_EP_P2P"                => "multi.ep_p2p",          Switch,     Error, "1";
+    "INFR_MULTI_ALLREDUCE_DTYPE" => "multi.allreduce_dtype", Text,       Error, "f16";
 
     // ── prof ─────────────────────────────────────────────────────────────────
     // One `INFR_PROF_*` prefix, and each name says what it does.

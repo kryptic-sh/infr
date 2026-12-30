@@ -3086,3 +3086,57 @@ fn secret_keys_are_in_config_schema() {
         assert!(seen.insert(key), "duplicate SECRET_KEYS entry `{key}`");
     }
 }
+
+#[test]
+fn multi_allreduce_dtype_parses_from_toml_env_and_set_and_rejects_invalid() {
+    use super::AllReduceDType;
+
+    // Default is f32.
+    assert_eq!(Config::default().multi.allreduce_dtype, AllReduceDType::F32);
+
+    // Env layer accepts f32, f16, bf16 (case-insensitive, trimmed).
+    for (raw, want) in [
+        ("f32", AllReduceDType::F32),
+        ("f16", AllReduceDType::F16),
+        ("bf16", AllReduceDType::Bf16),
+        (" F16 ", AllReduceDType::F16),
+        ("BF16", AllReduceDType::Bf16),
+    ] {
+        let cfg = Config::load_from_layers(&[env_layer(&[("INFR_MULTI_ALLREDUCE_DTYPE", raw)])]);
+        assert_eq!(cfg.multi.allreduce_dtype, want, "env raw={raw:?}");
+    }
+
+    // TOML file accepts f32, f16, bf16.
+    for (raw, want) in [
+        ("f32", AllReduceDType::F32),
+        ("f16", AllReduceDType::F16),
+        ("bf16", AllReduceDType::Bf16),
+    ] {
+        let toml = format!("[multi]\nallreduce_dtype = \"{raw}\"\n");
+        let (layer, warnings) = file::parse_str(&toml, Path::new("infr.toml")).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let cfg = Config::load_from_layers(&[layer]);
+        assert_eq!(cfg.multi.allreduce_dtype, want, "toml raw={raw:?}");
+    }
+
+    // `--set` overrides env and TOML.
+    let cfg = Config::load_from_layers(&[
+        env_layer(&[("INFR_MULTI_ALLREDUCE_DTYPE", "f16")]),
+        cli_layer(&["multi.allreduce_dtype=bf16"]),
+    ]);
+    assert_eq!(cfg.multi.allreduce_dtype, AllReduceDType::Bf16);
+
+    // Invalid values are rejected in env, TOML, and `--set`.
+    assert!(try_env_layer(&[("INFR_MULTI_ALLREDUCE_DTYPE", "fp8")]).is_err());
+    let toml_err = file::parse_str(
+        "[multi]\nallreduce_dtype = \"q8_0\"\n",
+        Path::new("infr.toml"),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&toml_err, ConfigError::Value { path, .. } if path == "multi.allreduce_dtype"),
+        "unexpected toml err: {toml_err:?}"
+    );
+    let mut partial = PartialConfig::default();
+    assert!(partial.set_path("multi.allreduce_dtype", "int8").is_err());
+}

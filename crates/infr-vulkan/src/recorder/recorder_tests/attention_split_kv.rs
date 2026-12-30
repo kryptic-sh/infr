@@ -472,18 +472,37 @@ fn mrows_masked_nonfinite_v(gqa_heads: usize, nh: usize, subgroup: u32) {
 /// `attn_split.rows_x`: the `-DROWS_X` row-major pass-1 grid
 /// `(rows * group, n_chunks, nkv)` must be bit-identical (`to_bits()`) to the default grid on
 /// both bound and BDA paths across shallow, deep, GQA (`group = 2, 4, 8`), causal, windowed,
-/// and masked-nonfinite-V shapes, while leaving `rows == 1` decode untouched.
+/// and masked-nonfinite-V shapes at head sizes 128, 256, and 512, while leaving `rows == 1`
+/// decode untouched.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn attn_partial_rows_x_matches_bitwise() {
+    run_attn_partial_rows_x_matches_bitwise(true);
+}
+
+/// `attn_split.rows_x` with `attn_split.hd_spec = false` (`attn_partial_nohd_rx` and
+/// `attn_partial_nohd_bda_rx`) must be bit-identical (`to_bits()`) to the default grid across
+/// head sizes 128, 256, and 512 on both bound and BDA paths.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn attn_partial_rows_x_without_hd_spec_matches_bitwise() {
+    run_attn_partial_rows_x_matches_bitwise(false);
+}
+
+fn run_attn_partial_rows_x_matches_bitwise(hd_spec: bool) {
+    let hd_spec_str = if hd_spec { "true" } else { "false" };
     let be_off = be_with(|cfg| {
         cfg.tune.pin("attn_split.rows_x", "false");
+        cfg.tune.pin("attn_split.hd_spec", hd_spec_str);
     });
     let be_on = be_with(|cfg| {
         cfg.tune.pin("attn_split.rows_x", "true");
+        cfg.tune.pin("attn_split.hd_spec", hd_spec_str);
     });
     assert!(!be_off.tuning().attn_split_rows_x);
     assert!(be_on.tuning().attn_split_rows_x);
+    assert_eq!(be_off.tuning().attn_split_hd_spec, hd_spec);
+    assert_eq!(be_on.tuning().attn_split_hd_spec, hd_spec);
 
     let run_one = |be: &VulkanBackend,
                    q: &[f32],
@@ -591,16 +610,26 @@ fn attn_partial_rows_x_matches_bitwise() {
         (2, 128, 8, 4, 128, 0, None),
         (4, 256, 16, 4, 128, 0, None),
         (3, 192, 16, 2, 128, 0, None),
+        (4, 256, 16, 4, 256, 0, None),
+        (4, 256, 8, 2, 512, 0, None),
         // Deep causal (multi-chunk)
         (4, 4096, 16, 4, 128, 0, None),
         (2, 4096, 16, 2, 128, 0, None),
+        (4, 4096, 8, 2, 256, 0, None),
+        (2, 4096, 8, 2, 512, 0, None),
         // Windowed (SWA)
         (4, 600, 16, 4, 128, 64, None),
+        (4, 600, 8, 2, 256, 64, None),
+        (4, 600, 8, 4, 512, 64, None),
         // Masked non-finite V (causal and windowed)
         (4, 512, 8, 4, 128, 0, Some((510, f32::NAN))),
         (4, 512, 16, 2, 128, 64, Some((512 - 4 - 64, f32::INFINITY))),
+        (4, 512, 8, 4, 256, 0, Some((510, f32::NAN))),
+        (4, 512, 8, 2, 512, 64, Some((512 - 4 - 64, f32::INFINITY))),
         // Decode (rows == 1): must stay untouched and bit-identical
         (1, 512, 16, 4, 128, 0, None),
+        (1, 512, 8, 4, 256, 0, None),
+        (1, 512, 8, 4, 512, 0, None),
     ];
 
     for &(rows, kv_len, nh, nkv, hd, window, plant) in cases {
@@ -629,9 +658,9 @@ fn attn_partial_rows_x_matches_bitwise() {
                 assert_eq!(
                     a.to_bits(),
                     b.to_bits(),
-                    "rows_x mismatch at rows={rows} kv_len={kv_len} nh={nh} nkv={nkv} \
-                     window={window} bda={bda} plant={plant:?} elem={i}: off={a} ({:#x}) vs \
-                     on={b} ({:#x})",
+                    "rows_x mismatch at rows={rows} kv_len={kv_len} nh={nh} nkv={nkv} hd={hd} \
+                     hd_spec={hd_spec} window={window} bda={bda} plant={plant:?} elem={i}: \
+                     off={a} ({:#x}) vs on={b} ({:#x})",
                     a.to_bits(),
                     b.to_bits(),
                 );
@@ -639,21 +668,42 @@ fn attn_partial_rows_x_matches_bitwise() {
         }
     }
 
-    // Verify the `_rx` kernels actually dispatched on `be_on` and never on `be_off`.
+    // Verify the expected `_rx` kernels actually dispatched on `be_on` and never on `be_off`.
+    let (bound_rx, bda_rx, other_bound_rx, other_bda_rx) = if hd_spec {
+        (
+            "attn_partial_rx",
+            "attn_partial_bda_rx",
+            "attn_partial_nohd_rx",
+            "attn_partial_nohd_bda_rx",
+        )
+    } else {
+        (
+            "attn_partial_nohd_rx",
+            "attn_partial_nohd_bda_rx",
+            "attn_partial_rx",
+            "attn_partial_bda_rx",
+        )
+    };
     let on_kernels = be_on.shared.kernels.lock().unwrap();
     assert!(
-        on_kernels.contains_key("attn_partial_rx"),
-        "attn_partial_rx never ran on rows_x=true"
+        on_kernels.contains_key(bound_rx),
+        "{bound_rx} never ran on rows_x=true (hd_spec={hd_spec})"
     );
     assert!(
-        on_kernels.contains_key("attn_partial_bda_rx"),
-        "attn_partial_bda_rx never ran on rows_x=true"
+        on_kernels.contains_key(bda_rx),
+        "{bda_rx} never ran on rows_x=true (hd_spec={hd_spec})"
+    );
+    assert!(
+        !on_kernels.contains_key(other_bound_rx) && !on_kernels.contains_key(other_bda_rx),
+        "wrong hd_spec rows_x kernel ran for hd_spec={hd_spec}"
     );
     let off_kernels = be_off.shared.kernels.lock().unwrap();
     assert!(
-        !off_kernels.contains_key("attn_partial_rx")
-            && !off_kernels.contains_key("attn_partial_bda_rx"),
-        "rows_x kernel ran with attn_split.rows_x=false"
+        !off_kernels.contains_key(bound_rx)
+            && !off_kernels.contains_key(bda_rx)
+            && !off_kernels.contains_key(other_bound_rx)
+            && !off_kernels.contains_key(other_bda_rx),
+        "rows_x kernel ran with attn_split.rows_x=false (hd_spec={hd_spec})"
     );
 }
 

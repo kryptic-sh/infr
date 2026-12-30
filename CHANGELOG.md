@@ -1032,6 +1032,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Driver-independent masked-V handling in `attn_partial_mrows`** — replaced
+  the exponent-bit (`0x7f800000`) non-finite re-sum loop and `precise` helper in
+  `attn_partial_mrows.comp` with explicit-`fma` V accumulation selecting `0.0`
+  for masked keys' V on masked chunks, matching `attn_nc_fa` without relying on
+  Vulkan NaN preservation.
 - **Vulkan `kvdeq_k`/`kvdeq_v` activation reserve pricing** — priced Vulkan
   prefill dequantization scratch for non-f16 KV sides across context fit, spill,
   MoE fit, and decode reserve checks (bounded by SWA ring capacity where ringed,

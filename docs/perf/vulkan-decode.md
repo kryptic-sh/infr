@@ -1009,19 +1009,67 @@ eliminating the earlier -4.1% regression) and Qwen3-30B-A3B Q4_K_M 217.75 ->
 `1024` until `Vulkan1` (iGPU) parity and ABBA are measured; see
 [`docs/backlog/int8-quantize-fusion.md`](../backlog/int8-quantize-fusion.md).
 
+**`Vulkan1` parity + `rmsnorm.fuse_q8_max_dim` ABBA and multi-row (`m > 1`)
+`-DQ8` ABBA (2026-12-30):** `rmsnorm.fuse_q8_max_dim` was raised to `8192` in
+`601b33682`. Measured at `8029faeb8` (release build, RADV Mesa `26.3.3-arch1.1`,
+unsloth `Q4_K_M`, `gatr perf`, ABBA):
+
+- **`Vulkan1` (Ryzen 9 9950X3D Raphael iGPU) bit-identity parity:**
+  `rmsnorm_q8_parity` (4/4 passed) and `add_rmsnorm_parity` (2/2 passed) passed
+  under `gatr job --size large --gpu`.
+- **`Vulkan1` `rmsnorm.fuse_q8_max_dim` (`1024` vs `8192`, `-r 3`):**
+
+  | Model      | Shape    | 1024 mean t/s | 8192 mean t/s | Change |
+  | ---------- | -------- | ------------: | ------------: | -----: |
+  | Qwen3-1.7B | pp16 d0  |        149.50 |        150.06 |  +0.4% |
+  | Qwen3-1.7B | tg128 d0 |         30.27 |         30.29 |  +0.1% |
+  | Qwen3-8B   | pp16 d0  |         22.98 |         23.07 |  +0.4% |
+  | Qwen3-8B   | tg64 d0  |          6.12 |          6.11 |  −0.2% |
+
+- **`rmsnorm.fuse_q8` (`false` vs `true`) across `pp16`, `pp64`, `pp512`, and
+  `tg128` (`Vulkan0` `-r 5`, `Vulkan1` `-r 3`):**
+
+  | Device        | Model      | Shape    |  Off t/s |   On t/s | Change | Consumer / kernel note                                          |
+  | ------------- | ---------- | -------- | -------: | -------: | -----: | --------------------------------------------------------------- |
+  | Vulkan0 (XTX) | Qwen3-0.6B | pp16 d0  |  3966.82 |  3889.03 |  −2.0% | `rmsnorm_q8` (256 th) + `silu_mul_fused_q8` (`native_mmv_mrow`) |
+  | Vulkan0 (XTX) | Qwen3-0.6B | pp64 d0  | 12543.71 | 12575.25 |  +0.3% | Float `native_gemm_warp`; `rmsnorm.fuse_q8` inactive            |
+  | Vulkan0 (XTX) | Qwen3-0.6B | pp512 d0 | 39376.02 | 39586.54 |  +0.5% | Float `native_gemm_warp`; `rmsnorm.fuse_q8` inactive            |
+  | Vulkan0 (XTX) | Qwen3-0.6B | tg128 d0 |   754.14 |   751.68 |  −0.3% | Unfused `rmsnorm` + `quant_q8` (`dc5aa46d4` skips `dim = 1024`) |
+  | Vulkan0 (XTX) | Qwen3-1.7B | pp16 d0  |  2833.97 |  2807.61 |  −0.9% | `rmsnorm_q8` (256 th) + `silu_mul_fused_q8` (`native_mmv_mrow`) |
+  | Vulkan0 (XTX) | Qwen3-1.7B | pp64 d0  |  8342.60 |  8124.56 |  −2.6% | Float `native_gemm_warp` (`INFR_PROF_OPS=1` same ops)           |
+  | Vulkan0 (XTX) | Qwen3-1.7B | pp512 d0 | 15936.20 | 16091.23 |  +1.0% | Float `native_gemm_warp`; `rmsnorm.fuse_q8` inactive            |
+  | Vulkan0 (XTX) | Qwen3-1.7B | tg128 d0 |   456.38 |   464.36 |  +1.7% | Sharded `rmsnorm_wide_q8` (1024 th)                             |
+  | Vulkan0 (XTX) | Qwen3-8B   | pp16 d0  |  1127.48 |  1097.37 |  −2.7% | `rmsnorm_q8` (256 th, 16 `exact_div` iters/row)                 |
+  | Vulkan0 (XTX) | Qwen3-8B   | pp64 d0  |  3111.52 |  3103.20 |  −0.3% | Float `native_gemm_warp`; `rmsnorm.fuse_q8` inactive            |
+  | Vulkan0 (XTX) | Qwen3-8B   | pp512 d0 |  4069.79 |  4074.09 |  +0.1% | Float `native_gemm_warp`; `rmsnorm.fuse_q8` inactive            |
+  | Vulkan0 (XTX) | Qwen3-8B   | tg128 d0 |   148.91 |   150.35 |  +1.0% | Sharded `rmsnorm_wide_q8` (1024 th)                             |
+  | Vulkan1 (iGP) | Qwen3-1.7B | pp16 d0  |   149.81 |   150.19 |  +0.3% | `rmsnorm_q8` (`m = 16`)                                         |
+  | Vulkan1 (iGP) | Qwen3-1.7B | pp64 d0  |   229.75 |   230.78 |  +0.4% | `rmsnorm_q8` + `silu_mul_fused_q8` (`native_gemm_mmq`)          |
+  | Vulkan1 (iGP) | Qwen3-1.7B | pp512 d0 |   247.00 |   248.62 |  +0.7% | `rmsnorm_q8` + `silu_mul_fused_q8` (`native_gemm_mmq`)          |
+  | Vulkan1 (iGP) | Qwen3-1.7B | tg128 d0 |    30.17 |    30.19 |  +0.1% | Sharded `rmsnorm_wide_q8` (1024 th)                             |
+
+  `INFR_PROF_OPS=1` on `Vulkan0` confirms: (1) at `pp64` and `pp512`, RDNA3 uses
+  float `native_gemm_warp` so `rmsnorm` and `silu_mul_fused` run unfused; (2) at
+  `pp16` (`native_mmv_mrow`), `rmsnorm_q8` uses the non-wide 256-thread
+  single-workgroup-per-row kernel (1.06 ms across 72 dispatches on `Qwen3-8B` vs
+  0.57 ms `rmsnorm` + 0.11 ms extra `quant_q8`), so multi-row `rmsnorm_q8` on 96
+  CUs pays the same serial `exact_div` loop latency that sharding fixed for
+  `m == 1` `rmsnorm_wide_q8`. On 2-CU `Vulkan1` (`native_gemm_mmq` at `pp64` and
+  `pp512`), `rmsnorm.fuse_q8` gains +0.3% to +0.7% across `pp16`/`pp64`/`pp512`.
+
 ## Producer-Q8 fusion and 64-lane RoPE on RX 7900 XTX (2026-12-25)
 
 The Vulkan decode producers that write the next `Linear`'s int8 blocks
 themselves (their outputs and int8 blocks/scales verified bit-identical to
 separate producer + `quant_q8` on the RX 7900 XTX, and int8 blocks/scales on the
 Raphael iGPU): `rmsnorm_q8` / `rmsnorm_wide_q8` (`39b73ec9`; `rmsnorm.fuse_q8`,
-default `true`, and `rmsnorm.fuse_q8_max_dim`, default `1024`), `silu_mul_q8`,
-`silu_mul_fused_q8`, `gelu_mul_fused_q8` (`4d9416aa`), `attn_combine_q8`,
-`attn_combine_live_q8` (`c227d836`), `rmsnorm_gate_q8`, `hadamard_q8` and the
-pre-norm `add_rmsnorm_q8`. `rmsnorm_add` (`rmsnorm.comp -DADD`) has no `-DQ8`
-build: emitting the blocks of the updated `dst` is bit-identical to
-`quant_q8(dst)`, but no graph puts a decode `Op::Linear` right after
-`Op::RmsNormAdd`.
+default `true`, and `rmsnorm.fuse_q8_max_dim`, default `8192` since
+`601b33682`), `silu_mul_q8`, `silu_mul_fused_q8`, `gelu_mul_fused_q8`
+(`4d9416aa`), `attn_combine_q8`, `attn_combine_live_q8` (`c227d836`),
+`rmsnorm_gate_q8`, `hadamard_q8` and the pre-norm `add_rmsnorm_q8`.
+`rmsnorm_add` (`rmsnorm.comp -DADD`) has no `-DQ8` build: emitting the blocks of
+the updated `dst` is bit-identical to `quant_q8(dst)`, but no graph puts a
+decode `Op::Linear` right after `Op::RmsNormAdd`.
 
 Measured at `5be63609` on RX 7900 XTX (`Vulkan0`, RADV Mesa `26.3.3`), release
 build, default llama-bench workload (`-r 5`):

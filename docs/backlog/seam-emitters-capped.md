@@ -17,9 +17,6 @@ implemented:
 
 Left, confirmed by reading and not changed:
 
-- The runner's prefill chunk height still reads the live `ubatch_rows(ec)` where
-  the ring uses the slot's recorded value; they agree on every entry found, and
-  `.min(recorded)` would make the bound hold regardless.
 - Numerically negligible differences: the DeltaNet L2 norm's epsilon form, and
   the MoE renormalisation clamp.
 - For a llama4 file with `sliding_window == 0` llama.cpp makes the last layer

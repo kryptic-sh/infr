@@ -58,6 +58,8 @@ use infr_core::backend::Backend;
 use infr_core::graph::AttnMask;
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 use infr_gguf::Gguf;
+#[cfg(test)]
+use prefill::effective_prefill_ubatch;
 use refusals::{refuse_dsv4_compressed_on_gpu, refuse_dsv4_shapes};
 pub use refusals::{refuse_unimplemented_arch, refuse_unimplemented_arch_on};
 use session_init::{InitCtx, init_session, session_stable};

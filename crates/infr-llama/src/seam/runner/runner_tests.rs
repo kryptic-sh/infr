@@ -3,10 +3,10 @@
 // What the modules below reach through `super::`.
 use super::{
     BindWeight, Config, EngineConfig, ForwardJob, GatedPlan, Gguf, PrefillTap, SeamKv,
-    attn_temp_op, check_decode_feed, empty_step_outcome, fuse_gu_decision, fuse_qkv_decision,
-    generate_dense_backend, generate_dense_backend_bound, is_norm_weight, permute_neox_rows,
-    refuse_rope_past_angle_limit, reply_room, resident_after_gen, seed_step_uniform,
-    shexp_wgu_decision, validate_token_ids,
+    attn_temp_op, check_decode_feed, effective_prefill_ubatch, empty_step_outcome,
+    fuse_gu_decision, fuse_qkv_decision, generate_dense_backend, generate_dense_backend_bound,
+    is_norm_weight, permute_neox_rows, refuse_rope_past_angle_limit, reply_room,
+    resident_after_gen, seed_step_uniform, shexp_wgu_decision, validate_token_ids,
 };
 
 // A file a `#[path]` loads looks for its modules beside itself, so each names its own.

@@ -195,6 +195,34 @@ struct WorkList {
     end: usize,
 }
 
+/// Prefill chunk height for this call: the active scope's `ubatch_rows` (bounded by
+/// `ubatch_rows_parallel` when sharing the GPU), clamped to the slot's recorded `ring_ubatch`
+/// when SWA ring caches are active so a prefill chunk never outgrows the ring's `window +
+/// ring_ubatch` capacity. Ignores `ring_ubatch == 0` so an unset recorded height never yields
+/// a zero-row chunk.
+pub(super) fn effective_prefill_ubatch(
+    c: &Config,
+    ec: &EngineConfig,
+    req: Option<&crate::sampling::RequestCtx>,
+    kv_ring: bool,
+    ring_ubatch: usize,
+) -> usize {
+    let ubatch: usize = if req.is_some_and(crate::sampling::RequestCtx::shares_gpu) {
+        crate::seam::ubatch_rows(ec).min(crate::seam::ubatch_rows_parallel(ec))
+    } else {
+        crate::seam::ubatch_rows(ec)
+    };
+    // A sliding-window layer's ring holds `window + ring_ubatch` rows (`kv_rows_at`), so a
+    // chunk taller than the height the session was sized with would overwrite rows its own
+    // earlier rows still attend. `ubatch_rows` answers for the placement scope current NOW,
+    // which need not be the one the slot was made in.
+    if kv_ring && ring_ubatch > 0 && (0..c.n_layer).any(|l| c.is_swa_layer(l)) {
+        ubatch.min(ring_ubatch)
+    } else {
+        ubatch
+    }
+}
+
 /// Cut the un-cached suffix into chunks and settle the order they run in.
 fn work_list(cx: &PrefillCtx<'_, '_>) -> WorkList {
     let PrefillCtx {
@@ -229,20 +257,7 @@ fn work_list(cx: &PrefillCtx<'_, '_>) -> WorkList {
     // interleaved with decode" without the shared batch: same starvation bound, no batching win. A
     // sole request (`req` None, or `-np 1`) keeps the full chunk — prefill throughput is UNCHANGED
     // there.
-    let ubatch: usize = if req.is_some_and(crate::sampling::RequestCtx::shares_gpu) {
-        crate::seam::ubatch_rows(ec).min(crate::seam::ubatch_rows_parallel(ec))
-    } else {
-        crate::seam::ubatch_rows(ec)
-    };
-    // A sliding-window layer's ring holds `window + ring_ubatch` rows (`kv_rows_at`), so a
-    // chunk taller than the height the session was sized with would overwrite rows its own
-    // earlier rows still attend. `ubatch_rows` answers for the placement scope current NOW,
-    // which need not be the one the slot was made in.
-    let ubatch = if kv_ring && (0..c.n_layer).any(|l| c.is_swa_layer(l)) {
-        ubatch.min(ring_ubatch)
-    } else {
-        ubatch
-    };
+    let ubatch = effective_prefill_ubatch(c, ec, req, kv_ring, ring_ubatch);
     let pf_end = prompt.len() - 1;
     // ── prefill work list: (layer span, chunk), in EXECUTION order ───────────────────────
     // Chunk-major is one whole-model span per chunk, so every chunk drags the entire weight

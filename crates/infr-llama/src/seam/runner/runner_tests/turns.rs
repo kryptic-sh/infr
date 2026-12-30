@@ -1,5 +1,7 @@
 //! What a slot reuses across turns.
-use super::harness::{Q35_FIRST, Q35_VOCAB, gemma3_gguf, lfm3_gguf, open_synthetic, qwen35_gguf};
+use super::harness::{
+    Q35_FIRST, Q35_VOCAB, gemma3_gguf, lfm3_gguf, llama_gguf, open_synthetic, qwen35_gguf,
+};
 use super::{Config, EngineConfig, Gguf, SeamKv};
 use crate::seam::TokenEmbd;
 
@@ -336,6 +338,100 @@ fn fork_and_seed_outside_the_placement_scope_keep_the_ring_height() {
     let fresh = logits(&c, &mut None);
     let mut fork = Some(fork);
     assert_eq!(logits(&c, &mut fork), fresh);
+}
+
+/// A ring-backed slot's prefill chunk height must stay bounded by the slot's recorded
+/// `ring_ubatch` even when the live `ubatch_rows(ec)` grows (for instance, outside the
+/// placement scope that sized the ring or under a larger `device.ubatch`), while non-ring slots,
+/// non-SWA configs, and a `0` recorded height keep the live `ubatch_rows(ec)`.
+#[test]
+fn prefill_chunk_height_is_clamped_to_recorded_ring_ubatch() {
+    let (g, cfg) = open_synthetic("gemma3-ring-clamp", &gemma3_gguf());
+    assert!(cfg.is_swa_layer(0) && cfg.swa_window == 8);
+    let (_, non_swa_cfg) = open_synthetic("llama-non-swa", &llama_gguf("llama", None));
+    assert!(!(0..non_swa_cfg.n_layer).any(|l| non_swa_cfg.is_swa_layer(l)));
+
+    let mut live_ec = EngineConfig::default();
+    live_ec.device.ubatch = Some(16);
+    assert_eq!(
+        super::effective_prefill_ubatch(&cfg, &live_ec, None, true, 4),
+        4
+    );
+    assert_eq!(
+        super::effective_prefill_ubatch(&cfg, &live_ec, None, true, 0),
+        16
+    );
+    assert_eq!(
+        super::effective_prefill_ubatch(&cfg, &live_ec, None, false, 4),
+        16
+    );
+    assert_eq!(
+        super::effective_prefill_ubatch(&non_swa_cfg, &live_ec, None, true, 4),
+        16
+    );
+
+    let embd = std::sync::OnceLock::new();
+    let be = infr_cpu::CpuBackend::new();
+    const PINNED: usize = 4;
+    const CTX: usize = 256;
+    let pins = std::sync::Arc::new(crate::seam::PlacementPins::default());
+    {
+        let _scope = crate::seam::PlacementScope::enter(pins.clone());
+        crate::seam::pin_ubatch(PINNED);
+    }
+
+    let mut init_ec = EngineConfig::default();
+    init_ec.device.ubatch = None;
+    let mut slot = None;
+    {
+        let _scope = crate::seam::PlacementScope::enter(pins);
+        let init_prompt: Vec<u32> = (0..8).map(|i| (i * 3 + 1) % Q35_VOCAB as u32).collect();
+        super::generate_dense_backend(
+            &be,
+            &crate::seam::cpu_upload_bind(&be),
+            &g,
+            &cfg,
+            &init_ec,
+            TokenEmbd::new(&embd, &g, &cfg),
+            None,
+            &init_prompt,
+            0,
+            |_| {},
+            &mut slot,
+            CTX,
+            super::ForwardJob::default(),
+        )
+        .expect("init ring slot");
+    }
+    let kv = slot.as_ref().expect("slot initialized");
+    assert!(kv.kv_ring);
+    assert_eq!(kv.ubatch, PINNED);
+
+    // Run a divergent prompt on the warm slot under a larger live `ubatch_rows(ec)`:
+    // 13 tokens => pf_end = 12, which must split into 4-row chunks [0, 4, 8] rather than [0].
+    let next_prompt: Vec<u32> = (0..13).map(|i| (i * 5 + 2) % Q35_VOCAB as u32).collect();
+    let mut tap = super::PrefillTap::default();
+    assert!(crate::seam::ubatch_rows(&live_ec) > PINNED);
+    super::generate_dense_backend(
+        &be,
+        &crate::seam::cpu_upload_bind(&be),
+        &g,
+        &cfg,
+        &live_ec,
+        TokenEmbd::new(&embd, &g, &cfg),
+        None,
+        &next_prompt,
+        0,
+        |_| {},
+        &mut slot,
+        CTX,
+        super::ForwardJob {
+            prefill_logits: Some(&mut tap),
+            ..Default::default()
+        },
+    )
+    .expect("warm ring prefill under larger ubatch");
+    assert_eq!(tap.chunk_starts, vec![0, 4, 8]);
 }
 
 /// A prefill cancelled between two chunks has written ring rows for positions `cached` never

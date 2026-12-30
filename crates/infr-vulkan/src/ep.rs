@@ -202,9 +202,11 @@ fn lower_ep_graph(full: &Graph, w: usize, expected_n_expert: usize) -> Result<Lo
     let n_ops = full.ops.len();
     let mut lowered = full.clone();
 
-    // ── shrink the expert-bank and per-expert scale tensor decls to the per-rank band ─────────
+    // ── shrink the expert-bank, per-expert scale, and per-expert bias tensor decls to the
+    //    per-rank band (`router_b` stays replicated across all ranks for global top-k) ─────────
     let mut bank_tids: HashSet<TensorId> = HashSet::new();
     let mut scale_tids: HashSet<TensorId> = HashSet::new();
+    let mut bias_tids: HashSet<TensorId> = HashSet::new();
     let mut n_moe = 0usize;
     for op in &full.ops {
         if let Op::MoeFfn {
@@ -213,6 +215,9 @@ fn lower_ep_graph(full: &Graph, w: usize, expected_n_expert: usize) -> Result<Lo
             down_exps,
             in_scale,
             down_scale,
+            gate_exps_b,
+            up_exps_b,
+            down_exps_b,
             n_expert,
             ..
         } = op
@@ -237,6 +242,9 @@ fn lower_ep_graph(full: &Graph, w: usize, expected_n_expert: usize) -> Result<Lo
             }
             if let Some(tid) = down_scale {
                 scale_tids.insert(*tid);
+            }
+            for tid in [gate_exps_b, up_exps_b, down_exps_b].into_iter().flatten() {
+                bias_tids.insert(*tid);
             }
         }
     }
@@ -264,6 +272,17 @@ fn lower_ep_graph(full: &Graph, w: usize, expected_n_expert: usize) -> Result<Lo
             return Err(be(format!(
                 "ep: expert scale {} numel={n} must equal n_expert={expected_n_expert} and be \
                  divisible by world {w}",
+                tid.0
+            )));
+        }
+        decl.desc = TensorDesc::new(vec![n / w], decl.desc.dtype);
+    }
+    for &tid in &bias_tids {
+        let decl = &mut lowered.tensors[tid.0 as usize];
+        let n = decl.desc.numel();
+        if !n.is_multiple_of(w) {
+            return Err(be(format!(
+                "ep: expert bias {} numel={n} not divisible by world {w}",
                 tid.0
             )));
         }
@@ -794,6 +813,63 @@ mod tests {
         };
         assert_eq!(ep.lowered.desc(in_scale.unwrap()).numel(), 2);
         assert_eq!(ep.lowered.desc(down_scale.unwrap()).numel(), 2);
+    }
+
+    /// `gate_exps_b`, `up_exps_b`, and `down_exps_b` split by expert band across `w` ranks while
+    /// `router_b` stays full-width (`n_expert`) for replicated global top-k routing.
+    #[test]
+    fn ep_splits_expert_biases_by_band_and_keeps_router_bias_replicated() {
+        let (ne, n_expert, nff, rows) = (32usize, 4usize, 64usize, 1usize);
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+        let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::Q8_0));
+        let router_b = g.weight(TensorDesc::new(vec![n_expert], DType::F32));
+        let gate = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
+        let up = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
+        let down = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q8_0));
+        let gate_b = g.weight(TensorDesc::new(vec![n_expert, nff], DType::F32));
+        let up_b = g.weight(TensorDesc::new(vec![n_expert, nff], DType::F32));
+        let down_b = g.weight(TensorDesc::new(vec![n_expert, ne], DType::F32));
+        let y = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+        g.push(Op::MoeFfn {
+            x,
+            router_x: x,
+            router,
+            gate_exps: gate,
+            up_exps: up,
+            down_exps: down,
+            in_scale: None,
+            down_scale: None,
+            fused_gate_up: false,
+            dst: y,
+            ne: ne as u32,
+            n_expert: n_expert as u32,
+            n_used: 2,
+            n_ff_exp: nff as u32,
+            scale: 1.0,
+            act: Activation::SwigluOai,
+            gating: MoeGating::Softmax,
+            norm_w: true,
+            weight_before: false,
+            ep_band: None,
+            exp_probs_b: None,
+            router_b: Some(router_b),
+            gate_exps_b: Some(gate_b),
+            up_exps_b: Some(up_b),
+            down_exps_b: Some(down_b),
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+            swiglu_clamp: None,
+            expert_ids: None,
+            ungated: false,
+            router_ne: 0,
+        });
+
+        let ep = lower_ep_graph(&g, 2, n_expert).expect("gpt-oss biases lower cleanly under EP");
+        assert_eq!(ep.lowered.desc(router_b).numel(), n_expert);
+        assert_eq!(ep.lowered.desc(gate_b).numel(), (n_expert / 2) * nff);
+        assert_eq!(ep.lowered.desc(up_b).numel(), (n_expert / 2) * nff);
+        assert_eq!(ep.lowered.desc(down_b).numel(), (n_expert / 2) * ne);
     }
 
     /// A single-op graph ending in `Op::MoeFfn` (writing directly to a graph `Output`) keeps its

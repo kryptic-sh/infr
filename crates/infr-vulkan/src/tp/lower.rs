@@ -143,7 +143,13 @@ pub(super) fn lower_tp_graph(
                 // The cache tensor is a per-rank KV shard (state already Sharded from binding).
                 state.insert(cache, Shard::Sharded);
             }
-            Op::Attention { q, dst, comp, .. } => {
+            Op::Attention {
+                q,
+                dst,
+                comp,
+                sinks,
+                ..
+            } => {
                 // The compressed cache would need the same per-rank head split as the raw
                 // one, which nothing allocates.
                 require(
@@ -152,6 +158,22 @@ pub(super) fn lower_tp_graph(
                     "an Attention compressed segment is unsupported under TP",
                 )?;
                 let sq = shard_of(&state, q);
+                if let Some(sk) = sinks {
+                    let want = if sq == Shard::Sharded {
+                        TpRole::Column
+                    } else {
+                        TpRole::Replicated
+                    };
+                    require(
+                        weight_role(sk) == want,
+                        i,
+                        if sq == Shard::Sharded {
+                            "Attention sinks must be column-sharded by head under TP"
+                        } else {
+                            "replicated Attention sinks must be replicated under TP"
+                        },
+                    )?;
+                }
                 if sq == Shard::Sharded
                     && let Op::Attention { n_head, n_kv, .. } = &mut *op
                 {

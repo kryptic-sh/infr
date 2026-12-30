@@ -249,13 +249,6 @@ fn open_vulkan_devices(
 /// its own guard (it REQUIRES MoE).
 #[cfg(vulkan_backend)]
 pub(super) fn dense_multi_gpu_guard(cfg: &Config, label: &str) -> AResult<()> {
-    // Ahead of the MoE refusal, whose advice (expert parallelism) refuses gpt-oss too.
-    if cfg.gpt_oss {
-        return Err(anyhow!(
-            "{label} does not support gpt-oss: its biases and attention sinks have no multi-GPU \
-             route"
-        ));
-    }
     if cfg.moe.is_some() {
         return Err(anyhow!(
             "{label} supports dense models only; this is an MoE model — use INFR_EXPERT_PARALLEL"

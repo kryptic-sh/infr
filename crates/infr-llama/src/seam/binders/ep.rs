@@ -21,13 +21,24 @@ fn is_expert_scale_bank(name: &str) -> bool {
         || name.ends_with("ffn_gate_up_exps.scale")
 }
 
+/// Per-expert bias tables (`gpt-oss`: `[n_ff_exp, n_expert]` / `[n_embd, n_expert]`), split by
+/// expert alongside the expert banks so each rank indexes its local band `0..n_expert/W`. The
+/// router bias (`ffn_gate_inp.bias`) is intentionally excluded: routing runs over the full
+/// `n_expert` on every rank, so it stays replicated.
+fn is_expert_bias_bank(name: &str) -> bool {
+    name.ends_with("ffn_gate_exps.bias")
+        || name.ends_with("ffn_up_exps.bias")
+        || name.ends_with("ffn_down_exps.bias")
+}
+
 /// A device-aware [`BindWeight`] for Expert Parallelism: the stacked expert banks
-/// (`ffn_{gate,up,down}_exps`) and their per-expert `.scale` tables are split by EXPERT — rank
-/// `r` of `world` gets the contiguous band `[r·E/W, (r+1)·E/W)` (each per-expert slice is
-/// `nbytes/n_expert`, block-aligned, so a whole-band cut never splits a quant block) and uploads
-/// ONLY that band; every other weight (router, attention, norms, embeddings, the LM head) is
-/// REPLICATED to every rank. Each slice/replica is padded to u32 alignment and uploaded to its
-/// rank's device, returned as an `infr_vulkan::EpBuffer`.
+/// (`ffn_{gate,up,down}_exps`), their per-expert `.scale` tables, and their per-expert `.bias`
+/// tables are split by EXPERT — rank `r` of `world` gets the contiguous band `[r·E/W, (r+1)·E/W)`
+/// (each per-expert slice is `nbytes/n_expert`, block-aligned, so a whole-band cut never splits a
+/// quant block) and uploads ONLY that band; every other weight (router, router bias, attention,
+/// attention sinks, norms, embeddings, the LM head) is REPLICATED to every rank. Each
+/// slice/replica is padded to u32 alignment and uploaded to its rank's device, returned as an
+/// `infr_vulkan::EpBuffer`.
 pub fn expert_parallel_binder<'a>(
     ep: &'a infr_vulkan::ExpertParallelBackend,
     g: &'a Gguf,
@@ -36,7 +47,7 @@ pub fn expert_parallel_binder<'a>(
     let world = ep.world();
     let n_expert = cfg.moe.as_ref().map_or(0, |m| m.n_expert).max(1);
     Box::new(move |name: &str, tb: WBytes, dt: DType, numel: usize| {
-        if is_expert_bank(name) || is_expert_scale_bank(name) {
+        if is_expert_bank(name) || is_expert_scale_bank(name) || is_expert_bias_bank(name) {
             // Split the bank by expert. The stacked bank is `n_expert` contiguous per-expert slices
             // (the arena kernels index `arena + expert·stride`), so band `[r·nl, (r+1)·nl)` is a
             // contiguous byte range and its per-expert element cap is `numel/n_expert`.
@@ -112,12 +123,6 @@ pub fn expert_parallel_guard(cfg: &Config) -> AResult<&crate::MoeConfig> {
              INFR_TENSOR_PARALLEL or INFR_PIPELINE)"
         ));
     };
-    if cfg.gpt_oss {
-        return Err(anyhow!(
-            "INFR_EXPERT_PARALLEL does not support gpt-oss: its router and expert biases are not \
-             split with the experts"
-        ));
-    }
     if cfg.qwen35 {
         return Err(anyhow!(
             "INFR_EXPERT_PARALLEL does not yet support qwen35 (DeltaNet recurrent-state replication \
@@ -210,4 +215,34 @@ pub fn generate_moe_vulkan_ep(
     run_dense_oneshot(
         &ep, &*bind, g, cfg, ec, token_embd, ple, prompt, max_new, on_token,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ep_shards_per_expert_biases_and_replicates_router_bias_and_sinks() {
+        for name in [
+            "blk.0.ffn_gate_exps.bias",
+            "blk.3.ffn_up_exps.bias",
+            "blk.7.ffn_down_exps.bias",
+        ] {
+            assert!(
+                is_expert_bias_bank(name),
+                "{name} must be band-sharded across EP ranks"
+            );
+        }
+        for name in [
+            "blk.0.ffn_gate_inp.bias",
+            "blk.0.attn_sinks.weight",
+            "blk.0.attn_q.bias",
+            "blk.0.attn_output.bias",
+        ] {
+            assert!(
+                !is_expert_bias_bank(name),
+                "{name} must stay replicated across EP ranks"
+            );
+        }
+    }
 }

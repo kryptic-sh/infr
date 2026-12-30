@@ -16,8 +16,8 @@ pub fn tensor_parallel_devices(ec: &EngineConfig) -> Option<&[usize]> {
 /// (for the row-parallel byte stride). `None` = replicated (norms, biases, embeddings, the LM
 /// head).
 ///
-/// Column-parallel (sliced by output rows): q/k/v/gate/up. Row-parallel (sliced by input columns):
-/// attn_output / ffn_down.
+/// Column-parallel (sliced by output rows): q/k/v/attn_sinks/gate/up. Row-parallel (sliced by
+/// input columns): attn_output / ffn_down.
 pub fn tp_weight_role(name: &str, cfg: &Config) -> Option<(infr_vulkan::TpRole, usize)> {
     let layer = name
         .strip_prefix("blk.")
@@ -33,6 +33,7 @@ pub fn tp_weight_role(name: &str, cfg: &Config) -> Option<(infr_vulkan::TpRole, 
     let nff = cfg.layer_n_ff(l);
     match after {
         "attn_q" | "attn_k" | "attn_v" | "attn_qkv" => Some((infr_vulkan::TpRole::Column, ne)),
+        "attn_sinks" => Some((infr_vulkan::TpRole::Column, 1)),
         "ffn_gate" | "ffn_up" => Some((infr_vulkan::TpRole::Column, ne)),
         "attn_output" => Some((infr_vulkan::TpRole::Row, qrow)),
         "ffn_down" => Some((infr_vulkan::TpRole::Row, nff)),
@@ -249,11 +250,11 @@ fn tp_slice_row(bytes: &[u8], dt: DType, in_f: usize, r: usize, world: usize) ->
     Ok(out)
 }
 
-/// A device-aware [`BindWeight`] for tensor parallelism: q/k/v/gate/up are COLUMN-sliced (output
-/// rows), attn_output/ffn_down are ROW-sliced (input columns) and each rank uploads only its slice;
-/// norms/biases/embeddings/lm_head are REPLICATED to every rank. Each slice is padded to u32
-/// alignment and uploaded to its rank's device, returned as an `infr_vulkan::TpBuffer` carrying the
-/// device role the TP lowering reads.
+/// A device-aware [`BindWeight`] for tensor parallelism: q/k/v/attn_sinks/gate/up are
+/// COLUMN-sliced (output rows / heads), attn_output/ffn_down are ROW-sliced (input columns) and
+/// each rank uploads only its slice; norms/biases/embeddings/lm_head are REPLICATED to every rank.
+/// Each slice is padded to u32 alignment and uploaded to its rank's device, returned as an
+/// `infr_vulkan::TpBuffer` carrying the device role the TP lowering reads.
 pub fn tensor_parallel_binder<'a>(
     tp: &'a infr_vulkan::TensorParallelBackend,
     g: &'a Gguf,
@@ -590,5 +591,32 @@ mod tests {
             msg.contains("not divisible by world 2"),
             "unexpected error: {msg}"
         );
+    }
+
+    #[test]
+    fn attn_sinks_column_sharding_splits_heads_across_ranks() {
+        let cfg = test_cfg(8, 4, 2, 2, 16);
+        assert_eq!(
+            tp_weight_role("blk.0.attn_sinks.weight", &cfg),
+            Some((infr_vulkan::TpRole::Column, 1))
+        );
+        let sinks = [1.5f32, -2.0, 3.25, 0.5];
+        let bytes: Vec<u8> = sinks.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let tb = WBytes::Owned(bytes);
+
+        let r0 = tp_slice_column_wbytes("blk.0.attn_sinks.weight", &tb, DType::F32, 1, &cfg, 0, 2)
+            .expect("rank 0 sinks");
+        let r1 = tp_slice_column_wbytes("blk.0.attn_sinks.weight", &tb, DType::F32, 1, &cfg, 1, 2)
+            .expect("rank 1 sinks");
+        let want_r0: Vec<u8> = [1.5f32, -2.0]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        let want_r1: Vec<u8> = [3.25f32, 0.5]
+            .iter()
+            .flat_map(|v| v.to_le_bytes())
+            .collect();
+        assert_eq!(r0, want_r0);
+        assert_eq!(r1, want_r1);
     }
 }

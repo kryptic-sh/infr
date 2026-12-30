@@ -1042,3 +1042,114 @@ fn sharded_copy_strided_rejects_width_or_offset_not_divisible_by_world() {
         );
     }
 }
+
+/// `Op::Attention` with `sinks: Some(_)` halves `sinks` alongside `n_head` when `sinks` is
+/// column-sharded by head, and refuses a replicated `sinks` tensor on sharded attention.
+#[test]
+fn tp_lowers_attention_sinks_column_sharded_by_head() {
+    use infr_core::graph::AttnMask;
+
+    let (ne, n_head, n_kv, head_dim) = (16usize, 4usize, 2usize, 4usize);
+    let qrow = n_head * head_dim;
+    let kvrow = n_kv * head_dim;
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![1, ne], DType::F32));
+    let w_q = g.weight(TensorDesc::new(vec![qrow, ne], DType::Q8_0));
+    let w_o = g.weight(TensorDesc::new(vec![ne, qrow], DType::Q8_0));
+    let sinks = g.weight(TensorDesc::new(vec![n_head], DType::F32));
+    let k_cache = g.input(TensorDesc::new(vec![4, kvrow], DType::F16));
+    let v_cache = g.input(TensorDesc::new(vec![4, kvrow], DType::F16));
+    let q = g.internal(TensorDesc::new(vec![1, qrow], DType::F32));
+    let attn_out = g.internal(TensorDesc::new(vec![1, qrow], DType::F32));
+    let y = g.output(TensorDesc::new(vec![1, ne], DType::F32));
+
+    g.push(Op::Linear {
+        x,
+        weight: w_q,
+        dst: q,
+        m: 1,
+        in_f: ne as u32,
+        out_f: qrow as u32,
+        w_off: 0,
+    });
+    g.push(Op::Attention {
+        q,
+        k_cache,
+        v_cache,
+        dst: attn_out,
+        rows: 1,
+        kv_len: 1,
+        n_head: n_head as u32,
+        n_kv: n_kv as u32,
+        head_dim: head_dim as u32,
+        scale: 0.5,
+        mask: AttnMask::Causal,
+        pos: 0,
+        sinks: Some(sinks),
+        key_bias: None,
+        comp: None,
+    });
+    g.push(Op::Linear {
+        x: attn_out,
+        weight: w_o,
+        dst: y,
+        m: 1,
+        in_f: qrow as u32,
+        out_f: ne as u32,
+        w_off: 0,
+    });
+
+    let is_kv = |tid| tid == k_cache || tid == v_cache;
+    let lowered = lower_tp_graph(
+        &g,
+        2,
+        |tid| {
+            if tid == w_q || tid == sinks {
+                TpRole::Column
+            } else if tid == w_o {
+                TpRole::Row
+            } else {
+                TpRole::Replicated
+            }
+        },
+        is_kv,
+    )
+    .expect("column-sharded attention sinks must lower cleanly under TP");
+
+    assert_eq!(lowered.lowered.desc(sinks).numel(), n_head / 2);
+    match lowered.lowered.ops[1] {
+        Op::Attention {
+            n_head: nh,
+            n_kv: nkv,
+            sinks: sk,
+            ..
+        } => {
+            assert_eq!(nh, (n_head / 2) as u32);
+            assert_eq!(nkv, (n_kv / 2) as u32);
+            assert_eq!(sk, Some(sinks));
+        }
+        ref other => panic!("expected Attention at op 1, got {other:?}"),
+    }
+
+    let err = lower_tp_graph(
+        &g,
+        2,
+        |tid| {
+            if tid == w_q {
+                TpRole::Column
+            } else if tid == w_o {
+                TpRole::Row
+            } else {
+                TpRole::Replicated
+            }
+        },
+        is_kv,
+    )
+    .err()
+    .expect("replicated sinks on sharded attention must be refused");
+    assert!(
+        err.to_string()
+            .contains("Attention sinks must be column-sharded"),
+        "unexpected error: {err}"
+    );
+}

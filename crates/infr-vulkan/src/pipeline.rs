@@ -1000,4 +1000,156 @@ mod tests {
         assert_eq!(op_dev, vec![0, 0, 1, 1, 1, 1]);
         assert_eq!(ends, vec![2, 6]);
     }
+
+    /// Pipeline partitioning forwards `Op::Attention { sinks: Some(_) }` and `Op::MoeFfn` with
+    /// `Activation::SwigluOai` and all router/expert biases intact on the owning stage, and
+    /// refuses a sink or bias placed on a different device than the layer it belongs to.
+    #[test]
+    fn pipeline_partition_forwards_attention_sinks_and_moe_biases_on_owning_stage() {
+        use infr_core::graph::{Activation, AttnMask, MoeGating, Op};
+        use infr_core::tensor::TensorDesc;
+
+        let (ne, n_head, n_kv, hd, n_expert, nff) =
+            (16usize, 4usize, 2usize, 4usize, 4usize, 16usize);
+        let mut g = Graph::new();
+        let hidden = g.input(TensorDesc::new(vec![1, ne], DType::F32));
+        let k_cache = g.input(TensorDesc::new(vec![4, n_kv * hd], DType::F16));
+        let v_cache = g.input(TensorDesc::new(vec![4, n_kv * hd], DType::F16));
+        let sinks = g.weight(TensorDesc::new(vec![n_head], DType::F32));
+        let attn_out = g.internal(TensorDesc::new(vec![1, ne], DType::F32));
+        let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::Q8_0));
+        let router_b = g.weight(TensorDesc::new(vec![n_expert], DType::F32));
+        let gate = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
+        let up = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0));
+        let down = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q8_0));
+        let gate_b = g.weight(TensorDesc::new(vec![n_expert, nff], DType::F32));
+        let up_b = g.weight(TensorDesc::new(vec![n_expert, nff], DType::F32));
+        let down_b = g.weight(TensorDesc::new(vec![n_expert, ne], DType::F32));
+        let out = g.output(TensorDesc::new(vec![1, ne], DType::F32));
+
+        // Stage 0: Attention with sinks -> writes replicated `hidden`
+        g.push(Op::Attention {
+            q: hidden,
+            k_cache,
+            v_cache,
+            dst: attn_out,
+            rows: 1,
+            kv_len: 1,
+            n_head: n_head as u32,
+            n_kv: n_kv as u32,
+            head_dim: hd as u32,
+            scale: 0.5,
+            mask: AttnMask::Causal,
+            pos: 0,
+            sinks: Some(sinks),
+            key_bias: None,
+            comp: None,
+        });
+        g.push(Op::Add {
+            a: hidden,
+            b: attn_out,
+            dst: hidden,
+            n: ne as u32,
+        });
+        // Stage 1: SwigluOai MoeFfn with router + per-expert biases
+        g.push(Op::MoeFfn {
+            x: hidden,
+            router_x: hidden,
+            router,
+            gate_exps: gate,
+            up_exps: up,
+            down_exps: down,
+            in_scale: None,
+            down_scale: None,
+            fused_gate_up: false,
+            dst: out,
+            ne: ne as u32,
+            n_expert: n_expert as u32,
+            n_used: 2,
+            n_ff_exp: nff as u32,
+            scale: 1.0,
+            act: Activation::SwigluOai,
+            gating: MoeGating::Softmax,
+            norm_w: true,
+            weight_before: false,
+            ep_band: None,
+            exp_probs_b: None,
+            router_b: Some(router_b),
+            gate_exps_b: Some(gate_b),
+            up_exps_b: Some(up_b),
+            down_exps_b: Some(down_b),
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+            swiglu_clamp: None,
+            expert_ids: None,
+            ungated: false,
+            router_ne: 0,
+        });
+
+        crate::adapter::check_multi_device_fields(&g)
+            .expect("pipeline multi-device check accepts sinks and gpt-oss MoE biases");
+
+        let stage_of = |tid: TensorId| -> Option<usize> {
+            if tid == k_cache || tid == v_cache || tid == sinks {
+                Some(0)
+            } else if tid == router
+                || tid == router_b
+                || tid == gate
+                || tid == up
+                || tid == down
+                || tid == gate_b
+                || tid == up_b
+                || tid == down_b
+                || tid == out
+            {
+                Some(1)
+            } else {
+                None
+            }
+        };
+        let (op_dev, ends) = partition_pipeline_ops(&g, |tid| Ok(stage_of(tid)))
+            .expect("sinks on stage 0 and biased MoeFfn on stage 1 partition cleanly");
+        assert_eq!(op_dev, vec![0, 0, 1]);
+        assert_eq!(ends, vec![2, 3]);
+
+        // Stage 0 segment preserves `sinks` untouched; stage 1 preserves all four biases untouched.
+        let seg0 = crate::multi::segment(&g, 0..2);
+        assert!(matches!(seg0.ops[0], Op::Attention { sinks: Some(sk), .. } if sk == sinks));
+        let seg1 = crate::multi::segment(&g, 2..3);
+        assert!(matches!(
+            seg1.ops[0],
+            Op::MoeFfn {
+                act: Activation::SwigluOai,
+                router_b: Some(rb),
+                gate_exps_b: Some(gb),
+                up_exps_b: Some(ub),
+                down_exps_b: Some(db),
+                ..
+            } if rb == router_b && gb == gate_b && ub == up_b && db == down_b
+        ));
+
+        // Misplacing `down_exps_b` onto stage 0 while the rest of MoeFfn is on stage 1 is refused.
+        let err = partition_pipeline_ops(&g, |tid| {
+            Ok(if tid == down_b {
+                Some(0)
+            } else {
+                stage_of(tid)
+            })
+        })
+        .expect_err("misplaced down_exps_b must be refused as a cross-device operand");
+        assert!(
+            err.to_string().contains("reads operands on two devices"),
+            "{err}"
+        );
+
+        // Misplacing `sinks` onto stage 1 while the rest of Attention is on stage 0 is refused.
+        let err = partition_pipeline_ops(&g, |tid| {
+            Ok(if tid == sinks { Some(1) } else { stage_of(tid) })
+        })
+        .expect_err("misplaced sinks must be refused as a cross-device operand");
+        assert!(
+            err.to_string().contains("reads operands on two devices"),
+            "{err}"
+        );
+    }
 }

@@ -113,6 +113,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Multi-GPU Vulkan EP, TP, and pipeline support for `gpt-oss` gated biases and
+  attention sinks** — band-sharded `ffn_{gate,up,down}_exps.bias` alongside
+  expert weights in `ExpertParallelBackend` while keeping `ffn_gate_inp.bias`
+  and `attn_sinks.weight` replicated, added column-sharded `attn_sinks.weight`
+  support in tensor parallel and owning-stage forwarding in pipeline parallel,
+  and lifted the `gpt-oss` EP and dense multi-GPU load guards (verified with
+  2-rank vs 1-rank EP GPU parity).
 - **Expanded `infr launch` harness presets and `exec` escape hatch** — added
   built-in `infr launch` presets for `aider`, `goose`, `qwen`, `openhands`,
   `hermes`, `pi`, `omp`, `crush`, and `vibe` (using env/flags or owner-only

@@ -139,16 +139,9 @@ impl SeamModel {
         let vk = open_backend(dev, self.ecfg.clone())?;
         // The fit may pin this session's prefill chunk, so it runs under THIS session's
         // placement scope, as in `vulkan_session_default_on`.
-        let pins = std::sync::Arc::new(
-            crate::seam::PlacementPins::for_model(
-                &vk.capabilities(),
-                &self.cfg,
-                crate::seam::moe_experts_run_int8(&vk),
-            )
-            .with_decode_logits_of(&vk)
-            .with_act_arena(vk.act_arena())
-            .with_score_tile(vk.attn_score_tile()),
-        );
+        let pins = std::sync::Arc::new(crate::seam::PlacementPins::for_vulkan_session(
+            &vk, &self.cfg,
+        ));
         let scope = crate::seam::PlacementScope::enter(pins.clone());
         let rung = self.fit_explicit_ctx(&vk, max_ctx, 1);
         let refused = self.refuse_explicit_ctx(&vk, max_ctx, 1, rung);
@@ -185,16 +178,9 @@ impl SeamModel {
         let vk = open_backend(dev, self.ecfg.clone())?;
         // The clamp may pin this session's prefill chunk — do it under THIS session's placement
         // scope so the decision lands on its own pins, not a process-global cell.
-        let pins = std::sync::Arc::new(
-            crate::seam::PlacementPins::for_model(
-                &vk.capabilities(),
-                &self.cfg,
-                crate::seam::moe_experts_run_int8(&vk),
-            )
-            .with_decode_logits_of(&vk)
-            .with_act_arena(vk.act_arena())
-            .with_score_tile(vk.attn_score_tile()),
-        );
+        let pins = std::sync::Arc::new(crate::seam::PlacementPins::for_vulkan_session(
+            &vk, &self.cfg,
+        ));
         let scope = crate::seam::PlacementScope::enter(pins.clone());
         let max_ctx = self.clamp_default_ctx(&vk, self.session_ctx(self.cfg.n_ctx_train));
         drop(scope);
@@ -228,16 +214,9 @@ impl SeamModel {
     ) -> Result<DenseVulkanSession> {
         crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "vulkan")?;
         let vk = open_backend(dev, self.ecfg.clone())?;
-        let pins = std::sync::Arc::new(
-            crate::seam::PlacementPins::for_model(
-                &vk.capabilities(),
-                &self.cfg,
-                crate::seam::moe_experts_run_int8(&vk),
-            )
-            .with_decode_logits_of(&vk)
-            .with_act_arena(vk.act_arena())
-            .with_score_tile(vk.attn_score_tile()),
-        );
+        let pins = std::sync::Arc::new(crate::seam::PlacementPins::for_vulkan_session(
+            &vk, &self.cfg,
+        ));
         let scope = crate::seam::PlacementScope::enter(pins.clone());
         // A pure recurrent-state arch has no per-token KV to size a fraction of — fall back to
         // the trained context (same shape as the default path's `kv_per_tok == 0` escape).

@@ -159,17 +159,17 @@ use placement::{ACT_RESERVE_PAD, default_ubatch_rows};
 #[cfg(test)]
 pub(crate) use placement::{
     DENSE_UBATCH_LADDER, HOST_LAYER_MAJOR_MIN_ROWS, NONFA_TILE_BIND_MAX_BYTES,
-    POST_KV_DEVICE_RESERVE, dense_act_reserve_for, moe_small_m_chunk_cap,
+    POST_KV_DEVICE_RESERVE, dense_act_reserve_at, dense_act_reserve_for, dense_act_reserve_for_kv,
+    moe_experts_run_int8, moe_small_m_chunk_cap,
 };
 pub(crate) use placement::{
     PlacementPins, PlacementScope, claim_act_over_reserve_report, debug_assert_pins_for,
-    debug_assert_scope_for, dense_act_reserve_at, enter_backend_scope, enter_model_scope,
+    debug_assert_scope_for, dense_act_reserve_with_kv, enter_backend_scope, enter_model_scope,
     extra_slot_logits_rows, forced_layer_major_bytes, host_layer_major, host_ple_pinned,
     host_tier_bytes, kv_spill_priced, layer_major_act_bytes, layer_major_prefill,
     layer_major_row_bytes, layer_major_segment_rows, layer_major_segments, layer_major_this_prompt,
-    logits_row_bytes, moe_experts_run_int8, pin_model_chunk_cap, placement_room,
-    room_with_reclaimable, staging_past_reserve, ubatch_candidates, ubatch_rows,
-    ubatch_rows_parallel, user_pinned_ubatch,
+    logits_row_bytes, pin_model_chunk_cap, placement_room, room_with_reclaimable,
+    staging_past_reserve, ubatch_candidates, ubatch_rows, ubatch_rows_parallel, user_pinned_ubatch,
 };
 #[cfg(not(target_os = "macos"))]
 use placement::{

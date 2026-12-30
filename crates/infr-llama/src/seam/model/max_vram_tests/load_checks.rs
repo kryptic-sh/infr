@@ -5,7 +5,7 @@ use super::harness::{
     Heaps, MIB, heap_deltas, in_use, limited_cfg, load, qwen3_06b, qwen35_08b, reader,
     retry_if_moved, slot,
 };
-use crate::seam::{KvAlign, MIN_SESSION_CTX, dense_act_reserve_at, kv_bytes_estimate_fmt};
+use crate::seam::{KvAlign, MIN_SESSION_CTX, dense_act_reserve_with_kv, kv_bytes_estimate_fmt};
 use infr_core::DType;
 use infr_core::backend::Backend;
 
@@ -145,7 +145,7 @@ fn auto_run(path: &std::path::Path, room_mib: u64) -> AutoEnd {
     let cost = |ctx: usize| {
         kv_bytes_estimate_fmt(
             &model.cfg, ctx, kv.kv_ring, kv.ubatch, align, kv.k_fmt, kv.v_fmt,
-        ) + dense_act_reserve_at(&model.cfg, ctx, kv.ubatch)
+        ) + dense_act_reserve_with_kv(&model.cfg, ctx, kv.ubatch, kv.kv_ring, kv.k_fmt, kv.v_fmt)
     };
     let room_after = kv.room_after_load.expect("a Vulkan room");
     let check = load_check(

@@ -74,24 +74,71 @@ pub use layer_major::{
 /// [`ACT_RESERVE_PAD`], which covers the gap between the per-row terms and the measured peaks.
 /// The fused residuals' `n_embd`-wide padded GEMM destination (`padded_dst_bytes`) is added after
 /// the pad too: one buffer the layers of a forward share, priced by its size.
+/// For a non-f16 KV cache on Vulkan, the prefill dequant scratch (`kvdeq_k` / `kvdeq_v`, two
+/// bytes per element up to each layer's cache row capacity) is added after the pad too, priced by
+/// its exact size.
 ///
 /// Always taken at an EXPLICIT chunk height: every caller (the try-resident sweep, the streaming
 /// budget, the context-fit math) walks [`ubatch_candidates`] rather than assuming the default
 /// 1024-row chunk — assuming it is what let the KV-format decision and the placement decision
 /// disagree.
-pub fn dense_act_reserve_at(cfg: &Config, want_ctx: usize, ubatch: usize) -> u64 {
-    dense_act_reserve_for(cfg, want_ctx, ubatch, with_placement_pins(|p| p.act_arena))
+pub fn dense_act_reserve_with_kv(
+    cfg: &Config,
+    want_ctx: usize,
+    ubatch: usize,
+    ring: bool,
+    k_fmt: DType,
+    v_fmt: DType,
+) -> u64 {
+    dense_act_reserve_for_kv(
+        cfg,
+        want_ctx,
+        ubatch,
+        with_placement_pins(|p| p.act_arena),
+        ring,
+        k_fmt,
+        v_fmt,
+    )
 }
 
-/// [`dense_act_reserve_at`] for an explicit `act_arena` setting: when `false`, the separate-buffer
-/// baseline; when `true`, the analytical planned-arena peak (cross-layer live streams plus the
-/// peak over non-overlapping SSA per-layer phases and op-scoped `ExtraScratch`) plus un-arena'd
-/// transients (batched MoE routing/bucket buffers and DeltaNet split-scan scratch) scaled by
-/// [`ACT_ARENA_RESERVE_PAD`], plus the unpadded non-flash score tile (or what stands in for it,
-/// see [`dense_act_reserve_at`] and [`Backend::attn_score_tile`]), [`logits_row_bytes`] and the
-/// fused residuals' `n_embd`-wide padded GEMM destination (`padded_dst_bytes`, in both settings),
-/// never exceeding the separate-buffer baseline.
+/// [`dense_act_reserve_with_kv`] for default `(false, F16, F16)` KV cache settings.
+#[cfg(test)]
+pub fn dense_act_reserve_at(cfg: &Config, want_ctx: usize, ubatch: usize) -> u64 {
+    dense_act_reserve_with_kv(cfg, want_ctx, ubatch, false, DType::F16, DType::F16)
+}
+
+/// [`dense_act_reserve_for_kv`] for default `(false, F16, F16)` KV cache settings.
+#[cfg(test)]
 pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_arena: bool) -> u64 {
+    dense_act_reserve_for_kv(
+        cfg,
+        want_ctx,
+        ubatch,
+        act_arena,
+        false,
+        DType::F16,
+        DType::F16,
+    )
+}
+
+/// [`dense_act_reserve_with_kv`] for an explicit `act_arena` setting: when `false`, the
+/// separate-buffer baseline; when `true`, the analytical planned-arena peak (cross-layer live
+/// streams plus the peak over non-overlapping SSA per-layer phases and op-scoped `ExtraScratch`)
+/// plus un-arena'd transients (batched MoE routing/bucket buffers and DeltaNet split-scan scratch)
+/// scaled by [`ACT_ARENA_RESERVE_PAD`], plus the unpadded non-flash score tile (or what stands in
+/// for it, see [`dense_act_reserve_with_kv`] and [`Backend::attn_score_tile`]),
+/// [`logits_row_bytes`], the fused residuals' `n_embd`-wide padded GEMM destination
+/// (`padded_dst_bytes`, in both settings), and Vulkan's unpadded `kvdeq_k`/`kvdeq_v` f16 prepass
+/// scratch for any non-f16 KV side, never exceeding the separate-buffer baseline.
+pub fn dense_act_reserve_for_kv(
+    cfg: &Config,
+    want_ctx: usize,
+    ubatch: usize,
+    act_arena: bool,
+    ring: bool,
+    k_fmt: DType,
+    v_fmt: DType,
+) -> u64 {
     // Prefill GEMM outputs pad rows to 64 (see the Vulkan adapter's `alloc_scratch`).
     let rows = ubatch.min(want_ctx).max(1).next_multiple_of(64) as u64;
     // Attention pv accumulators: one pool per distinct (n_head, head_dim) shape.
@@ -214,11 +261,13 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
     };
     let logits = logits_row_bytes(cfg);
     let padded_dst = padded_dst_bytes(cfg, rows);
+    let kv_deq_sep = kv_deq_scratch_bytes(cfg, want_ctx, ring, ubatch, false, k_fmt, v_fmt);
     let separate = (rows * per_row * ACT_RESERVE_PAD.0 / ACT_RESERVE_PAD.1)
         .saturating_add(split_bytes)
         .saturating_add(split_shortfall)
         .saturating_add(logits)
-        .saturating_add(padded_dst);
+        .saturating_add(padded_dst)
+        .saturating_add(kv_deq_sep);
     if !act_arena {
         return separate;
     }
@@ -374,11 +423,87 @@ pub fn dense_act_reserve_for(cfg: &Config, want_ctx: usize, ubatch: usize, act_a
         .saturating_add(dn_transient)
         .saturating_mul(ACT_ARENA_RESERVE_PAD.0)
         / ACT_ARENA_RESERVE_PAD.1;
+    let kv_deq_arena = kv_deq_scratch_bytes(cfg, want_ctx, ring, ubatch, true, k_fmt, v_fmt);
     padded
         .saturating_add(attn_s_total)
+        .saturating_add(kv_deq_arena)
         .saturating_add(logits)
         .saturating_add(padded_dst)
         .min(separate)
+}
+
+/// Bytes of Vulkan KV-cache dequantization scratch (`kvdeq_k` and `kvdeq_v`) held live during
+/// prefill for `(k_fmt, v_fmt)` at `want_ctx` and chunk `ubatch`:
+/// - Each non-f16 side expands to f16 (`2` bytes/elem) up to the layer's cache row capacity
+///   ([`kv_rows_at`] with `KvRowAlign::NONE`), using the layer's per-side row width
+///   ([`kv_row_elems`]).
+/// - DeepSeek2 MLA (`has_mla`) is f16-only on GPU and never allocates `kvdeq`, and DeepSeek4
+///   shares `k_cache == v_cache` (`kv_row_elems` returns `v_row = 0`), so neither allocates
+///   `kvdeq_v`.
+/// - Under `act_arena = true`, `kvdeq_k`/`kvdeq_v` are op-local `ExtraScratch`, so layers reuse
+///   arena space and the peak is the widest single layer (`max_l (k_l + v_l)`).
+/// - Under `act_arena = false`, `ScratchPool::fallback` caches one buffer per `(tag, bytes)`, so
+///   distinct layer sizes stay live concurrently during a chunk.
+fn kv_deq_scratch_bytes(
+    cfg: &Config,
+    want_ctx: usize,
+    ring: bool,
+    ubatch: usize,
+    act_arena: bool,
+    k_fmt: DType,
+    v_fmt: DType,
+) -> u64 {
+    if cfg.has_mla() {
+        return 0;
+    }
+    let v_fmt = kv_v_fmt(cfg, k_fmt, v_fmt);
+    let deq_k = k_fmt != DType::F16;
+    let deq_v = v_fmt != DType::F16;
+    if !deq_k && !deq_v {
+        return 0;
+    }
+    // Only F16/Q8_0 caches ring; every other non-f16 format keeps full-context caches.
+    let ring = ring
+        && matches!(k_fmt, DType::F16 | DType::Q8_0)
+        && matches!(v_fmt, DType::F16 | DType::Q8_0);
+    let mut arena_peak = 0u64;
+    let mut distinct_k = std::collections::BTreeSet::new();
+    let mut distinct_v = std::collections::BTreeSet::new();
+    for l in 0..cfg.n_layer {
+        let (k_row, v_row) = kv_row_elems(cfg, l);
+        if k_row == 0 && v_row == 0 {
+            continue;
+        }
+        let rows = kv_rows_at(cfg, l, want_ctx, ring, ubatch, KvRowAlign::NONE) as u64;
+        let k_bytes = if deq_k && k_row > 0 {
+            rows.saturating_mul(k_row as u64).saturating_mul(2)
+        } else {
+            0
+        };
+        let v_bytes = if deq_v && v_row > 0 {
+            rows.saturating_mul(v_row as u64).saturating_mul(2)
+        } else {
+            0
+        };
+        if act_arena {
+            arena_peak = arena_peak.max(k_bytes.saturating_add(v_bytes));
+        } else {
+            if k_bytes > 0 {
+                distinct_k.insert(k_bytes);
+            }
+            if v_bytes > 0 {
+                distinct_v.insert(v_bytes);
+            }
+        }
+    }
+    if act_arena {
+        arena_peak
+    } else {
+        distinct_k
+            .into_iter()
+            .fold(0u64, u64::saturating_add)
+            .saturating_add(distinct_v.into_iter().fold(0u64, u64::saturating_add))
+    }
 }
 
 /// The `n_embd`-wide padded GEMM destination of the fused residuals in a prefill of `rows` (a
@@ -452,8 +577,8 @@ pub fn logits_row_bytes(cfg: &Config) -> u64 {
 }
 
 /// The decode logits rows of `n_slots` sessions on one backend beyond the first, whose row
-/// [`dense_act_reserve_at`] already prices: each slot holds a row of its own, while the activation
-/// reserve is taken once per backend.
+/// [`dense_act_reserve_with_kv`] already prices: each slot holds a row of its own, while the
+/// activation reserve is taken once per backend.
 pub fn extra_slot_logits_rows(cfg: &Config, n_slots: usize) -> u64 {
     (n_slots.max(1) as u64 - 1).saturating_mul(logits_row_bytes(cfg))
 }
@@ -464,7 +589,7 @@ pub fn extra_slot_logits_rows(cfg: &Config, n_slots: usize) -> u64 {
 /// reserve an over-estimate.
 pub const NONFA_TILE_BIND_MAX_BYTES: u64 = u32::MAX as u64;
 
-/// Safety pad on [`dense_act_reserve_at`]'s per-row terms, as `(numerator, denominator)`.
+/// Safety pad on [`dense_act_reserve_with_kv`]'s per-row terms, as `(numerator, denominator)`.
 ///
 /// **What it covers.** The terms above name the pools a forward allocates, but WHICH pools it
 /// allocates is a tier decision the Vulkan adapter takes per layer, per op, on row count / head
@@ -491,7 +616,7 @@ pub const NONFA_TILE_BIND_MAX_BYTES: u64 = u32::MAX as u64;
 /// already builds rather than re-deriving them here (docs/backlog/memory-fit-estimates-left.md).
 pub(super) const ACT_RESERVE_PAD: (u64, u64) = (3, 2);
 
-/// Safety pad on [`dense_act_reserve_for`]'s planned-arena peak and un-arena'd transients when
+/// Safety pad on [`dense_act_reserve_for_kv`]'s planned-arena peak and un-arena'd transients when
 /// `act_arena` is active, as `(numerator, denominator)` (1.15x).
 pub(super) const ACT_ARENA_RESERVE_PAD: (u64, u64) = (23, 20);
 
@@ -773,9 +898,9 @@ pub struct PlacementPins {
     /// ([`logits_row_bytes`]). `false` where the backend is not a known Vulkan one: priced.
     pub(super) logits_direct: bool,
     /// Whether the backend runs its forward passes through the planned activation arena
-    /// ([`Backend::act_arena`]), lowering [`dense_act_reserve_at`] to the planned peak.
+    /// ([`Backend::act_arena`]), lowering [`dense_act_reserve_with_kv`] to the planned peak.
     pub(super) act_arena: bool,
-    /// Whether [`dense_act_reserve_at`] prices the non-flash score tile
+    /// Whether [`dense_act_reserve_with_kv`] prices the non-flash score tile
     /// ([`Backend::attn_score_tile`]). `true` where nothing says otherwise.
     pub(super) score_tile: bool,
 }
@@ -831,6 +956,16 @@ impl PlacementPins {
         let pins = Self::for_caps(caps);
         pin_moe_chunk_cap(&pins, cfg, moe_experts_int8);
         pins
+    }
+
+    /// Session pins for a Vulkan session of `cfg` on `vk`, wiring the decode logits mode,
+    /// planned activation arena, score-tile support, and model chunk cap.
+    #[cfg(not(target_os = "macos"))]
+    pub(crate) fn for_vulkan_session(vk: &infr_vulkan::VulkanBackend, cfg: &Config) -> Self {
+        Self::for_model(&vk.capabilities(), cfg, moe_experts_run_int8(vk))
+            .with_decode_logits_of(vk)
+            .with_act_arena(vk.act_arena())
+            .with_score_tile(vk.attn_score_tile())
     }
 
     /// Whether `SeamModel::clamp_default_ctx` admitted this session via `streamed_preload_fit`.

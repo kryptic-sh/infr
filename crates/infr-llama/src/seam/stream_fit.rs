@@ -24,7 +24,7 @@ pub fn placement_ring(cfg: &Config, ec: &EngineConfig, k_fmt: DType, v_fmt: DTyp
 
 /// Bytes a FULLY-RESIDENT dense session needs at one EXPLICIT prefill chunk height and KV format
 /// pair: weights + the exact KV allocation ([`kv_bytes_estimate_fmt`]) + the activation reserve
-/// ([`dense_act_reserve_at`]). The arithmetic both the fit math and the placement sweep compare
+/// ([`dense_act_reserve_with_kv`]). The arithmetic both the fit math and the placement sweep compare
 /// against the ceiling, in one place so the two cannot price a session differently.
 #[expect(
     clippy::too_many_arguments,
@@ -44,7 +44,9 @@ pub fn dense_resident_need(
         .saturating_add(kv_bytes_estimate_fmt(
             cfg, want_ctx, ring, ubatch, align, k_fmt, v_fmt,
         ))
-        .saturating_add(dense_act_reserve_at(cfg, want_ctx, ubatch))
+        .saturating_add(dense_act_reserve_with_kv(
+            cfg, want_ctx, ubatch, ring, k_fmt, v_fmt,
+        ))
 }
 
 /// Does a fully-resident dense session at this chunk height fit the ALLOCATOR's ceiling?
@@ -195,7 +197,7 @@ pub fn stream_layer_major_bytes(
 /// layer-major prefill's residual stream ([`stream_layer_major_bytes`] — a streamed session
 /// prefills layer-major unless `paging.layer_major = false`, and those buffers are allocated AFTER
 /// the arenas out of the same VRAM), the KV cache ([`kv_bytes_estimate_fmt`]) and the per-chunk
-/// activation reserve ([`dense_act_reserve_at`]) must all fit [`VramInfo::alloc_room`].
+/// activation reserve ([`dense_act_reserve_with_kv`]) must all fit [`VramInfo::alloc_room`].
 ///
 /// The twin of [`kv_fit_ctx_for`] for a streamed dense load, on the same terms placement's
 /// streaming budget ([`dense_stream_budget_at`]) holds back. A context is accepted when it fits at
@@ -247,7 +249,7 @@ fn dense_stream_fits_at(
 ) -> bool {
     let ring = placement_ring(cfg, ec, k_fmt, v_fmt);
     let kv = kv_bytes_estimate_fmt(cfg, ctx, ring, ubatch, align, k_fmt, v_fmt);
-    let act = dense_act_reserve_at(cfg, ctx, ubatch)
+    let act = dense_act_reserve_with_kv(cfg, ctx, ubatch, ring, k_fmt, v_fmt)
         .saturating_add(stream_layer_major_bytes(cfg, ec, ctx, ubatch));
     kv.saturating_add(act) <= room
 }

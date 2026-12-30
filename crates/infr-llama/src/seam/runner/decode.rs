@@ -460,7 +460,7 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
     // recording it would corrupt the next "session cache warming" turn), and any grammar-forced
     // tokens queued past the frontier that a break left un-fed.
     *cached = resident_after_gen(&st.cur, st.last_written);
-    check_act_reserve(&cx, &caps, max_ctx, e2b);
+    check_act_reserve(&cx, &caps, max_ctx, e2b, kv_ring, k_fmt, v_fmt);
     // The promotion's safe point: every forward of this call has drained (the replay tape was
     // dropped under a gate above), so a paged MoE expert layer may be promoted into VRAM before
     // the next call. The policy itself decides — room freed since load, confirmed by a second
@@ -706,7 +706,15 @@ fn report_stages(prof: bool, prof_dec: bool, prompt_len: usize, st: &DecodeState
 }
 
 /// Compare the activation reserve the context was sized with against the peak the backend saw.
-fn check_act_reserve(cx: &DecodeCx<'_, '_>, caps: &Capabilities, max_ctx: usize, e2b: bool) {
+fn check_act_reserve(
+    cx: &DecodeCx<'_, '_>,
+    caps: &Capabilities,
+    max_ctx: usize,
+    e2b: bool,
+    kv_ring: bool,
+    k_fmt: DType,
+    v_fmt: DType,
+) {
     let DecodeCx {
         be, c, ec, bufs, ..
     } = *cx;
@@ -726,23 +734,24 @@ fn check_act_reserve(cx: &DecodeCx<'_, '_>, caps: &Capabilities, max_ctx: usize,
         // every block: `layer_major_this_prompt`) peaks below that, which is not an over-run.
         // The backend's live activations also hold every forked slot's decode logits row, and the
         // reserve prices one.
-        let reserved = crate::seam::dense_act_reserve_at(c, max_ctx, rows)
-            .saturating_add(
-                if crate::seam::layer_major_prefill(
-                    ec,
-                    caps,
-                    be.dense_paged(),
-                    super::prefill::layer_stack_spannable(c, e2b),
-                ) {
-                    crate::seam::layer_major_act_bytes(c, max_ctx, rows)
-                } else {
-                    0
-                },
-            )
-            .saturating_add(crate::seam::extra_slot_logits_rows(
-                c,
-                host_logits.live_rows(),
-            ));
+        let reserved =
+            crate::seam::dense_act_reserve_with_kv(c, max_ctx, rows, kv_ring, k_fmt, v_fmt)
+                .saturating_add(
+                    if crate::seam::layer_major_prefill(
+                        ec,
+                        caps,
+                        be.dense_paged(),
+                        super::prefill::layer_stack_spannable(c, e2b),
+                    ) {
+                        crate::seam::layer_major_act_bytes(c, max_ctx, rows)
+                    } else {
+                        0
+                    },
+                )
+                .saturating_add(crate::seam::extra_slot_logits_rows(
+                    c,
+                    host_logits.live_rows(),
+                ));
         // RUST_LOG=debug turns this into the measurement the reserve is re-fit against; the WARN
         // below is what a user sees when the prediction was wrong in the direction that hurts.
         tracing::debug!(

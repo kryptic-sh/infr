@@ -246,10 +246,13 @@ impl SeamKv {
         };
         self.depth_snapshot_bytes(be, cfg)
             .saturating_add(pending)
-            .saturating_add(crate::seam::dense_act_reserve_at(
+            .saturating_add(crate::seam::dense_act_reserve_with_kv(
                 cfg,
                 self.max_ctx,
                 self.ubatch,
+                self.kv_ring,
+                self.k_fmt,
+                self.v_fmt,
             ))
             .saturating_add(be.memory().map_or(0, |m| m.post_kv_reserve()))
     }

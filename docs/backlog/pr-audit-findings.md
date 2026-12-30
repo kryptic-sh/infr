@@ -12,13 +12,6 @@ commits from `1b292bb5` on, none fixed yet.
   refused either way. Its zeros are layer markers, so "positive" would misstate
   that key.
 
-To fix:
-
-1. **Older, lower:** the Vulkan prefill's `kvdeq_k`/`kvdeq_v` scratch for a
-   non-f16 KV side (two buffers of two bytes an element, up to the full context)
-   is priced by nothing (about 128 MiB for Qwen3-14B at 32768 tokens; not
-   checked whether `ACT_RESERVE_PAD` absorbs it).
-
 **Left from #111, #115, our rope follow-up and our MoE outlier-quantizer
 commits:**
 

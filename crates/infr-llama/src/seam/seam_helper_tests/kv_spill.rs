@@ -1126,7 +1126,7 @@ fn reclamp_never_switches_to_q8_on_its_own() {
             .iter()
             .map(|&ub| {
                 super::kv_bytes_estimate_fmt(&cfg, ctx, true, ub, super::KvAlign::NONE, k, v)
-                    + super::dense_act_reserve_at(&cfg, ctx, ub)
+                    + super::dense_act_reserve_with_kv(&cfg, ctx, ub, true, k, v)
             })
             .min()
             .expect("the ladder is not empty")
@@ -1212,7 +1212,7 @@ fn post_load_room_for(
 ) -> u64 {
     let ring = super::placement_ring(cfg, ec, k, v);
     super::kv_bytes_estimate_fmt(cfg, ctx, ring, ubatch, super::KvAlign::NONE, k, v)
-        + super::dense_act_reserve_at(cfg, ctx, ubatch)
+        + super::dense_act_reserve_with_kv(cfg, ctx, ubatch, ring, k, v)
         + super::POST_KV_DEVICE_RESERVE
 }
 
@@ -1893,7 +1893,14 @@ fn streaming_cache_override_kv_dtypes_and_overflow_off_behave_as_before() {
                 DType::Q8_0,
                 DType::Q8_0,
             )
-            + super::dense_act_reserve_at(&case.cfg, case.want, 1024);
+            + super::dense_act_reserve_with_kv(
+                &case.cfg,
+                case.want,
+                1024,
+                false,
+                DType::Q8_0,
+                DType::Q8_0,
+            );
         let need_q8_512 = case.total_weights
             + super::kv_bytes_estimate_fmt(
                 &case.cfg,
@@ -1904,7 +1911,14 @@ fn streaming_cache_override_kv_dtypes_and_overflow_off_behave_as_before() {
                 DType::Q8_0,
                 DType::Q8_0,
             )
-            + super::dense_act_reserve_at(&case.cfg, case.want, 512);
+            + super::dense_act_reserve_with_kv(
+                &case.cfg,
+                case.want,
+                512,
+                false,
+                DType::Q8_0,
+                DType::Q8_0,
+            );
         let tight_q8_vram = card_8g(need_q8_512 + (1 << 20) + card_8g(0).guard_headroom);
         assert!(
             tight_q8_vram.alloc_room() < need_q8_1024,

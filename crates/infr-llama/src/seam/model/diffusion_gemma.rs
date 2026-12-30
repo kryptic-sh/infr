@@ -7,7 +7,6 @@ use crate::seam::{
     BindWeight, DenoiseOutcome, DenoiseReq, ForwardJob, PlacementScope, ScLogits, SeamKv,
 };
 use anyhow::{Result, anyhow};
-use infr_core::backend::Backend;
 use infr_cpu::CpuBackend;
 
 /// What differs between the backends of a [`DiffusionGemmaSession`]: how weights bind, the
@@ -352,16 +351,9 @@ impl SeamModel {
         crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "vulkan")?;
         let vk = infr_vulkan::VulkanBackend::new_with(self.ecfg.clone())
             .map_err(|e| anyhow!("vulkan init: {e}"))?;
-        let pins = std::sync::Arc::new(
-            crate::seam::PlacementPins::for_model(
-                &vk.capabilities(),
-                &self.cfg,
-                crate::seam::moe_experts_run_int8(&vk),
-            )
-            .with_decode_logits_of(&vk)
-            .with_act_arena(vk.act_arena())
-            .with_score_tile(vk.attn_score_tile()),
-        );
+        let pins = std::sync::Arc::new(crate::seam::PlacementPins::for_vulkan_session(
+            &vk, &self.cfg,
+        ));
         Ok(DiffusionGemmaSession::new_vulkan(vk, pins, max_ctx))
     }
 

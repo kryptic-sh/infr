@@ -1166,3 +1166,170 @@ fn a_hybrid_model_keeps_the_full_chunk_without_the_score_tile() {
     assert_eq!(chunk(false), Some(1024));
     assert_eq!(chunk(true), Some(256));
 }
+
+/// Vulkan prefill's `kvdeq_k`/`kvdeq_v` f16 scratch adds zero bytes for an f16/f16 cache, the
+/// exact K-side bytes (`n_kv * head_dim * want_ctx * 2`) when K alone is non-f16, and both sides'
+/// bytes when both K and V are non-f16 (64 MiB per side = 128 MiB for Qwen3-14B at 32k tokens),
+/// without inflating either term by `ACT_RESERVE_PAD` or `ACT_ARENA_RESERVE_PAD`.
+#[test]
+fn act_reserve_prices_kvdeq_for_non_f16_kv() {
+    let cfg = qwen3_14b();
+    let (ctx, ubatch) = (32_768usize, 1024usize);
+    let side_bytes = (cfg.n_kv * cfg.head_dim * ctx * 2) as u64;
+    assert_eq!(side_bytes, 64 << 20);
+
+    for arena in [false, true] {
+        let base = super::dense_act_reserve_for(&cfg, ctx, ubatch, arena);
+        assert_eq!(
+            super::dense_act_reserve_for_kv(
+                &cfg,
+                ctx,
+                ubatch,
+                arena,
+                false,
+                DType::F16,
+                DType::F16
+            ),
+            base,
+            "arena={arena}: f16/f16 must add 0 kvdeq bytes"
+        );
+        for dt in [DType::Q8_0, DType::Q4_0, DType::Bf16, DType::Turbo3] {
+            assert_eq!(
+                super::dense_act_reserve_for_kv(&cfg, ctx, ubatch, arena, false, dt, DType::F16)
+                    - base,
+                side_bytes,
+                "arena={arena}, {dt:?}/f16 must add exact kvdeq_k bytes"
+            );
+            assert_eq!(
+                super::dense_act_reserve_for_kv(&cfg, ctx, ubatch, arena, false, DType::F16, dt)
+                    - base,
+                side_bytes,
+                "arena={arena}, f16/{dt:?} must add exact kvdeq_v bytes"
+            );
+            assert_eq!(
+                super::dense_act_reserve_for_kv(&cfg, ctx, ubatch, arena, false, dt, dt) - base,
+                2 * side_bytes,
+                "arena={arena}, {dt:?}/{dt:?} must add both kvdeq_k and kvdeq_v bytes"
+            );
+        }
+    }
+
+    // Scoped under `act_arena = true`, `dense_act_reserve_with_kv` prices the same term, and
+    // `kv_fit_ctx_in_budget` sees the difference: a budget sized to the f16 reserve + q8_0 KV
+    // admits 32768 tokens only without `kvdeq` and clamps below 32768 once `kvdeq` is priced.
+    let ec = EngineConfig::default();
+    let align = super::KvAlign::NONE;
+    let q8_kv =
+        super::kv_bytes_estimate_fmt(&cfg, ctx, false, ubatch, align, DType::Q8_0, DType::Q8_0);
+    let _arena_scope = PlacementScope::enter(std::sync::Arc::new(
+        PlacementPins::default().with_act_arena(true),
+    ));
+    let f16_act = super::dense_act_reserve_for(&cfg, ctx, ubatch, true);
+    let q8_act =
+        super::dense_act_reserve_with_kv(&cfg, ctx, ubatch, false, DType::Q8_0, DType::Q8_0);
+    assert_eq!(q8_act - f16_act, 2 * side_bytes);
+    let budget_without_kvdeq = q8_kv + f16_act;
+    assert!(
+        super::kv_fit_ctx_in_budget(
+            &cfg,
+            &ec,
+            budget_without_kvdeq,
+            &[ubatch],
+            align,
+            DType::Q8_0,
+            DType::Q8_0,
+        )
+        .is_some_and(|fit| fit < ctx),
+        "a budget omitting kvdeq must not fit {ctx} tokens for Q8_0 KV"
+    );
+    assert_eq!(
+        super::kv_fit_ctx_in_budget(
+            &cfg,
+            &ec,
+            q8_kv + q8_act,
+            &[ubatch],
+            align,
+            DType::Q8_0,
+            DType::Q8_0,
+        ),
+        Some(ctx)
+    );
+}
+
+/// Sliding-window ring sizing, DeepSeek4's shared K/V cache, and MLA's f16-only guard in
+/// `kvdeq` scratch pricing.
+#[test]
+fn act_reserve_prices_swa_ring_and_shared_kv_for_kvdeq() {
+    let (ctx, ubatch) = (32_768usize, 1024usize);
+
+    // Mixed SWA + full-context model (gemma3-12b) with Q8_0 ring vs non-ring Q4_0:
+    // - Arena reuses op-local `kvdeq` across layers, so peak is the full-context layer.
+    // - Separate `ScratchPool` retains distinct SWA and full sizes simultaneously during a chunk.
+    let gemma = gemma3_12b();
+    let full_side = (gemma.n_kv * gemma.head_dim * ctx * 2) as u64;
+    let ring_rows = (gemma.swa_window + ubatch).next_multiple_of(64);
+    let swa_side = (gemma.n_kv * gemma.head_dim * ring_rows * 2) as u64;
+    assert_eq!(
+        super::dense_act_reserve_for_kv(&gemma, ctx, ubatch, true, true, DType::Q8_0, DType::Q8_0)
+            - super::dense_act_reserve_for(&gemma, ctx, ubatch, true),
+        2 * full_side
+    );
+    assert_eq!(
+        super::dense_act_reserve_for_kv(&gemma, ctx, ubatch, false, true, DType::Q8_0, DType::Q8_0)
+            - super::dense_act_reserve_for(&gemma, ctx, ubatch, false),
+        2 * (swa_side + full_side)
+    );
+    // Low-bit formats do not ring even if `ring = true` is passed, so all layers match `full_side`.
+    assert_eq!(
+        super::dense_act_reserve_for_kv(&gemma, ctx, ubatch, false, true, DType::Q4_0, DType::Q4_0)
+            - super::dense_act_reserve_for(&gemma, ctx, ubatch, false),
+        2 * full_side
+    );
+
+    // Purely sliding-window model (`swa_layers` all true) with Q8_0 ring only holds `swa_side`.
+    let swa_only = Config {
+        swa_layers: vec![true; gemma.n_layer],
+        ..gemma.clone()
+    };
+    assert_eq!(
+        super::dense_act_reserve_for_kv(
+            &swa_only,
+            ctx,
+            ubatch,
+            true,
+            true,
+            DType::Q8_0,
+            DType::Q8_0
+        ) - super::dense_act_reserve_for(&swa_only, ctx, ubatch, true),
+        2 * swa_side
+    );
+
+    // DeepSeek4 aliases `v_cache = k_cache`, so `kvdeq_v` is not allocated even when K is non-f16.
+    let dsv4 = Config {
+        n_layer: 4,
+        n_head: 16,
+        n_kv: 1,
+        head_dim: 128,
+        deepseek4: true,
+        ..Default::default()
+    };
+    let dsv4_k_only = (dsv4.head_dim * ctx * 2) as u64;
+    assert_eq!(
+        super::dense_act_reserve_for_kv(&dsv4, ctx, ubatch, true, false, DType::Q8_0, DType::Q8_0)
+            - super::dense_act_reserve_for(&dsv4, ctx, ubatch, true),
+        dsv4_k_only
+    );
+
+    // DeepSeek2 MLA is f16-only on GPU and never allocates `kvdeq`.
+    let mla = Config {
+        n_layer: 4,
+        deepseek2: true,
+        kv_lora_rank: 512,
+        qk_rope_dim: 64,
+        ..Default::default()
+    };
+    assert_eq!(
+        super::dense_act_reserve_for_kv(&mla, ctx, ubatch, true, false, DType::Q8_0, DType::Q8_0),
+        super::dense_act_reserve_for(&mla, ctx, ubatch, true)
+    );
+}

@@ -740,7 +740,7 @@ pub fn kv_fit_ctx_in_budget(
     let fits = |ctx: usize| -> bool {
         cands.iter().any(|&ubatch| {
             let kv = kv_bytes_estimate_fmt(cfg, ctx, ring, ubatch, align, k_fmt, v_fmt);
-            let reserve = dense_act_reserve_at(cfg, ctx, ubatch)
+            let reserve = dense_act_reserve_with_kv(cfg, ctx, ubatch, ring, k_fmt, v_fmt)
                 .saturating_add(forced_layer_major_bytes(cfg, ec, ctx, ubatch));
             kv.saturating_add(reserve) <= budget
         })

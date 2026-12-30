@@ -727,7 +727,7 @@ fn assert_exact_boundary(
     let need = |ctx: usize, ub: usize| {
         weights
             + super::kv_bytes_estimate_fmt(cfg, ctx, ring, ub, super::KvAlign::NONE, k, v)
-            + super::dense_act_reserve_at(cfg, ctx, ub)
+            + super::dense_act_reserve_with_kv(cfg, ctx, ub, ring, k, v)
     };
     let cands = super::ubatch_candidates(ec);
     let best = |ctx: usize| cands.iter().map(|&ub| need(ctx, ub)).min().expect("ladder");

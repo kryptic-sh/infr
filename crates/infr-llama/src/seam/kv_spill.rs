@@ -6,7 +6,7 @@ use super::*;
 /// term ([`kv_spill_reserve_terms`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KvSpillReserve {
-    /// The activation reserve the fit prices ([`dense_act_reserve_at`]).
+    /// The activation reserve the fit prices ([`dense_act_reserve_with_kv`]).
     pub(crate) activations: u64,
     /// The layer-major prefill's residual stream, where placement prices one
     /// ([`layer_major_act_bytes`]).
@@ -43,8 +43,10 @@ pub fn kv_spill_reserve_terms(
     } else {
         forced_layer_major_bytes(cfg, ec, ctx, ubatch)
     };
+    let (k_fmt, v_fmt) = kv_fit_fmts(cfg, ec);
+    let ring = kv_ring_for(cfg, ec, k_fmt, v_fmt);
     KvSpillReserve {
-        activations: dense_act_reserve_at(cfg, ctx, ubatch),
+        activations: dense_act_reserve_with_kv(cfg, ctx, ubatch, ring, k_fmt, v_fmt),
         layer_major,
         driver: post_kv_reserve,
         margin: infr_core::budget::reserve_bytes(ec.kv.overflow_reserve_mib),
@@ -441,7 +443,7 @@ pub struct LiveCtx {
 /// (481 MiB), +2.43% on gemma-3-12b and +1.16% on Qwen3-14B Q4_K_M). At THIS point none of that
 /// has to be modelled: the weights, the tails and the driver's memory so far are all allocated,
 /// and the staging freed, so the live budget query prices them exactly. What remains predicted is
-/// the activation reserve ([`dense_act_reserve_at`]) and the device's post-KV reserve
+/// the activation reserve ([`dense_act_reserve_with_kv`]) and the device's post-KV reserve
 /// (`DeviceMemory::post_kv_reserve`).
 ///
 /// **Only ever shrinks**, only a context the SESSION chose, and never below the minimum
@@ -565,7 +567,9 @@ pub(super) fn reclamp_ctx_with_host(
         // same post-load rule as every other resident dense load.
         let need_at = |ub: usize| {
             kv_bytes_estimate_fmt(cfg, want_ctx, ring, ub, align, k_fmt, v_fmt)
-                .saturating_add(dense_act_reserve_at(cfg, want_ctx, ub))
+                .saturating_add(dense_act_reserve_with_kv(
+                    cfg, want_ctx, ub, ring, k_fmt, v_fmt,
+                ))
                 .saturating_add(forced_layer_major_bytes(cfg, ec, want_ctx, ub))
         };
         let (chunk, fits_budget) = match cands.iter().copied().find(|&ub| need_at(ub) <= budget) {
@@ -595,8 +599,8 @@ pub(super) fn reclamp_ctx_with_host(
     tracing::debug!(
         room_bytes = room,
         post_kv_reserve_bytes = post_kv_reserve,
-        act_reserve_bytes =
-            dense_act_reserve_at(cfg, fit, ubatch) + forced_layer_major_bytes(cfg, ec, fit, ubatch),
+        act_reserve_bytes = dense_act_reserve_with_kv(cfg, fit, ubatch, ring, k_fmt, v_fmt)
+            + forced_layer_major_bytes(cfg, ec, fit, ubatch),
         kv_bytes = kv_bytes_estimate_fmt(cfg, fit, ring, ubatch, align, k_fmt, v_fmt),
         ubatch,
         want_ctx,
@@ -632,8 +636,10 @@ pub(super) fn reclamp_ctx_with_host(
                 gib(kv_bytes_estimate_fmt(
                     cfg, ctx, ring, ubatch, align, k_fmt, v_fmt
                 )),
-                gib(dense_act_reserve_at(cfg, ctx, ubatch)
-                    + forced_layer_major_bytes(cfg, ec, ctx, ubatch)),
+                gib(
+                    dense_act_reserve_with_kv(cfg, ctx, ubatch, ring, k_fmt, v_fmt)
+                        + forced_layer_major_bytes(cfg, ec, ctx, ubatch)
+                ),
                 gib(post_kv_reserve),
             );
             Ok(served(ctx, k_fmt, v_fmt))
@@ -712,7 +718,7 @@ pub(super) fn reclamp_ctx_with_host(
         CtxRung::Refuse => {
             let floor = want_ctx.min(MIN_SESSION_CTX);
             let kv = kv_bytes_estimate_fmt(cfg, floor, ring, ubatch, align, k_fmt, v_fmt);
-            let act = dense_act_reserve_at(cfg, floor, ubatch);
+            let act = dense_act_reserve_with_kv(cfg, floor, ubatch, ring, k_fmt, v_fmt);
             let need = kv + act + post_kv_reserve;
             Err(anyhow!(
                 "this model does not fit the device's free memory: after its weights are resident \

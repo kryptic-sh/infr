@@ -595,6 +595,32 @@ fn build_model_graph_for_span(
     span: Option<std::ops::Range<usize>>,
     denoise: bool,
 ) -> (Graph, super::super::DecodeHandles) {
+    build_model_graph_for_kv(
+        spec,
+        batch,
+        start_pos,
+        max_ctx,
+        span,
+        denoise,
+        DType::F16,
+        DType::F16,
+    )
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "test helper forwarding KV dtypes into BuildCx"
+)]
+fn build_model_graph_for_kv(
+    spec: &ModelSpec,
+    batch: usize,
+    start_pos: usize,
+    max_ctx: usize,
+    span: Option<std::ops::Range<usize>>,
+    denoise: bool,
+    k_fmt: DType,
+    v_fmt: DType,
+) -> (Graph, super::super::DecodeHandles) {
     let cpu = infr_cpu::CpuBackend::new();
     let dims = model_dims(&spec.cfg);
     let n = spec.cfg.n_layer;
@@ -668,8 +694,8 @@ fn build_model_graph_for_span(
         kv_ring: spec.cfg.swa_window > 0,
         ring_ubatch: DEFAULT_PREFILL_CHUNK,
         be: &cpu,
-        k_fmt: DType::F16,
-        v_fmt: DType::F16,
+        k_fmt,
+        v_fmt,
         rf_buf: &rf_buf,
         yff_buf: &yff_buf,
         gpu_ple: false,
@@ -1555,6 +1581,68 @@ fn act_arena_reserve_covers_scratch_held_through_fused_ops() {
             assert_fused_shape_covered(mla.name, &mla.cfg, &g, batch, want_ctx, linear, |op| {
                 matches!(op, Op::CopyStrided { .. })
             });
+        }
+    }
+}
+
+/// When K or V uses a non-f16 format on Vulkan, the prefill graph's planned `ExtraScratch`
+/// includes `kvdeq_k` and/or `kvdeq_v`, pushing the real arena peak past the f16-KV reserve;
+/// `dense_act_reserve_for_kv` covers the real planned arena across built-in Vulkan fixtures.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn act_arena_reserve_covers_kvdeq_for_non_f16_kv() {
+    use crate::seam::dense_act_reserve_for_kv;
+
+    let tile_fixtures: Vec<&'static str> = infr_vulkan::builtin_fixture_ids()
+        .into_iter()
+        .filter_map(|(id, has_tile)| has_tile.then_some(id))
+        .collect();
+    assert!(!tile_fixtures.is_empty(), "expected score-tile fixtures");
+
+    let spec = qwen3_8b_spec();
+    let batch = DEFAULT_PREFILL_CHUNK;
+    let depth = 32_768usize;
+    let want_ctx = depth + batch;
+
+    for (k_fmt, v_fmt) in [(DType::Q8_0, DType::F16), (DType::Q8_0, DType::Q8_0)] {
+        let (g, _) = build_model_graph_for_kv(
+            &spec,
+            batch,
+            depth,
+            want_ctx,
+            Some(0..spec.cfg.n_layer),
+            false,
+            k_fmt,
+            v_fmt,
+        );
+        let f16_reserve = dense_act_reserve_for(&spec.cfg, want_ctx, batch, true);
+        let kvdeq_reserve =
+            dense_act_reserve_for_kv(&spec.cfg, want_ctx, batch, true, false, k_fmt, v_fmt);
+        assert!(kvdeq_reserve > f16_reserve);
+
+        for &fixture_id in &tile_fixtures {
+            let est = estimate_graph_for(&g, fixture_id, false, true);
+            let ssa_plan = plan_arena_with_scratch(
+                &est.ssa,
+                ARENA_ALIGN,
+                alloc_scratch_bytes,
+                &est.op_scratch.fixture_scratch.extra,
+            );
+            let hidden_io = (batch * spec.cfg.n_embd * 4) as u64;
+            let outside = outside_arena_transients(&spec.cfg, batch);
+            let need =
+                ssa_plan.total_bytes as u64 + hidden_io + outside + logits_row_bytes(&spec.cfg);
+            assert!(
+                kvdeq_reserve >= need,
+                "{fixture_id} ({k_fmt:?}/{v_fmt:?}): kvdeq reserve {kvdeq_reserve} < needed {need}"
+            );
+            if k_fmt != DType::F16 && v_fmt != DType::F16 {
+                assert!(
+                    need > f16_reserve,
+                    "{fixture_id} ({k_fmt:?}/{v_fmt:?}): real arena peak {need} must exceed f16 \
+                     reserve {f16_reserve} (proving the test failed before the fix)"
+                );
+            }
         }
     }
 }

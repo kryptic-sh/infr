@@ -52,7 +52,7 @@ pub(super) fn unpaged_expert_bytes(g: &Gguf, cfg: &Config, mode: infr_core::Exl3
 /// not their raw footprint), the upload staging past the reserve ([`staging_past_reserve`]), the
 /// reserve the post-load re-clamp holds for the driver's own later allocations
 /// (`vram.post_kv_reserve`), this model's KV cache (`kv`) and
-/// its activation reserve (`act`, [`dense_act_reserve_at`] at the session's context and chunk,
+/// its activation reserve (`act`, [`dense_act_reserve_with_kv`] at the session's context and chunk,
 /// the same reserve the dense placement charges, its expert scratch included), against the
 /// allocator's ceiling like every other budget here, with [`net_of_preload_weight_overhead`]
 /// netted out so the expert banks or pager arenas do not over-commit past the arena-tail and
@@ -84,7 +84,7 @@ pub fn moe_expert_budget(
 
 /// An MoE session's KV cache and activation reserve at a prefill chunk of `ubatch` rows, the two
 /// things [`moe_expert_budget`] charges beside the resident weights: the cache at the ring rows
-/// that chunk gives ([`moe_kv_estimate`]), and [`dense_act_reserve_at`] plus, when the user forced
+/// that chunk gives ([`moe_kv_estimate`]), and [`dense_act_reserve_with_kv`] plus, when the user forced
 /// layer-major prefill, its whole-prompt residual stream, as
 /// [`dense_placement_fits`](super::stream_fit::dense_placement_fits) prices them.
 pub fn moe_kv_and_act_at(
@@ -94,10 +94,12 @@ pub fn moe_kv_and_act_at(
     ubatch: usize,
     align: KvAlign,
 ) -> (u64, u64) {
+    let (k_fmt, v_fmt) = kv_fit_fmts(cfg, ec);
+    let ring = placement_ring(cfg, ec, k_fmt, v_fmt);
     let kv = moe_kv_estimate(cfg, ec, want_ctx, kv_ring_wanted(cfg, ec), ubatch, align);
     (
         kv,
-        dense_act_reserve_at(cfg, want_ctx, ubatch)
+        dense_act_reserve_with_kv(cfg, want_ctx, ubatch, ring, k_fmt, v_fmt)
             .saturating_add(forced_layer_major_bytes(cfg, ec, want_ctx, ubatch)),
     )
 }

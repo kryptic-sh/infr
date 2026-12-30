@@ -20,7 +20,7 @@ pub fn forced_layer_major_bytes(
     }
 }
 
-/// Activation bytes LAYER-MAJOR prefill holds ON TOP of [`dense_act_reserve_at`]: the residual
+/// Activation bytes LAYER-MAJOR prefill holds ON TOP of [`dense_act_reserve_with_kv`]: the residual
 /// stream for the WHOLE prompt at once — one `[ubatch, n_embd]` f32 buffer per chunk, all live
 /// across the layer boundary — where chunk-major keeps only the chunk it is running.
 ///

@@ -257,19 +257,20 @@ pub(super) trait GenBackend: Send + Sync {
         on_piece: &mut dyn FnMut(&str),
     ) -> anyhow::Result<infr_llama::GenStats>;
 
-    /// Token-id twin of [`generate`](Self::generate) for unconstrained raw completions prepared
-    /// in [`prepare_completion_for_server`]: prefills `prompt_tokens` directly without
-    /// re-tokenizing. Default decodes `prompt_tokens` and delegates to `generate` for test mocks;
-    /// every production backend overrides it.
+    /// Token-id twin of [`generate`](Self::generate) for prompts tokenized in preparation
+    /// ([`prepare_for_server`] / [`prepare_completion_for_server`]): prefills `prompt_tokens`
+    /// directly without re-tokenizing. Default decodes `prompt_tokens` and delegates to
+    /// `generate` for test mocks; every production backend overrides it.
     fn generate_ids(
         &self,
         prompt_tokens: &[u32],
         max_new: usize,
+        constraint: Option<&mut infr_llama::grammar::Constraint>,
         req: &infr_llama::sampling::RequestCtx,
         on_piece: &mut dyn FnMut(&str),
     ) -> anyhow::Result<infr_llama::GenStats> {
         let prompt = self.renderer().decode_ids(prompt_tokens)?;
-        self.generate(&prompt, max_new, None, req, on_piece)
+        self.generate(&prompt, max_new, constraint, req, on_piece)
     }
 }
 
@@ -359,16 +360,29 @@ impl GenBackend for SeamGenerator {
         &self,
         prompt_tokens: &[u32],
         max_new: usize,
+        constraint: Option<&mut infr_llama::grammar::Constraint>,
         req: &infr_llama::sampling::RequestCtx,
         on_piece: &mut dyn FnMut(&str),
     ) -> anyhow::Result<infr_llama::GenStats> {
         let mut model = lock_recovered(&self.model);
-        let out = match model.generate_ids(prompt_tokens, max_new, Some(req), on_piece) {
-            Some(res) => res,
-            None => {
-                let prompt = self.renderer.decode_ids(prompt_tokens)?;
-                model.generate(&prompt, max_new, Some(req), on_piece)
+        let out = match constraint {
+            Some(c) => {
+                match model.generate_ids_constrained(prompt_tokens, max_new, c, Some(req), on_piece)
+                {
+                    Some(res) => res,
+                    None => {
+                        let prompt = self.renderer.decode_ids(prompt_tokens)?;
+                        model.generate_constrained(&prompt, max_new, c, Some(req), on_piece)
+                    }
+                }
             }
+            None => match model.generate_ids(prompt_tokens, max_new, Some(req), on_piece) {
+                Some(res) => res,
+                None => {
+                    let prompt = self.renderer.decode_ids(prompt_tokens)?;
+                    model.generate(&prompt, max_new, Some(req), on_piece)
+                }
+            },
         };
         self.note(&**model);
         out
@@ -467,11 +481,12 @@ impl GenBackend for ParallelGenerator {
         &self,
         prompt_tokens: &[u32],
         max_new: usize,
+        constraint: Option<&mut infr_llama::grammar::Constraint>,
         req: &infr_llama::sampling::RequestCtx,
         on_piece: &mut dyn FnMut(&str),
     ) -> anyhow::Result<infr_llama::GenStats> {
         self.engine
-            .generate_ids(prompt_tokens, max_new, None, req, |p| on_piece(p))
+            .generate_ids(prompt_tokens, max_new, constraint, req, |p| on_piece(p))
     }
 }
 

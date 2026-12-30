@@ -211,6 +211,27 @@ impl ChatModel for DenseSeamChat {
         )
     }
 
+    fn generate_ids_constrained(
+        &mut self,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        constraint: &mut crate::grammar::Constraint,
+        req: Option<&crate::sampling::RequestCtx>,
+        on_piece: &mut dyn FnMut(&str),
+    ) -> Option<Result<GenStats>> {
+        Some((|| {
+            self.ensure_session()?;
+            self.model.generate_vulkan_session_tokens(
+                self.session.as_mut().expect("ensure_session opened it"),
+                prompt_tokens,
+                max_new,
+                Some(constraint),
+                req,
+                |p| on_piece(p),
+            )
+        })())
+    }
+
     fn supports_embeddings(&self) -> bool {
         true
     }

@@ -26,17 +26,22 @@ pub(super) fn request_sampling(
     }
 }
 
-/// [`GenBackend::generate`], where a reply the server's stop cut before its first token is
-/// [`infr_core::Error::Aborted`], which the server answers `503`.
+/// [`GenBackend::generate_ids`] (when `tokens` is `Some`) or [`GenBackend::generate`], where a
+/// reply the server's stop cut before its first token is [`infr_core::Error::Aborted`], which the
+/// server answers `503`.
 fn generate_reply(
     be: &dyn GenBackend,
     prompt: &str,
+    tokens: Option<&[u32]>,
     max_new: usize,
     constraint: Option<&mut infr_llama::grammar::Constraint>,
     req: &infr_llama::sampling::RequestCtx,
     on_piece: &mut dyn FnMut(&str),
 ) -> anyhow::Result<infr_llama::GenStats> {
-    let stats = be.generate(prompt, max_new, constraint, req, on_piece)?;
+    let stats = match tokens {
+        Some(ids) => be.generate_ids(ids, max_new, constraint, req, on_piece)?,
+        None => be.generate(prompt, max_new, constraint, req, on_piece)?,
+    };
     check_aborted(stats, max_new, req)
 }
 
@@ -72,7 +77,7 @@ pub(super) fn run_completion(
         cancel,
         on_text,
         on_logprob,
-        |max_new, req, on_piece| generate_reply(be, &prompt, max_new, None, req, on_piece),
+        |max_new, req, on_piece| generate_reply(be, &prompt, None, max_new, None, req, on_piece),
     )
 }
 
@@ -96,7 +101,7 @@ pub(super) fn run_completion_tokens(
         on_text,
         on_logprob,
         |max_new, req, on_piece| {
-            let stats = be.generate_ids(prompt_tokens, max_new, req, on_piece)?;
+            let stats = be.generate_ids(prompt_tokens, max_new, None, req, on_piece)?;
             check_aborted(stats, max_new, req)
         },
     )
@@ -363,6 +368,7 @@ pub(super) fn run_prepared(
     be.weights().check()?;
     let Prepared {
         prompt,
+        tokens: prompt_tokens,
         plan,
         call_format,
         declared,
@@ -410,6 +416,7 @@ pub(super) fn run_prepared(
             let gstats = generate_reply(
                 be,
                 &prompt,
+                prompt_tokens.as_deref(),
                 max_new,
                 Some(&mut constraint),
                 &req,
@@ -465,6 +472,7 @@ pub(super) fn run_prepared(
             let gstats = generate_reply(
                 be,
                 &prompt,
+                prompt_tokens.as_deref(),
                 max_new,
                 constraint.as_mut(),
                 &req,
@@ -532,6 +540,7 @@ pub(super) fn run_prepared(
             let stats = generate_reply(
                 be,
                 &prompt,
+                prompt_tokens.as_deref(),
                 max_new,
                 Some(&mut constraint),
                 &req,
@@ -607,17 +616,25 @@ pub(super) fn run_prepared(
                         }
                         stream.call_complete()
                     };
-                let stats = generate_reply(be, &prompt, max_new, None, &req, &mut |piece: &str| {
-                    let piece = reply_piece(call_format, piece);
-                    tokens.note(req.take_reply_tokens(), piece.len());
-                    let called = send(stops.push(&piece, piece_logprobs(be, &req)), &mut *od);
-                    // A stop sequence hit, or the end of the only call the reply may make,
-                    // aborts THIS sequence's decode at its next poll, freeing the GPU slot
-                    // promptly (the server's `cancel` already reaches it through `req`).
-                    if called || stops.hit() {
-                        req.abort();
-                    }
-                })
+                let stats = generate_reply(
+                    be,
+                    &prompt,
+                    prompt_tokens.as_deref(),
+                    max_new,
+                    None,
+                    &req,
+                    &mut |piece: &str| {
+                        let piece = reply_piece(call_format, piece);
+                        tokens.note(req.take_reply_tokens(), piece.len());
+                        let called = send(stops.push(&piece, piece_logprobs(be, &req)), &mut *od);
+                        // A stop sequence hit, or the end of the only call the reply may make,
+                        // aborts THIS sequence's decode at its next poll, freeing the GPU slot
+                        // promptly (the server's `cancel` already reaches it through `req`).
+                        if called || stops.hit() {
+                            req.abort();
+                        }
+                    },
+                )
                 .map_err(|e| refusal(&e, None).unwrap_or(e))?;
                 // No stop fired: whatever the matcher was holding back was never a stop prefix.
                 send(stops.flush(), &mut *od);

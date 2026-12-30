@@ -43,12 +43,13 @@ pub(super) enum Plan {
     },
 }
 
-/// A request ready to generate: its prompt, exactly as generation will see it, and how its reply
-/// is generated. Built once per request — by [`prepare_for_server`] before the request queues, or
-/// by [`run_chat`](super::reply::run_chat) for a caller that did not prepare — and consumed by
-/// [`run_prepared`](super::reply::run_prepared).
+/// A request ready to generate: its prompt, optionally pre-tokenized once by
+/// [`prepare_for_server`], and how its reply is generated. Built once per request — by
+/// [`prepare_for_server`] before the request queues, or by [`run_chat`](super::reply::run_chat)
+/// for a caller that did not prepare — and consumed by [`run_prepared`](super::reply::run_prepared).
 pub(super) struct Prepared {
     pub(super) prompt: String,
+    pub(super) tokens: Option<Vec<u32>>,
     pub(super) plan: Plan,
     /// How the model writes its tool calls, for reading the reply.
     pub(super) call_format: infr_chat::OutputFormat,
@@ -184,6 +185,7 @@ pub(super) fn prepare(
             .map_err(template_refused)?;
         return Ok(Prepared {
             prompt: format!("{prompt}{}", call_format.answer_primer()),
+            tokens: None,
             plan: Plan::ForcedCustom {
                 name: custom.name.clone(),
                 constraint,
@@ -227,6 +229,7 @@ pub(super) fn prepare(
             .map_err(template_refused)?;
         return Ok(Prepared {
             prompt: format!("{prompt}{}", call_format.call_primer()),
+            tokens: None,
             plan: Plan::ForcedTool(constraint),
             call_format,
             declared: declared(),
@@ -270,6 +273,7 @@ pub(super) fn prepare(
         );
         return Ok(Prepared {
             prompt,
+            tokens: None,
             plan: Plan::Free {
                 tools: calls,
                 thinking,
@@ -296,6 +300,7 @@ pub(super) fn prepare(
     }
     Ok(Prepared {
         prompt,
+        tokens: None,
         plan: Plan::Json { constraint, calls },
         call_format,
         declared: declared(),
@@ -471,12 +476,10 @@ fn grammar_rejected(e: anyhow::Error, param: &'static str) -> anyhow::Error {
 }
 
 /// [`infr_server::ChatGenerator::prepare`] for every serve backend: the request [`prepare`]d once,
-/// its prompt counted against the backend's limit, carried to
-/// [`infr_server::ChatGenerator::chat_prepared`] so generation renders and builds nothing again.
-///
-/// The prompt is still tokenized twice — here to count it, and inside the backend, whose
-/// `generate` takes text. Handing the ids through would take a token-input path on every backend
-/// behind `GenBackend::generate`; a request that is not prepared tokenizes once.
+/// its prompt tokenized once and counted against the backend's limit, and the token ids carried
+/// to [`infr_server::ChatGenerator::chat_prepared`] so generation renders, builds and tokenizes
+/// nothing again. A request that is not prepared (`run_chat`) leaves `tokens` empty and tokenizes
+/// once inside the backend.
 pub(super) fn prepare_for_server(
     be: &dyn GenBackend,
     messages: &[infr_chat::ChatMessage],
@@ -484,8 +487,10 @@ pub(super) fn prepare_for_server(
     tool_choice: Option<&infr_chat::ToolChoice>,
     params: &infr_server::GenParams,
 ) -> anyhow::Result<infr_server::PreparedRequest> {
-    let prepared = prepare(be, messages, tools, tool_choice, params)?;
-    let n = be.renderer().count_tokens(&prepared.prompt)?;
+    let mut prepared = prepare(be, messages, tools, tool_choice, params)?;
+    let tokens = be.renderer().encode_ids(&prepared.prompt)?;
+    let n = tokens.len();
+    prepared.tokens = Some(tokens);
     let saturate = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let ignored_fields = prepared.ignored_fields.clone();
     Ok(infr_server::PreparedRequest::new(

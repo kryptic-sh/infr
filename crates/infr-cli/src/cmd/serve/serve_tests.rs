@@ -629,9 +629,22 @@ impl GenBackend for ScriptBackend {
             ..Default::default()
         })
     }
+
+    fn generate_ids(
+        &self,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        constraint: Option<&mut infr_llama::grammar::Constraint>,
+        req: &infr_llama::sampling::RequestCtx,
+        on_piece: &mut dyn FnMut(&str),
+    ) -> anyhow::Result<infr_llama::GenStats> {
+        // Use `&self.renderer` directly so mock decodes do not increment `self.renders`.
+        let prompt = self.renderer.decode_ids(prompt_tokens)?;
+        self.generate(&prompt, max_new, constraint, req, on_piece)
+    }
 }
 
-fn params_with(format: Option<infr_server::ResponseFormat>) -> infr_server::GenParams {
+pub(super) fn params_with(format: Option<infr_server::ResponseFormat>) -> infr_server::GenParams {
     infr_server::GenParams {
         response_format: format,
         ..Default::default()

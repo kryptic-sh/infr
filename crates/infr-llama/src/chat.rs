@@ -134,6 +134,24 @@ pub trait ChatModel {
         None
     }
 
+    /// Token-id counterpart of [`generate_constrained`](Self::generate_constrained): prefill
+    /// `prompt_tokens` directly without re-tokenizing text. Returns `None` when this
+    /// implementation only takes text (test mocks); every constraint-supporting production backend
+    /// returns `Some(...)`.
+    fn generate_ids_constrained(
+        &mut self,
+        _prompt_tokens: &[u32],
+        _max_new: usize,
+        _constraint: &mut crate::grammar::Constraint,
+        _req: Option<&crate::sampling::RequestCtx>,
+        _on_piece: &mut dyn FnMut(&str),
+    ) -> Option<Result<GenStats>> {
+        if !self.supports_constraint() {
+            return Some(Err(crate::grammar::ConstraintUnsupported.into()));
+        }
+        None
+    }
+
     /// Like [`generate`](Self::generate), plus an optional per-denoise-step observable view for
     /// architectures with an internal multi-step decode inside ONE `generate` call (currently only
     /// diffusion-gemma's block-diffusion loop — [`crate::diffusion::StepView`], driving

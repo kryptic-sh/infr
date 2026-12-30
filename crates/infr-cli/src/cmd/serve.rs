@@ -22,6 +22,9 @@ mod thinking;
 #[cfg(test)]
 #[path = "serve/thinking_tests.rs"]
 mod thinking_tests;
+#[cfg(test)]
+#[path = "serve/token_ids_tests.rs"]
+mod token_ids_tests;
 
 use crate::*;
 use embeddings::{PreparedEmbeddings, prepare_embeddings_for_server, run_embeddings};

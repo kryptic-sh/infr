@@ -68,3 +68,11 @@ pub fn request_timeout(cfg: &Config) -> Option<Duration> {
     let secs = cfg.serve.request_timeout_secs;
     (secs > 0).then(|| Duration::from_secs(secs))
 }
+
+/// Optional tighter deadline for waiting on model load or a generation slot
+/// (`serve.queue_timeout_secs`). `0` (the default) returns `None`, falling back to
+/// [`request_timeout`].
+pub fn queue_timeout(cfg: &Config) -> Option<Duration> {
+    let secs = cfg.serve.queue_timeout_secs;
+    (secs > 0).then(|| Duration::from_secs(secs))
+}

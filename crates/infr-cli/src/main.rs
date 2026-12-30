@@ -300,11 +300,11 @@ fn dispatch(
             specified,
         ),
         Cmd::Serve {
-            model,
+            models,
             addr,
             parallel,
             ..
-        } => cmd_serve(&model, &addr, parallel, cfg, specified),
+        } => cmd_serve(&models, &addr, parallel, cfg, specified),
         Cmd::Launch {
             harness,
             model,

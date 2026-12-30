@@ -90,7 +90,7 @@ macro_rules! impl_config_value_fromstr {
     )*};
 }
 
-impl_config_value_fromstr!(usize, u32, u64, f32);
+impl_config_value_fromstr!(usize, u32, u64, i32, f32);
 
 impl ConfigValue for bool {
     fn parse_set(raw: &str) -> Result<Self, String> {

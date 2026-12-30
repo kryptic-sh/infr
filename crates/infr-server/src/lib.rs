@@ -94,9 +94,9 @@ mod unsupported;
 pub use infr_chat::ToolChoice;
 pub use logprobs::{ChatLogprobs, ChatTokenLogprob, ChatTokenLogprobAlt, LogprobStops, TokenText};
 pub use manager::{
-    LoadedModel, ManagedModel, ModelLoader, ModelManager, ModelPolicy, ModelResidencySnapshot,
-    ModelState, ModelStateSnapshot, ParkReason, ReplicaGroup, ResidentEngine, WaitModelError,
-    idle_sweeper,
+    LoadedModel, ManagedModel, ManagerPolicy, ModelLoader, ModelManager, ModelPolicy,
+    ModelResidencySnapshot, ModelState, ModelStateSnapshot, ParkReason, ReplicaGroup,
+    ResidentEngine, WaitModelError, idle_sweeper,
 };
 pub use oai::{
     AssistantMessage, ChatCompletionChunk, ChatCompletionResponse, ChatMessageDto, ChunkChoice,
@@ -127,7 +127,10 @@ pub use generator::{
 use generator::{complete, generate};
 #[cfg(test)]
 use limits::{DEFAULT_MAX_REPLY_TOKENS, MAX_SSE_KEEPALIVE};
-use limits::{clamp_max_tokens, max_body_bytes, max_reply_tokens, request_timeout, sse_keep_alive};
+use limits::{
+    clamp_max_tokens, max_body_bytes, max_reply_tokens, queue_timeout, request_timeout,
+    sse_keep_alive,
+};
 use oai::{CHAT_INPUT, dto_to_engine, make_id, tool_call_id, unix_ts};
 use refusal::{log_unprepared, refuse, refuse_body};
 use request::{
@@ -314,9 +317,23 @@ pub async fn serve_multi(
     serve_state(AppState::multi(entries, cfg), addr).await
 }
 
-/// Validate the `serve.*` settings for a server on `addr`. [`serve`], [`serve_listener`] and
-/// [`serve_multi`] run this before they accept; a caller with a model to load can run it first,
-/// and one that serves [`build_router`] itself must.
+/// Start the server over a pre-built [`ModelManager`] (supporting pinned resident models,
+/// lazy on-demand declared models, and idle parking).
+///
+/// # Errors
+///
+/// As [`serve`].
+pub async fn serve_manager(
+    manager: ModelManager,
+    addr: SocketAddr,
+    cfg: Arc<Config>,
+) -> anyhow::Result<()> {
+    serve_state(AppState::from_manager(manager, cfg), addr).await
+}
+
+/// Validate the `serve.*` settings for a server on `addr`. [`serve`], [`serve_listener`],
+/// [`serve_multi`] and [`serve_manager`] run this before they accept; a caller with a model to
+/// load can run it first, and one that serves [`build_router`] itself must.
 ///
 /// # Errors
 /// A setting that cannot be honoured, or a non-loopback `addr` with neither an API key nor
@@ -325,6 +342,23 @@ pub fn check_serve_config(cfg: &Config, addr: SocketAddr) -> anyhow::Result<()> 
     host::check_allowed_hosts(cfg)?;
     host::check_exposure(cfg, addr)?;
     check_prefix_cache_partition(cfg)?;
+    if cfg.serve.max_resident == Some(0) {
+        anyhow::bail!("serve.max_resident must be at least 1 (got 0)");
+    }
+    cfg.serve.models.validate().map_err(anyhow::Error::msg)?;
+    if !cfg.serve.models.is_empty()
+        && (cfg.multi.pipeline.is_some()
+            || cfg.multi.tensor_parallel.is_some()
+            || cfg.multi.expert_parallel.is_some())
+    {
+        let ids: Vec<&str> = cfg.serve.models.keys().collect();
+        anyhow::bail!(
+            "declared model(s) {} under `[serve.models.*]` cannot be combined with `[multi]` \
+             pipeline/tensor-parallel/expert-parallel splits; serve a multi-GPU split on its own \
+             with single-model `infr serve <MODEL>`",
+            ids.join(", ")
+        );
+    }
     Ok(())
 }
 

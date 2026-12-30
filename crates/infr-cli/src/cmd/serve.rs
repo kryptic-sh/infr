@@ -9,6 +9,10 @@ mod embeddings;
 #[path = "serve/embeddings_tests.rs"]
 mod embeddings_tests;
 mod generator;
+mod managed;
+#[cfg(test)]
+#[path = "serve/managed_tests.rs"]
+mod managed_tests;
 #[cfg(test)]
 #[path = "serve/messages_tests.rs"]
 mod messages_tests;
@@ -249,7 +253,7 @@ pub(super) fn prepare_server(
 }
 
 pub fn cmd_serve(
-    model: &str,
+    models: &[String],
     addr: &str,
     parallel: Option<usize>,
     cfg: &Arc<Config>,
@@ -261,41 +265,43 @@ pub fn cmd_serve(
     }
     let sockaddr: std::net::SocketAddr = addr.parse().context("invalid --addr")?;
     infr_server::check_serve_config(cfg, sockaddr)?;
-    let ready = prepare_server(model, parallel, 1, cfg, specified)?;
-    let rt = tokio::runtime::Runtime::new()?;
-    // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
-    let banner = match (ready.concurrent_ctx, ready.multi_tag.as_deref()) {
-        (Some(max_ctx), _) => format!(
-            "infr serve: {} on http://{sockaddr}  (OpenAI /v1, {} slot{} x {max_ctx} ctx)",
+    if models.len() == 1 && cfg.serve.models.is_empty() {
+        let ready = prepare_server(&models[0], parallel, 1, cfg, specified)?;
+        let rt = tokio::runtime::Runtime::new()?;
+        // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
+        let banner = match (ready.concurrent_ctx, ready.multi_tag.as_deref()) {
+            (Some(max_ctx), _) => format!(
+                "infr serve: {} on http://{sockaddr}  (OpenAI /v1, {} slot{} x {max_ctx} ctx)",
+                ready.model_id,
+                ready.n_slots,
+                if ready.n_slots == 1 { "" } else { "s" },
+            ),
+            (None, Some(tag)) => format!(
+                "infr serve: {} on http://{sockaddr}  (OpenAI /v1, {tag})",
+                ready.model_id,
+            ),
+            (None, None) => format!(
+                "infr serve: {} on http://{sockaddr}  (OpenAI /v1, agnostic seam)",
+                ready.model_id,
+            ),
+        };
+        // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
+        println!("{banner}");
+        return rt.block_on(infr_server::serve(
+            ready.generator,
             ready.model_id,
+            sockaddr,
             ready.n_slots,
-            if ready.n_slots == 1 { "" } else { "s" },
-        ),
-        (None, Some(tag)) => format!(
-            "infr serve: {} on http://{sockaddr}  (OpenAI /v1, {tag})",
-            ready.model_id,
-        ),
-        (None, None) => format!(
-            "infr serve: {} on http://{sockaddr}  (OpenAI /v1, agnostic seam)",
-            ready.model_id,
-        ),
-    };
-    // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
-    println!("{banner}");
-    rt.block_on(infr_server::serve(
-        ready.generator,
-        ready.model_id,
-        sockaddr,
-        ready.n_slots,
-        cfg.clone(),
-    ))
+            cfg.clone(),
+        ));
+    }
+    managed::cmd_serve_managed(models, sockaddr, parallel, cfg, specified)
 }
 
 /// Split a `MODEL[@VulkanN]` spec into (model_ref, Option<device_index>). The device suffix is the
 /// text after the LAST `@` when it is `VulkanN` (case-insensitive) or bare digits; anything else is
 /// treated as part of the model reference (so an `@` inside a path or HF ref is left alone).
 /// Returns an error for an `@`-suffix that looks device-shaped but isn't a valid index.
-#[cfg(any(test, vulkan_backend))]
 fn parse_model_spec(spec: &str) -> anyhow::Result<(&str, Option<usize>)> {
     let Some(at) = spec.rfind('@') else {
         return Ok((spec, None));

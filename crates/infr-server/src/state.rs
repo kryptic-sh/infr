@@ -49,6 +49,11 @@ pub struct AppState {
 impl AppState {
     /// Build server state over a pre-constructed [`ModelManager`].
     pub fn from_manager(manager: ModelManager, cfg: Arc<Config>) -> Self {
+        let manager = if manager.policy() == crate::ManagerPolicy::default() {
+            manager.with_policy(crate::ManagerPolicy::from_config(&cfg))
+        } else {
+            manager
+        };
         Self {
             manager,
             cfg,

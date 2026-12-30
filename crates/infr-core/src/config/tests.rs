@@ -3240,3 +3240,113 @@ fn multi_expert_parallel_split_parses_from_toml_env_and_set_and_rejects_invalid(
         );
     }
 }
+
+/// `[serve.models.<id>]` and the top-level residency keys parse from TOML and `--set`, fold
+/// per-field across layers without clobbering, and reject malformed values.
+#[test]
+fn serve_models_and_residency_keys_parse_fold_and_validate() {
+    let toml = r#"
+[serve]
+max_resident = 2
+min_resident_secs = 30
+switch_hold_secs = 10
+queue_timeout_secs = 45
+
+[serve.models.qwen3]
+path = "Qwen/Qwen3-0.6B-GGUF:Q4_K_M"
+dev = "Vulkan0"
+ctx = "32k"
+parallel = 2
+vram = "8G"
+min_vram = "4G"
+pin = false
+priority = 5
+idle_secs = 300
+
+[serve.models."qwen3.5"]
+path = "/models/qwen3.5.gguf"
+vram = "50%"
+pin = true
+priority = -1
+"#;
+    let (file_layer, warnings) = file::parse_str(toml, Path::new("infr.toml")).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    // `--set` overrides individual fields on an existing model without erasing other fields.
+    let cli = cli_layer(&[
+        "serve.models.qwen3.pin=true",
+        "serve.models.qwen3.idle_secs=0",
+        "serve.models.qwen3.dev=none",
+        "serve.queue_timeout_secs=15",
+    ]);
+    let cfg = Config::load_from_layers(&[file_layer, cli]);
+    assert_eq!(cfg.serve.max_resident, Some(2));
+    assert_eq!(cfg.serve.min_resident_secs, 30);
+    assert_eq!(cfg.serve.switch_hold_secs, 10);
+    assert_eq!(cfg.serve.queue_timeout_secs, 15);
+    assert_eq!(cfg.serve.models.len(), 2);
+    assert!(cfg.serve.models.validate().is_ok());
+
+    let qwen3 = cfg.serve.models.get("qwen3").expect("qwen3");
+    assert_eq!(qwen3.path, "Qwen/Qwen3-0.6B-GGUF:Q4_K_M");
+    assert_eq!(qwen3.dev, None);
+    assert_eq!(qwen3.ctx, Some(crate::SizeSpec::Bytes(32 * 1024)));
+    assert_eq!(qwen3.parallel, Some(2));
+    assert_eq!(qwen3.vram, Some(crate::SizeSpec::Bytes(8u64 << 30)));
+    assert_eq!(qwen3.min_vram, Some(crate::SizeSpec::Bytes(4u64 << 30)));
+    assert_eq!(qwen3.pin, Some(true));
+    assert_eq!(qwen3.priority, 5);
+    assert_eq!(qwen3.idle_secs, 0);
+
+    let qwen35 = cfg.serve.models.get("qwen3.5").expect("qwen3.5");
+    assert_eq!(qwen35.path, "/models/qwen3.5.gguf");
+    assert_eq!(qwen35.vram, Some(crate::SizeSpec::Percent(0.5)));
+    assert_eq!(qwen35.pin, Some(true));
+    assert_eq!(qwen35.priority, -1);
+
+    // Unknown field under a model warns in TOML and is a hard error in `--set`.
+    let (_, w) = file::parse_str(
+        "[serve.models.qwen3]\npath = \"a.gguf\"\nbogus = 1\n",
+        Path::new("infr.toml"),
+    )
+    .unwrap();
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].contains("serve.models.qwen3.bogus"), "{w:?}");
+
+    let err = cli::parse_reporting(&ConfigOverrides {
+        sets: vec!["serve.models.qwen3.bogus=1".to_string()],
+        ..Default::default()
+    })
+    .unwrap_err();
+    assert!(matches!(err, ConfigError::UnknownPath { .. }), "{err:?}");
+
+    // Bad field values are rejected.
+    for bad in [
+        "serve.models.qwen3.parallel=0",
+        "serve.models.qwen3.vram=not_a_size",
+        "serve.models.qwen3.path=",
+        "serve.models=flat",
+    ] {
+        assert!(
+            cli::parse_reporting(&ConfigOverrides {
+                sets: vec![bad.to_string()],
+                ..Default::default()
+            })
+            .is_err(),
+            "expected error for {bad}"
+        );
+    }
+
+    // Validation catches missing `path` and `min_vram > vram`.
+    let missing_path = Config::load_from_layers(&[cli_layer(&["serve.models.orphan.pin=true"])]);
+    let err = missing_path.serve.models.validate().unwrap_err();
+    assert!(err.contains("orphan"), "{err}");
+
+    let bad_vram = Config::load_from_layers(&[cli_layer(&[
+        "serve.models.m.path=m.gguf",
+        "serve.models.m.vram=4G",
+        "serve.models.m.min_vram=8G",
+    ])]);
+    let err = bad_vram.serve.models.validate().unwrap_err();
+    assert!(err.contains("min_vram"), "{err}");
+}

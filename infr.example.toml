@@ -788,6 +788,32 @@ sse_keepalive_secs = 15
 # Largest request body accepted, in bytes; a larger one is a 413.
 max_body_bytes = 2097152
 
+# Maximum simultaneously resident models per device. Unset = byte budget decides.
+# max_resident = 2
+
+# Minimum residency duration in seconds before a loaded model may be parked.
+min_resident_secs = 0
+
+# Batching hold in seconds before switching to another waiting model.
+switch_hold_secs = 0
+
+# Optional tighter deadline in seconds for waiting on a model load or generation
+# slot. 0 (the default) falls back to `request_timeout_secs`.
+queue_timeout_secs = 0
+
+# Declared multi-model table (`infr serve` without positional args, or alongside
+# positional models). Reachable via `--set serve.models.<id>.<field>=<value>`.
+# [serve.models.qwen3]
+# path = "Qwen/Qwen3-0.6B-GGUF:Q4_K_M"
+# dev = "Vulkan0"
+# ctx = "32k"
+# parallel = 2
+# vram = "8G"
+# min_vram = "4G"
+# pin = false
+# priority = 0
+# idle_secs = 300
+
 # ── debug ────────────────────────────────────────────────────────────────────
 
 [debug]

@@ -592,6 +592,33 @@ fn request_timeout_is_off_by_default_and_zero_means_unbounded() {
     assert!(RequestDeadline::arm(Duration::from_secs(u64::MAX)).is_none());
 }
 
+#[test]
+fn queue_timeout_defaults_to_none_and_check_serve_config_validates_models() {
+    let loopback: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+    let mut cfg = Config::default();
+    assert_eq!(queue_timeout(&cfg), None);
+    cfg.serve.queue_timeout_secs = 12;
+    assert_eq!(queue_timeout(&cfg), Some(Duration::from_secs(12)));
+
+    cfg.serve.max_resident = Some(0);
+    let err = check_serve_config(&cfg, loopback).unwrap_err();
+    assert!(err.to_string().contains("max_resident"), "{err}");
+    cfg.serve.max_resident = Some(2);
+
+    cfg.serve.models.insert(
+        "coder",
+        infr_core::config::ServeModelCfg {
+            path: "coder.gguf".into(),
+            ..Default::default()
+        },
+    );
+    assert!(check_serve_config(&cfg, loopback).is_ok());
+
+    cfg.multi.tensor_parallel = Some(vec![0, 1]);
+    let err = check_serve_config(&cfg, loopback).unwrap_err();
+    assert!(err.to_string().contains("coder"), "{err}");
+}
+
 /// One entry hosting `gen`, routed as `"m"` — the handler-level fixture the deadline tests
 /// need, since `non_streaming`/`streaming` take a `ModelEntry` and a deadline directly (the
 /// knob is in whole SECONDS, so driving these through the router could not stay sub-second).
@@ -615,6 +642,7 @@ pub fn test_ctx(deadline: Option<Duration>, stream: bool) -> ReqCtx {
         model_id: "m".into(),
         created: 0,
         deadline: deadline.and_then(RequestDeadline::arm),
+        queue_deadline: None,
         keep_alive: None,
         stream,
         include_usage: false,

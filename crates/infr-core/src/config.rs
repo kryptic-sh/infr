@@ -83,7 +83,7 @@ pub use sampling::{
     MAX_REPEAT_LAST_N, MIN_P_RANGE, PENALTY_RANGE, PartialSamplingCfg, SamplingCfg,
     TEMPERATURE_RANGE, TOP_P_RANGE, valid_repeat_penalty,
 };
-pub use serve::{PartialServeCfg, ServeCfg};
+pub use serve::{PartialServeCfg, ServeCfg, ServeModelCfg, ServeModelMap};
 pub use spec::{PartialSpecCfg, SpecCfg};
 pub use tune::{TuneEntry, TuneLevel, TuneMap};
 

@@ -602,7 +602,10 @@ pub enum Cmd {
     },
     /// Start the HTTP API, OpenAI's and Anthropic's Messages (auto-pulls if missing).
     Serve {
-        model: String,
+        /// Model(s) to serve (path or Hugging Face `org/repo[:quant]`). One model runs pinned and
+        /// eagerly loaded; multiple models (or none when `[serve.models.<id>]` is configured in
+        /// `infr.toml`) run under the model manager.
+        models: Vec<String>,
         #[arg(long, default_value = "127.0.0.1:8080")]
         addr: String,
         /// Concurrent generation slots (llama-server's `-np`). N requests generate at once, each

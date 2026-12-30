@@ -577,6 +577,28 @@ fn replica_score(entry: &ManagedModel) -> (bool, bool, usize, Reverse<usize>, Re
     (healthy, resident, avail, Reverse(busy), Reverse(queued))
 }
 
+/// Server-wide residency policy for [`ModelManager`], read from `[serve]`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ManagerPolicy {
+    /// Maximum simultaneously resident models per device (`None` = byte budget decides).
+    pub max_resident: Option<usize>,
+    /// Minimum residency duration before a loaded model may be parked.
+    pub min_resident: Duration,
+    /// Batching hold duration before switching to another waiting model.
+    pub switch_hold: Duration,
+}
+
+impl ManagerPolicy {
+    /// Build a server-wide residency policy from the resolved [`infr_core::config::Config`].
+    pub fn from_config(cfg: &infr_core::config::Config) -> Self {
+        Self {
+            max_resident: cfg.serve.max_resident,
+            min_resident: Duration::from_secs(cfg.serve.min_resident_secs),
+            switch_hold: Duration::from_secs(cfg.serve.switch_hold_secs),
+        }
+    }
+}
+
 /// Owns the non-empty, ordered table of [`ManagedModel`] replicas, grouped by wire model id for
 /// exact-match routing, default-model fallback, serialized lazy loading, idle parking, and
 /// least-loaded replica selection.
@@ -584,6 +606,7 @@ fn replica_score(entry: &ManagedModel) -> (bool, bool, usize, Reverse<usize>, Re
 pub struct ModelManager {
     models: Arc<Vec<ManagedModel>>,
     groups: Arc<Vec<ReplicaGroup>>,
+    policy: ManagerPolicy,
 }
 
 impl ModelManager {
@@ -603,7 +626,21 @@ impl ModelManager {
         Self {
             models: Arc::new(models),
             groups,
+            policy: ManagerPolicy::default(),
         }
+    }
+
+    /// Attach a server-wide [`ManagerPolicy`] to this manager.
+    #[must_use]
+    pub const fn with_policy(mut self, policy: ManagerPolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    /// Server-wide residency policy (`serve.max_resident`, `serve.min_resident_secs`,
+    /// `serve.switch_hold_secs`).
+    pub const fn policy(&self) -> ManagerPolicy {
+        self.policy
     }
 
     /// Build a single-model manager with one resident, pinned generator.

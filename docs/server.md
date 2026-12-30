@@ -22,6 +22,28 @@ the status endpoints. The flags and the `[serve]` configuration keys are in
 An `infr serve` and `curl` example is in the README's
 [Serving](../README.md#serving) section.
 
+### Multi-model serving (`infr serve A B` and `[serve.models.<id>]`)
+
+Passing a single model (`infr serve model.gguf`) keeps the single-model path:
+pinned, eagerly loaded at startup, and unchanged. Passing multiple positional
+models (`infr serve model-a.gguf model-b.gguf`) or declaring
+`[serve.models.<id>]` tables in `infr.toml` runs under the model manager:
+
+- Pinned models (`pin = true`, or the sole model of a one-model config) load
+  eagerly at startup and are never parked.
+- Unpinned models start in `declared` state (resolved/pulled at startup, loaded
+  on demand when the first request arrives) and park automatically after
+  `idle_secs` unused.
+- Each hosted model resolves its own recommended sampling defaults over the
+  shared base config, with explicit user overrides still winning.
+- Positional specs may carry an optional `@VulkanN` device suffix
+  (`infr serve a.gguf@Vulkan0 b.gguf@Vulkan1`).
+- Declared models under `[serve.models.*]` cannot be combined with `[multi]`
+  pipeline/TP/EP splits; serve a multi-GPU split on its own with single-model
+  `infr serve <MODEL>`.
+
+See [config.md](config.md) for all `[serve]` and `[serve.models.<id>]` keys.
+
 ## Clients and tool calling
 
 Works as a drop-in backend for OpenAI-API clients (hrdr, opencode, etc.). Tool

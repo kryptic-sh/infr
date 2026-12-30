@@ -113,6 +113,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Multi-model `infr serve` and `[serve.models.<id>]` configuration (Model
+  Manager Slice M2b)** — added keyed `[serve.models.<id>]` config tables
+  (`path`, `dev`, `ctx`, `parallel`, `vram`, `min_vram`, `pin`, `priority`,
+  `idle_secs`) reachable via TOML and `--set`, top-level `serve.max_resident`,
+  `serve.min_resident_secs`, `serve.switch_hold_secs`, and
+  `serve.queue_timeout_secs` (bounding prepare, wait-for-model, and slot wait
+  without cutting short generation), multi-model `infr serve A B` with per-model
+  sampling defaults and eager-pinned vs lazy-unpinned loading, and updated
+  `docs/config.md`, `infr.example.toml`, and `docs/server.md`.
 - **Server lazy model loading, idle parking, and wait-for-model stage (Model
   Manager Slice M2a)** — added `ModelLoader`, `ModelPolicy`, `ParkReason`,
   serialized `spawn_blocking` lazy loading (`Declared -> Loading -> Resident`),

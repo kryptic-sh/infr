@@ -160,6 +160,7 @@ pub async fn admit<P: Prompt>(
         // wall-clock budget and nothing reaches for the config from inside a blocking task.
         // `None` (the default) = no deadline.
         deadline: request_timeout(&state.cfg).and_then(RequestDeadline::arm),
+        queue_deadline: queue_timeout(&state.cfg).and_then(RequestDeadline::arm),
         keep_alive: sse_keep_alive(&state.cfg),
         stream: asked.stream,
         include_usage: asked.stream_options.is_some_and(|o| o.include_usage),

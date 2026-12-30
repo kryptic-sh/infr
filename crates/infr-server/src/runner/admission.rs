@@ -15,7 +15,7 @@ pub async fn prepare_bounded<T: Send + 'static>(
     // with it; the permit is held for exactly the preparation. The guard is the wait's part of
     // the `queued` gauge and drops with it.
     let queued = QueuedGuard::for_count(&ctx.count);
-    let acquired = match ctx.deadline {
+    let acquired = match ctx.effective_queue_deadline() {
         None => entry.prepares.clone().acquire_owned().await,
         Some(dl) => {
             if dl.expired() {
@@ -83,16 +83,18 @@ fn queue_closed(ctx: &ReqCtx) -> Failure {
 /// Wait for `entry` to become `Resident` if it has a lazy loader and is not yet loaded.
 ///
 /// Counted in both `queued` (via [`QueuedGuard`]) and per-model `waiting_model` (via
-/// `WaitingModelGuard` inside [`ManagedModel::wait_for_resident`]), and bounded by `ctx.deadline`.
+/// `WaitingModelGuard` inside [`ManagedModel::wait_for_resident`]), and bounded by
+/// `ctx.effective_queue_deadline()`.
 async fn wait_for_model(entry: &ModelEntry, ctx: &ReqCtx) -> Result<(), Failure> {
     let queued = QueuedGuard::for_count(&ctx.count);
-    let res = entry.wait_for_resident(ctx.deadline.map(|dl| dl.at)).await;
+    let qdl = ctx.effective_queue_deadline();
+    let res = entry.wait_for_resident(qdl.map(|dl| dl.at)).await;
     drop(queued);
     match res {
         Ok(_) | Err(crate::manager::WaitModelError::NoLoader) => Ok(()),
         Err(crate::manager::WaitModelError::ShuttingDown) => Err(queue_closed(ctx)),
         Err(crate::manager::WaitModelError::Timeout) => {
-            let dl = ctx.deadline.expect("timeout requires a deadline");
+            let dl = qdl.expect("timeout requires a deadline");
             Err(queue_timeout(ctx, dl, "waiting for the model to load"))
         }
         Err(crate::manager::WaitModelError::LoadFailed(err)) => {
@@ -109,7 +111,7 @@ async fn wait_for_model(entry: &ModelEntry, ctx: &ReqCtx) -> Result<(), Failure>
 /// guard is this wait's part of the `queued` gauge; it drops however the wait ends.
 async fn acquire_slot(entry: &ModelEntry, ctx: &ReqCtx) -> Result<Slot, Failure> {
     let queued = QueuedGuard::for_count(&ctx.count);
-    let acquired = match ctx.deadline {
+    let acquired = match ctx.effective_queue_deadline() {
         None => entry.slots.clone().acquire_owned().await,
         Some(dl) => {
             if dl.expired() {

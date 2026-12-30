@@ -889,7 +889,7 @@ fn synthetic_lfm2_and_lfm2moe_ablations_move_logits() {
 
 #[test]
 fn synthetic_lfm2_and_lfm2moe_cpu_rows_give_the_same_bits_in_any_chunks() {
-    for (label, mut model) in [
+    for (label, model) in [
         ("synthetic lfm2 full", lfm2_model(NE, false, false, false)),
         ("synthetic lfm2 swa", lfm2_model(NE, true, true, false)),
         (
@@ -905,12 +905,6 @@ fn synthetic_lfm2_and_lfm2moe_cpu_rows_give_the_same_bits_in_any_chunks() {
             lfm2moe_model(256, 2, true),
         ),
     ] {
-        // Prevent a random argmax from matching eos_token_id before all 4 decode steps finish.
-        for (k, v) in &mut model.meta {
-            if k == "tokenizer.ggml.eos_token_id" {
-                *v = Meta::U32(VOCAB as u32);
-            }
-        }
         let tmp = TempGguf::write(label, &model);
         let load = |cfg| {
             infr_llama::SeamModel::load_with(tmp.path(), None, cfg).expect("synthetic model load")

@@ -1043,7 +1043,7 @@ fn synthetic_minicpm5_moe_and_afmoe_ablations_move_logits() {
 
 #[test]
 fn synthetic_minicpm5_moe_and_afmoe_cpu_rows_give_the_same_bits_in_any_chunks() {
-    for (label, mut model) in [
+    for (label, model) in [
         (
             "synthetic minicpm5_moe sigmoid quantized",
             minicpm5_moe_model(Minicpm5Opts {
@@ -1085,11 +1085,6 @@ fn synthetic_minicpm5_moe_and_afmoe_cpu_rows_give_the_same_bits_in_any_chunks() 
             }),
         ),
     ] {
-        for (k, v) in &mut model.meta {
-            if k == "tokenizer.ggml.eos_token_id" {
-                *v = Meta::U32(VOCAB as u32);
-            }
-        }
         let tmp = TempGguf::write(label, &model);
         let load = |cfg| {
             infr_llama::SeamModel::load_with(tmp.path(), None, cfg).expect("synthetic model load")

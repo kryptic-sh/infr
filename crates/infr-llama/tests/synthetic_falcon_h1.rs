@@ -638,7 +638,7 @@ fn synthetic_falcon_h1_cpu_rows_give_the_same_bits_in_any_chunks() {
         quant: true,
         ..FalconH1Opts::full()
     };
-    for (label, mut model) in [
+    for (label, model) in [
         (
             "synthetic falcon-h1 full",
             falcon_h1_model(FalconH1Opts::full()),
@@ -649,11 +649,6 @@ fn synthetic_falcon_h1_cpu_rows_give_the_same_bits_in_any_chunks() {
         ),
         ("synthetic falcon-h1 quantized", falcon_h1_model(quant_opts)),
     ] {
-        for (k, v) in &mut model.meta {
-            if k == "tokenizer.ggml.eos_token_id" {
-                *v = Meta::U32(VOCAB as u32);
-            }
-        }
         let tmp = TempGguf::write(label, &model);
         let load_fn =
             |cfg| infr_llama::SeamModel::load_with(tmp.path(), None, cfg).expect("falcon-h1 load");

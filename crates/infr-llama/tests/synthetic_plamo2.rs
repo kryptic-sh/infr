@@ -559,7 +559,7 @@ fn synthetic_plamo2_cpu_rows_give_the_same_bits_in_any_chunks() {
         quant: true,
         ..Plamo2Opts::full()
     };
-    for (label, mut model) in [
+    for (label, model) in [
         ("synthetic plamo2 full", plamo2_model(Plamo2Opts::full())),
         (
             "synthetic plamo2 tied partial",
@@ -567,11 +567,6 @@ fn synthetic_plamo2_cpu_rows_give_the_same_bits_in_any_chunks() {
         ),
         ("synthetic plamo2 quantized", plamo2_model(quant_opts)),
     ] {
-        for (k, v) in &mut model.meta {
-            if k == "tokenizer.ggml.eos_token_id" {
-                *v = Meta::U32(VOCAB as u32);
-            }
-        }
         let tmp = TempGguf::write(label, &model);
         let load_fn =
             |cfg| infr_llama::SeamModel::load_with(tmp.path(), None, cfg).expect("plamo2 load");

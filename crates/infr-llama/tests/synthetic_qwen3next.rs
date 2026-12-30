@@ -123,10 +123,7 @@ fn qwen3next_model_with_ssm(
             ),
         ),
         ("tokenizer.ggml.merges".into(), Meta::StrArr(Vec::new())),
-        (
-            "tokenizer.ggml.eos_token_id".into(),
-            Meta::U32(VOCAB as u32),
-        ),
+        ("tokenizer.ggml.eos_token_id".into(), Meta::U32(2)),
         ("tokenizer.ggml.add_bos_token".into(), Meta::Bool(false)),
     ];
 

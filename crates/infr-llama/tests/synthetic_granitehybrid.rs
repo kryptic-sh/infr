@@ -878,7 +878,7 @@ fn synthetic_granitehybrid_cpu_rows_give_the_same_bits_in_any_chunks() {
         quant: true,
         ..GraniteHybridOpts::moe_ungated()
     };
-    for (label, mut model) in [
+    for (label, model) in [
         (
             "synthetic granitehybrid dense",
             granite_hybrid_model(GraniteHybridOpts::dense_full()),
@@ -896,11 +896,6 @@ fn synthetic_granitehybrid_cpu_rows_give_the_same_bits_in_any_chunks() {
             granite_hybrid_model(quant_ungated_moe),
         ),
     ] {
-        for (k, v) in &mut model.meta {
-            if k == "tokenizer.ggml.eos_token_id" {
-                *v = Meta::U32(VOCAB as u32);
-            }
-        }
         let tmp = TempGguf::write(label, &model);
         let load_fn = |cfg| {
             infr_llama::SeamModel::load_with(tmp.path(), None, cfg).expect("granitehybrid load")

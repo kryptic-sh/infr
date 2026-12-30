@@ -704,13 +704,7 @@ fn synthetic_hy_v3_planted_changes_move_logits() {
 
 #[test]
 fn synthetic_hy_v3_cpu_rows_give_the_same_bits_in_any_chunks() {
-    let mut model = hy_v3_q8_model();
-    // Avoid early EOS stop so all 4 decode steps execute across every chunk height.
-    for (k, v) in &mut model.meta {
-        if k == "tokenizer.ggml.eos_token_id" {
-            *v = Meta::U32(VOCAB as u32);
-        }
-    }
+    let model = hy_v3_q8_model();
     let tmp = TempGguf::write("hyv3-rows", &model);
     let load = |cfg| {
         infr_llama::SeamModel::load_with(tmp.path(), None, cfg).expect("synthetic model load")

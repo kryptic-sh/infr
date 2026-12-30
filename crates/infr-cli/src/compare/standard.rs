@@ -131,7 +131,7 @@ impl ModelBench {
     }
 
     /// Wrapper used by existing unit tests: runs `standard_infr_row` and records provenance.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn standard_infr(
         &self,
         cell: &Cell,
@@ -145,7 +145,7 @@ impl ModelBench {
     }
 
     /// Wrapper used by existing unit tests: runs `standard_llama_row` and records provenance.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn standard_llama(
         &self,
         cell: &Cell,

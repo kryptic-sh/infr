@@ -9,9 +9,11 @@ use cells::{Cell, model_dir_name, parse_turn, split_model_name};
 use diffusion::DG_N_GEN;
 use mtp::{mtp_speedup, should_compare_mtp};
 use record::{CompareMode, ModelSummary, RunInfo, RunProbe};
+#[cfg(all(test, unix))]
+use reps::infr_reps;
 use reps::{Figure, Rep, depth_note, rule_note};
 #[cfg(test)]
-use reps::{Run, infr_reps, llama_reps, measure, rep_secs};
+use reps::{Run, llama_reps, measure, rep_secs};
 #[cfg(test)]
 use restore::restore_ms;
 use restore::run_timing_stderr;
@@ -380,7 +382,7 @@ impl ModelBench {
     /// Both tools on `cell`, each once: llama.cpp first where its restore is matched, so that
     /// infr's reps can pause as long, else infr first. With `retry`, a tool that fails is run
     /// once more, the warning naming the cell by it.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn measure_both(&self, cell: &Cell, retry: Option<&str>) -> (anyhow::Result<Run>, Option<Run>) {
         const RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
         let llama = || {
@@ -427,7 +429,7 @@ impl ModelBench {
     }
 
     /// Measure `cell` with `infr bench` (this binary): the counted reps of its row.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn infr(&self, cell: &Cell, pause_ms: Option<f64>) -> anyhow::Result<Run> {
         let args = self.infr_cell_args(cell, pause_ms);
         let args: Vec<&str> = args.iter().map(String::as_str).collect();

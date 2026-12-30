@@ -418,7 +418,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 - [Assertions weaker than the tests' names](assertions-weaker-than-names.md)
 - [A bench test fails on a GPU time 1% over its budget](bench-budget-test-timing.md)
-- [The Actions cache is over its limit](ci-cache-over-limit.md)
 - [It is unknown whether CI runs the VNNI kernels](ci-vnni-coverage.md)
 - [Add each machine's driver and tool faults to `docs/known-issues.md`](collect-known-issues.md)
 - [CPU goldens CI does not run](cpu-goldens-not-in-ci.md)

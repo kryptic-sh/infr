@@ -186,6 +186,7 @@ jobs:
         with:
           rustflags: -D warnings
           cache-on-failure: 'false'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           fmt: 'true'
           doc: 'true'
           doc-rustdocflags: >-
@@ -226,6 +227,7 @@ jobs:
         with:
           rustflags: -D warnings
           cache-on-failure: 'false'
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Two CPU goldens on Windows, and on macOS in the `macos` job below: the
       # checked-in hashes are the Linux ones, and one CPU output on every system
       # is the point
@@ -233,9 +235,11 @@ jobs:
       # is built at opt-level 3 in dev) rather than a release build with a
       # rust-cache entry of its own. The models (Qwen3-0.6B 379 MB, Qwen3.5-0.8B
       # 508 MB: the smallest pair that holds a Q4_K/Q6_K dense model and the
-      # gated DeltaNet one, whose golden the Q8_0 tier fix changed) live in
-      # their own hub cache, which only this step reads, and the cache is saved
-      # from `main` only (pull requests restore it). macOS is the only
+      # gated DeltaNet one, whose golden the Q8_0 tier fix changed) are saved
+      # from `main` only (pull requests restore them). On Windows they live in
+      # `~/.cache/huggingface` (`-v2`) so `windows-smoke` restores the same
+      # entry instead of keeping a duplicate Qwen3-0.6B cache; on macOS they stay
+      # in `${{ runner.temp }}/hf-goldens` (`-v1`). macOS is the only
       # whole-model run on aarch64. Cache cost: one models entry per OS,
       # 379 + 508 MB, about 0.9 GB each, and no rust-cache entry of its
       # own. With the Linux models entry's change to `-v3` (1.66 GB, replacing
@@ -248,14 +252,12 @@ jobs:
         id: os-models
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/hf-goldens
-          key: hf-goldens-os-qwen3-06b_qwen35-08b-q4km-v1-${{ runner.os }}
+          path: ~/.cache/huggingface
+          key: hf-goldens-os-qwen3-06b_qwen35-08b-q4km-v2-${{ runner.os }}
       - name: Download the golden models
         id: os-download
         if: ${{ !cancelled() && steps.os-models.outcome == 'success' && steps.os-models.outputs.cache-hit != 'true' }}
         shell: bash
-        env:
-          HF_HUB_CACHE: ${{ runner.temp }}/hf-goldens
         run: |
           fetch() {
             local attempt
@@ -277,8 +279,8 @@ jobs:
           && github.ref == 'refs/heads/main' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ${{ runner.temp }}/hf-goldens
-          key: hf-goldens-os-qwen3-06b_qwen35-08b-q4km-v1-${{ runner.os }}
+          path: ~/.cache/huggingface
+          key: hf-goldens-os-qwen3-06b_qwen35-08b-q4km-v2-${{ runner.os }}
       # `INFR_TEST_REQUIRE_MODELS` turns a missing model into a failure, and the
       # summary must say both ran: a skip, or a filter that matches nothing,
       # would otherwise pass.
@@ -286,7 +288,6 @@ jobs:
         if: ${{ !cancelled() && steps.os-models.outcome == 'success' }}
         shell: bash
         env:
-          HF_HUB_CACHE: ${{ runner.temp }}/hf-goldens
           INFR_TEST_REQUIRE_MODELS: "1"
         run: |
           cargo nextest run -p infr-llama --test cpu_backend --locked --color never \
@@ -341,6 +342,8 @@ jobs:
           cache: false
           rustflags: -D warnings
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       # Cache the downloaded GGUFs across runs. The key encodes the exact model
       # set + quant, so it only re-downloads when that list changes (bump the
       # suffix if you change the models below; the old key is then never
@@ -430,6 +433,8 @@ jobs:
           cache: false
           rustflags: -D warnings
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --release --workspace --locked
 
   # Cheap Linux guard for the Apple target: cross-compiling to
@@ -458,6 +463,8 @@ jobs:
           cache: false
           rustflags: -D warnings
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run:
           cargo clippy -p infr-plat -p infr-prof -p infr-prof-rt -p infr-core -p
           infr-gguf -p infr-cpu -p infr-metal -p infr-testkit
@@ -548,8 +555,8 @@ jobs:
   # of `infr-metal` that is not a probe belongs in both lists.
   #
   # One rust-cache for the whole job, saved from `main` only, as in
-  # `linux-arm-check`: the repository's cache is over its limit, and an entry
-  # a pull request saves is readable by that pull request alone. The job id is
+  # `linux-arm-check`, to keep the repository's cache within GitHub's 10 GB
+  # limit (an entry a pull request saves is readable by that pull request alone). The job id is
   # part of the key, so `metal.yml`'s job carries the same id (`macos`) to
   # restore this entry. The two packaging builds go to a target directory
   # outside `target/`, so their release artifacts are never saved into that
@@ -779,16 +786,20 @@ jobs:
           cache: false
           rustflags: -D warnings
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      # Same model and quant as `cpu-goldens`, and the same cache-key rule: bump
-      # the suffix when the model below changes. The path is where infr itself
-      # resolves the hub on Windows — `~/.cache/huggingface`, NOT
-      # `%LOCALAPPDATA%`, because `huggingface_hub` has no native-directory arm
-      # and infr agrees with it (see `Store::discover`).
-      - name: Cache the smoke-test GGUF
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Same model as `windows`'s golden step, and shares its cache entry so
+      # Windows keeps one Qwen3-0.6B copy instead of two. Restores only (never
+      # saves, so a cold run cannot write a partial cache missing Qwen3.5-0.8B
+      # under the shared key); on a miss `infr run` pulls into
+      # `~/.cache/huggingface` (NOT `%LOCALAPPDATA%`, because `huggingface_hub`
+      # has no native-directory arm and infr agrees with it; see
+      # `Store::discover`), exercising `link_blob`'s hard-link fallback.
+      - name: Restore the smoke-test GGUF
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/huggingface
-          key: hf-windows-smoke-qwen3-06b-q4km-v1
+          key: hf-goldens-os-qwen3-06b_qwen35-08b-q4km-v2-${{ runner.os }}
       - run: cargo build --release -p infr-cli --locked
       # The pull is deliberately NOT a separate `infr pull` step: `infr run`
       # auto-pulls, so this asserts the fetch and the load agree about where the
@@ -915,11 +926,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: dist-${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Setup zig
         if: env.DIST_ZIGBUILD_TARGET != ''
         uses: step-security/setup-zig@1e9fbd457bcc3587b58845344a267f12f151709c # v2.2.2
         with:
           version: "0.15.1"
+          use-cache: false
       - name: Install cargo-zigbuild
         if: env.DIST_ZIGBUILD_TARGET != ''
         uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7

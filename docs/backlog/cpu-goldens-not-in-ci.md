@@ -5,9 +5,8 @@
 CI's `cpu-goldens` job downloads Gemma 3 1B, Qwen3 0.6B and Qwen3.5 0.8B
 (Q4_K_M). The other goldens run only where their files are; three stale rows
 went unseen that way until 2026-11-19. Adding one means adding its file to the
-job, a new cache key, and dropping its `#[ignore]`. The cost is cache space,
-which is already over the limit
-([`ci-cache-over-limit`](ci-cache-over-limit.md)).
+job, a new cache key, and dropping its `#[ignore]`. The cost is cache space
+against GitHub's 10 GB repository limit.
 
 | Golden                                                   | File                             | What only it covers                          |
 | -------------------------------------------------------- | -------------------------------- | -------------------------------------------- |

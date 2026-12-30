@@ -107,15 +107,17 @@ build jobs skips a release.
   is the only place `link_blob`'s hard-link fallback runs — a GitHub runner's
   account has no `SeCreateSymbolicLinkPrivilege`, so `symlink_file` is refused
   there — and only on a cache miss, because it restores `~/.cache/huggingface`
-  from the Actions cache and on a hit `link_blob` never runs. On the Windows dev
-  box with Developer Mode the `symlink_file` arm runs (the snapshot entry
-  `infr pull` made on 2026-09-23 was a symlink); `infr-hub` warns once per
-  process when the link is not a symlink. Windows-only, though the other legs
-  cover less of this path than that suggests: `cpu-goldens` fetches its models
-  with `hf download` and then opens them from the cache, so on Linux only the
-  cache layout and the GGUF open are exercised, not infr's own downloader; and
-  the `macos` job downloads only the two CPU-golden models, never the model a
-  Metal test loads.
+  (read-only, via `actions/cache/restore`) from the `windows` job's `main`-saved
+  golden-models entry (`hf-goldens-os-qwen3-06b_qwen35-08b-q4km-v2-Windows`) so
+  Windows keeps one `Qwen3-0.6B` cache copy instead of two, and on a hit
+  `link_blob` never runs. On the Windows dev box with Developer Mode the
+  `symlink_file` arm runs (the snapshot entry `infr pull` made on 2026-09-23 was
+  a symlink); `infr-hub` warns once per process when the link is not a symlink.
+  Windows-only, though the other legs cover less of this path than that
+  suggests: `cpu-goldens` fetches its models with `hf download` and then opens
+  them from the cache, so on Linux only the cache layout and the GGUF open are
+  exercised, not infr's own downloader; and the `macos` job downloads only the
+  two CPU-golden models, never the model a Metal test loads.
 - **`metal-check`** cross-lints for `aarch64-apple-darwin` from the Linux
   runner. It covers the eight pure-Rust crates built for macOS (`infr-vulkan` is
   compiled out on macOS); `ring` (via rustls → reqwest → infr-hub, used by
@@ -139,11 +141,13 @@ build jobs skips a release.
   against glibc 2.28, because the build script of `ring` compiles C/assembly for
   the target even under `check`. It is not in the release `needs`, since it is
   skipped on tags. Only `main` saves its Rust cache (`save-if`), and its Zig
-  cache is off: `check` links nothing, and setup-zig saves a new entry per run.
-  It runs `check`, not `clippy`. Nothing is lost while no `cfg` in `crates/`
-  combines aarch64 with Linux or with not-macOS: the same code is linted on
-  x86_64 Linux and aarch64 macOS. A change that adds such a `cfg` switches this
-  job to `cargo-zigbuild clippy`, or the new arm is linted nowhere.
+  cache is off: `check` links nothing, and `setup-zig` otherwise saves a ~15 MB
+  entry per run (`dist` also sets `use-cache: false` on `setup-zig` for the same
+  reason). It runs `check`, not `clippy`. Nothing is lost while no `cfg` in
+  `crates/` combines aarch64 with Linux or with not-macOS: the same code is
+  linted on x86_64 Linux and aarch64 macOS. A change that adds such a `cfg`
+  switches this job to `cargo-zigbuild clippy`, or the new arm is linted
+  nowhere.
 
 ## Pull-request job selection
 
@@ -272,14 +276,18 @@ replaces `.cargo/config.toml`'s `target-cpu=native` (see below).
   runs `rustup update` or `rustup target add` by hand; the `llvm-tools`
   component of the `dist` job is still added with `rustup`, because it is added
   later in the job. Every `rust-setup` call passes `cache: false` (rust-cache is
-  a step of its own, with the job's own `save-if` and key), while `rust-checks`
-  caches itself (its `cache-on-failure` is `false` and, on `macos`, `save-if` is
-  `main` only). Both keep the action's `build-warnings: deny`, which sets
-  `CARGO_BUILD_WARNINGS=deny` as the previous toolchain action did, so a cargo
-  warning fails the job beside `-D warnings`. The miri job in `cron.yml` uses
-  the `miri` action, which installs nightly and names it as `cargo +nightly`, so
-  the file does not reach it. The `deny` job has no toolchain step and runs the
-  runner's stable through the file.
+  a step of its own, with `save-if: ${{ github.ref == 'refs/heads/main' }}` — or
+  `"false"` on `docs-check` — and the job's key), while `rust-checks` caches
+  itself with `cache-on-failure: 'false'` and
+  `save-if: ${{ github.ref == 'refs/heads/main' }}`. Saving only from `main`
+  keeps branch runs from filling GitHub's 10 GB repository cache limit with
+  entries `main` cannot read (at the cost of a cold build on branches when
+  `main` has no matching entry). Both keep the action's `build-warnings: deny`,
+  which sets `CARGO_BUILD_WARNINGS=deny` as the previous toolchain action did,
+  so a cargo warning fails the job beside `-D warnings`. The miri job in
+  `cron.yml` uses the `miri` action, which installs nightly and names it as
+  `cargo +nightly`, so the file does not reach it. The `deny` job has no
+  toolchain step and runs the runner's stable through the file.
 - **Checks and what runs them.** The `linux` job's `rust-checks` runs `audit`
   (`cargo audit`) and `machete` (`cargo machete`) at the actions' default
   versions, and `cron.yml`'s `deny` runs `kryptic-sh/actions/cargo-deny` at the

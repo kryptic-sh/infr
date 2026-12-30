@@ -1,6 +1,6 @@
 //! Model residency manager: separates each hosted model's always-present request-side metadata
 //! and admission semaphores from its resident generator behind a short-lived lock, and owns the
-//! managed model table and replica-group routing.
+//! managed model table, lazy loading, idle parking, and replica-group routing.
 
 use std::{
     cmp::Reverse,
@@ -9,11 +9,16 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicUsize, Ordering},
     },
+    time::{Duration, Instant},
 };
 
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, watch};
 
 use crate::{ChatGenerator, ServeStats};
+
+mod lifecycle;
+
+pub use lifecycle::{WaitModelError, idle_sweeper};
 
 /// Lifecycle state of a managed model entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,6 +35,110 @@ pub enum ModelState {
     Failed(String),
 }
 
+impl ModelState {
+    /// Wire status label for `/status`.
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Declared => "declared",
+            Self::Parked => "parked",
+            Self::Loading => "loading",
+            Self::Resident => "resident",
+            Self::Failed(_) => "failed",
+        }
+    }
+}
+
+/// Why a resident model was parked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ParkReason {
+    /// Parked after exceeding its configured idle timeout.
+    Idle,
+    /// Parked to free device memory for another model.
+    Evict,
+}
+
+impl ParkReason {
+    /// Prometheus label value for `infr_model_parks_total{reason=...}`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Evict => "evict",
+        }
+    }
+}
+
+/// Residency policy for a managed model.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ModelPolicy {
+    /// Never demote or park this model.
+    pub pin: bool,
+    /// Park this model after being unused for this duration (ignored when `pin` is `true`).
+    pub idle_timeout: Option<Duration>,
+    /// Configured device memory share in bytes, if any.
+    pub share_bytes: Option<u64>,
+    /// Minimum delay before a subsequent request retries after a load failure.
+    pub retry_backoff: Duration,
+}
+
+/// Result of loading a managed model onto its device.
+pub struct LoadedModel {
+    /// The live generator handle.
+    pub engine: Arc<dyn ChatGenerator>,
+    /// Context length reported or clamped at load time, if known.
+    pub max_ctx: Option<usize>,
+    /// Bytes charged to the device ledger for this resident model.
+    pub charged_bytes: u64,
+}
+
+impl LoadedModel {
+    /// Wrap a loaded generator, reading `max_ctx` from [`ChatGenerator::context_length`].
+    pub fn new(engine: Arc<dyn ChatGenerator>) -> Self {
+        let max_ctx = engine.context_length();
+        Self {
+            engine,
+            max_ctx,
+            charged_bytes: 0,
+        }
+    }
+
+    /// Override the loaded context length.
+    #[must_use]
+    pub const fn with_max_ctx(mut self, max_ctx: Option<usize>) -> Self {
+        self.max_ctx = max_ctx;
+        self
+    }
+
+    /// Record the bytes charged for this resident model.
+    #[must_use]
+    pub const fn with_charged_bytes(mut self, charged_bytes: u64) -> Self {
+        self.charged_bytes = charged_bytes;
+        self
+    }
+}
+
+/// Synchronous (blocking) factory that loads a model's resident [`ChatGenerator`].
+///
+/// Invoked on Tokio's blocking pool (`spawn_blocking`) under the manager's process-wide load gate
+/// so at most one load runs at a time and the manager's state mutex is never held across blocking
+/// or GPU work.
+pub trait ModelLoader: Send + Sync + 'static {
+    /// Load the model and return its resident engine and metadata.
+    ///
+    /// # Errors
+    ///
+    /// Returns any I/O, device, or allocation error that prevented loading.
+    fn load(&self) -> anyhow::Result<LoadedModel>;
+}
+
+impl<F> ModelLoader for F
+where
+    F: Fn() -> anyhow::Result<LoadedModel> + Send + Sync + 'static,
+{
+    fn load(&self) -> anyhow::Result<LoadedModel> {
+        self()
+    }
+}
+
 /// Point-in-time snapshot of a managed model's lifecycle state and residency metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModelStateSnapshot {
@@ -39,6 +148,37 @@ pub struct ModelStateSnapshot {
     pub pinned: bool,
     /// Whether a resident engine is currently attached.
     pub has_engine: bool,
+}
+
+/// Point-in-time residency and lifecycle metrics for one managed model.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModelResidencySnapshot {
+    /// Current lifecycle state.
+    pub state: ModelState,
+    /// Whether the model is pinned against demotion or parking.
+    pub pinned: bool,
+    /// Whether a resident engine is currently attached.
+    pub has_engine: bool,
+    /// Configured device memory share in bytes, if any.
+    pub share_bytes: Option<u64>,
+    /// Bytes currently charged for the resident engine (`0` when not resident).
+    pub charged_bytes: u64,
+    /// Seconds since this model was last loaded or used, if ever.
+    pub last_used_secs_ago: Option<f64>,
+    /// Total completed loads.
+    pub loads: u64,
+    /// Total parks caused by idle timeout.
+    pub parks_idle: u64,
+    /// Total parks caused by eviction.
+    pub parks_evict: u64,
+    /// Cumulative seconds spent loading.
+    pub load_seconds_total: f64,
+    /// Duration of the most recent successful load, in seconds.
+    pub last_load_seconds: Option<f64>,
+    /// Most recent load error, cleared on the next successful load.
+    pub last_error: Option<String>,
+    /// Requests currently waiting for this model to load.
+    pub waiting_model: usize,
 }
 
 /// The resident half of a managed model: the live generator handle while loaded.
@@ -71,10 +211,48 @@ impl ResidentEngine {
 struct ManagedState {
     lifecycle: ModelState,
     resident: Option<ResidentEngine>,
+    parking: bool,
+    max_ctx: Option<usize>,
+    charged_bytes: u64,
+    last_used: Option<Instant>,
+    loads_total: u64,
+    parks_idle: u64,
+    parks_evict: u64,
+    load_seconds_total: f64,
+    last_load_seconds: Option<f64>,
+    last_error: Option<String>,
+    last_failed_at: Option<Instant>,
+}
+
+impl ManagedState {
+    fn new(
+        lifecycle: ModelState,
+        resident: Option<ResidentEngine>,
+        max_ctx: Option<usize>,
+        charged_bytes: u64,
+        last_used: Option<Instant>,
+    ) -> Self {
+        Self {
+            lifecycle,
+            resident,
+            parking: false,
+            max_ctx,
+            charged_bytes,
+            last_used,
+            loads_total: 0,
+            parks_idle: 0,
+            parks_evict: 0,
+            load_seconds_total: 0.0,
+            last_load_seconds: None,
+            last_error: None,
+            last_failed_at: None,
+        }
+    }
 }
 
 /// One managed model replica: its always-present wire id, pin policy, admission semaphores,
-/// and per-model counters, paired with its resident engine behind a short-lived lock.
+/// optional lazy loader, and per-model counters, paired with its resident engine behind a
+/// short-lived lock.
 ///
 /// `slots` is per-model admission control — one permit per KV slot (`--parallel N`). A request
 /// takes a permit for the whole of its generation and returns it at the end, so at most N generate
@@ -86,6 +264,10 @@ struct ManagedState {
 pub struct ManagedModel {
     pub(crate) id: Arc<str>,
     pinned: bool,
+    idle_timeout: Option<Duration>,
+    share_bytes: Option<u64>,
+    retry_backoff: Duration,
+    loader: Option<Arc<dyn ModelLoader>>,
     pub(crate) slots: Arc<Semaphore>,
     /// Admission to [`ChatGenerator::prepare`], with as many permits as `slots`. Preparation —
     /// template render, tokenization, grammar compile — runs on a blocking thread before a request
@@ -103,6 +285,12 @@ pub struct ManagedModel {
     ignored_fields: Arc<Mutex<HashSet<&'static str>>>,
     /// Lifecycle state and optional resident engine. Never held across `.await` or GPU waits.
     state: Arc<Mutex<ManagedState>>,
+    /// Epoch broadcast incremented whenever a load or park finishes so waiters never lose wakeups.
+    state_epoch: Arc<watch::Sender<u64>>,
+    /// Requests currently waiting for this model to finish loading.
+    waiting_model: Arc<AtomicUsize>,
+    /// Process/manager-wide load serialization gate (one load at a time).
+    load_gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl ManagedModel {
@@ -117,27 +305,85 @@ impl ManagedModel {
         Self::new(id, None, n_parallel)
     }
 
+    /// Construct a lazy managed model starting in `Declared` state with a [`ModelLoader`].
+    pub fn declared(
+        id: &str,
+        n_parallel: usize,
+        policy: ModelPolicy,
+        loader: Arc<dyn ModelLoader>,
+    ) -> Self {
+        let state = ManagedState::new(ModelState::Declared, None, None, 0, None);
+        Self::from_parts(id, n_parallel, policy, Some(loader), state)
+    }
+
+    /// Construct a managed model that starts `Resident` with an explicit [`ModelPolicy`] and
+    /// [`ModelLoader`] so it can be parked and reloaded later.
+    pub fn resident_with_loader(
+        id: &str,
+        loaded: LoadedModel,
+        n_parallel: usize,
+        policy: ModelPolicy,
+        loader: Arc<dyn ModelLoader>,
+    ) -> Self {
+        let max_ctx = loaded.max_ctx.or_else(|| loaded.engine.context_length());
+        let state = ManagedState::new(
+            ModelState::Resident,
+            Some(ResidentEngine::new(loaded.engine)),
+            max_ctx,
+            loaded.charged_bytes,
+            Some(Instant::now()),
+        );
+        Self::from_parts(id, n_parallel, policy, Some(loader), state)
+    }
+
     pub(crate) fn new(id: &str, engine: Option<Arc<dyn ChatGenerator>>, n_parallel: usize) -> Self {
-        let slot_capacity = n_parallel.max(1);
-        let state = match engine {
-            Some(engine) => ManagedState {
-                lifecycle: ModelState::Resident,
-                resident: Some(ResidentEngine::new(engine)),
-            },
-            None => ManagedState {
-                lifecycle: ModelState::Parked,
-                resident: None,
-            },
+        let policy = ModelPolicy {
+            pin: true,
+            idle_timeout: None,
+            share_bytes: None,
+            retry_backoff: Duration::ZERO,
         };
+        let state = match engine {
+            Some(engine) => {
+                let max_ctx = engine.context_length();
+                ManagedState::new(
+                    ModelState::Resident,
+                    Some(ResidentEngine::new(engine)),
+                    max_ctx,
+                    0,
+                    None,
+                )
+            }
+            None => ManagedState::new(ModelState::Parked, None, None, 0, None),
+        };
+        Self::from_parts(id, n_parallel, policy, None, state)
+    }
+
+    fn from_parts(
+        id: &str,
+        n_parallel: usize,
+        policy: ModelPolicy,
+        loader: Option<Arc<dyn ModelLoader>>,
+        state: ManagedState,
+    ) -> Self {
+        let slot_capacity = n_parallel.clamp(1, u32::MAX as usize);
+        let (state_epoch, _) = watch::channel(0u64);
         Self {
             id: Arc::from(id),
-            pinned: true,
+            pinned: policy.pin,
+            idle_timeout: policy.idle_timeout,
+            share_bytes: policy.share_bytes,
+            retry_backoff: policy.retry_backoff,
+            loader,
             slots: Arc::new(Semaphore::new(slot_capacity)),
             prepares: Arc::new(Semaphore::new(slot_capacity)),
             slot_capacity,
             stats: Arc::default(),
             ignored_fields: Arc::default(),
             state: Arc::new(Mutex::new(state)),
+            state_epoch: Arc::new(state_epoch),
+            waiting_model: Arc::new(AtomicUsize::new(0)),
+            load_gate: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -155,6 +401,21 @@ impl ManagedModel {
         self.pinned
     }
 
+    /// Configured idle timeout, if any.
+    pub fn idle_timeout(&self) -> Option<Duration> {
+        self.idle_timeout
+    }
+
+    /// Configured device memory share in bytes, if any.
+    pub fn share_bytes(&self) -> Option<u64> {
+        self.share_bytes
+    }
+
+    /// Whether this model has a lazy loader attached.
+    pub fn has_loader(&self) -> bool {
+        self.loader.is_some()
+    }
+
     /// Total concurrent generation slot capacity (`--parallel N`, floored at 1).
     pub fn slot_capacity(&self) -> usize {
         self.slot_capacity
@@ -170,6 +431,11 @@ impl ManagedModel {
         &self.prepares
     }
 
+    /// Requests currently waiting for this model to finish loading.
+    pub fn waiting_model(&self) -> usize {
+        self.waiting_model.load(Ordering::Relaxed)
+    }
+
     /// Clone the resident generator handle if one is loaded.
     ///
     /// Acquires and immediately releases the internal state lock so callers never hold the mutex
@@ -179,6 +445,20 @@ impl ManagedModel {
             .resident
             .as_ref()
             .map(ResidentEngine::clone_generator)
+    }
+
+    /// Context length of the currently resident engine, or `None` when not loaded.
+    pub fn resident_context_length(&self) -> Option<usize> {
+        let guard = self.lock_state();
+        if !matches!(guard.lifecycle, ModelState::Resident) {
+            return None;
+        }
+        guard.max_ctx.or_else(|| {
+            guard
+                .resident
+                .as_ref()
+                .and_then(|r| r.generator().context_length())
+        })
     }
 
     /// Inspect a point-in-time snapshot of this model's lifecycle state.
@@ -222,10 +502,14 @@ impl ManagedModel {
         self.stats.queued.load(Ordering::Relaxed)
     }
 
-    /// Whether a request is being prepared or generated on this model. A queued one waits for one
-    /// that is.
+    /// Whether a request is being prepared or generated on this model, or the model is actively
+    /// loading or tearing down. A queued request waits for one that is.
     pub fn working(&self) -> bool {
-        self.busy() > 0 || self.prepares.available_permits() < self.slot_capacity
+        if self.busy() > 0 || self.prepares.available_permits() < self.slot_capacity {
+            return true;
+        }
+        let guard = self.lock_state();
+        guard.parking || matches!(guard.lifecycle, ModelState::Loading)
     }
 
     /// Whether this entry's resident backend is poisoned (see [`ChatGenerator::poisoned`]).
@@ -274,24 +558,28 @@ fn build_groups(models: &[ManagedModel]) -> Arc<Vec<ReplicaGroup>> {
     Arc::new(groups)
 }
 
-/// Higher is better (healthier / less loaded):
+/// Higher is better (healthier / more ready / less loaded):
 /// 1. Healthy (`!is_poisoned()`) always beats a poisoned replica, even when the healthy replica is
 ///    busy (a poisoned replica fails immediately without holding permits and would otherwise look
 ///    idle).
-/// 2. Most available slot permits (`slots.available_permits().min(slot_capacity)`).
-/// 3. Fewest busy slots (`busy()`), preferring an idle replica over a busy one with the same
+/// 2. Already resident (`resident_engine().is_some()`) beats a non-resident replica so requests
+///    reuse loaded replicas before waking parked ones.
+/// 3. Most available slot permits (`slots.available_permits().min(slot_capacity)`).
+/// 4. Fewest busy slots (`busy()`), preferring an idle replica over a busy one with the same
 ///    available permits when capacities differ.
-/// 4. Shortest waiting queue (`queued()`), breaking ties when all replicas are saturated.
-fn replica_score(entry: &ManagedModel) -> (bool, usize, Reverse<usize>, Reverse<u64>) {
+/// 5. Shortest waiting queue (`queued()`), breaking ties when all replicas are saturated.
+fn replica_score(entry: &ManagedModel) -> (bool, bool, usize, Reverse<usize>, Reverse<u64>) {
     let healthy = !entry.is_poisoned();
+    let resident = entry.resident_engine().is_some();
     let avail = entry.slots.available_permits().min(entry.slot_capacity);
     let busy = entry.busy();
     let queued = entry.queued();
-    (healthy, avail, Reverse(busy), Reverse(queued))
+    (healthy, resident, avail, Reverse(busy), Reverse(queued))
 }
 
 /// Owns the non-empty, ordered table of [`ManagedModel`] replicas, grouped by wire model id for
-/// exact-match routing, default-model fallback, and least-loaded replica selection.
+/// exact-match routing, default-model fallback, serialized lazy loading, idle parking, and
+/// least-loaded replica selection.
 #[derive(Clone)]
 pub struct ModelManager {
     models: Arc<Vec<ManagedModel>>,
@@ -299,13 +587,18 @@ pub struct ModelManager {
 }
 
 impl ModelManager {
-    /// Build a manager over a non-empty list of managed models.
+    /// Build a manager over a non-empty list of managed models, attaching a single shared load
+    /// gate across all entries so loads are serialized one at a time.
     ///
     /// # Panics
     ///
     /// If `models` is empty.
-    pub fn new(models: Vec<ManagedModel>) -> Self {
+    pub fn new(mut models: Vec<ManagedModel>) -> Self {
         assert!(!models.is_empty(), "ModelManager needs at least one model");
+        let load_gate = Arc::new(tokio::sync::Mutex::new(()));
+        for model in &mut models {
+            model.load_gate = load_gate.clone();
+        }
         let groups = build_groups(&models);
         Self {
             models: Arc::new(models),
@@ -365,6 +658,13 @@ impl ModelManager {
         self.models.iter().any(ManagedModel::is_poisoned)
     }
 
+    /// Whether any unpinned model has an idle timeout configured.
+    pub(crate) fn has_idle_park_policy(&self) -> bool {
+        self.models
+            .iter()
+            .any(|m| !m.is_pinned() && m.idle_timeout().is_some())
+    }
+
     /// KV slot occupancy across every hosted replica: `(busy, total)` permits.
     pub fn slot_occupancy(&self) -> (u64, u64) {
         self.models.iter().fold((0, 0), |(busy, total), m| {
@@ -374,8 +674,8 @@ impl ModelManager {
 
     /// Route a request's `model` field to a managed replica: exact id match, else the default
     /// (first) group. Within a multi-replica group, picks the healthiest, least-loaded replica
-    /// (non-poisoned first, then highest available slot permits, then lowest busy slots, then
-    /// shortest queue) with atomic round-robin tie-breaking.
+    /// (non-poisoned first, then resident, then highest available slot permits, then lowest busy
+    /// slots, then shortest queue) with atomic round-robin tie-breaking.
     pub fn route(&self, requested: &str) -> ManagedModel {
         let group = self.group(requested).unwrap_or(&self.groups[0]);
         if group.replicas.len() == 1 {

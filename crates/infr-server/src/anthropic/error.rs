@@ -21,7 +21,7 @@ fn error_type(kind: &FailureKind) -> &'static str {
         FailureKind::HostRefused(_) => "permission_error",
         FailureKind::ModelNotFound(_) => "not_found_error",
         FailureKind::Timeout(_) => "timeout_error",
-        FailureKind::ShuttingDown => "overloaded_error",
+        FailureKind::ModelLoadFailed(_) | FailureKind::ShuttingDown => "overloaded_error",
         FailureKind::Internal(_) => "api_error",
     }
 }

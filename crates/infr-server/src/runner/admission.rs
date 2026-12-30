@@ -49,8 +49,17 @@ pub async fn prepare_bounded<T: Send + 'static>(
 /// generation, the next queued request is admitted the moment it frees, and the gauge — released
 /// on the same events, an unwinding panic included — can never disagree with it.
 pub(super) struct Slot {
+    entry: ModelEntry,
     _permit: tokio::sync::OwnedSemaphorePermit,
     _active: ActiveGuard,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        // Refresh `last_used` before `_permit` is released so idle timeouts run from the end of
+        // generation rather than the start.
+        self.entry.touch_last_used();
+    }
 }
 
 /// Record and answer a request whose wall-clock deadline expired while queued before generation.
@@ -71,11 +80,34 @@ fn queue_closed(ctx: &ReqCtx) -> Failure {
     FailureKind::ShuttingDown.into()
 }
 
+/// Wait for `entry` to become `Resident` if it has a lazy loader and is not yet loaded.
+///
+/// Counted in both `queued` (via [`QueuedGuard`]) and per-model `waiting_model` (via
+/// `WaitingModelGuard` inside [`ManagedModel::wait_for_resident`]), and bounded by `ctx.deadline`.
+async fn wait_for_model(entry: &ModelEntry, ctx: &ReqCtx) -> Result<(), Failure> {
+    let queued = QueuedGuard::for_count(&ctx.count);
+    let res = entry.wait_for_resident(ctx.deadline.map(|dl| dl.at)).await;
+    drop(queued);
+    match res {
+        Ok(_) | Err(crate::manager::WaitModelError::NoLoader) => Ok(()),
+        Err(crate::manager::WaitModelError::ShuttingDown) => Err(queue_closed(ctx)),
+        Err(crate::manager::WaitModelError::Timeout) => {
+            let dl = ctx.deadline.expect("timeout requires a deadline");
+            Err(queue_timeout(ctx, dl, "waiting for the model to load"))
+        }
+        Err(crate::manager::WaitModelError::LoadFailed(err)) => {
+            ctx.count.failed();
+            tracing::warn!(req = ctx.id, model = entry.id(), error = %err, "model load failed");
+            Err(FailureKind::ModelLoadFailed(err).into())
+        }
+    }
+}
+
 /// Wait for a free slot ON THIS MODEL. With `--parallel N`, the (N+1)'th concurrent request to
 /// this model queues HERE — in the async runtime, holding no thread — and is admitted FIFO as soon
 /// as one of that model's generations finishes. A different model's slots are independent. The
 /// guard is this wait's part of the `queued` gauge; it drops however the wait ends.
-pub(super) async fn acquire_slot(entry: &ModelEntry, ctx: &ReqCtx) -> Result<Slot, Failure> {
+async fn acquire_slot(entry: &ModelEntry, ctx: &ReqCtx) -> Result<Slot, Failure> {
     let queued = QueuedGuard::for_count(&ctx.count);
     let acquired = match ctx.deadline {
         None => entry.slots.clone().acquire_owned().await,
@@ -94,7 +126,34 @@ pub(super) async fn acquire_slot(entry: &ModelEntry, ctx: &ReqCtx) -> Result<Slo
     };
     drop(queued);
     Ok(Slot {
+        entry: entry.clone(),
         _permit: permit,
         _active: ActiveGuard::for_count(&ctx.count),
     })
+}
+
+/// Ensure `entry` is resident (running the wait-for-model stage when needed), acquire a generation
+/// slot permit, and return the held [`Slot`] together with the resident engine handle.
+///
+/// Re-checks residency after acquiring the slot permit: if a concurrent park completed right
+/// before this request received its permit, drops the permit and loops back to wait-for-model so
+/// a generation never starts on a parked model and a concurrent park cannot deadlock.
+pub(super) async fn acquire_slot_and_engine(
+    entry: &ModelEntry,
+    ctx: &ReqCtx,
+) -> Result<(Slot, Option<Arc<dyn ChatGenerator>>), Failure> {
+    loop {
+        if entry.has_loader() && entry.resident_engine().is_none() {
+            wait_for_model(entry, ctx).await?;
+        }
+        let slot = acquire_slot(entry, ctx).await?;
+        if let Some(engine) = entry.resident_engine() {
+            entry.touch_last_used();
+            return Ok((slot, Some(engine)));
+        }
+        if !entry.has_loader() {
+            return Ok((slot, None));
+        }
+        drop(slot);
+    }
 }

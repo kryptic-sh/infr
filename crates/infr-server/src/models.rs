@@ -19,11 +19,7 @@ fn card(state: &AppState, group: &ReplicaGroup) -> ModelCard {
     let context_length = group
         .replicas
         .iter()
-        .filter_map(|&idx| {
-            models[idx]
-                .resident_engine()
-                .and_then(|e| e.context_length())
-        })
+        .filter_map(|&idx| models[idx].resident_context_length())
         .min();
     ModelCard {
         id: group.id.to_string(),

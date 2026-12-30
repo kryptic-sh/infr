@@ -1,7 +1,7 @@
 //! The streamed generation: the job's end of the SSE channel, its wait for a slot, its hang-up
 //! watch and its close.
 
-use super::admission::{Slot, acquire_slot};
+use super::admission::{Slot, acquire_slot_and_engine};
 use super::deadline::{DEADLINE_FINISHED, DEADLINE_HIT, DEADLINE_RUNNING, arm_deadline_at};
 use super::*;
 
@@ -156,8 +156,8 @@ pub async fn run_streamed(
     // Same per-model admission gate as the non-streaming path. Taken BEFORE the SSE response is
     // returned, so a queued client simply waits for its first byte rather than being handed an
     // open-but-silent stream.
-    let slot = match acquire_slot(entry, ctx).await {
-        Ok(slot) => slot,
+    let (slot, engine) = match acquire_slot_and_engine(entry, ctx).await {
+        Ok(pair) => pair,
         Err(failure) => return openai_response(&failure),
     };
 
@@ -168,7 +168,7 @@ pub async fn run_streamed(
         wire,
         settled: false,
     };
-    start_job(entry, ctx, slot, done, job);
+    start_job(ctx, slot, engine, done, job);
     response
 }
 
@@ -208,16 +208,16 @@ pub fn run_streamed_early_channel(
     let ctx = ctx.clone();
     tokio::spawn(async move {
         let client = done.tx.clone();
-        // A client that leaves drops the pending `acquire`, and its place in the queue with it.
-        let slot = tokio::select! {
+        // A client that leaves drops the pending wait/acquire, and its place in the queue with it.
+        let acquired = tokio::select! {
             biased;
             () = client.closed() => None,
-            slot = acquire_slot(&entry, &ctx) => Some(slot),
+            res = acquire_slot_and_engine(&entry, &ctx) => Some(res),
         };
-        match slot {
+        match acquired {
             None => done.count.cancelled(),
             Some(Err(failure)) => done.refuse(&failure),
-            Some(Ok(slot)) => start_job(&entry, &ctx, slot, done, job),
+            Some(Ok((slot, engine))) => start_job(&ctx, slot, engine, done, job),
         }
     });
     response
@@ -226,9 +226,9 @@ pub fn run_streamed_early_channel(
 /// Run `job` on a blocking thread holding `slot`, writing into the stream `done` closes, under
 /// the request's deadline and its client's hang-up.
 fn start_job(
-    entry: &ModelEntry,
     ctx: &ReqCtx,
     slot: Slot,
+    engine: Option<Arc<dyn ChatGenerator>>,
     done: DoneGuard,
     job: impl FnOnce(StreamJob) + Send + 'static,
 ) {
@@ -258,7 +258,6 @@ fn start_job(
         )
     });
 
-    let engine = entry.resident_engine();
     let job = tokio::task::spawn_blocking(move || {
         // Held for exactly this generation; freed for the next queued request on return. The
         // `active` gauge is released by the same return (or unwind).

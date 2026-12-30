@@ -24,6 +24,8 @@ pub enum FailureKind {
     ModelNotFound(String),
     /// The request's deadline passed before it generated, while it was doing this.
     Timeout(&'static str),
+    /// Lazy loading the routed model failed.
+    ModelLoadFailed(String),
     ShuttingDown,
     /// A failure of the server's own, by the request's `req` in the log. Its detail is for the
     /// log, so it is not held here.

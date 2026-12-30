@@ -74,12 +74,20 @@ struct Requests {
 #[derive(Serialize)]
 struct ModelStatus {
     id: String,
+    state: &'static str,
+    pinned: bool,
+    share_bytes: Option<u64>,
+    charged_bytes: u64,
+    last_used_secs_ago: Option<f64>,
+    loads: u64,
+    last_load_seconds: Option<f64>,
+    last_error: Option<String>,
     slots: Slots,
     /// Per-model request and token counters; omitted for a single-model server where the
     /// top-level figures already cover that model.
     #[serde(skip_serializing_if = "Option::is_none")]
     stats: Option<ModelStats>,
-    /// Absent only for a state built without a generator (tests).
+    /// Absent only for a state built without a generator (tests) or when not resident.
     #[serde(flatten)]
     generator: Option<GeneratorStatus>,
 }
@@ -152,14 +160,25 @@ pub async fn status_handler(State(state): State<AppState>, headers: HeaderMap) -
         },
         models: models
             .iter()
-            .map(|m| ModelStatus {
-                id: m.id.to_string(),
-                slots: Slots {
-                    total: m.slot_capacity(),
-                    busy: m.busy(),
-                },
-                stats: multi.then(|| ModelStats::from_serve_stats(&m.stats)),
-                generator: m.resident_engine().map(|e| e.status()),
+            .map(|m| {
+                let res = m.residency_snapshot();
+                ModelStatus {
+                    id: m.id.to_string(),
+                    state: res.state.as_str(),
+                    pinned: res.pinned,
+                    share_bytes: res.share_bytes,
+                    charged_bytes: res.charged_bytes,
+                    last_used_secs_ago: res.last_used_secs_ago,
+                    loads: res.loads,
+                    last_load_seconds: res.last_load_seconds,
+                    last_error: res.last_error,
+                    slots: Slots {
+                        total: m.slot_capacity(),
+                        busy: m.busy(),
+                    },
+                    stats: multi.then(|| ModelStats::from_serve_stats(&m.stats)),
+                    generator: m.resident_engine().map(|e| e.status()),
+                }
             })
             .collect(),
     })

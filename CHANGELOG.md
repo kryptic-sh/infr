@@ -113,6 +113,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Server lazy model loading, idle parking, and wait-for-model stage (Model
+  Manager Slice M2a)** — added `ModelLoader`, `ModelPolicy`, `ParkReason`,
+  serialized `spawn_blocking` lazy loading (`Declared -> Loading -> Resident`),
+  the cancellable wait-for-model stage (`waiting_model` RAII tracking, `503`
+  `FailureKind::ModelLoadFailed` with retry backoff), the `acquire_many_owned`
+  park invariant with in-flight teardown protection (`ParkingGuard`),
+  `Slot::drop`-anchored `idle_sweeper`, omitted `context_length` for
+  non-resident models in `/v1/models`, and residency fields/series in `/status`
+  and `/metrics`.
 - **Primary-only dense/attention/KV execution with MoE offload ranks (Asymmetric
   EP Slice S2)** — added `ExpertParallelBackend::new_primary_offload` and
   `EpBuffer::primary_only` (`crates/infr-vulkan/src/ep/primary_offload.rs`),

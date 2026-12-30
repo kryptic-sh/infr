@@ -116,7 +116,7 @@ async fn status_reports_each_model_with_its_device_and_slots() {
     let reply = reply.replace(&format!("{marker}{uptime}"), &format!("{marker}0"));
     let model = |id: &str, total: usize| {
         format!(
-            r#"{{"id":"{id}","slots":{{"total":{total},"busy":0}},"stats":{{"requests":{{"running":0,"waiting":0,"ok":0,"error":0,"cancelled":0}},"tokens":{{"prompt":0,"cached_prompt":0,"generation":0}},"prefill_seconds":0.0,"decode_seconds":0.0}},"backend":"vulkan","device":"dev-{id}","ctx_per_slot":4096,"memory":{{"total_bytes":8589934592,"available_bytes":6442450944,"device_total_bytes":8589934592,"limit_bytes":null,"live":true,"unified":false}}}}"#
+            r#"{{"id":"{id}","state":"resident","pinned":true,"share_bytes":null,"charged_bytes":0,"last_used_secs_ago":null,"loads":0,"last_load_seconds":null,"last_error":null,"slots":{{"total":{total},"busy":0}},"stats":{{"requests":{{"running":0,"waiting":0,"ok":0,"error":0,"cancelled":0}},"tokens":{{"prompt":0,"cached_prompt":0,"generation":0}},"prefill_seconds":0.0,"decode_seconds":0.0}},"backend":"vulkan","device":"dev-{id}","ctx_per_slot":4096,"memory":{{"total_bytes":8589934592,"available_bytes":6442450944,"device_total_bytes":8589934592,"limit_bytes":null,"live":true,"unified":false}}}}"#
         )
     };
     assert_eq!(

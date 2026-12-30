@@ -94,7 +94,9 @@ mod unsupported;
 pub use infr_chat::ToolChoice;
 pub use logprobs::{ChatLogprobs, ChatTokenLogprob, ChatTokenLogprobAlt, LogprobStops, TokenText};
 pub use manager::{
-    ManagedModel, ModelManager, ModelState, ModelStateSnapshot, ReplicaGroup, ResidentEngine,
+    LoadedModel, ManagedModel, ModelLoader, ModelManager, ModelPolicy, ModelResidencySnapshot,
+    ModelState, ModelStateSnapshot, ParkReason, ReplicaGroup, ResidentEngine, WaitModelError,
+    idle_sweeper,
 };
 pub use oai::{
     AssistantMessage, ChatCompletionChunk, ChatCompletionResponse, ChatMessageDto, ChunkChoice,
@@ -352,6 +354,11 @@ async fn serve_state_listener(
     // server ends, no task is left ticking.
     let reporter = stats_interval(&state.cfg)
         .map(|period| tokio::spawn(stats_reporter(state.clone(), period)));
+    // Background idle-park sweeper when any unpinned model has an idle timeout configured.
+    let sweeper = state
+        .manager
+        .has_idle_park_policy()
+        .then(|| tokio::spawn(idle_sweeper(state.manager.clone(), Duration::from_secs(1))));
     let models = state.manager.models_arc();
     let router = build_router(state);
     tracing::info!(%addr, %n_models, %n_replicas, "infr-server listening");
@@ -363,6 +370,9 @@ async fn serve_state_listener(
     };
     let served = drain::serve(listener, router, models, stop, drain::LIMITS).await;
     if let Some(h) = reporter {
+        h.abort();
+    }
+    if let Some(h) = sweeper {
         h.abort();
     }
     served?;

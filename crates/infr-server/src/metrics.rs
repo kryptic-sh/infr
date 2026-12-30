@@ -367,6 +367,8 @@ fn render(state: &AppState) -> String {
         sample(&mut out, "infr_slots_busy", &[("model", &g.id)], busy);
     }
 
+    render_residency_metrics(&mut out, models, groups);
+
     // What each generator can see of its device, aggregated per model id so replicas never emit
     // duplicate Prometheus series. A model whose backend reports nothing gets no sample, which
     // Prometheus reads as "no data" rather than as a zero.
@@ -528,6 +530,118 @@ fn render_per_model_stats(out: &mut String, state: &AppState) {
             out,
             "infr_model_requests_waiting",
             &[("model", &g.id)],
+            waiting,
+        );
+    }
+}
+
+/// Per-model residency, load, park, share, and wait-for-model metrics.
+fn render_residency_metrics(
+    out: &mut String,
+    models: &[crate::ManagedModel],
+    groups: &[crate::ReplicaGroup],
+) {
+    let snapshots: Vec<(&str, Vec<crate::ModelResidencySnapshot>)> = groups
+        .iter()
+        .map(|g| {
+            let snaps = g
+                .replicas
+                .iter()
+                .map(|&idx| models[idx].residency_snapshot())
+                .collect();
+            (&*g.id, snaps)
+        })
+        .collect();
+
+    family(
+        out,
+        "infr_model_resident",
+        "gauge",
+        "Resident replicas currently loaded for each model (1 when resident, 0 when not loaded).",
+    );
+    for (id, snaps) in &snapshots {
+        let resident: usize = snaps
+            .iter()
+            .filter(|s| matches!(s.state, crate::ModelState::Resident))
+            .count();
+        sample(out, "infr_model_resident", &[("model", id)], resident);
+    }
+
+    family(
+        out,
+        "infr_model_loads_total",
+        "counter",
+        "Total completed model loads, per model.",
+    );
+    for (id, snaps) in &snapshots {
+        let loads: u64 = snaps.iter().map(|s| s.loads).sum();
+        sample(out, "infr_model_loads_total", &[("model", id)], loads);
+    }
+
+    family(
+        out,
+        "infr_model_parks_total",
+        "counter",
+        "Total model parks, per model and reason.",
+    );
+    for (id, snaps) in &snapshots {
+        let idle: u64 = snaps.iter().map(|s| s.parks_idle).sum();
+        let evict: u64 = snaps.iter().map(|s| s.parks_evict).sum();
+        sample(
+            out,
+            "infr_model_parks_total",
+            &[("model", id), ("reason", crate::ParkReason::Idle.as_str())],
+            idle,
+        );
+        sample(
+            out,
+            "infr_model_parks_total",
+            &[("model", id), ("reason", crate::ParkReason::Evict.as_str())],
+            evict,
+        );
+    }
+
+    family(
+        out,
+        "infr_model_load_seconds_total",
+        "counter",
+        "Cumulative seconds spent loading the model onto its device.",
+    );
+    for (id, snaps) in &snapshots {
+        let secs: f64 = snaps.iter().map(|s| s.load_seconds_total).sum();
+        sample(out, "infr_model_load_seconds_total", &[("model", id)], secs);
+    }
+
+    family(
+        out,
+        "infr_model_share_bytes",
+        "gauge",
+        "Configured device memory share for each model, in bytes.",
+    );
+    for (id, snaps) in &snapshots {
+        let mut share: Option<u64> = None;
+        for s in snaps {
+            if let Some(bytes) = s.share_bytes {
+                *share.get_or_insert(0) += bytes;
+            }
+        }
+        if let Some(bytes) = share {
+            sample(out, "infr_model_share_bytes", &[("model", id)], bytes);
+        }
+    }
+
+    family(
+        out,
+        "infr_requests_waiting_model",
+        "gauge",
+        "Requests currently waiting for the model to load, per model.",
+    );
+    for (id, snaps) in &snapshots {
+        let waiting: usize = snaps.iter().map(|s| s.waiting_model).sum();
+        sample(
+            out,
+            "infr_requests_waiting_model",
+            &[("model", id)],
             waiting,
         );
     }
@@ -1106,9 +1220,29 @@ mod tests {
         assert_eq!(value_of(&body, "infr_prompt_tokens_total"), 40.0);
         assert_eq!(value_of(&body, "infr_prompt_tokens_cached_total"), 10.0);
         assert_eq!(value_of(&body, "infr_generation_tokens_total"), 8.0);
-        assert!(
-            !body.contains("infr_model_"),
-            "single-model /metrics must not emit infr_model_* series:\n{body}"
+        for multi_only in [
+            "infr_model_requests_total",
+            "infr_model_prompt_tokens_total",
+            "infr_model_generation_tokens_total",
+            "infr_model_requests_running",
+            "infr_model_requests_waiting",
+        ] {
+            assert!(
+                !body.contains(multi_only),
+                "single-model /metrics must not emit {multi_only}:\n{body}"
+            );
+        }
+        assert_eq!(
+            value_of(&body, r#"infr_model_resident{model="alpha"}"#),
+            1.0
+        );
+        assert_eq!(
+            value_of(&body, r#"infr_model_loads_total{model="alpha"}"#),
+            0.0
+        );
+        assert_eq!(
+            value_of(&body, r#"infr_requests_waiting_model{model="alpha"}"#),
+            0.0
         );
     }
 

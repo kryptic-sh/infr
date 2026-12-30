@@ -21,10 +21,6 @@ real. Open:
 **Never exercised**
 
 - Two `infr` processes pulling the same model (the lock is unit-tested only).
-- A repo with far more files than connections (`DeepSeek-V3.2-REAP` has 236
-  shards): `indicatif` drops a finished bar only once every bar above it is
-  done, so the block may outgrow `pull_jobs` lines. The lever is
-  `finish_and_clear` per bar.
 - A gated repo with `HF_TOKEN`; a real server that refuses ranges; an object
   replaced during a real download; an `ETag` that differs between CDN edges (it
   would restart as one stream with one `warn!`); a chunk retry against the CDN.

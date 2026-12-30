@@ -2098,3 +2098,150 @@ fn offline_pull_latest_bare_ref_does_not_fall_back_to_other_cached_quant() {
         q4
     );
 }
+
+/// Pulling more shards than `pull_jobs` clears each finished bar immediately instead of letting
+/// `indicatif` hold completed bars below an active bar, keeping the rendered block bounded by
+/// `pull_jobs` lines.
+#[test]
+fn finished_shard_bars_clear_so_block_stays_bounded_by_pull_jobs() {
+    use crate::testhttp::GATE_DEADLINE;
+    use indicatif::{MultiProgress, ProgressDrawTarget, TermLike};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Debug, Default)]
+    struct ScreenState {
+        rows: Vec<String>,
+        cursor: usize,
+        max_visible: usize,
+        last_visible: usize,
+        drawn: String,
+    }
+
+    #[derive(Debug, Clone, Default)]
+    struct ScreenTerm(Arc<Mutex<ScreenState>>);
+
+    impl ScreenTerm {
+        fn ensure_row(s: &mut ScreenState) {
+            if s.rows.len() <= s.cursor {
+                s.rows.resize(s.cursor + 1, String::new());
+            }
+        }
+    }
+
+    impl TermLike for ScreenTerm {
+        fn width(&self) -> u16 {
+            120
+        }
+        fn move_cursor_up(&self, n: usize) -> std::io::Result<()> {
+            let mut s = self.0.lock().unwrap();
+            s.cursor = s.cursor.saturating_sub(n);
+            Ok(())
+        }
+        fn move_cursor_down(&self, n: usize) -> std::io::Result<()> {
+            let mut s = self.0.lock().unwrap();
+            s.cursor += n;
+            Self::ensure_row(&mut s);
+            Ok(())
+        }
+        fn move_cursor_right(&self, _n: usize) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn move_cursor_left(&self, _n: usize) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn write_line(&self, line: &str) -> std::io::Result<()> {
+            let mut s = self.0.lock().unwrap();
+            s.drawn.push_str(line);
+            s.drawn.push('\n');
+            Self::ensure_row(&mut s);
+            let row = s.cursor;
+            s.rows[row].push_str(line);
+            s.cursor += 1;
+            Self::ensure_row(&mut s);
+            Ok(())
+        }
+        fn write_str(&self, text: &str) -> std::io::Result<()> {
+            let mut s = self.0.lock().unwrap();
+            s.drawn.push_str(text);
+            Self::ensure_row(&mut s);
+            let row = s.cursor;
+            s.rows[row].push_str(text);
+            Ok(())
+        }
+        fn clear_line(&self) -> std::io::Result<()> {
+            let mut s = self.0.lock().unwrap();
+            let row = s.cursor;
+            if row < s.rows.len() {
+                s.rows[row].clear();
+            }
+            Ok(())
+        }
+        fn flush(&self) -> std::io::Result<()> {
+            let mut s = self.0.lock().unwrap();
+            let visible = s.rows.iter().filter(|r| !r.trim().is_empty()).count();
+            s.max_visible = s.max_visible.max(visible);
+            s.last_visible = visible;
+            Ok(())
+        }
+    }
+
+    let hub = TestHub::start();
+    // 6 ranged shards (> pull_jobs = 2), holding shard 0 above shards 1..4 so those finish while
+    // shard 0 is still active at the top of the MultiProgress.
+    let size = (2 * parts::chunk_bytes()) as usize;
+    let files = hub.add_shards("m-bounded", 6, size);
+    let cache = TempRepo::new();
+    hub.hold(&files[0]);
+
+    let term = ScreenTerm::default();
+    let mp = MultiProgress::with_draw_target(ProgressDrawTarget::term_like(Box::new(term.clone())));
+
+    let origin = hub.origin();
+    let repo_dir = cache.repo_dir();
+    let target = Target {
+        origin: &origin,
+        repo_dir: &repo_dir,
+        repo: "org/repo",
+        commit: "c1",
+    };
+
+    let (parked, finished_others, res) = std::thread::scope(|s| {
+        let pull = s.spawn(|| fetch_all(&target, &files, 2, &mp));
+        let parked = hub.wait_parked(&files[0], 1, GATE_DEADLINE);
+        // Worker 2 drains shards 1..4 while worker 1 stays parked on shard 0.
+        let finished_others = (1..=4).all(|i| wait_linked(&hub, &cache, &files[i], GATE_DEADLINE));
+        hub.open(&files[0]);
+        (parked, finished_others, pull.join().unwrap())
+    });
+
+    res.unwrap();
+    assert!(parked, "shard 0 never parked at its gate");
+    assert!(
+        finished_others,
+        "shards 1..=4 did not finish while shard 0 was held"
+    );
+    for f in &files {
+        assert_eq!(fs::read(cache.snapshot().join(f)).unwrap(), hub.body(f));
+    }
+
+    let state = term.0.lock().unwrap();
+    for f in &files {
+        let short = progress::compact_label(f, 32);
+        assert!(
+            state.drawn.contains(&short),
+            "expected bar for {short} to draw: {:?}",
+            state.drawn
+        );
+    }
+    assert!(
+        state.max_visible <= 2,
+        "MultiProgress outgrew pull_jobs=2: max_visible={}, last_visible={}",
+        state.max_visible,
+        state.last_visible
+    );
+    assert_eq!(
+        state.last_visible, 0,
+        "finished MultiProgress still left {} visible line(s)",
+        state.last_visible
+    );
+}

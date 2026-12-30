@@ -155,6 +155,16 @@ pub fn download_to_blob(
     commit(&obj, &temps, &tmp, blobs, pb, progress)
 }
 
+/// Retire `pb` immediately so completed shard bars never pile up in `MultiProgress`.
+///
+/// `indicatif` only reaps finished bars once every bar above them is done; calling
+/// `finish_and_clear` before `remove` clears the drawn line on the spot and frees its slot
+/// regardless of what is still running above it.
+fn clear_bar(progress: &MultiProgress, pb: &ProgressBar) {
+    pb.finish_and_clear();
+    progress.remove(pb);
+}
+
 /// [`present_blob_with_progress`] for the holder of the file's download lock. Where there is a
 /// blob to hash, the file first stops counting as one that is starting ([`Claim::stand_aside`]),
 /// since the hash can take long and the running downloads may use the spare connections meanwhile.
@@ -181,8 +191,7 @@ fn held_blob(
         pb.tick();
     }
     let hit = present_blob_with_progress(blobs, want, |n| pb.inc(n));
-    pb.finish_and_clear();
-    progress.remove(&pb);
+    clear_bar(progress, &pb);
     hit
 }
 
@@ -228,8 +237,7 @@ fn commit(
     // Retire the download bar before starting verification so percentage, rate, and ETA reflect
     // the SHA-256 disk read rather than the network transfer (and clear it even if `metadata`
     // fails).
-    pb.finish_and_clear();
-    progress.remove(&pb);
+    clear_bar(progress, &pb);
 
     let file_len = fs::metadata(tmp).map_err(Error::from)?.len();
 
@@ -269,8 +277,7 @@ fn commit(
         parts::discard(&temps.ranged);
         return Err(e);
     }
-    verify_pb.finish_and_clear();
-    progress.remove(&verify_pb);
+    clear_bar(progress, &verify_pb);
 
     // HF blob name = bare sha256 hex.
     let blob = blobs.join(&hex);
@@ -289,8 +296,7 @@ fn commit(
     }
     let _ = fs::remove_file(&temps.meta); // partial committed; validator no longer needed
     let _ = fs::remove_file(parts::plan_path(&temps.ranged));
-    fin_pb.finish_and_clear();
-    progress.remove(&fin_pb);
+    clear_bar(progress, &fin_pb);
 
     progress::status_line(
         progress,
@@ -389,7 +395,7 @@ fn fetch_ranged(
                     &format!("{label}: {why}; the partial was discarded, downloading it again"),
                 );
                 if probe.total <= parts::chunk_bytes() {
-                    progress.remove(&pb);
+                    clear_bar(progress, &pb);
                     return Ok(None);
                 }
             }
@@ -410,7 +416,7 @@ fn fetch_ranged(
                     &format!("{label}: {why}; the partial was discarded, downloading it again"),
                 );
                 if probe.total <= parts::chunk_bytes() {
-                    progress.remove(&pb);
+                    clear_bar(progress, &pb);
                     return Ok(None);
                 }
             }
@@ -420,12 +426,12 @@ fn fetch_ranged(
                 return Err(Error::Other(format!("{label}: {why}")));
             }
             Err(RangedError::NoRanges(why)) => {
+                clear_bar(progress, &pb);
                 ranged::warn_restart(
                     progress,
                     &format!("{label}: {why}; falling back to a single stream"),
                 );
                 parts::discard(ranged_tmp);
-                progress.remove(&pb);
                 return Ok(None);
             }
             Err(RangedError::Fatal(e)) => {

@@ -134,8 +134,6 @@ struct Scratch {
     resid: TensorId,
     hn: TensorId,
     qg: TensorId,
-    q: TensorId,
-    gate_a: TensorId,
     k: TensorId,
     v: TensorId,
     q16: TensorId,
@@ -163,8 +161,6 @@ impl Scratch {
             resid: g.internal(f32_2d(rows, ne)),
             hn: g.internal(f32_2d(rows, ne)),
             qg: g.internal(f32_2d(rows, 2 * qrow)),
-            q: g.internal(f32_2d(rows, qrow)),
-            gate_a: g.internal(f32_2d(rows, qrow)),
             k: g.internal(f32_2d(rows, kvrow)),
             v: g.internal(f32_2d(rows, kvrow)),
             q16: g.internal(f16_2d(rows, qrow)),
@@ -197,8 +193,8 @@ struct Step {
 /// head norm.
 ///
 /// The layer follows the trunk's qwen35 `c.attn_out_gate` branch (`seam/runner/attention.rs`),
-/// except that the trunk reads `qg` in place while the head first copies the q and gate halves out
-/// with a per-head `CopyStrided`. `qwen35.cpp`'s `graph_mtp` is the reference this ports.
+/// reading `qg` in place via `x_stride`, `gate_stride`, and `gate_block_width`. `qwen35.cpp`'s
+/// `graph_mtp` is the reference this ports.
 fn emit_step(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scratch, step: &Step) {
     emit_bridge(g, cfg, w, s, step);
     emit_attention(g, cfg, w, s, step);
@@ -296,8 +292,8 @@ fn emit_attention(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scrat
         dim: ne as u32,
         eps,
     });
-    // interleaved q+gate projection (`graph_mtp`'s q+gate split). The per-head copy of each half
-    // is the head's own: the trunk reads `qg` in place.
+    // interleaved q+gate projection (`graph_mtp`'s q+gate split), read in place by `QkNormRope`
+    // and `GatedAct` via `x_stride`, `gate_stride`, and `gate_block_width` like the trunk.
     g.push(Op::Linear {
         x: s.hn,
         weight: w.q,
@@ -307,28 +303,6 @@ fn emit_attention(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scrat
         out_f: (qrow * 2) as u32,
         w_off: 0,
     });
-    for h in 0..nh {
-        g.push(Op::CopyStrided {
-            src: s.qg,
-            src_off: (h * 2 * hd) as u32,
-            src_stride: (nh * 2 * hd) as u32,
-            dst: s.q,
-            dst_off: (h * hd) as u32,
-            dst_stride: (nh * hd) as u32,
-            rows: rows as u32,
-            n: hd as u32,
-        });
-        g.push(Op::CopyStrided {
-            src: s.qg,
-            src_off: (h * 2 * hd + hd) as u32,
-            src_stride: (nh * 2 * hd) as u32,
-            dst: s.gate_a,
-            dst_off: (h * hd) as u32,
-            dst_stride: (nh * hd) as u32,
-            rows: rows as u32,
-            n: hd as u32,
-        });
-    }
     g.push(Op::Linear {
         x: s.hn,
         weight: w.k,
@@ -386,7 +360,7 @@ fn emit_attention(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scrat
         bias: None,
     });
     g.push(Op::QkNormRope {
-        x: s.q,
+        x: s.qg,
         weight: w.q_norm,
         positions: step.positions,
         dst: s.q16,
@@ -397,7 +371,7 @@ fn emit_attention(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scrat
         theta,
         eps,
         freq_factors: None,
-        x_stride: 0,
+        x_stride: (nh * 2 * hd) as u32,
         x_off: 0,
         x_head_stride: 0,
     });
@@ -421,7 +395,7 @@ fn emit_attention(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scrat
     // sigmoid out-gate BEFORE the o-projection — `seam/runner/attention.rs`'s `c.attn_out_gate`
     // branch, `graph_mtp`'s attention block.
     g.push(Op::GatedAct {
-        gate: s.gate_a,
+        gate: s.qg,
         up: s.attn,
         dst: s.attn,
         rows: rows as u32,
@@ -429,8 +403,8 @@ fn emit_attention(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scrat
         act: Activation::Sigmoid,
         up_off: 0,
         up_stride: 0,
-        gate_stride: 0,
-        gate_block_width: 0,
+        gate_stride: (nh * 2 * hd) as u32,
+        gate_block_width: (2 * hd) as u32,
         swiglu_clamp: None,
     });
     g.push(Op::Linear {

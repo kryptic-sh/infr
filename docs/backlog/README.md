@@ -168,7 +168,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [`moe_mmq.bm32_max_avg_rows` needs its crossover measured again](moe-bm32-crossover.md)
 - [What still separates Vulkan MoE prefill and decode from llama.cpp on the RX 7900 XTX](moe-gap-rx7900xtx.md)
 - [Owner's decisions on the MoE switches and accuracy](moe-switch-decisions-queued.md)
-- [The MTP head copies the q+gate output apart](mtp-gate-copy.md)
+- [Verify the MTP head's in-place q+gate read on Metal](mtp-gate-copy.md)
 - [What keeps an MTP verify batch off the decode step's bits](mtp-verify-bit-identity.md)
 - [Paths that refuse gpt-oss](gpt-oss-refused-paths.md)
 - [Multi-GPU modes infr does not have](multi-gpu-modes-missing.md)

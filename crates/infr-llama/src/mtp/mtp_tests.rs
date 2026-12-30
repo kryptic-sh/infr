@@ -24,12 +24,19 @@ fn synth_values(n: usize, seed: u64, base: f32) -> Vec<f32> {
 /// debug mode. When `lead_byte_tail` is true, tokens `1..VOCAB` are incomplete UTF-8 lead
 /// bytes (`0xE0..`) and `output.weight` ensures argmax picks token 1 or 2 (never token 0 `"a"`).
 fn tiny_qwen35_mtp_model(lead_byte_tail: bool) -> SyntheticModel {
-    const NE: usize = 32;
+    qwen35_mtp_model_with(32, 2, 2, 16, 16, lead_byte_tail)
+}
+
+fn qwen35_mtp_model_with(
+    ne: usize,
+    n_head: usize,
+    n_kv: usize,
+    hd: usize,
+    rope_dim: usize,
+    lead_byte_tail: bool,
+) -> SyntheticModel {
     const VOCAB: usize = 16;
     const NFF: usize = 32;
-    const N_HEAD: usize = 2;
-    const N_KV: usize = 2;
-    const HD: usize = NE / N_HEAD;
     const D_CONV: usize = 4;
     const D_STATE: usize = 16;
     const N_GROUP: usize = 2;
@@ -48,7 +55,7 @@ fn tiny_qwen35_mtp_model(lead_byte_tail: bool) -> SyntheticModel {
             .collect()
     };
 
-    let meta = vec![
+    let mut meta = vec![
         (
             "general.architecture".to_string(),
             Meta::Str("qwen35".to_string()),
@@ -58,18 +65,18 @@ fn tiny_qwen35_mtp_model(lead_byte_tail: bool) -> SyntheticModel {
         ("qwen35.nextn_predict_layers".to_string(), Meta::U32(1)),
         ("qwen35.full_attention_interval".to_string(), Meta::U32(4)),
         ("qwen35.context_length".to_string(), Meta::U32(128)),
-        ("qwen35.embedding_length".to_string(), Meta::U32(NE as u32)),
+        ("qwen35.embedding_length".to_string(), Meta::U32(ne as u32)),
         (
             "qwen35.feed_forward_length".to_string(),
             Meta::U32(NFF as u32),
         ),
         (
             "qwen35.attention.head_count".to_string(),
-            Meta::U32(N_HEAD as u32),
+            Meta::U32(n_head as u32),
         ),
         (
             "qwen35.attention.head_count_kv".to_string(),
-            Meta::U32(N_KV as u32),
+            Meta::U32(n_kv as u32),
         ),
         (
             "qwen35.ssm.conv_kernel".to_string(),
@@ -93,7 +100,7 @@ fn tiny_qwen35_mtp_model(lead_byte_tail: bool) -> SyntheticModel {
         ),
         (
             "qwen35.rope.dimension_sections".to_string(),
-            Meta::U32Arr(crate::config::qwen35_text_sections(HD / 2).to_vec()),
+            Meta::U32Arr(crate::config::qwen35_text_sections(rope_dim / 2).to_vec()),
         ),
         (
             "tokenizer.ggml.model".to_string(),
@@ -113,42 +120,58 @@ fn tiny_qwen35_mtp_model(lead_byte_tail: bool) -> SyntheticModel {
             Meta::Bool(false),
         ),
     ];
+    if hd * n_head != ne {
+        meta.push((
+            "qwen35.attention.key_length".to_string(),
+            Meta::U32(hd as u32),
+        ));
+        meta.push((
+            "qwen35.attention.value_length".to_string(),
+            Meta::U32(hd as u32),
+        ));
+    }
+    if rope_dim != hd {
+        meta.push((
+            "qwen35.rope.dimension_count".to_string(),
+            Meta::U32(rope_dim as u32),
+        ));
+    }
 
     let raw = vec![
         // Global
-        ("token_embd.weight", vec![NE, VOCAB], 0.0f32),
-        ("output_norm.weight", vec![NE], 1.0),
-        ("output.weight", vec![NE, VOCAB], 0.0),
+        ("token_embd.weight", vec![ne, VOCAB], 0.0f32),
+        ("output_norm.weight", vec![ne], 1.0),
+        ("output.weight", vec![ne, VOCAB], 0.0),
         // Trunk blk.0 (DeltaNet + FFN)
-        ("blk.0.attn_norm.weight", vec![NE], 1.0),
-        ("blk.0.attn_qkv.weight", vec![NE, CC], 0.0),
-        ("blk.0.attn_gate.weight", vec![NE, D_INNER], 0.0),
+        ("blk.0.attn_norm.weight", vec![ne], 1.0),
+        ("blk.0.attn_qkv.weight", vec![ne, CC], 0.0),
+        ("blk.0.attn_gate.weight", vec![ne, D_INNER], 0.0),
         ("blk.0.ssm_conv1d.weight", vec![D_CONV, CC], 0.0),
-        ("blk.0.ssm_alpha.weight", vec![NE, DT_RANK], 0.0),
-        ("blk.0.ssm_beta.weight", vec![NE, DT_RANK], 0.0),
+        ("blk.0.ssm_alpha.weight", vec![ne, DT_RANK], 0.0),
+        ("blk.0.ssm_beta.weight", vec![ne, DT_RANK], 0.0),
         ("blk.0.ssm_a", vec![DT_RANK], -1.0),
         ("blk.0.ssm_dt.bias", vec![DT_RANK], 0.0),
         ("blk.0.ssm_norm.weight", vec![HEAD_V], 1.0),
-        ("blk.0.ssm_out.weight", vec![D_INNER, NE], 0.0),
-        ("blk.0.post_attention_norm.weight", vec![NE], 1.0),
-        ("blk.0.ffn_gate.weight", vec![NE, NFF], 0.0),
-        ("blk.0.ffn_up.weight", vec![NE, NFF], 0.0),
-        ("blk.0.ffn_down.weight", vec![NFF, NE], 0.0),
+        ("blk.0.ssm_out.weight", vec![D_INNER, ne], 0.0),
+        ("blk.0.post_attention_norm.weight", vec![ne], 1.0),
+        ("blk.0.ffn_gate.weight", vec![ne, NFF], 0.0),
+        ("blk.0.ffn_up.weight", vec![ne, NFF], 0.0),
+        ("blk.0.ffn_down.weight", vec![NFF, ne], 0.0),
         // MTP head blk.1 (full attention + FFN + NextN bridge)
-        ("blk.1.attn_norm.weight", vec![NE], 1.0),
-        ("blk.1.attn_q.weight", vec![NE, HD * N_HEAD * 2], 0.0),
-        ("blk.1.attn_k.weight", vec![NE, N_KV * HD], 0.0),
-        ("blk.1.attn_v.weight", vec![NE, N_KV * HD], 0.0),
-        ("blk.1.attn_q_norm.weight", vec![HD], 1.0),
-        ("blk.1.attn_k_norm.weight", vec![HD], 1.0),
-        ("blk.1.attn_output.weight", vec![HD * N_HEAD, NE], 0.0),
-        ("blk.1.post_attention_norm.weight", vec![NE], 1.0),
-        ("blk.1.ffn_gate.weight", vec![NE, NFF], 0.0),
-        ("blk.1.ffn_up.weight", vec![NE, NFF], 0.0),
-        ("blk.1.ffn_down.weight", vec![NFF, NE], 0.0),
-        ("blk.1.nextn.eh_proj.weight", vec![2 * NE, NE], 0.0),
-        ("blk.1.nextn.enorm.weight", vec![NE], 1.0),
-        ("blk.1.nextn.hnorm.weight", vec![NE], 1.0),
+        ("blk.1.attn_norm.weight", vec![ne], 1.0),
+        ("blk.1.attn_q.weight", vec![ne, hd * n_head * 2], 0.0),
+        ("blk.1.attn_k.weight", vec![ne, n_kv * hd], 0.0),
+        ("blk.1.attn_v.weight", vec![ne, n_kv * hd], 0.0),
+        ("blk.1.attn_q_norm.weight", vec![hd], 1.0),
+        ("blk.1.attn_k_norm.weight", vec![hd], 1.0),
+        ("blk.1.attn_output.weight", vec![hd * n_head, ne], 0.0),
+        ("blk.1.post_attention_norm.weight", vec![ne], 1.0),
+        ("blk.1.ffn_gate.weight", vec![ne, NFF], 0.0),
+        ("blk.1.ffn_up.weight", vec![ne, NFF], 0.0),
+        ("blk.1.ffn_down.weight", vec![NFF, ne], 0.0),
+        ("blk.1.nextn.eh_proj.weight", vec![2 * ne, ne], 0.0),
+        ("blk.1.nextn.enorm.weight", vec![ne], 1.0),
+        ("blk.1.nextn.hnorm.weight", vec![ne], 1.0),
     ];
 
     let tensors = raw
@@ -159,11 +182,11 @@ fn tiny_qwen35_mtp_model(lead_byte_tail: bool) -> SyntheticModel {
                 // Column 1 = +1, column 2 = -1, all other columns = 0: for any hidden row with
                 // non-zero sum, argmax picks either token 1 (`0xE0`) or token 2 (`0xE1`), both
                 // incomplete UTF-8 lead bytes.
-                let mut w = vec![0.0f32; NE * VOCAB];
-                for v in &mut w[NE..2 * NE] {
+                let mut w = vec![0.0f32; ne * VOCAB];
+                for v in &mut w[ne..2 * ne] {
                     *v = 1.0;
                 }
-                for v in &mut w[2 * NE..3 * NE] {
+                for v in &mut w[2 * ne..3 * ne] {
                     *v = -1.0;
                 }
                 w
@@ -1697,6 +1720,548 @@ fn mtp_enabled_and_token_by_token_draft_parity_cpu_and_vulkan() {
             spec_vk, ref_cpu,
             "synthetic Vulkan MTP must match target-only greedy"
         );
+    }
+}
+
+fn assert_step_uses_inplace_qg(ops: &[infr_core::graph::Op], nh: usize, hd: usize, steps: usize) {
+    use infr_core::graph::{Activation, Op};
+
+    let qrow = nh * hd;
+    let qg_stride = (nh * 2 * hd) as u32;
+    let qg_block = (2 * hd) as u32;
+
+    // Only the bridge `[e_norm | h_norm]` concat uses `Op::CopyStrided` (2 ops per step).
+    let copy_strided_count = ops
+        .iter()
+        .filter(|op| matches!(op, Op::CopyStrided { .. }))
+        .count();
+    assert_eq!(
+        copy_strided_count,
+        2 * steps,
+        "MTP attention must not emit Op::CopyStrided for the qg split"
+    );
+
+    let q_proj_dsts: Vec<infr_core::tensor::TensorId> = ops
+        .iter()
+        .filter_map(|op| match *op {
+            Op::Linear { dst, out_f, .. } if out_f == qg_stride => Some(dst),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(q_proj_dsts.len(), steps, "expected one w.q Linear per step");
+
+    for op in ops {
+        if let Op::CopyStrided { src, .. } = *op {
+            assert!(
+                !q_proj_dsts.contains(&src),
+                "CopyStrided must not read from qg ({src:?})"
+            );
+        }
+    }
+
+    let strided_q_ropes: Vec<_> = ops
+        .iter()
+        .filter_map(|op| match *op {
+            Op::QkNormRope {
+                x,
+                x_stride,
+                x_off,
+                x_head_stride,
+                n_head,
+                head_dim,
+                ..
+            } if q_proj_dsts.contains(&x) => {
+                Some((x_stride, x_off, x_head_stride, n_head, head_dim))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        strided_q_ropes.len(),
+        steps,
+        "expected one strided QkNormRope reading qg per step"
+    );
+    for &(x_stride, x_off, x_head_stride, n_head, head_dim) in &strided_q_ropes {
+        assert_eq!(n_head, nh as u32);
+        assert_eq!(head_dim, hd as u32);
+        assert_eq!(x_stride, qg_stride);
+        assert_eq!(x_off, 0);
+        assert_eq!(x_head_stride, 0);
+    }
+
+    let strided_gates: Vec<_> = ops
+        .iter()
+        .filter_map(|op| match *op {
+            Op::GatedAct {
+                gate,
+                nff,
+                act: Activation::Sigmoid,
+                up_off,
+                up_stride,
+                gate_stride,
+                gate_block_width,
+                ..
+            } => Some((gate, nff, up_off, up_stride, gate_stride, gate_block_width)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        strided_gates.len(),
+        steps,
+        "expected one Sigmoid GatedAct per step"
+    );
+    for (idx, &(gate, nff, up_off, up_stride, gate_stride, gate_block_width)) in
+        strided_gates.iter().enumerate()
+    {
+        assert_eq!(gate, q_proj_dsts[idx]);
+        assert_eq!(nff, qrow as u32);
+        assert_eq!(up_off, 0);
+        assert_eq!(up_stride, 0);
+        assert_eq!(gate_stride, qg_stride);
+        assert_eq!(gate_block_width, qg_block);
+    }
+}
+
+/// The MTP head attention graph (`build_mtp_graph` for single/multi-row and
+/// `build_mtp_draft_chain_graph` for unrolled drafting) must read `qg` in place via strided
+/// `QkNormRope` and `GatedAct` instead of splitting `qg` with per-head `Op::CopyStrided`.
+#[test]
+fn mtp_attention_reads_qg_in_place_without_copy_strided() {
+    let tmp = TempGguf::write(
+        "mtp-inplace-qg-graph",
+        &qwen35_mtp_model_with(64, 4, 2, 256, 64, false),
+    );
+    let model =
+        crate::SeamModel::load_with(tmp.path(), None, Arc::new(crate::EngineConfig::default()))
+            .expect("load gqa mtp");
+    let cfg = model.config();
+    assert_eq!(
+        (cfg.n_head, cfg.n_kv, cfg.head_dim, cfg.rope_dim),
+        (4, 2, 256, 64)
+    );
+    let wspecs = [(infr_core::tensor::DType::F32, 32); 16];
+
+    for rows in [1usize, 4usize] {
+        let (g, _) = super::build_mtp_graph(cfg, &wspecs, 32, rows, 0, false, true);
+        assert_step_uses_inplace_qg(&g.ops, cfg.n_head, cfg.head_dim, 1);
+    }
+    let (chain, _) =
+        super::build_mtp_draft_chain_graph(cfg, &wspecs, infr_core::tensor::DType::F32, 32, 3, 0);
+    assert_step_uses_inplace_qg(&chain.ops, cfg.n_head, cfg.head_dim, 3);
+}
+
+/// Rewrite a built MTP graph's in-place strided `qg` reads back into the previous explicit
+/// per-head `Op::CopyStrided` split (`qg -> q, gate_a`) followed by packed `QkNormRope` and
+/// packed `GatedAct`, keeping every other op, tensor, and KV write identical.
+fn rewrite_qg_to_split_reference(
+    g: &mut infr_core::graph::Graph,
+    nh: usize,
+    hd: usize,
+    rows: usize,
+) {
+    use infr_core::graph::{Activation, Op};
+    use infr_core::tensor::{DType, TensorDesc};
+
+    let qrow = nh * hd;
+    let shape = if rows > 1 {
+        vec![rows, qrow]
+    } else {
+        vec![qrow]
+    };
+    let q_buf = g.internal(TensorDesc::new(shape.clone(), DType::F32));
+    let gate_buf = g.internal(TensorDesc::new(shape, DType::F32));
+
+    let old_ops = std::mem::take(&mut g.ops);
+    let mut saw_q_rope = false;
+    let mut saw_gate_act = false;
+    for op in old_ops {
+        match op {
+            Op::QkNormRope {
+                x,
+                weight,
+                positions,
+                dst,
+                rows: op_rows,
+                n_head,
+                head_dim,
+                rope_dim,
+                theta,
+                eps,
+                freq_factors,
+                x_stride,
+                x_off,
+                x_head_stride,
+            } if x_stride > 0 => {
+                assert_eq!(x_stride, (nh * 2 * hd) as u32);
+                assert_eq!((x_off, x_head_stride), (0, 0));
+                for h in 0..nh {
+                    g.push(Op::CopyStrided {
+                        src: x,
+                        src_off: (h * 2 * hd) as u32,
+                        src_stride: (nh * 2 * hd) as u32,
+                        dst: q_buf,
+                        dst_off: (h * hd) as u32,
+                        dst_stride: (nh * hd) as u32,
+                        rows: op_rows,
+                        n: hd as u32,
+                    });
+                    g.push(Op::CopyStrided {
+                        src: x,
+                        src_off: (h * 2 * hd + hd) as u32,
+                        src_stride: (nh * 2 * hd) as u32,
+                        dst: gate_buf,
+                        dst_off: (h * hd) as u32,
+                        dst_stride: (nh * hd) as u32,
+                        rows: op_rows,
+                        n: hd as u32,
+                    });
+                }
+                g.push(Op::QkNormRope {
+                    x: q_buf,
+                    weight,
+                    positions,
+                    dst,
+                    rows: op_rows,
+                    n_head,
+                    head_dim,
+                    rope_dim,
+                    theta,
+                    eps,
+                    freq_factors,
+                    x_stride: 0,
+                    x_off: 0,
+                    x_head_stride: 0,
+                });
+                saw_q_rope = true;
+            }
+            Op::GatedAct {
+                up,
+                dst,
+                rows: op_rows,
+                nff,
+                act: Activation::Sigmoid,
+                up_off,
+                up_stride,
+                gate_stride,
+                gate_block_width,
+                swiglu_clamp,
+                ..
+            } if gate_block_width > 0 => {
+                assert_eq!(gate_stride, (nh * 2 * hd) as u32);
+                assert_eq!(gate_block_width, (2 * hd) as u32);
+                g.push(Op::GatedAct {
+                    gate: gate_buf,
+                    up,
+                    dst,
+                    rows: op_rows,
+                    nff,
+                    act: Activation::Sigmoid,
+                    up_off,
+                    up_stride,
+                    gate_stride: 0,
+                    gate_block_width: 0,
+                    swiglu_clamp,
+                });
+                saw_gate_act = true;
+            }
+            other => g.push(other),
+        }
+    }
+    assert!(
+        saw_q_rope && saw_gate_act,
+        "expected strided Q ops to rewrite"
+    );
+}
+
+struct SplitRefHead<'a> {
+    be: &'a dyn Backend,
+    cfg: &'a crate::Config,
+    wbufs: Vec<Box<dyn infr_core::backend::Buffer>>,
+    wspecs: Vec<(infr_core::tensor::DType, usize)>,
+    k_cache: Box<dyn infr_core::backend::Buffer>,
+    v_cache: Box<dyn infr_core::backend::Buffer>,
+    max_ctx: usize,
+    embed: &'a [f32],
+}
+
+impl<'a> SplitRefHead<'a> {
+    fn new(
+        be: &'a dyn Backend,
+        bind_weight: &BindWeightFn,
+        model: &'a crate::SeamModel,
+        head: &super::MtpHeadWeights,
+        max_ctx: usize,
+    ) -> Self {
+        let cfg = model.config();
+        let (wbufs, wspecs, wscales) =
+            super::upload_mtp_head_bufs(be, bind_weight, model.gguf(), cfg, head)
+                .expect("upload_mtp_head_bufs");
+        assert!(
+            wscales.iter().all(Option::is_none),
+            "synthetic test weights must not carry scale factors"
+        );
+        let kvrow = cfg.n_kv * cfg.head_dim;
+        let k_cache = be
+            .alloc(max_ctx * kvrow * 2, BufferUsage::KvCache)
+            .expect("k_cache");
+        let v_cache = be
+            .alloc(max_ctx * kvrow * 2, BufferUsage::KvCache)
+            .expect("v_cache");
+        Self {
+            be,
+            cfg,
+            wbufs,
+            wspecs,
+            k_cache,
+            v_cache,
+            max_ctx,
+            embed: model.token_embd().expect("embd"),
+        }
+    }
+
+    fn forward(&self, tokens: &[u32], h_rows: &[f32], start_pos: usize) -> (Vec<f32>, Vec<f32>) {
+        let rows = tokens.len();
+        let ne = self.cfg.n_embd;
+        let mut e_raw = Vec::with_capacity(rows * ne);
+        for &t in tokens {
+            e_raw.extend_from_slice(&self.embed[t as usize * ne..(t as usize + 1) * ne]);
+        }
+        let positions: Vec<i32> = (start_pos as i32..(start_pos + rows) as i32).collect();
+
+        let (mut graph, h) = super::build_mtp_graph(
+            self.cfg,
+            &self.wspecs,
+            self.max_ctx,
+            rows,
+            start_pos,
+            false,
+            true,
+        );
+        rewrite_qg_to_split_reference(&mut graph, self.cfg.n_head, self.cfg.head_dim, rows);
+        let plan = self.be.compile(&graph).expect("compile split ref");
+
+        let e_buf = self
+            .be
+            .alloc(rows * ne * 4, BufferUsage::Staging)
+            .expect("e_buf");
+        let h_buf = self
+            .be
+            .alloc(rows * ne * 4, BufferUsage::Staging)
+            .expect("h_buf");
+        let p_buf = self
+            .be
+            .alloc(rows * 4, BufferUsage::Staging)
+            .expect("p_buf");
+        let l_buf = self
+            .be
+            .alloc(rows * self.cfg.vocab * 4, BufferUsage::Readback)
+            .expect("l_buf");
+        let hmtp_buf = self
+            .be
+            .alloc(rows * ne * 4, BufferUsage::Readback)
+            .expect("hmtp_buf");
+        self.be
+            .upload(e_buf.as_ref(), bytemuck::cast_slice(&e_raw))
+            .expect("upload e");
+        self.be
+            .upload(h_buf.as_ref(), bytemuck::cast_slice(h_rows))
+            .expect("upload h");
+        self.be
+            .upload(p_buf.as_ref(), bytemuck::cast_slice(&positions))
+            .expect("upload pos");
+
+        let mut b = infr_core::backend::Bindings::new();
+        b.bind(h.e_raw, e_buf.as_ref());
+        b.bind(h.h_in, h_buf.as_ref());
+        b.bind(h.positions, p_buf.as_ref());
+        b.bind(h.k_cache, self.k_cache.as_ref());
+        b.bind(h.v_cache, self.v_cache.as_ref());
+        for (i, wid) in h.weights.iter().enumerate() {
+            b.bind(*wid, self.wbufs[i].as_ref());
+        }
+        b.bind(h.logits.expect("logits output"), l_buf.as_ref());
+        b.bind(h.h_mtp, hmtp_buf.as_ref());
+
+        self.be.execute(plan.as_ref(), &b).expect("exec split ref");
+        let mut logits = vec![0f32; rows * self.cfg.vocab];
+        let mut h_mtp = vec![0f32; rows * ne];
+        self.be
+            .download(l_buf.as_ref(), bytemuck::cast_slice_mut(&mut logits))
+            .expect("dl logits");
+        self.be
+            .download(hmtp_buf.as_ref(), bytemuck::cast_slice_mut(&mut h_mtp))
+            .expect("dl h_mtp");
+        (logits, h_mtp)
+    }
+}
+
+fn assert_bits_eq(actual: &[f32], expected: &[f32], label: &str) {
+    assert_eq!(actual.len(), expected.len(), "{label}: length mismatch");
+    for (i, (&a, &b)) in actual.iter().zip(expected).enumerate() {
+        assert_eq!(
+            a.to_bits(),
+            b.to_bits(),
+            "{label}[{i}]: bit mismatch actual={a} ({:#010x}) vs expected={b} ({:#010x})",
+            a.to_bits(),
+            b.to_bits()
+        );
+    }
+}
+
+fn assert_max_diff(actual: &[f32], expected: &[f32], tol: f32, label: &str) {
+    assert_eq!(actual.len(), expected.len(), "{label}: length mismatch");
+    let mut max_diff = 0.0f32;
+    for (i, (&a, &b)) in actual.iter().zip(expected).enumerate() {
+        assert!(
+            a.is_finite() && b.is_finite(),
+            "{label}[{i}] non-finite: {a} vs {b}"
+        );
+        max_diff = max_diff.max((a - b).abs());
+    }
+    assert!(
+        max_diff <= tol,
+        "{label}: max |actual - expected| = {max_diff:e} > {tol:e}"
+    );
+}
+
+/// MTP head logits and `h_mtp` with `attn_output_gate` reading `qg` in place must match the
+/// previous per-head `Op::CopyStrided` split bit-for-bit on both CPU and Vulkan, and Vulkan must
+/// agree with CPU within `1e-3` (across both batched `rows > 1` catch-up and single-row
+/// `rows == 1` decode, on packed-head and GQA partial-RoPE shapes).
+#[test]
+fn mtp_head_inplace_qg_logits_match_split_reference_cpu_and_vulkan() {
+    let cases = [
+        (
+            "mtp-qg-parity-tiny",
+            qwen35_mtp_model_with(32, 2, 2, 16, 16, false),
+        ),
+        (
+            "mtp-qg-parity-gqa256",
+            qwen35_mtp_model_with(64, 4, 2, 256, 64, false),
+        ),
+    ];
+
+    for (tag, spec) in cases {
+        let tmp = TempGguf::write(tag, &spec);
+        let mut ec = crate::EngineConfig::default();
+        ec.sampling.temp = 0.0;
+        let model =
+            crate::SeamModel::load_with(tmp.path(), None, Arc::new(ec)).expect("load mtp model");
+        let head = load_mtp_head(model.gguf(), model.config()).expect("load mtp head");
+        let cfg = model.config();
+        let ne = cfg.n_embd;
+        let max_ctx = 16usize;
+
+        let prompt_tokens = [1u32, 3, 5];
+        let decode_tok = [7u32];
+        let h_prefill = synth_values(prompt_tokens.len() * ne, 42, 0.1);
+        let h_decode = synth_values(ne, 99, -0.05);
+
+        let cpu = infr_cpu::CpuBackend::new();
+        let cpu_bind: Box<BindWeightFn<'_>> = Box::new(|_name, tb, dt, _n| {
+            let v = tb.materialize();
+            let buf = cpu.alloc(v.len().max(1), BufferUsage::Weights)?;
+            cpu.upload(buf.as_ref(), &v)?;
+            Ok((buf, dt))
+        });
+
+        let mut cpu_sess = MtpHeadSession::new_cpu(
+            &cpu,
+            model.gguf(),
+            cfg,
+            model.engine_cfg(),
+            &head,
+            model.token_embd().expect("embd"),
+            max_ctx,
+        )
+        .expect("cpu sess");
+        let cpu_split = SplitRefHead::new(&cpu, &*cpu_bind, &model, &head, max_ctx);
+
+        let (cpu_l3, cpu_h3) = cpu_sess
+            .forward(&prompt_tokens, &h_prefill, 0, true)
+            .expect("cpu prefill forward");
+        let (cpu_ref_l3, cpu_ref_h3) = cpu_split.forward(&prompt_tokens, &h_prefill, 0);
+        assert_bits_eq(&cpu_l3, &cpu_ref_l3, &format!("{tag} cpu rows=3 logits"));
+        assert_bits_eq(&cpu_h3, &cpu_ref_h3, &format!("{tag} cpu rows=3 h_mtp"));
+
+        let (cpu_l1, cpu_h1) = cpu_sess
+            .forward(&decode_tok, &h_decode, prompt_tokens.len(), true)
+            .expect("cpu decode forward");
+        let (cpu_ref_l1, cpu_ref_h1) =
+            cpu_split.forward(&decode_tok, &h_decode, prompt_tokens.len());
+        assert_bits_eq(&cpu_l1, &cpu_ref_l1, &format!("{tag} cpu rows=1 logits"));
+        assert_bits_eq(&cpu_h1, &cpu_ref_h1, &format!("{tag} cpu rows=1 h_mtp"));
+
+        #[cfg(not(target_os = "macos"))]
+        if let Ok(vk) = infr_vulkan::VulkanBackend::new() {
+            let mut vk_sess = MtpHeadSession::new_vulkan(
+                &vk,
+                model.gguf(),
+                cfg,
+                model.engine_cfg(),
+                &head,
+                model.token_embd().expect("embd"),
+                max_ctx,
+            )
+            .expect("vk sess");
+            let vk_bind = crate::seam::vulkan_upload_bind(&vk, model.gguf(), cfg);
+            let vk_split = SplitRefHead::new(&vk, &*vk_bind, &model, &head, max_ctx);
+
+            let (vk_l3, vk_h3) = vk_sess
+                .forward(&prompt_tokens, &h_prefill, 0, true)
+                .expect("vk prefill forward");
+            let (vk_ref_l3, vk_ref_h3) = vk_split.forward(&prompt_tokens, &h_prefill, 0);
+            assert_bits_eq(
+                &vk_l3,
+                &vk_ref_l3,
+                &format!("{tag} vk-vs-split rows=3 logits"),
+            );
+            assert_bits_eq(
+                &vk_h3,
+                &vk_ref_h3,
+                &format!("{tag} vk-vs-split rows=3 h_mtp"),
+            );
+            assert_max_diff(
+                &vk_l3,
+                &cpu_ref_l3,
+                1e-3,
+                &format!("{tag} vk-vs-cpu rows=3 logits"),
+            );
+            assert_max_diff(
+                &vk_h3,
+                &cpu_ref_h3,
+                1e-3,
+                &format!("{tag} vk-vs-cpu rows=3 h_mtp"),
+            );
+
+            let (vk_l1, vk_h1) = vk_sess
+                .forward(&decode_tok, &h_decode, prompt_tokens.len(), true)
+                .expect("vk decode forward");
+            let (vk_ref_l1, vk_ref_h1) =
+                vk_split.forward(&decode_tok, &h_decode, prompt_tokens.len());
+            assert_bits_eq(
+                &vk_l1,
+                &vk_ref_l1,
+                &format!("{tag} vk-vs-split rows=1 logits"),
+            );
+            assert_bits_eq(
+                &vk_h1,
+                &vk_ref_h1,
+                &format!("{tag} vk-vs-split rows=1 h_mtp"),
+            );
+            assert_max_diff(
+                &vk_l1,
+                &cpu_ref_l1,
+                1e-3,
+                &format!("{tag} vk-vs-cpu rows=1 logits"),
+            );
+            assert_max_diff(
+                &vk_h1,
+                &cpu_ref_h1,
+                1e-3,
+                &format!("{tag} vk-vs-cpu rows=1 h_mtp"),
+            );
+        }
     }
 }
 

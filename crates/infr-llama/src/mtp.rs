@@ -4,8 +4,8 @@
 //! `weights` locates + shape-checks the tensors the head's 1-layer graph needs
 //! (`load_mtp_head`). `graph` holds the head's 1-layer forward as its own backend-generic
 //! `Graph` (`build_mtp_graph` and the chained `build_mtp_draft_chain_graph`, whose layer follows
-//! the trunk's `c.attn_out_gate` branch in `seam/runner/attention.rs`, except that it copies the q
-//! and gate halves out first — see `emit_step`). `draft` holds the two engine-level driver
+//! the trunk's `c.attn_out_gate` branch in `seam/runner/attention.rs`, reading `qg` in place).
+//! `draft` holds the two engine-level driver
 //! primitives `docs/models/mtp.md` specifies (`catch_up`/`draft`, porting
 //! `common/speculative.cpp`'s `common_speculative_impl_draft_mtp`). `MtpHeadSession` is a session
 //! over the head's OWN 1-layer KV, driven by tokens/h-rows the CALLER supplies (from the trunk's

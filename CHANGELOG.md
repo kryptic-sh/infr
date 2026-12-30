@@ -8,6 +8,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **Removed `kernels.vulkan.mmv_o4`, `mmv_m4`, `mrow16`, and `mmv_decode`
+  (`INFR_MMV_O4`, `INFR_MMV_M4`, `INFR_MROW16`, `INFR_MMV_DECODE`)** — `mmv_o4`
+  was superseded by `mmv_mrow.o4_max_in_f` and `mmv_mrow.o4_all_widths` (set
+  `mmv_mrow.o4_all_widths=false,mmv_mrow.o4_max_in_f=0` to disable four-output
+  builds); `mmv_m4` moved to `mmv_mrow.m4` (`bool`, default `true`); `mrow16`
+  moved to `mmv_mrow.m16` (`bool`, default `true`); and `mmv_decode` folded into
+  `mmv_decode.enabled` (`bool`, default `false`, opt-in via
+  `INFR_TUNE=mmv_decode.enabled=true`).
 - **Removed `kernels.vulkan.nc_fa` (`INFR_NC_FA`)** — replaced by the Vulkan
   tuning parameter `attn_nc_fa.enabled` (`bool`, default `true`), controlling
   the non-coopmat flash attention tier (`attn_nc_fa`) on devices without f16

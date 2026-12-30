@@ -100,6 +100,7 @@ pub(super) const INT8_LEAF_MULTIPLIES: usize = 2;
 mod cases;
 mod exact;
 mod forms;
+mod joint;
 mod reference;
 mod weight;
 
@@ -112,9 +113,11 @@ use exact::{
     encode_exact, exact_int8_inputs, int8_order_classes, order_sums, written_form_differs,
 };
 pub(super) use forms::{candidates, int8_order_of};
+pub(super) use joint::CASE_IDS as JOINT_CASE_IDS;
 use reference::{Evaluated, leaves, quantize_rows};
 pub(super) use reference::{activations, bound_k};
 pub(super) use reference::{evaluate, exact_and_mag};
+use weight::decode_weight;
 pub(super) use weight::{halves, has_min, tensor_bytes, weight_bytes};
 
 /// What [`score_run`] found: the score against the adopted floor, the floor's order, and the
@@ -570,7 +573,7 @@ fn every_one_row_gemv_build_has_a_case() {
     );
 }
 
-/// [`decode`] is the host dequant: each element's `s·q − m`, exact in f64, rounds to the f32 the
+/// [`decode_weight`] is the host dequant: each element's `s·q − m`, exact in f64, rounds to the f32 the
 /// host dequant gives (equal as values: a zero may differ in sign), for every format on varied
 /// scales; and the Q6_K and Q4_K encoders the measurement uses give back their codes, scales and
 /// minimums.
@@ -579,10 +582,11 @@ fn the_weight_decomposition_is_the_host_dequant() {
     for dtype in FORMATS
         .into_iter()
         .chain([DType::Q5_0, DType::Q2_0, DType::Pq2_0])
+        .chain([DType::Q5K, DType::Q4_1, DType::Q5_1])
     {
         let bytes = weight_bytes(dtype, 4 * 256, 7);
         let want = infr_testkit::dequant_oracle(dtype, &bytes);
-        let blocks = decode(dtype, &bytes);
+        let blocks = decode_weight(dtype, &bytes);
         assert_eq!(blocks.len() * BLOCK, want.len());
         for (b, wb) in blocks.iter().enumerate() {
             for e in 0..BLOCK {

@@ -16,21 +16,24 @@ them that state an order are held bit for bit by
 - Builds: the GEMV's 16-row (`_m16`), residual (`_res`), fused-quantizer
   (`_fuseq`) and non-packed Q4_K four-output builds (the one-row `_m1` builds
   have their cases), the expert GEMVs (`native_mmv_id_*`), `native_mmv_mw_*` and
-  `native_mmv_q*`; `mmq`'s expert (`_xp`), two-code (`_lo`, including
-  `native_gemm_mmq_q4_0_lo` and `native_gemm_mmq_iq4_xs_lo`), wide and
-  bound-weight (`native_gemm_mmq_q4k`, `native_gemm_mmq_q6k`) builds; the dp4a
-  `_lo` builds; the RDNA4 (`_gfx12`) int8 coopmat builds (a device taking them
-  prints the family as skipped, and `i8cm_kq_matches_its_decomposition` keeps
-  their decomposition for every format), the Q8_0 int8 coopmat kernel
-  (`native_gemm_i8cm_q8_0`, `_streamed`) and its row-scale build (`_rowscale`,
-  which needs a case through the row-scale quantizer).
+  `native_mmv_q*`; `mmq`'s expert (`_xp`), split two-code (`_lo`, including
+  `native_gemm_mmq_q4_0_lo` and `native_gemm_mmq_iq4_xs_lo`; the joint
+  `_lo_joint` builds have the `int8_mmq_joint` case), wide (but for its joint
+  builds) and bound-weight (`native_gemm_mmq_q4k`, `native_gemm_mmq_q6k`)
+  builds; the dp4a `_lo` builds; the RDNA4 (`_gfx12`) int8 coopmat builds (a
+  device taking them prints the family as skipped, and
+  `i8cm_kq_matches_its_decomposition` keeps their decomposition for every
+  format), the Q8_0 int8 coopmat kernel (`native_gemm_i8cm_q8_0`, `_streamed`)
+  and its row-scale build (`_rowscale`, which needs a case through the row-scale
+  quantizer).
 - The fp8 path: the E4M3 coopmat GEMM (`native_gemm_f8cm_*`), its row quantizer
   (`quant_f8_row`) and the Q8_0-to-E4M3 weight repack (`repack_q8_to_f8`).
   Covering them takes an E4M3 emulation of the activations and the repacked
   weights, and an RDNA4 device (the GEMM is opt-in there, `gemm_f8cm.enabled`).
 - Quantizers: `quantize_rows` refuses every descriptor but the plain 32-block
-  f16 one, so the two-code (`Q8_TWO_CODE`), outlier (`Q8_OUTLIER`), row-scale
-  and fused (`mmv_mw.fuse_quant`) quantizers have no case; their parity tests
+  f16 one, so the outlier (`Q8_OUTLIER`), row-scale and fused
+  (`mmv_mw.fuse_quant`) quantizers have no case, and the two-code one
+  (`Q8_TWO_CODE`) only the joint builds' (`int8/joint.rs`); their parity tests
   (`two_code_gemms_match_the_exact_dot`,
   `expert_gemm_hi_matches_its_decomposition`, `quant_q8_*`) keep their own
   bounds. The `quant_q8` row's case is S5h's `moe_quant` (codes, scales and sums
@@ -63,8 +66,9 @@ them that state an order are held bit for bit by
 - The two-pass arm of `gemm.mmq_lo` (`native_gemm_mmq_q2_0` and the other
   formats without a `_lo` build, declaring `Q8_TWO_CODE`) has a tag test
   (`the_two_pass_mmq_declares_the_two_code_quantizer`) but no numeric case: the
-  two-code quantizer has none (above). The fused two-code builds have no
-  per-kernel case either: `quantize_rows` rejects `Q8_TWO_CODE`, so
+  two-code quantizer has no per-kernel case outside the joint builds
+  (`int8/joint.rs`, above). The fused split two-code builds have no per-kernel
+  case either: `quantize_rows` rejects `Q8_TWO_CODE`, so
   `native_gemm_mmq_q4_0_lo` and `native_gemm_mmq_iq4_xs_lo` are held by the
   exact-dot test's fixed limits (`two_code_gemms_match_the_exact_dot`) rather
   than a tolerance case.

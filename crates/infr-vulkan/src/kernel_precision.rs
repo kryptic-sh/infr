@@ -897,6 +897,7 @@ fn the_table_and_the_harness_name_the_same_cases() {
         CASE_IDS
             .iter()
             .chain(&int8::CASE_IDS)
+            .chain(&int8::JOINT_CASE_IDS)
             .chain(&attention::CASE_IDS)
             .chain(&elementwise::CASE_IDS)
             .chain(&moe::CASE_IDS)

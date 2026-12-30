@@ -55,6 +55,51 @@ with `INFR_PROF_OPS=1 INFR_PROF_VRAM=1`:
   `pp512@d16384` `3454.4 t/s`, `pp512@d32768` `2895.8 t/s`, `pp32768@d0`
   `3865.9 t/s` (`230.9 MiB` reserved vs `201.0 MiB` peak).
 
-**Remaining open work:** re-sweep `pp32k@d0`, `d16k`, `d32k`, short turns
-(`pp2..pp16@d0`), and `tg256@d32k` on a quiet box, and close any remaining gap
-on short turns and `tg256@d32k`.
+**Post-`9ea33e5f5` re-measurement (`59a3a947a`, 2026-12-30):** `infr bench` on
+`Vulkan0` (`--config /dev/null`, `-r 3`, `ubatch 1024`, `kv f16`,
+`experts paged 0/40`) under `gatr perf`, vs Run 14 `llama.cpp` `7b923e60af`:
+
+| Shape        | Run 14 infr | `59a3a947a` infr | llama.cpp | infr/llama |
+| ------------ | ----------: | ---------------: | --------: | ---------: |
+| pp2@d0       |         142 |            246.3 |       224 |      1.100 |
+| pp4@d0       |         228 |            321.5 |       387 |      0.831 |
+| pp8@d0       |         340 |            416.1 |       560 |      0.743 |
+| pp16@d0      |         392 |            460.9 |       505 |      0.913 |
+| pp512@d0     |       4,210 |          4,305.9 |     3,994 |      1.078 |
+| tg128@d0     |         176 |            180.1 |       180 |      1.001 |
+| tg256@d32768 |        70.1 |            146.3 |       151 |      0.969 |
+
+- **`pp4@d0` `INFR_PROF_OPS=1` breakdown (`39.8 ms` GPU device time over 3 reps,
+  `3,453` dispatches):**
+  - #1 `native_idm_q5k_sg2`: `8.0 ms` (`20.07%`, 111 dispatches, `72.0 us/ea`)
+  - #2 `native_mmv_mrow_q8_0_m4`: `6.0 ms` (`15.05%`, 390 dispatches,
+    `15.4 us/ea`); with `native_mmv_mrow_q8_0_m4_res` (`2.4 ms`, `6.05%`) and
+    `native_mmv_mrow_q8_0_o4_m4` (`583.3 us`, `1.47%`), `q8_0` dense/shared
+    linear projections total `9.0 ms` (`22.57%`)
+  - #3 `native_mmv_idm_q4k`: `5.5 ms` (`13.88%`, 240 dispatches, `23.0 us/ea`);
+    combined routed MoE `idm` (`q5k_sg2` + `q4k` + `q6k` `577.1 us`) is
+    `14.1 ms` (`35.40%`), with `native_idm_q5k_sg2` ~3.1x slower per dispatch
+    than `native_mmv_idm_q4k`
+  - Next: `native_gemv_f32_mrow4_v4` (`4.2 ms`, `10.43%`), `deltanet_seq`
+    (`2.9 ms`, `7.36%`), `rmsnorm_q8` (`2.1 ms`, `5.30%`), `moe_topk` (`1.9 ms`,
+    `4.65%`)
+- **`tg256@d32768` `INFR_PROF_OPS=1` breakdown (`INFR_SEAM_REPLAY=0`, 1 rep,
+  `1.81 s` GPU device time over `254,976` dispatches, `115.1 t/s` un-replayed vs
+  `146.3 t/s` replayed):**
+  - #1 `native_q8_0`: `388.5 ms` (`21.50%`, 43,520 dispatches, `8.9 us/ea`);
+    with `native_q8_0_res` (`136.5 ms`, `7.56%`, 10,240 dispatches,
+    `13.3 us/ea`), `q8_0` dense/shared linear GEMV totals `525.0 ms` (`29.06%`)
+  - #2 `attn_decode_hd256_dynac`: `334.4 ms` (`18.51%`, 2,560 dispatches,
+    `130.6 us/ea`)
+  - Next: `native_idm_q4k` (`166.0 ms`, `9.19%`), `native_gemv_f32_v4`
+    (`133.0 ms`, `7.36%`), `lin_vocab_out` (`129.5 ms`, `7.17%`),
+    `native_idm_q5k_sg2` (`114.8 ms`, `6.35%`), `deltanet_decode` (`111.9 ms`,
+    `6.19%`), `moe_topk` (`80.4 ms`, `4.45%`)
+
+**Remaining open work:** `pp2@d0` (1.100x), `pp512@d0` (1.078x), and `tg128@d0`
+(1.001x) are at or ahead of llama.cpp, and `tg256@d32768` is within ~3%
+(0.969x). Close the remaining short-turn gap (`pp4@d0` 0.831x, `pp8@d0` 0.743x,
+`pp16@d0` 0.913x — led by `native_idm_q5k_sg2` vs `native_mmv_idm_q4k` and
+`native_mmv_mrow_q8_0_m4`), finish closing `tg256@d32768` (`native_q8_0` and
+`attn_decode_hd256_dynac`), and re-sweep the remaining Run 14 `pp8k..pp32k@d0`,
+`@d16k`, and `@d32k` cells in `rx7900xtx-radv.md`.

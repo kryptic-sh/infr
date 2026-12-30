@@ -519,11 +519,13 @@ impl<'a> Recorder<'a> {
         crate::spec::KernelParams::multi(sg, self.capped_warps(sg, 64))
     }
 
-    /// Parameters of a 128-invocation multi-subgroup `params.glsl` kernel at `self.native_sg()`
-    /// (`mla.comp -DMLA_SG`).
-    fn wg128_native_params(&self) -> crate::spec::KernelParams {
-        let sg = self.native_sg();
-        crate::spec::KernelParams::multi(sg, self.capped_warps(sg, 128))
+    /// Parameters of a 128-invocation multi-subgroup `params.glsl` kernel at `sg`
+    /// (`mla.comp -DMLA_SG`). Falls back to `self.native_sg()` if `sg == 0` in synthetic tests.
+    /// Does not clamp `warps` below `128 / sg` (`mla.comp` hardcodes a 128-lane stride); if the
+    /// device cannot hold `128 / sg` subgroups, `check_workgroup_size` refuses the pipeline.
+    fn wg128_params(&self, sg: u32) -> crate::spec::KernelParams {
+        let sg = if sg > 0 { sg } else { self.native_sg() };
+        crate::spec::KernelParams::multi(sg, (128 / sg).max(1))
     }
 
     /// Parameters of a 64-invocation multi-subgroup Q8-block `params.glsl` kernel (32-element Q8

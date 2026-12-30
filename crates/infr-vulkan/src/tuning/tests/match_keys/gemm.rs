@@ -287,6 +287,54 @@ fn int8_route_switches_default_on_and_take_overrides() {
     assert_eq!(value(&r.tuning, "mmv_decode.enabled"), Value::Bool(false));
 }
 
+/// `mmv_decode.min_elems` defaults to 48 Mi (`50_331_648`) on every fixture and accepts overrides
+/// from `INFR_TUNE`, `[kernels.vulkan.tune]`, and `--set` (including `0` and `max`).
+#[test]
+fn mmv_decode_min_elems_defaults_to_48mi_and_takes_overrides() {
+    const DEFAULT_ELEMS: usize = 48 << 20;
+    for (id, f) in fixtures() {
+        let r = resolve_with(&f, &Config::default(), table::builtin(), None).unwrap();
+        assert_eq!(r.tuning.mmv_decode_min_elems, DEFAULT_ELEMS, "{id}");
+        assert_eq!(
+            value_of(&r, "mmv_decode.min_elems"),
+            (DEFAULT_ELEMS.to_string(), "default".into()),
+            "{id}"
+        );
+        let zero = resolve_with(
+            &f,
+            &env_cfg(&[("INFR_TUNE", "mmv_decode.min_elems=0")]),
+            table::builtin(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(zero.tuning.mmv_decode_min_elems, 0, "{id}");
+    }
+    let facts = fixture("unknown");
+    let cfg = Config::load_from_layers(&[
+        file_layer("[kernels.vulkan.tune]\n\"mmv_decode.min_elems\" = 8388608\n"),
+        cli_layer(&["kernels.vulkan.tune.mmv_decode.min_elems=1048576"]),
+    ]);
+    let r = resolve_with(&facts, &cfg, table::builtin(), None).unwrap();
+    assert_eq!(r.tuning.mmv_decode_min_elems, 1_048_576);
+    let max = resolve_with(
+        &facts,
+        &env_cfg(&[("INFR_TUNE", "mmv_decode.min_elems=max")]),
+        table::builtin(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(max.tuning.mmv_decode_min_elems, usize::MAX);
+    assert!(
+        resolve_with(
+            &facts,
+            &env_cfg(&[("INFR_TUNE", "mmv_decode.min_elems=nope")]),
+            table::builtin(),
+            None,
+        )
+        .is_err()
+    );
+}
+
 /// `MMQ_DTYPES` covers the exact set of formats in `infr_core::tensor::MOE_MMQ_DTYPES` with no
 /// duplicates or omissions.
 #[test]

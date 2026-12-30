@@ -755,14 +755,17 @@ pub(super) const PARAMS: &[Param] = &[
     Param {
         family: "mla",
         name: "sg_width",
-        kind: Kind::Fixed,
-        ty: Ty::Set(&[32]),
+        kind: Kind::Pin,
+        ty: Ty::Set(&[4, 8, 16, 32, 64]),
         axis: Axis::None,
-        doc: "subgroup width the MLA subgroup tier pins (mla.comp's MLA_SG_WIDTH)",
-        rule: "32 (fixed: mla.comp)",
-        default: |_, _| Value::Uint(u64::from(crate::kernels::MLA_SG_WIDTH)),
-        get: |_, _| Value::Uint(u64::from(crate::kernels::MLA_SG_WIDTH)),
-        set: fixed_set,
+        doc: "lanes of the subgroup the MLA subgroup tier (mla.comp -DMLA_SG) pins via \
+              params.glsl (P_SG); 64 on wave64-only (GCN) devices, subgroup_max on \
+              narrower-only devices, else 32. Widths reduce in different subgroup orders, so \
+              their outputs are not bit-identical",
+        rule: "64 on wave64-only (GCN) devices, subgroup_max on narrower-only devices, else 32",
+        default: |f, _| crate::tuning::width::native_width_default(f),
+        get: |t, _| Value::Uint(u64::from(t.mla_sg_width)),
+        set: |t, _, v| t.mla_sg_width = v.u32(),
     },
     Param {
         family: "mla",

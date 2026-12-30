@@ -1,6 +1,6 @@
 device = "Intel(R) Arc(tm) A750 Graphics (DG2) (IntelXe1, INTEL_OPEN_SOURCE_MESA)"
 match = "vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=false device_id=0x56a1 cu=28 subgroup=8-32 driver_version=0x6803003"
-hash = "4fba8f96"
+hash = "8e1736c5"
 rows = [
   "intel-xe1-discrete-no-dp4a-kq [class row, contributor] sets gemm.dp4a_kq",
   "intel-xe1-discrete-gemm-mmq-wide [class row, contributor] sets gemm.mmq_wide",
@@ -118,6 +118,7 @@ rows = [
 "mmv_mrow.m1_decode" = { value = "true", source = "row intel-xe1-discrete-one-row-decode" }
 "mmv_mrow.untiled_int8" = { value = "false", source = "default" }
 "mmv_decode.enabled" = { value = "false", source = "default" }
+"mmv_decode.min_elems" = { value = "50331648", source = "default" }
 "attn_flash.min_rows" = { value = "8", source = "default" }
 "attn_flash.min_head_rows" = { value = "64", source = "default" }
 "attn_flash.min_kv_deep" = { value = "8192", source = "default" }
@@ -170,7 +171,7 @@ rows = [
 "attn_mrows.min_kv" = { value = "2048", source = "row intel-xe1-discrete-attn-mrows" }
 "attn_mrows.gqa_heads" = { value = "1", source = "default" }
 "attn_mrows.subgroup" = { value = "16", source = "row intel-xe1-discrete-attn-mrows" }
-"mla.sg_width" = { value = "32", source = "fixed" }
+"mla.sg_width" = { value = "32", source = "default" }
 "mla.sg_enabled" = { value = "true", source = "default" }
 "mla.route" = { value = "single", source = "default" }
 "kv.inline_decode" = { value = "false", source = "default" }

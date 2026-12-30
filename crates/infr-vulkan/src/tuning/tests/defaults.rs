@@ -142,6 +142,7 @@ fn defaults_are_the_pre_table_rules() {
             },
             "{id}"
         );
+        assert_eq!(t.mla_sg_width, if f.wave64 { 64 } else { 32 }, "{id}");
         assert_eq!(
             (t.attn_mrows_min_rows, t.attn_mrows_min_kv),
             if xe1_anv_igpu || xe1_anv_discrete {
@@ -186,6 +187,7 @@ fn defaults_are_the_pre_table_rules() {
         assert!(t.moe_int8_experts, "{id}");
         assert!(!t.moe_paged_decode_handoff, "{id}");
         assert!(!t.mmv_decode_enabled, "{id}");
+        assert_eq!(t.mmv_decode_min_elems, 48 << 20, "{id}");
         assert!(t.attn_split_hd_spec, "{id}");
         assert!(!t.kv_inline_decode, "{id}");
         assert_eq!(t.canvas_chunks, 3, "{id}");

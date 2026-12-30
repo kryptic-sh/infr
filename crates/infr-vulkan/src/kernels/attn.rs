@@ -811,12 +811,6 @@ pub fn attn_flash_warp_deq_spv(
     };
     Some((name, spv))
 }
-/// The subgroup width `mla.comp`'s `-DMLA_SG` builds are compiled against and the pipeline pins.
-/// The shader's own `MLA_SG_WIDTH` define must agree — `mla_sg_width_matches_host` reads it back
-/// out of the shader text and compares, because nothing in the toolchain ties the two together and
-/// a silent disagreement would leave `sgred[]` half-summed (a wrong score, not a crash).
-pub const MLA_SG_WIDTH: u32 = 32;
-
 /// Whether `Recorder::mla` takes the subgroup single-pass tier. Two conditions, both explicit:
 ///
 /// * `caps` reports subgroup size control (`subgroup_min > 0 && subgroup_max >= 4`) — the tier

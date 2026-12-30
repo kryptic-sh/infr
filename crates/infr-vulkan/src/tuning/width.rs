@@ -15,10 +15,16 @@ struct Width {
 }
 
 /// Every width parameter.
-const WIDTHS: &[Width] = &[Width {
-    key: "gemv_sg.width",
-    follows_sg_pref: true,
-}];
+const WIDTHS: &[Width] = &[
+    Width {
+        key: "gemv_sg.width",
+        follows_sg_pref: true,
+    },
+    Width {
+        key: "mla.sg_width",
+        follows_sg_pref: false,
+    },
+];
 
 fn width_of(p: &Param) -> Option<&'static Width> {
     WIDTHS.iter().find(|w| w.key == p.key())

@@ -880,6 +880,9 @@ pub(crate) struct Tuning {
     /// `mmv_decode.enabled`: the legacy m=1 int8 decode GEMV (`native_mmv_*.comp`:
     /// `linear_mmv_at`, and `linear_add_mmv`), ANDed with `kernels.vulkan.mmv` at its call sites.
     pub mmv_decode_enabled: bool,
+    /// `mmv_decode.min_elems`: fewest weight elements (`in_f * out_f`) that take the legacy m=1
+    /// int8 decode GEMV (`native_mmv_*.comp`).
+    pub mmv_decode_min_elems: usize,
     /// `attn_flash.*`: the coopmat flash-attention prefill.
     pub flash: AttnSplit,
     pub flash_min_rows: usize,
@@ -981,6 +984,9 @@ pub(crate) struct Tuning {
     pub attn_mrows_subgroup: u32,
     /// `attn_canvas.chunks`: the canvas-mask split-K chunk divisor.
     pub canvas_chunks: usize,
+    /// `mla.sg_width`: lanes of the subgroup the MLA subgroup tier (`mla.comp -DMLA_SG`) pins via
+    /// `params.glsl` (`P_SG`).
+    pub mla_sg_width: u32,
     /// `mla.sg_enabled`: the subgroup single-pass MLA tier (`crate::kernels::mla_sg_tier`).
     pub mla_sg_enabled: bool,
     /// `mla.route`: single-kernel `mla.comp` or three-step absorb / core / project lowering.

@@ -612,13 +612,7 @@ pub(in crate::adapter) fn decode_linear_uses_q8_memo_for(
             )
             .is_some());
     }
-    is_fused_add
-        && mmv_decode_enabled(vk)
-        && tuning.mmv_decode_enabled
-        && tuning.int8_dot_active(caps)
-        && in_f.is_multiple_of(32)
-        && in_f * out_f >= MMV_MIN_ELEMS
-        && crate::kernels::native_mmv_kernel_name(dt, true).is_some()
+    is_fused_add && mmv_decode_admits(vk, caps, tuning, dt, in_f, out_f, true)
 }
 
 /// Whether an `Op::Linear` at decode (`m == 1`) with weight dtype `dt` (resident or fused-add
@@ -1068,12 +1062,15 @@ fn per_row_gemv(
             out_f,
         );
     } else if m == 1
-            && mmv_decode_enabled(&be_.cfg().kernels.vulkan)
-            && be_.tuning().mmv_decode_enabled
-            && be_.tuning().int8_dot_active(be_.caps())
-            && in_f.is_multiple_of(32)
-            && in_f * out_f >= MMV_MIN_ELEMS
-            && crate::kernels::native_mmv_kernel_name(dt, false).is_some()
+            && mmv_decode_admits(
+                &be_.cfg().kernels.vulkan,
+                be_.caps(),
+                be_.tuning(),
+                dt,
+                in_f,
+                out_f,
+                false,
+            )
             // A `>= 2^32`-element lm_head is chunk-covered on the native dequant GEMV
             // (`linear_native`, below) but NOT on this int8 dp4a mmv tier — route a
             // breaching weight to the chunked path rather than wrap its u32 index (issue

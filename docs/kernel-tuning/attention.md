@@ -448,10 +448,14 @@ stays discrete-only.
 
 ## Multi-head latent attention (`mla.*`)
 
-- **`mla.sg_width`:** fixed at `32` (`mla.comp`'s `MLA_SG_WIDTH`). Subgroup
-  width pinned by the MLA subgroup tier.
+- **`mla.sg_width`:** `{4, 8, 16, 32, 64}`, default `64` on wave64-only (GCN)
+  devices, `subgroup_max` on narrower-only devices, else `32` (never follows
+  `device.sg_pref`). Subgroup width pinned via `params.glsl` (`P_SG`, with
+  `P_WARPS = 128 / P_SG`) by the MLA subgroup tier (`mla.comp -DMLA_SG`); must
+  be supported by the device's subgroup range (`SubgroupMode`). Widths reduce in
+  different subgroup orders, so outputs are not bit-identical.
 - **`mla.sg_enabled`:** `bool`, default `true`. Takes the subgroup single-pass
-  tier (`mla.comp -DMLA_SG`) on devices that can pin `mla.sg_width`, else the
+  tier (`mla.comp -DMLA_SG`) on devices with subgroup-size control, else the
   scalar two-pass builds. Not bit-identical (online softmax sums batches and
   marks its two running adds `precise`).
 

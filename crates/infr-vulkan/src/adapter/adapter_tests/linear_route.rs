@@ -47,6 +47,7 @@ fn kq_tuning() -> crate::tuning::Tuning {
         mmv_mrow_m4: true,
         mmv_mrow_m16: true,
         mmv_decode_enabled: true,
+        mmv_decode_min_elems: 48 << 20,
         mmv_mw_min_elems: 2 << 20,
         mmv_mrow_min_elems: 8 << 20,
         mmv_mrow_min_m: 3,
@@ -2074,4 +2075,63 @@ fn adapter_lowering_has_no_bare_i8_dot_reads() {
         "bare `.i8_dot` reads in adapter lowering bypass `Tuning::int8_dot_active`:\n{}",
         hits.join("\n")
     );
+}
+
+/// `mmv_decode_admits` honors `mmv_decode.min_elems` (default 48 Mi weight elements, and
+/// configurable down to 0 or above 48 Mi) without touching `mmv_mrow.min_elems`.
+#[test]
+fn mmv_decode_admits_honors_min_elems_threshold() {
+    let caps = infr_core::backend::Capabilities {
+        i8_dot: true,
+        ..Default::default()
+    };
+    let vk = infr_core::config::VulkanCfg::default();
+    let base = kq_tuning();
+    assert_eq!(base.mmv_decode_min_elems, 48 << 20);
+    // 4096 * 4096 = 16 Mi < 48 Mi -> rejected at default, admitted when floored to 0.
+    assert!(!crate::adapter::mmv_decode_admits(
+        &vk,
+        &caps,
+        &base,
+        DType::Q4K,
+        4096,
+        4096,
+        false,
+    ));
+    // 12288 * 4096 = 48 Mi -> admitted at default.
+    assert!(crate::adapter::mmv_decode_admits(
+        &vk,
+        &caps,
+        &base,
+        DType::Q4K,
+        12288,
+        4096,
+        false,
+    ));
+    let zero_floor = crate::tuning::Tuning {
+        mmv_decode_min_elems: 0,
+        ..base.clone()
+    };
+    assert!(crate::adapter::mmv_decode_admits(
+        &vk,
+        &caps,
+        &zero_floor,
+        DType::Q4K,
+        4096,
+        4096,
+        false,
+    ));
+    let high_floor = crate::tuning::Tuning {
+        mmv_decode_min_elems: 64 << 20,
+        ..base
+    };
+    assert!(!crate::adapter::mmv_decode_admits(
+        &vk,
+        &caps,
+        &high_floor,
+        DType::Q4K,
+        12288,
+        4096,
+        false,
+    ));
 }

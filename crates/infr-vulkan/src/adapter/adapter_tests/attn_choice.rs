@@ -389,6 +389,53 @@ fn mla_sg_tier_degrades_without_the_pinnable_width() {
             }
         }
     }
+
+    // Both `mla_sg` and `mla_sg_abs` specialize `P_SG` / `P_WARPS` to a 128-lane workgroup across
+    // all valid `mla.sg_width` values (`4, 8, 16, 32, 64`).
+    for (_, spv) in [
+        crate::kernels::mla_kernel(true, crate::kernels::MlaRope::Plain, false, false),
+        crate::kernels::mla_absorbed_kernel(true, false, false),
+    ] {
+        for sg in [4u32, 8, 16, 32, 64] {
+            let params = crate::spec::KernelParams::multi(sg, 128 / sg);
+            let constants = crate::spec::Shape::Params(params).constants(spv);
+            crate::spec::check_constants_supplied(spv, &constants).unwrap();
+            assert_eq!(
+                crate::spirv::local_size_with(spv, &constants),
+                Some([128, 1, 1]),
+                "mla_sg specialized at sg={sg} must keep a 128-lane workgroup"
+            );
+        }
+    }
+
+    // `check_workgroup_size` refuses narrow `mla_sg` shapes whose `128 / sg` subgroups exceed
+    // `maxComputeWorkgroupSubgroups` rather than silently shrinking `P_WG_X` below 128.
+    let (_, mla_spv) =
+        crate::kernels::mla_kernel(true, crate::kernels::MlaRope::Plain, false, false);
+    let limits_16 = crate::caps::KernelLimits {
+        push_constants: 128,
+        workgroup_invocations: 1024,
+        workgroup_size: [1024, 1024, 64],
+        workgroup_count: [65_535; 3],
+        workgroup_subgroups: 16,
+        unrequired_subgroup_size: None,
+    };
+    assert!(
+        !limits_16.admits(
+            mla_spv,
+            crate::spec::Shape::Params(crate::spec::KernelParams::multi(4, 128 / 4)),
+            false,
+        ),
+        "(sg=4, warps=32) must be refused when workgroup_subgroups == 16"
+    );
+    assert!(
+        limits_16.admits(
+            mla_spv,
+            crate::spec::Shape::Params(crate::spec::KernelParams::multi(8, 128 / 8)),
+            false,
+        ),
+        "(sg=8, warps=16) fits workgroup_subgroups == 16"
+    );
 }
 
 /// `mla.route` defaults to `single`, and `three_step` engages only for `Q8_0` `wk_b`/`wv_b`,

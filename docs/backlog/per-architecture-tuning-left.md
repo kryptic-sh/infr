@@ -18,16 +18,20 @@ a bucket was meant to buy is therefore representable for those values. Still
 absent:
 
 - **A per-kernel subgroup width for remaining unconverted/fixed kernels.**
-  `gemv_sg.width`, `attn_mrows.subgroup`, and the `params.glsl` converted
-  families now specialize over native subgroup width (`026213273` removed
-  `wave64.glsl` emulation completely, so wave64-only AMD GCN cards run natively
-  at `P_SG = 64`); `attn_split.*`, `mla.sg_width`, and `quant_q8.blocks_per_wg`
-  are still reported as `fixed` rather than per-family tunable parameters.
-- **One threshold not yet migrated:** `MMV_MIN_ELEMS` in `adapter/choose.rs` (48
-  Mi weight elements, the size gate of the m>=3 small-m prefill mrow path, below
-  which the int8 GEMV's extra `quant_q8` dispatch costs more than the kernel
-  saves), still a constant with no tuning parameter. It becomes one when a
-  measurement on some device wants a different value. The other thresholds this
-  entry listed are parameters now (`7e755dd1`): `mmv_mw.min_elems`,
-  `gemm_warp.wide_min_grid`, `gemm_warp.bm32_max_m` / `bm16_max_m` (the dense
-  small-tile bands), `gemm.dp4a_kq_min_rows` and `split_k.max_splits`.
+  `gemv_sg.width`, `attn_mrows.subgroup`, `mla.sg_width`, and the `params.glsl`
+  converted families now specialize over native subgroup width (`026213273`
+  removed `wave64.glsl` emulation completely, so wave64-only AMD GCN cards run
+  natively at `P_SG = 64`). Still reported as `fixed` rather than per-family
+  tunable parameters: `attn_split.target_chunks` (`32`, hardcoded in
+  `attn_live.comp`), `attn_split.min_chunk` (`64`, host prefill chunk floor),
+  `attn_split.max_chunk` (`1024`, `attn_partial.comp` stage bound),
+  `attn_decode.dsw` / `attn_decode.wg` (`32` / `64`, `attn_decode.comp` —
+  already specialized at `native_sg` on dispatch, fixed in the report),
+  `quant_q8.blocks_per_wg` (`8`, `quant_q8.comp`), and `deltanet_seq.ncol` (`2`,
+  compile-time `NCOL` in `deltanet_seq.comp`).
+
+No threshold from this entry remains unmigrated (`MMV_MIN_ELEMS` is now
+`mmv_decode.min_elems`, joining `mmv_mrow.min_elems`, `mmv_mw.min_elems`,
+`gemm_warp.wide_min_grid`, `gemm_warp.bm32_max_m` / `bm16_max_m`,
+`gemm.dp4a_kq_min_rows`, and `split_k.max_splits`); only measurements for tuning
+rows remain open.

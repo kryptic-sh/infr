@@ -519,14 +519,6 @@ pub(super) fn i8cm_kq_choice(
     (grid(tile) <= Recorder::MAX_GROUP_COUNT_X as usize).then_some(tile)
 }
 
-/// mmv (int8 dp4a decode GEMV) size gate for the m≥3 small-m PREFILL mrow path: below this
-/// weight-element count the dequant GEMV is already so short (<~10us) that the extra quant_q8
-/// dispatch's fixed bubble (~2-3us on a 7900 XTX) eats the kernel saving. Probe data
-/// (gemv_vs_mmv, 7900 XTX): 4096x24576 gate+up −38%, 12288x4096 Q6_K down −5.5% (= 48M elements,
-/// the smallest clear payer), 4096x4096 o −5% kernel-only but a whole-model LOSS on
-/// dispatch-bound decodes (gemma3-1b −2.3%, qwen3moe −6% with no gate).
-pub(super) const MMV_MIN_ELEMS: usize = 48 << 20;
-
 /// The multi-row GEMV (`mrow`) bands of the dense `Linear` m-ladder, in selection order. Only the
 /// SHAPE arithmetic lives in the shared [`infr_core::tier`] policy; the capability half (an mrow
 /// build for the dtype, `caps.i8_dot`, the int8 dtype sets, `INFR_MROW`/`mmv_mrow.m16`) stays
@@ -583,9 +575,24 @@ pub(super) const MROW16_BAND: usize = 1;
 /// UNAFFECTED — it still wins: E2B pp4@d4096 loses 5.3% under `INFR_MMV=0`.)
 ///
 /// The tuning parameter `mmv_decode.enabled` (default `false`) is ANDed with `kernels.vulkan.mmv`
-/// (`INFR_MMV`, default on) at the call sites.
-pub(super) fn mmv_decode_enabled(vk: &infr_core::config::VulkanCfg) -> bool {
+/// (`INFR_MMV`, default on) and gated by `mmv_decode.min_elems` (default 48 Mi weight elements:
+/// below it the dequant GEMV is already short enough that the extra `quant_q8` dispatch eats the
+/// saving).
+pub(super) fn mmv_decode_admits(
+    vk: &infr_core::config::VulkanCfg,
+    caps: &infr_core::backend::Capabilities,
+    t: &crate::tuning::Tuning,
+    dt: infr_core::DType,
+    in_f: usize,
+    out_f: usize,
+    res: bool,
+) -> bool {
     vk.mmv
+        && t.mmv_decode_enabled
+        && t.int8_dot_active(caps)
+        && in_f.is_multiple_of(32)
+        && in_f.saturating_mul(out_f) >= t.mmv_decode_min_elems
+        && crate::kernels::native_mmv_kernel_name(dt, res).is_some()
 }
 
 /// Per-dtype int8 PREFILL policy for the m>=3 ORDINARY (non-MTP-verify) batched forward — the

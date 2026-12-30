@@ -538,17 +538,22 @@ and `mmv_mw.min_elems`. Accepted values: `off` (keeps `native_mmv_mrow`), `nr2`
 (32 K-lanes/output, 2 outputs/WG), `k16_nr1` (2x16 K-lanes/output, 2
 outputs/WG), or `k16_nr2` (2x16 K-lanes/output, 4 outputs/WG).
 
-### `mmv_decode.enabled`
+### `mmv_decode.enabled` and `mmv_decode.min_elems`
 
-- **Type / default:** `bool`, default `false`.
-
-The legacy `m=1` int8 decode GEMV (`native_mmv_*.comp`: `linear_mmv_at`, and
-`linear_add_mmv` for the fused `Linear+Add`), the route `mmv_mw.decode_int8`
-leaves when it declines a one-row `Linear`. Folded from
-`kernels.vulkan.mmv_decode` (`INFR_MMV_DECODE`, default off) and still ANDed
-with `kernels.vulkan.mmv` (`INFR_MMV`, default on): off (the default), a one-row
-`Linear` the legacy GEMV would have taken keeps the int8 multi-row GEMV's
-`rows=1` dispatch or the scalar dequant GEMV.
+- **`mmv_decode.enabled`:** `bool`, default `false`. The legacy `m=1` int8
+  decode GEMV (`native_mmv_*.comp`: `linear_mmv_at`, and `linear_add_mmv` for
+  the fused `Linear+Add`), the route `mmv_mw.decode_int8` leaves when it
+  declines a one-row `Linear`. Folded from `kernels.vulkan.mmv_decode`
+  (`INFR_MMV_DECODE`, default off) and still ANDed with `kernels.vulkan.mmv`
+  (`INFR_MMV`, default on): off (the default), a one-row `Linear` the legacy
+  GEMV would have taken keeps the int8 multi-row GEMV's `rows=1` dispatch or the
+  scalar dequant GEMV.
+- **`mmv_decode.min_elems`:** `0..=usize::MAX`, default `50331648` (`48 Mi`,
+  promoted from `MMV_MIN_ELEMS` in `adapter/choose.rs`). Fewest weight elements
+  (`in_f * out_f`) that take the legacy `m=1` int8 decode GEMV (`0` removes the
+  floor); below it the extra `quant_q8` dispatch costs more than the kernel
+  saves. (`mmv_mrow.min_elems`, default `0`, separately gates the `2..=16`
+  multi-row int8 GEMV.)
 
 ## Int8 multi-row GEMVs (`mmv_mrow.*`)
 

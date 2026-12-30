@@ -25,7 +25,8 @@ layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 // arrays live in WORKGROUP shared memory (576+512 floats = 4352 bytes, trivially within the
 // 64 KB limit) and the 128 lanes fill/read them cooperatively: each lane owns a strided slice.
 //
-//   -DMLA_SG  The subgroup tier (`mla_sg*`, dispatched through `kernel_sg(.., MLA_SG_WIDTH)`).
+//   -DMLA_SG  The subgroup tier (`mla_sg*`, dispatched through `kernel_params` with
+//             `wg128_params(mla_sg_width)`).
 //             Same math, two structural changes: ONE pass over the keys with an online (running
 //             max / running sum) softmax instead of two full passes, and a `subgroupAdd` per key
 //             plus one cross-subgroup fixup per BATCH of keys, instead of a 128-lane

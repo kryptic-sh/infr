@@ -387,8 +387,11 @@ replay = true # false records no decode replay tape
 # "attn_nonfa.qk_warp" = true
 # "attn_nonfa.pv_warp" = true
 # DeepSeek MLA's subgroup single-pass tier (false takes the scalar two-pass
-# builds). Default: true.
+# builds), and the subgroup width it pins via params.glsl (4, 8, 16, 32, or 64;
+# defaults to 64 on wave64-only GCN, subgroup_max on narrower-only devices, else
+# 32).
 # "mla.sg_enabled" = true
+# "mla.sg_width" = 32
 # Non-coopmat flash attention tier (attn_nc_fa) for static attention on a
 # device without f16 cooperative matrices and bidirectional masks (false falls
 # through to split-K or the scalar kernel). Default: true.
@@ -496,8 +499,11 @@ replay = true # false records no decode replay tape
 # Default: true.
 # "mmv_mrow.m16" = true
 # Legacy m=1 int8 decode GEMV (native_mmv_*.comp) when mmv_mw.decode_int8
-# declines a one-row Linear (ANDed with kernels.vulkan.mmv). Default: false.
+# declines a one-row Linear (ANDed with kernels.vulkan.mmv), and its weight
+# element-count floor (in_f * out_f >= min_elems; 0 = no floor). Defaults: false,
+# 50331648 (48 Mi).
 # "mmv_decode.enabled" = false
+# "mmv_decode.min_elems" = 50331648
 # Non-coopmat dp4a K-quant prefill GEMM row floor (`m > dp4a_kq_min_rows`, 1..=4096).
 # "gemm.dp4a_kq_min_rows" = 64
 # Whether the non-coopmat tier's int8 prefill GEMMs of a weight format run on two

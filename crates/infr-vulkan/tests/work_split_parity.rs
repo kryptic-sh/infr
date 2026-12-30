@@ -716,8 +716,8 @@ fn gpu_seam_work_split_mla_chain() {
     ];
     let Some(sg_width_open) = backend(&[]).map(|be| {
         let caps = be.capabilities();
-        // `mla.comp`'s `MLA_SG_WIDTH`.
-        (caps.subgroup_min..=caps.subgroup_max).contains(&32)
+        // Matches `kernels::mla_sg_tier`'s subgroup-size-control gate.
+        caps.subgroup_min > 0 && caps.subgroup_max >= 4
     }) else {
         infr_testkit::note_skip(&"no Vulkan device");
         return;
@@ -725,7 +725,7 @@ fn gpu_seam_work_split_mla_chain() {
     for sg in [true, false] {
         if sg && !sg_width_open {
             infr_testkit::note_skip(
-                &"the subgroup builds, this device cannot pin a subgroup size of 32",
+                &"the subgroup builds, this device lacks subgroup size control",
             );
             continue;
         }

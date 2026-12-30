@@ -469,13 +469,15 @@ fn fused_add_gemv(
                 in_f,
                 out_f,
             );
-        } else if mmv_decode_enabled(&be_.cfg().kernels.vulkan)
-            && be_.tuning().mmv_decode_enabled
-            && be_.tuning().int8_dot_active(be_.caps())
-            && in_f.is_multiple_of(32)
-            && in_f * out_f >= MMV_MIN_ELEMS
-            && crate::kernels::native_mmv_kernel_name(dt, true).is_some()
-        {
+        } else if mmv_decode_admits(
+            &be_.cfg().kernels.vulkan,
+            be_.caps(),
+            be_.tuning(),
+            dt,
+            in_f,
+            out_f,
+            true,
+        ) {
             let (q8, _) = quant_q8_pooled(
                 rec,
                 pool,

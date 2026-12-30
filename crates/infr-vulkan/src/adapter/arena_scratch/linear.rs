@@ -394,13 +394,7 @@ fn collect_quant_linear(
             if !fuseq {
                 b.use_q8_memo(op_idx, memo_prev, x, 1, in_f, Q8_TAGS_DECODE, "mmv");
             }
-        } else if mmv_decode_enabled(env.vk)
-            && env.tuning.mmv_decode_enabled
-            && env.tuning.int8_dot_active(env.caps)
-            && in_f.is_multiple_of(32)
-            && in_f * out_f >= MMV_MIN_ELEMS
-            && crate::kernels::native_mmv_kernel_name(dt, false).is_some()
-        {
+        } else if mmv_decode_admits(env.vk, env.caps, env.tuning, dt, in_f, out_f, false) {
             b.add_q8_unmemoized(op_idx, 1, in_f, Q8_TAGS_DECODE);
         }
     }

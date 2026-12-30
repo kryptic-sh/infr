@@ -1,6 +1,6 @@
 device = "AMD Radeon(TM) Graphics (AmdRdna2, AMD_PROPRIETARY, integrated)"
 match = "vendor=amd arch=AmdRdna2 driver=AMD_PROPRIETARY integrated=true device_id=0x13c0 cu=2 subgroup=32-64 driver_version=0x800161"
-hash = "decd91f4"
+hash = "3b2a6d2a"
 rows = [
   "amd-proprietary-split-k [class row, maintainer] sets split_k.scale_by_cu",
   "amd-proprietary-i8cm-kq [class row, maintainer] sets gemm_i8cm_kq.enabled",
@@ -116,6 +116,7 @@ rows = [
 "mmv_mrow.m1_decode" = { value = "false", source = "default" }
 "mmv_mrow.untiled_int8" = { value = "false", source = "default" }
 "mmv_decode.enabled" = { value = "false", source = "default" }
+"mmv_decode.min_elems" = { value = "50331648", source = "default" }
 "attn_flash.min_rows" = { value = "8", source = "default" }
 "attn_flash.min_head_rows" = { value = "64", source = "default" }
 "attn_flash.min_kv_deep" = { value = "1024", source = "row amd-proprietary-rdna2-integrated-attn-depth-short" }
@@ -168,7 +169,7 @@ rows = [
 "attn_mrows.min_kv" = { value = "2048", source = "row amd-proprietary-rdna2-integrated-attn-depth-short" }
 "attn_mrows.gqa_heads" = { value = "1", source = "default" }
 "attn_mrows.subgroup" = { value = "32", source = "default" }
-"mla.sg_width" = { value = "32", source = "fixed" }
+"mla.sg_width" = { value = "32", source = "default" }
 "mla.sg_enabled" = { value = "true", source = "default" }
 "mla.route" = { value = "single", source = "default" }
 "kv.inline_decode" = { value = "false", source = "default" }

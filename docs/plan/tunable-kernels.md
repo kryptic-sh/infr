@@ -343,11 +343,13 @@ each is a measurement away from mattering: `MMV_MIN_ELEMS`, the `2 << 20` mmv_mw
 floor, the wide-tile grid floor, the dense small-tile bands, the dp4a KQ row
 floor, the split-K clamp of 8, and the integrated ubatch rows and submit
 splitter (not kernel parameters); the flash tile's shared-memory pick is a
-limit, not a choice. Of these only `MMV_MIN_ELEMS` is still a constant:
-`7e755dd1` made the rest parameters (`mmv_mw.min_elems`,
-`gemm_warp.wide_min_grid`, `gemm_warp.bm32_max_m` and `bm16_max_m`,
-`gemm.dp4a_kq_min_rows`, `split_k.max_splits`). `attn_split.*`, `mla.sg_width`
-and `quant_q8.blocks_per_wg` are still reported as `fixed`.
+limit, not a choice. All of these thresholds are now parameters (`7e755dd1`
+migrated `mmv_mw.min_elems`, `gemm_warp.wide_min_grid`, `gemm_warp.bm32_max_m`
+and `bm16_max_m`, `gemm.dp4a_kq_min_rows`, `split_k.max_splits`; a follow-up
+promoted `MMV_MIN_ELEMS` to `mmv_decode.min_elems` and `mla.sg_width` to a
+tunable subgroup-width pin). `attn_split.{target_chunks,min_chunk,max_chunk}`,
+`attn_decode.{dsw,wg}`, `quant_q8.blocks_per_wg`, and `deltanet_seq.ncol` remain
+reported as `fixed`.
 
 **S13: every kernel and perf switch through `INFR_TUNE`, with no aliases.** An
 audit of every `INFR_*` read on 2026-11-29 found the kernel switches split three

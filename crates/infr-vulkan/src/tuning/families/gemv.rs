@@ -717,6 +717,20 @@ pub(super) const PARAMS: &[Param] = &[
         get: |t, _| Value::Bool(t.mmv_decode_enabled),
         set: |t, _, v| t.mmv_decode_enabled = v.flag(),
     },
+    Param {
+        family: "mmv_decode",
+        name: "min_elems",
+        kind: Kind::Host,
+        ty: uint(0, USIZE),
+        axis: Axis::None,
+        doc: "fewest weight elements (in_f * out_f) that take the legacy m=1 int8 decode GEMV \
+              (native_mmv_*.comp); below it the extra quant_q8 dispatch costs more than the \
+              kernel saves (0 = no floor)",
+        rule: "50331648 (48 Mi elements)",
+        default: |_, _| Value::Uint(48 << 20),
+        get: |t, _| Value::Uint(t.mmv_decode_min_elems as u64),
+        set: |t, _, v| t.mmv_decode_min_elems = v.usize(),
+    },
 ];
 
 /// The `DType` a `mmv_mw` qualifier index stands for.

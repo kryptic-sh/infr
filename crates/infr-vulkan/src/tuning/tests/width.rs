@@ -151,3 +151,68 @@ fn per_family_width_defaults_match_hardware_class() {
         );
     }
 }
+
+/// `mla.sg_width` defaults to native 64 on wave64-only GCN, `subgroup_max` on narrow-only
+/// devices, and 32 elsewhere (never following `device.sg_pref` to 16 on Intel Xe1); user
+/// overrides in the device's subgroup range are accepted and unpinnable widths are refused.
+#[test]
+fn mla_sg_width_defaults_to_native_width_and_validates_device_range() {
+    for (id, _) in fixtures() {
+        let f = fixture(&id);
+        let r = resolve_fixture(&id, &Config::default());
+        let want = if f.wave64 { 64 } else { 32 };
+        assert_eq!(r.tuning.mla_sg_width, want, "{id}");
+        assert_eq!(
+            value_of(&r, "mla.sg_width"),
+            (want.to_string(), "default".into()),
+            "{id}"
+        );
+    }
+    // Changing `device.sg_pref` leaves `mla.sg_width` at its own default (does not follow).
+    let arc = fixture("intel-arc-a770-anv");
+    let r = set(&arc, "device.sg_pref=16").unwrap();
+    assert_eq!(r.tuning.mla_sg_width, 32);
+    assert_eq!(value_of(&r, "mla.sg_width").1, "default");
+
+    for (id, width, ok) in [
+        ("rx7900xtx-amdwin", 32, true),
+        ("rx7900xtx-amdwin", 64, true),
+        ("rx7900xtx-amdwin", 16, false),
+        ("intel-arc-a770-anv", 8, true),
+        ("intel-arc-a770-anv", 16, true),
+        ("intel-arc-a770-anv", 32, true),
+        ("intel-arc-a770-anv", 4, false),
+        ("intel-arc-a770-anv", 64, false),
+        ("mx550-nvidia", 32, true),
+        ("mx550-nvidia", 16, false),
+        ("rx580-gcn-radv", 64, true),
+        ("rx580-gcn-radv", 32, false),
+        ("rx580-gcn-radv", 16, false),
+    ] {
+        match set(&fixture(id), &format!("mla.sg_width={width}")) {
+            Ok(r) => {
+                assert!(ok, "{id}: mla.sg_width={width} was accepted");
+                assert_eq!(r.tuning.mla_sg_width, width, "{id}");
+            }
+            Err(e) => {
+                assert!(!ok, "{id}: mla.sg_width={width} was refused: {e}");
+                assert!(e.contains("mla.sg_width") && e.contains("lanes"), "{e}");
+            }
+        }
+    }
+    let e = set(&fixture("rx7900xtx-amdwin"), "mla.sg_width=24").unwrap_err();
+    assert!(
+        e.contains("mla.sg_width") && e.contains("4|8|16|32|64"),
+        "{e}"
+    );
+
+    for (lo, hi, want) in [(8, 16, 16), (4, 8, 8), (4, 4, 4)] {
+        let mut narrow = fixture("unknown");
+        narrow.subgroup_min = lo;
+        narrow.subgroup_max = hi;
+        let t = resolve_with(&narrow, &Config::default(), table::builtin(), None)
+            .unwrap()
+            .tuning;
+        assert_eq!(t.mla_sg_width, want, "narrow [{lo}, {hi}]");
+    }
+}

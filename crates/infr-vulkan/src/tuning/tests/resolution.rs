@@ -384,7 +384,7 @@ params = { "moe.small_m" = 65, "gemv_sg.rows" = 4, "no_such.param" = 1, "quant_q
     );
     let e = err(resolve_with(
         &facts,
-        &env_cfg(&[("INFR_TUNE", "mla.sg_width=32")]),
+        &env_cfg(&[("INFR_TUNE", "quant_q8.blocks_per_wg=8")]),
         &[],
         None,
     ));

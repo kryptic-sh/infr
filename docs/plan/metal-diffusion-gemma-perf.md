@@ -64,6 +64,12 @@ total GPU device time):
 | `linear_f16_cmm` (`sc_embT`)                | `5.57s`   | `8.23%`  | `47`       | `118.5 ms` | Native F16 `cmm` on `[128, 262144] × [262144, 2816]`                                                     |
 | `RmsNorm` + `QkNormRope` + `Softmax` + rest | `1.64s`   | `2.42%`  | `24070`    | —          | Minor (`Softmax` CPU encode was 1.19s before S1+S2)                                                      |
 
+Counters mode then charged a whole op to the label set when its encoder opened,
+so the `row_scale_f16` row above is mostly the `cmm` GEMMs after it, and its
+dispatch count is a host-encode count. Counters mode now gives each dispatch its
+own sample, named for its kernel; re-measure before comparing against this
+table.
+
 ### S1 — Metal GPU `Op::EbSample` kernel (`dg_eb_sample`) — **implemented**
 
 - **Code:**

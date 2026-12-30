@@ -18,9 +18,9 @@
 //! (`dequant_factored`) that the `linear_quik*` kernels decode inline. Neither blows a quant weight
 //! up to f32. `prof.ops` (`INFR_PROF_OPS`) prints a per-op / GPU-wall breakdown on drop;
 //! `prof.metal_device_time=flush` isolates per-op GPU wall by flushing after each op (distorts
-//! totals), and `=counters` samples stage-boundary GPU timestamps per op inside ONE command
-//! buffer, the in-context per-op GPU time (the decode tape is disabled so every token's ops are
-//! walked and attributed).
+//! totals), and `=counters` samples stage-boundary GPU timestamps around every dispatch inside ONE
+//! command buffer, the in-context GPU time of each kernel (the decode tape is disabled so every
+//! token's ops are walked and attributed).
 //!
 //! Not bit-for-bit identical to the CPU everywhere: quantized `Op::Linear` reconstructs the exact
 //! `dequant` value but dots in f32, whereas the CPU path quantizes the *activation* to Q8 and uses
@@ -42,6 +42,7 @@ use objc2_metal::{
     MTLCreateSystemDefaultDevice, MTLDevice, MTLResource, MTLResourceOptions,
 };
 
+mod counters;
 mod exec;
 mod idcache;
 mod pcache;
@@ -231,10 +232,10 @@ pub struct MetalBackend {
     /// attribute GPU wall per op — costs the batching, so it's an analysis mode, not the fast path.
     pub(crate) profiling: bool,
     pub(crate) flush_per_op: bool,
-    /// GPU-counter profiling (`prof.metal_device_time=counters`): per-op GPU time from
-    /// stage-boundary timestamp samples — one encoder per op inside ONE command buffer, so the
-    /// numbers are in-context (no per-op flush distortion). `None` when the device lacks
-    /// stage-boundary sampling or the timestamp counter set.
+    /// GPU-counter profiling (`prof.metal_device_time=counters`): per-kernel GPU time from
+    /// stage-boundary timestamp samples — one encoder per dispatch, named for its kernel, inside
+    /// ONE command buffer, so the numbers are in-context (no per-op flush distortion). `None` when
+    /// the device lacks stage-boundary sampling or the timestamp counter set.
     pub(crate) counter_set: Option<Retained<ProtocolObject<dyn MTLCounterSet>>>,
     profile_gate: ProfileGate,
     /// One (cpu_ns, gpu_ticks) correlation taken at init — with a second one at resolve time,

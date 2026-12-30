@@ -281,13 +281,15 @@ accident.
   missing (`== per-op device report: empty. …` when nothing else was timed).
 - **Metal** needs a second knob for DEVICE time, because batching means it is
   never free there: `--set prof.metal_device_time=counters` samples
-  stage-boundary timestamps — **the only honest per-op device mode** — and
-  disables the replay tape for the run. `=flush` flushes after each op instead,
-  which costs the batching and, because the tape re-executes decode tokens
-  without walking ops, attributes a sample of one token (the run logs a replay
-  notice, written blind, not yet checked on a Mac). Left `off` (the default),
-  `INFR_PROF_OPS` still gives you host encode time. Sweep with `--dev MTL0`
-  (llama-bench rejects `Vulkan0` on a Metal box).
+  stage-boundary timestamps, one sampled encoder per dispatch — **the only
+  honest per-dispatch device mode** — and disables the replay tape for the run.
+  A row is named for the kernel that ran, so a row's calls are its dispatches.
+  `=flush` flushes after each op instead, whose rows are named for the op, and
+  because the tape re-executes decode tokens without walking ops, attributes a
+  sample of one token (the run logs a replay notice, written blind, not yet
+  checked on a Mac). Left `off` (the default), `INFR_PROF_OPS` still gives you
+  host encode time. Sweep with `--dev MTL0` (llama-bench rejects `Vulkan0` on a
+  Metal box).
 - **CPU** measures host wall per op, which for a host backend _is_ execution
   time, so its rows are `Unit::Device` and compare directly against a GPU's.
 

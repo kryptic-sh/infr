@@ -4,8 +4,8 @@ use super::float_shapes::{
 };
 use super::kv_write::check_kv_write;
 use super::linear::{
-    SMM_MAX_M, SMM_MIN_M, SMM_OUT_F_MAX, counter_linear_label, prefer_iq4nl_rt, prefer_q5k_rt,
-    prefer_quant_smm, quant_mrv_kern, qui_linear_kerns,
+    SMM_MAX_M, SMM_MIN_M, SMM_OUT_F_MAX, prefer_iq4nl_rt, prefer_q5k_rt, prefer_quant_smm,
+    quant_mrv_kern, qui_linear_kerns,
 };
 use super::norm_rope::{SoftmaxTier, prefer_rmsnorm_vec4, prefer_rmsnorm_wide, softmax_tier};
 use super::recurrent::{
@@ -598,15 +598,6 @@ fn quant_smm_policy_targets_4_to_16_rows_with_64_aligned_k() {
     assert!(!prefer_quant_smm("linear_q5k", 4, 256, 256, true, true));
     assert!(prefer_quant_smm("linear_q5k", 4, 256, 256, true, false));
     assert!(prefer_quant_smm("linear_q5k", 5, 256, 256, true, true));
-}
-
-#[test]
-fn counter_profiles_use_selected_linear_kernel_for_every_row_count() {
-    assert_eq!(
-        counter_linear_label(true, "linear_q5k_cmm"),
-        Some("linear_q5k_cmm"),
-    );
-    assert_eq!(counter_linear_label(false, "linear_q5k_cmm"), None);
 }
 
 #[test]
@@ -1782,6 +1773,79 @@ fn flush_replay_logs_metal_notice_once_and_counts_forwards() {
 }
 
 #[test]
+#[ignore = "requires a Metal GPU"]
+fn counters_mode_gives_row_scale_and_the_following_cmm_their_own_device_rows() {
+    use infr_core::config::{Config, MetalDeviceTime};
+
+    const TEST: &str = "counters_mode_gives_row_scale_and_the_following_cmm_their_own_device_rows";
+    // Q4_K block: 256 values in 144 bytes. All-zero blocks are valid (scale 0.0) and enough to
+    // route m=40 through `row_scale_f16` + `linear_q4k_cmm`; the values are not under test.
+    const Q4K_BLOCK_BYTES: usize = 144;
+    let (m, in_f, out_f) = (40usize, 256usize, 128usize);
+
+    let mut cfg = Config::default();
+    cfg.prof.ops = true;
+    cfg.prof.metal_device_time = MetalDeviceTime::Counters;
+    let be = MetalBackend::new_with(Arc::new(cfg)).expect("Metal backend");
+    if be.active_counter_set().is_none() {
+        infr_testkit::not_exercised(TEST, "no stage-boundary timestamp counters on this device");
+        return;
+    }
+
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![out_f, in_f], DType::Q4K));
+    let dst = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x,
+        weight: w,
+        dst,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    let w_bytes = vec![0u8; out_f * in_f / 256 * Q4K_BLOCK_BYTES];
+    let x_buf = be.alloc(m * in_f * 4, BufferUsage::Activations).unwrap();
+    let w_buf = be.alloc(w_bytes.len(), BufferUsage::Activations).unwrap();
+    let dst_buf = be.alloc(m * out_f * 4, BufferUsage::Activations).unwrap();
+    be.upload(
+        x_buf.as_ref(),
+        bytemuck::cast_slice(&vec![1.0f32; m * in_f]),
+    )
+    .unwrap();
+    be.upload(w_buf.as_ref(), &w_bytes).unwrap();
+    let mut bindings = Bindings::new();
+    bindings.bind(x, x_buf.as_ref());
+    bindings.bind(w, w_buf.as_ref());
+    bindings.bind(dst, dst_buf.as_ref());
+    let plan = be.compile(&g).unwrap();
+
+    be.observe_dispatches(true);
+    be.execute(plan.as_ref(), &bindings).unwrap();
+    be.execute(plan.as_ref(), &bindings).unwrap();
+    let names = be.dispatched_kernel_names();
+    for k in ["row_scale_f16", "linear_q4k_cmm"] {
+        assert!(
+            names.contains(&k),
+            "expected `{k}` to dispatch; saw {names:?}"
+        );
+    }
+
+    let pr = be.prof.lock().unwrap();
+    let (scale_calls, _) = pr
+        .device_row("row_scale_f16")
+        .expect("a device row for row_scale_f16");
+    let (cmm_calls, cmm_time) = pr
+        .device_row("linear_q4k_cmm")
+        .expect("a device row of its own for the GEMM after row_scale_f16");
+    assert_eq!(scale_calls, 2, "one row_scale_f16 dispatch per forward");
+    assert_eq!(cmm_calls, 2, "one linear_q4k_cmm dispatch per forward");
+    assert!(cmm_time > std::time::Duration::ZERO);
+    assert_eq!(pr.device_row("Linear"), None, "counters rows name kernels");
+}
+
+#[test]
 fn direct_bind_f32_input_accepts_f32_inputs_that_fit() {
     assert!(direct_bind_f32_input(DType::F32, 0, 1));
     assert!(direct_bind_f32_input(
@@ -1832,10 +1896,8 @@ fn f32_graph_input_is_direct_bound_without_host_copy() {
         tape: None,
         posbuf: None,
         fused: std::collections::HashMap::new(),
-        csb: None,
-        csb_idx: 0,
-        op_samples: Vec::new(),
-        cur_op: "",
+        csb: Vec::new(),
+        counters: CounterLog::default(),
         dynpos: None,
     };
     for (id, decl, p) in infr_core::exec::provisions(&g) {
@@ -1945,10 +2007,8 @@ fn f32_graph_output_is_direct_bound_without_alloc_or_copy() {
         tape: None,
         posbuf: None,
         fused: std::collections::HashMap::new(),
-        csb: None,
-        csb_idx: 0,
-        op_samples: Vec::new(),
-        cur_op: "",
+        csb: Vec::new(),
+        counters: CounterLog::default(),
         dynpos: None,
     };
     let di = dst.0 as usize;

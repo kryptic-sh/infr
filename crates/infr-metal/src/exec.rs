@@ -19,8 +19,8 @@ use objc2_foundation::NSRange;
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
     MTLCommandQueue, MTLComputeCommandEncoder, MTLComputePassDescriptor, MTLCounterSampleBuffer,
-    MTLCounterSampleBufferDescriptor, MTLDevice, MTLDispatchType, MTLResource, MTLSize,
-    MTLStorageMode,
+    MTLCounterSampleBufferDescriptor, MTLCounterSet, MTLDevice, MTLDispatchType, MTLResource,
+    MTLSize, MTLStorageMode,
 };
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -44,6 +44,7 @@ mod resident;
 mod sample;
 mod submit;
 
+use crate::counters::{CSB_SAMPLE_CAPACITY, CounterLog};
 use embed_kernels::metal_embed_gather_kern;
 use moe_grouped::{moe_expert_kerns, moe_ffn_on_device};
 pub use replay::{Tape, TapeEntry};
@@ -121,9 +122,6 @@ struct MetalDispatch<'a, 'b, const PROF: bool> {
 impl<const PROF: bool> infr_core::exec::OpDispatch for MetalDispatch<'_, '_, PROF> {
     fn dispatch(&mut self, idx: usize, op: &Op) -> Result<()> {
         let t0 = PROF.then(std::time::Instant::now);
-        if PROF {
-            self.r.cur_op = op_name(op);
-        }
         let cx = RunCtx {
             idx,
             g: self.g,
@@ -142,13 +140,8 @@ impl<const PROF: bool> infr_core::exec::OpDispatch for MetalDispatch<'_, '_, PRO
             return Err(e);
         }
         if PROF {
-            // Counter mode: seal this op's encoder (the command buffer stays open) so the
-            // next op's dispatches land in their own sampled encoder.
-            if self.be.active_counter_set().is_some()
-                && let Some(e) = self.r.enc.take()
-            {
-                e.endEncoding();
-            }
+            // Counter mode needs nothing here: `encode_tg_off` gives each dispatch its own sampled
+            // encoder, charged to its kernel, and the device rows are filled at flush.
             let enc = t0.expect("PROF ⇒ t0 taken").elapsed();
             // Per-op mode: flush now so this op's GPU wall is isolable (breaks batching).
             let gpu = if self.be.flush_per_op {
@@ -159,12 +152,7 @@ impl<const PROF: bool> infr_core::exec::OpDispatch for MetalDispatch<'_, '_, PRO
                 None
             };
             let mut pr = self.be.prof.lock().unwrap();
-            let name = if self.be.active_counter_set().is_some() {
-                self.r.cur_op
-            } else {
-                op_name(op)
-            };
-            pr.add_op(name, enc);
+            pr.add_op(op_name(op), enc);
             if let Some(gpu) = gpu {
                 pr.add_op_gpu(op_name(op), gpu);
             }
@@ -408,10 +396,9 @@ impl MetalBackend {
         // subsequent token takes this path. The dynamic-pos vector kernel REQUIRES its full
         // 1024-thread threadgroup (same silent-clamp hazard as the split kernels), so recording is
         // gated on its pipeline cap — a capped device (CI paravirtual) keeps the per-token path.
-        // Counter profiling is per-op analysis: the tape would replay decode tokens without
-        // walking ops (only the RECORDED token would ever be attributed — every per-token op
-        // reading would silently be a sample of one), so `prof.metal_device_time=counters`
-        // disables it.
+        // Counter profiling is per-dispatch analysis: the tape would replay decode tokens without
+        // walking ops (only the RECORDED token would ever be attributed — every per-token reading
+        // would silently be a sample of one), so `prof.metal_device_time=counters` disables it.
         if self.replay_capable(g, bindings) {
             let fp = replay_fp(g, bindings);
             if let Some(tape) = self.replay.lock().unwrap().as_ref()
@@ -453,10 +440,8 @@ impl MetalBackend {
             tape: record.then(Vec::new),
             posbuf: None,
             fused: std::collections::HashMap::new(),
-            csb: None,
-            csb_idx: 0,
-            op_samples: Vec::new(),
-            cur_op: "",
+            csb: Vec::new(),
+            counters: CounterLog::default(),
             dynpos: None,
         };
         // `execute_graph` has refused a negative one.
@@ -534,9 +519,9 @@ impl MetalBackend {
         }
 
         // The walk (graph order, fused-away indices elided) is the shared `infr_core::exec`
-        // skeleton; the per-op body — and the profiling/encoder-sealing that wraps it — stays here,
-        // in `MetalDispatch`. `profiling_enabled()` picks the instantiation ONCE, outside the walk,
-        // exactly as the two separate loops it replaces did.
+        // skeleton; the per-op body — and the profiling that wraps it, plus the seal-on-error
+        // flush — stays here, in `MetalDispatch`. `profiling_enabled()` picks the instantiation
+        // ONCE, outside the walk, exactly as the two separate loops it replaces did.
         if self.profiling_enabled() {
             infr_core::exec::run_ops(
                 &g.ops,

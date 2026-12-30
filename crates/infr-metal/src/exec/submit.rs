@@ -164,6 +164,18 @@ impl MetalBackend {
         if threads == 0 {
             return;
         }
+        // Counter profiling: every dispatch gets its own encoder carrying a stage-boundary
+        // timestamp pair named for its kernel, so each kernel's GPU time is measured IN CONTEXT
+        // (the batch still commits once) and charged to the kernel that did the work: one
+        // device-table sample per dispatch, folded into its kernel's row at flush. Off the
+        // profiler `active_counter_set` is one bool test; with `prof.ops` on and device time
+        // `off` it also costs two relaxed atomic loads per dispatch.
+        let counter_set = self.active_counter_set();
+        if counter_set.is_some()
+            && let Some(e) = r.enc.take()
+        {
+            e.endEncoding();
+        }
         if r.enc.is_none() {
             if r.cb.is_none() {
                 r.cb = Some(
@@ -172,48 +184,15 @@ impl MetalBackend {
                         .expect("metal: could not create command buffer"),
                 );
             }
+            let pass = counter_set.and_then(|set| self.sampled_pass(r, set, pso.name()));
             let cb = r.cb.as_ref().expect("opened just above");
-            // Counter profiling: every encoder carries a stage-boundary timestamp pair, so each
-            // op's GPU time is measured IN CONTEXT (the batch still commits once). The walk ends
-            // the encoder between ops; everything an op encodes lands in its encoder(s).
-            r.enc = Some(if let Some(set) = self.active_counter_set() {
-                const CSB_CAPACITY: u64 = 4096;
-                if r.csb.is_none() {
-                    let d = MTLCounterSampleBufferDescriptor::new();
-                    d.setCounterSet(Some(set));
-                    // SAFETY: `CSB_CAPACITY` (4096) is a valid positive sample count.
-                    unsafe { d.setSampleCount(CSB_CAPACITY as usize) };
-                    d.setStorageMode(MTLStorageMode::Shared);
-                    r.csb = self
-                        .device
-                        .newCounterSampleBufferWithDescriptor_error(&d)
-                        .ok();
-                }
-                match r.csb.as_ref() {
-                    Some(csb) if r.csb_idx + 2 <= CSB_CAPACITY => {
-                        let desc = MTLComputePassDescriptor::new();
-                        // SAFETY: attachment index 0 is always valid on `MTLComputePassDescriptor`.
-                        let att =
-                            unsafe { desc.sampleBufferAttachments().objectAtIndexedSubscript(0) };
-                        att.setSampleBuffer(Some(csb));
-                        // SAFETY: `r.csb_idx + 2 <= CSB_CAPACITY` (checked in the match guard), so
-                        // both sample indices are in bounds of `csb`.
-                        unsafe {
-                            att.setStartOfEncoderSampleIndex(r.csb_idx as usize);
-                            att.setEndOfEncoderSampleIndex((r.csb_idx + 1) as usize);
-                        }
-                        r.op_samples.push((r.cur_op, r.csb_idx));
-                        r.csb_idx += 2;
-                        cb.computeCommandEncoderWithDescriptor(&desc)
-                            .expect("metal: could not create sampled compute command encoder")
-                    }
-                    _ => cb
-                        .computeCommandEncoder()
-                        .expect("metal: could not create compute command encoder"),
-                }
-            } else {
-                cb.computeCommandEncoder()
-                    .expect("metal: could not create compute command encoder")
+            r.enc = Some(match pass {
+                Some(desc) => cb
+                    .computeCommandEncoderWithDescriptor(&desc)
+                    .expect("metal: could not create sampled compute command encoder"),
+                None => cb
+                    .computeCommandEncoder()
+                    .expect("metal: could not create compute command encoder"),
             });
         }
         let enc = r.enc.as_ref().expect("opened just above");
@@ -257,6 +236,43 @@ impl MetalBackend {
         }
     }
 
+    /// A compute pass whose encoder samples a start/end timestamp pair charged to `kernel`, taking
+    /// the batch's next free sample slot and allocating one more sample buffer when the open ones
+    /// are full. `None` when no sample buffer could be allocated: the dispatch then runs
+    /// unsampled, and the flush names the batch's unsampled count in one warning.
+    fn sampled_pass(
+        &self,
+        r: &mut Resident,
+        set: &ProtocolObject<dyn MTLCounterSet>,
+        kernel: &'static str,
+    ) -> Option<Retained<MTLComputePassDescriptor>> {
+        if r.counters.next_slot().buffer >= r.csb.len() {
+            let d = MTLCounterSampleBufferDescriptor::new();
+            d.setCounterSet(Some(set));
+            // SAFETY: `CSB_SAMPLE_CAPACITY` (4096) is a valid positive sample count, within Metal's
+            // 32 KiB sample buffer limit for 8-byte timestamps.
+            unsafe { d.setSampleCount(CSB_SAMPLE_CAPACITY) };
+            d.setStorageMode(MTLStorageMode::Shared);
+            let Ok(csb) = self.device.newCounterSampleBufferWithDescriptor_error(&d) else {
+                r.counters.note_unsampled();
+                return None;
+            };
+            r.csb.push(csb);
+        }
+        let slot = r.counters.reserve(kernel);
+        let desc = MTLComputePassDescriptor::new();
+        // SAFETY: attachment index 0 is always valid on `MTLComputePassDescriptor`.
+        let att = unsafe { desc.sampleBufferAttachments().objectAtIndexedSubscript(0) };
+        att.setSampleBuffer(Some(&r.csb[slot.buffer]));
+        // SAFETY: `slot.start` is even and below `CSB_SAMPLE_CAPACITY` (even), so both indices are
+        // in bounds of `r.csb[slot.buffer]`, which was allocated above when it did not exist yet.
+        unsafe {
+            att.setStartOfEncoderSampleIndex(slot.start);
+            att.setEndOfEncoderSampleIndex(slot.start + 1);
+        }
+        Some(desc)
+    }
+
     /// Close the open batch: end encoding, commit, and wait. A no-op if nothing is buffered.
     pub(super) fn flush(&self, r: &mut Resident) -> Result<()> {
         if let Some(enc) = r.enc.take() {
@@ -273,11 +289,18 @@ impl MetalBackend {
                 self.prof.lock().unwrap().add_dispatch(t0.elapsed());
             }
             // Counter mode: the batch is done — resolve this batch's stage-boundary timestamp
-            // pairs and attribute per op. The samples are GPU-clock ticks, not wall time:
-            // calibrate ticks→ns by bracketing the wait with two CPU/GPU timestamp
+            // pairs and charge each to its kernel's row. The samples are GPU-clock ticks, not
+            // wall time: calibrate ticks→ns by bracketing the wait with two CPU/GPU timestamp
             // correlations (sampleTimestamps) and using their ratio.
-            if r.csb_idx > 0 {
-                if let Some(csb) = r.csb.as_ref().filter(|_| waited.is_ok()) {
+            if !r.counters.is_empty() {
+                if waited.is_ok() && r.counters.unsampled() > 0 {
+                    tracing::warn!(
+                        "metal: {} dispatches ran without a GPU-counter sample (no counter sample \
+                         buffer could be allocated); the device table leaves them out",
+                        r.counters.unsampled()
+                    );
+                }
+                if waited.is_ok() && !r.csb.is_empty() {
                     let (mut cpu1, mut gpu1) = (0u64, 0u64);
                     // SAFETY: both pointers point to valid, aligned, writable `u64` stack locals.
                     unsafe {
@@ -295,7 +318,30 @@ impl MetalBackend {
                             1.0
                         }
                     };
-                    let ts = Self::resolve_counters(csb, r.csb_idx);
+                    // Every buffer laid end to end, each padded to its capacity, so a sample's
+                    // global index addresses it (see `CounterLog::ticks`).
+                    let mut ts =
+                        Vec::with_capacity(r.counters.buffers_used() * CSB_SAMPLE_CAPACITY);
+                    for (b, csb) in r.csb.iter().enumerate().take(r.counters.buffers_used()) {
+                        let mut part = match Self::resolve_counters(
+                            csb,
+                            r.counters.used_in(b) as u64,
+                        ) {
+                            Some(part) => part,
+                            None => {
+                                // Without the timestamps this buffer's pairs stay padding, so its
+                                // dispatches drop out of the device table: say so, or a batch with
+                                // no rows looks like a run that dispatched nothing.
+                                tracing::warn!(
+                                    "metal: could not resolve the GPU-counter samples of sample \
+                                     buffer {b}; the device table leaves its dispatches out"
+                                );
+                                Vec::new()
+                            }
+                        };
+                        part.resize(CSB_SAMPLE_CAPACITY, u64::MAX);
+                        ts.extend(part);
+                    }
                     if self.cfg.prof.metal_debug {
                         tracing::info!(
                             "ns_per_tick={ns_per_tick:.4} first samples: {:?}",
@@ -303,45 +349,42 @@ impl MetalBackend {
                         );
                     }
                     let mut pr = self.prof.lock().unwrap();
-                    for &(name, i) in &r.op_samples {
-                        if i as usize + 1 >= ts.len() {
-                            break;
-                        }
-                        let (a, b) = (ts[i as usize], ts[i as usize + 1]);
-                        if b > a && a != u64::MAX && b != u64::MAX {
-                            let ns = ((b - a) as f64 * ns_per_tick) as u64;
-                            pr.add_op_gpu(name, std::time::Duration::from_nanos(ns));
-                        }
+                    for (kernel, ticks) in r.counters.ticks(&ts) {
+                        let ns = (ticks as f64 * ns_per_tick) as u64;
+                        pr.add_op_gpu(kernel, std::time::Duration::from_nanos(ns));
                     }
                 }
-                r.csb_idx = 0;
-                r.op_samples.clear();
+                r.counters.clear();
             }
             return waited;
         }
         Ok(())
     }
 
-    /// Resolve a counter-sample range to raw u64 timestamps.
-    fn resolve_counters(csb: &ProtocolObject<dyn MTLCounterSampleBuffer>, len: u64) -> Vec<u64> {
+    /// Resolve a counter-sample range to raw u64 timestamps, `None` when Metal hands back no
+    /// sample data for the range.
+    fn resolve_counters(
+        csb: &ProtocolObject<dyn MTLCounterSampleBuffer>,
+        len: u64,
+    ) -> Option<Vec<u64>> {
         let range = NSRange {
             location: 0,
             length: len as usize,
         };
         // SAFETY: `range` starts at 0 and fits within the sample buffer's capacity.
-        let Some(data) = (unsafe { csb.resolveCounterRange(range) }) else {
-            return Vec::new();
-        };
+        let data = unsafe { csb.resolveCounterRange(range) }?;
         // SAFETY: `data` is an immutable `NSData` returned by `resolveCounterRange:` and is not
         // mutated while `bytes` is borrowed.
         let bytes = unsafe { data.as_bytes_unchecked() };
         let n = (bytes.len() / 8).min(len as usize);
-        bytes[..n * 8]
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|&c| u64::from_ne_bytes(c))
-            .collect()
+        Some(
+            bytes[..n * 8]
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|&c| u64::from_ne_bytes(c))
+                .collect(),
+        )
     }
 
     /// Single-row matmul on the GPU: `out[out_f] = x[in_f] · Wᵀ`, W row-major [out_f, in_f] f32.

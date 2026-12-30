@@ -23,9 +23,9 @@ pub enum MetalDeviceTime {
     /// decode replay tape re-executes tokens without walking ops, so this silently attributes a
     /// sample of one token on the decode path — prefer [`Counters`](Self::Counters).
     Flush,
-    /// Stage-boundary timestamp counter samples: one encoder per op inside ONE command buffer, so
-    /// the numbers are in-context with no per-op flush distortion. Disables the replay tape for
-    /// the run. The honest per-op device mode.
+    /// Stage-boundary timestamp counter samples: one encoder per kernel dispatch inside ONE
+    /// command buffer, each row named for the kernel that ran, so the numbers are in-context with
+    /// no per-op flush distortion. Disables the replay tape for the run. The honest device mode.
     Counters,
 }
 

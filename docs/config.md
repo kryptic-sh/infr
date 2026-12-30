@@ -620,7 +620,7 @@ host-bounce traffic and accumulate in `f32`.
 | `vram`              | log live VRAM in use after the session init, and Vulkan memory checkpoints (below)                                      |
 | `out`               | ALSO write the exit report as JSON to this path                                                                         |
 | `diffusion_trace`   | per-step schedule/entropy trace for diffusion models                                                                    |
-| `metal_device_time` | `off` / `flush` / `counters` — how Metal obtains per-op device time                                                     |
+| `metal_device_time` | `off` / `flush` / `counters` — how Metal obtains device time: `flush` per op, `counters` per kernel dispatch            |
 | `metal_debug`       | extra Metal profiler output                                                                                             |
 
 `vram` on Vulkan also logs one `vram checkpoint '…' on <device>` line at backend
@@ -713,6 +713,13 @@ model (`run`, `serve`, `multi`, `bench`, `tune check`, and `compare` for a
 diffusion-gemma model, the one it measures in its own process) always prints a
 device section, and says why when it is empty (Metal times the device only with
 `metal_device_time`).
+
+Metal's two device-time modes name their rows differently. With `flush` a row is
+an op (`Linear`, `MoeFfn`) holding its flushed GPU wall. With `counters` a row
+is a kernel (`row_scale_f16`, `linear_q4k_cmm`, `cmm_ks_reduce`): every dispatch
+gets its own stage-boundary timestamp pair inside the shared command buffer, so
+a row's calls are its dispatches and its time is what that kernel ran. The
+host-encode table names ops in both modes.
 
 Two consolidations are worth knowing if you have old scripts. Per-op profiling
 answered to a different knob on each backend (`INFR_PROF2` on vulkan,

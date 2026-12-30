@@ -1092,6 +1092,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Metal counters profiling charges each dispatch to its own kernel
+  (`prof.metal_device_time=counters`)** — every dispatch now gets a sampled
+  stage-boundary timestamp pair named for the kernel that ran (`row_scale_f16`,
+  `linear_q4k_cmm`, `cmm_ks_reduce`), instead of charging the whole op to the
+  first labelled dispatch; a row's count is its dispatch count, and spill
+  buffers are sized from the dispatch count. The host-encode table names ops in
+  both modes (#224).
 - **Added `rmsnorm.fuse_q8_max_rows` (default `max`) and capped discrete RDNA3
   under RADV at `1` (`radv-rdna3-rmsnorm-fuse-q8-max-rows`)** — multi-row
   prefill (`pp2`–`pp16`) on RX 7900 XTX now uses unfused `rmsnorm` + `quant_q8`

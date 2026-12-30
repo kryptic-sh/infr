@@ -473,11 +473,12 @@ tokens without walking ops, only ever attributes the RECORDED token (a replay
 under `flush` logs a Metal-specific notice once, counts the replayed forwards in
 the exit report, and is disabled by `INFR_SEAM_REPLAY=0`; the Metal GPU test is
 written and awaits macOS CI). `--set prof.metal_device_time=counters` is the
-honest mode: `MTLCounterSampleBuffer` stage-boundary timestamps, one encoder per
-op inside ONE command buffer — true in-context per-op GPU time, with the tape
-disabled so every token attributes. (Apple silicon samples at stage boundaries
-only, not dispatch boundaries; resolved via `objc2-metal`'s
-`resolveCounterRange`.)
+honest mode: `MTLCounterSampleBuffer` stage-boundary timestamps, one sampled
+encoder per DISPATCH inside ONE command buffer — true in-context per-kernel GPU
+time, with the tape disabled so every token attributes. A row is named for the
+kernel each dispatch ran (`row_scale_f16`, `linear_q4k_cmm`) and its count is
+its dispatch count. (Apple silicon samples at stage boundaries only, not
+dispatch boundaries; resolved via `objc2-metal`'s `resolveCounterRange`.)
 
 ## Tests
 

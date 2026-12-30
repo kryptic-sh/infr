@@ -162,13 +162,11 @@ pub(super) struct Resident {
     /// (`run_graph`'s local, handed to `infr_core::exec::run_ops`) rather than here — only the
     /// `Linear` arm reads `fused`.
     pub(super) fused: std::collections::HashMap<usize, (TensorId, TensorId)>,
-    /// GPU-counter sampling state (`prof.metal_device_time=counters`): the timestamp sample buffer,
-    /// the next free sample slot, the (op name, start-sample) log for this batch, and the op the
-    /// walk is currently encoding (sub-dispatches attribute to their parent op).
-    pub(super) csb: Option<Retained<ProtocolObject<dyn MTLCounterSampleBuffer>>>,
-    pub(super) csb_idx: u64,
-    pub(super) op_samples: Vec<(&'static str, u64)>,
-    pub(super) cur_op: &'static str,
+    /// GPU-counter sampling state (`prof.metal_device_time=counters`): the timestamp sample
+    /// buffers (one more each time the batch fills the last, kept for the next batch) and the
+    /// batch's (kernel, sample pair) log. Each dispatch is its own sampled encoder.
+    pub(super) csb: Vec<Retained<ProtocolObject<dyn MTLCounterSampleBuffer>>>,
+    pub(super) counters: CounterLog,
     /// Host-read override of the graph's baked position (see `run_graph`): the seam's replay
     /// loop re-executes one compiled decode graph (baked pos=0) and only rewrites the bound
     /// positions buffer, so on any decode-shaped graph the position-consuming ops (Attention,

@@ -123,10 +123,6 @@ pub(super) fn qui_linear_kerns(base: &str) -> Option<QuiLinearKerns> {
     })
 }
 
-pub(super) fn counter_linear_label(enabled: bool, kern: &'static str) -> Option<&'static str> {
-    enabled.then_some(kern)
-}
-
 /// One `Linear` as both its paths read it: the input on the device, the packed dimensions and the
 /// op's fields.
 struct LinearArgs {
@@ -434,7 +430,7 @@ impl MetalBackend {
         if hmm_ok {
             // `hmm_ok` implies `hmm_pso` is `Some` (same fetch).
             let pso = hmm_pso.expect("hmm_ok implies a fetched hmm PSO");
-            return self.linear_hmm(r, &q, hmm_kern, pso);
+            return self.linear_hmm(r, &q, pso);
         }
         self.linear_gemv(r, &q, idx, &kerns)
     }
@@ -452,9 +448,6 @@ impl MetalBackend {
         let pso = self.pipelines.get("row_scale_f16")?;
         let mut p = (m as u32).to_ne_bytes().to_vec();
         p.extend_from_slice(&(k as u32).to_ne_bytes());
-        if let Some(label) = counter_linear_label(self.counter_set.is_some(), "row_scale_f16") {
-            r.cur_op = label;
-        }
         self.encode_tg_w(r, &pso, &[src, srow.as_ref()], 1 << 1, &p, m * 32, 32);
         Ok(srow)
     }
@@ -493,9 +486,6 @@ impl MetalBackend {
             return Ok(false);
         }
         let bd = self.dev_dst(r, dst, m * out_f)?;
-        if let Some(label) = counter_linear_label(self.counter_set.is_some(), sk) {
-            r.cur_op = label;
-        }
         let tgs = out_f.div_ceil(16);
         self.encode_tg_off(
             r,
@@ -545,9 +535,6 @@ impl MetalBackend {
         let pso = self.pipelines.get(kn)?;
         let bd = self.dev_dst(r, dst, m * out_f)?;
         let sgs = out_f.div_ceil(rpg) * m;
-        if let Some(label) = counter_linear_label(self.counter_set.is_some(), kn) {
-            r.cur_op = label;
-        }
         self.encode_tg_off(
             r,
             &pso,
@@ -594,7 +581,6 @@ impl MetalBackend {
             dst,
             ..
         } = *args;
-        let cmm_kern = kerns.cmm;
         let srow = self.row_scale_f16(r, bx.as_ref(), m, in_f, 27)?;
         // Split-K for small-m deep-k (verify rows, short suffix prefills): the
         // plain tile's out_f/64 threadgroups underfill the GPU and serialize
@@ -622,9 +608,6 @@ impl MetalBackend {
             kp.extend_from_slice(&(ks_split as u32).to_ne_bytes());
             kp.extend_from_slice(&(kchunk as u32).to_ne_bytes());
             let pso = self.pipelines.get(ks_kern)?;
-            if let Some(label) = counter_linear_label(self.counter_set.is_some(), ks_kern) {
-                r.cur_op = label;
-            }
             self.encode_tg_off(
                 r,
                 &pso,
@@ -646,9 +629,6 @@ impl MetalBackend {
             let mut rp = ((m * out_f) as u32).to_ne_bytes().to_vec();
             rp.extend_from_slice(&(ks_split as u32).to_ne_bytes());
             rp.extend_from_slice(&(out_f as u32).to_ne_bytes());
-            if let Some(label) = counter_linear_label(self.counter_set.is_some(), "cmm_ks_reduce") {
-                r.cur_op = label;
-            }
             self.encode_w(
                 r,
                 &rp_pso,
@@ -662,9 +642,6 @@ impl MetalBackend {
         }
         // Reads f32 x directly (scales and casts to f16 while staging).
         let bd = self.dev_dst(r, dst, m * out_f)?;
-        if let Some(label) = counter_linear_label(self.counter_set.is_some(), cmm_kern) {
-            r.cur_op = label;
-        }
         self.encode_tg_off(
             r,
             &cmm_pso,
@@ -686,13 +663,7 @@ impl MetalBackend {
     }
 
     /// Row-scale and cast `x` to f16, then run the per-simdgroup half-fragment GEMM.
-    fn linear_hmm(
-        &self,
-        r: &mut Resident,
-        q: &QuantLinear<'_>,
-        hmm_kern: &'static str,
-        pso: Pso,
-    ) -> Result<()> {
+    fn linear_hmm(&self, r: &mut Resident, q: &QuantLinear<'_>, pso: Pso) -> Result<()> {
         let QuantLinear {
             args,
             ref qw,
@@ -720,9 +691,6 @@ impl MetalBackend {
         let cast = self.pipelines.get("cast_f32_f16_srow")?;
         let mut cp = (m as u32).to_ne_bytes().to_vec();
         cp.extend_from_slice(&(in_f as u32).to_ne_bytes());
-        if let Some(label) = counter_linear_label(self.counter_set.is_some(), "cast_f32_f16_srow") {
-            r.cur_op = label;
-        }
         self.encode_tg_w(
             r,
             &cast,
@@ -732,9 +700,6 @@ impl MetalBackend {
             m * 32,
             32,
         );
-        if let Some(label) = counter_linear_label(self.counter_set.is_some(), hmm_kern) {
-            r.cur_op = label;
-        }
         self.encode_tg_off(
             r,
             &pso,
@@ -847,9 +812,6 @@ impl MetalBackend {
         // Deferred past the fused check above, which returns early into `linear_gemv_add`.
         let bd = self.dev_dst(r, dst, m * out_f)?;
         let pso = self.pipelines.get(kern)?;
-        if let Some(label) = counter_linear_label(self.counter_set.is_some(), kern) {
-            r.cur_op = label;
-        }
         self.encode_tg_off(
             r,
             &pso,
@@ -915,9 +877,6 @@ impl MetalBackend {
         let bres = self.ensure_device(r, res)?;
         let bfd = self.dev_dst(r, fdst, out_f)?;
         let pso = self.pipelines.get(fk)?;
-        if let Some(label) = counter_linear_label(self.counter_set.is_some(), fk) {
-            r.cur_op = label;
-        }
         self.encode_tg_off(
             r,
             &pso,
@@ -968,9 +927,6 @@ impl MetalBackend {
         kp.extend_from_slice(&0u32.to_ne_bytes());
         kp.extend_from_slice(&(ksplit as u32).to_ne_bytes());
         kp.extend_from_slice(&(kchunk as u32).to_ne_bytes());
-        if let Some(label) = counter_linear_label(self.counter_set.is_some(), "linear_f16_cmm_ks") {
-            r.cur_op = label;
-        }
         let nto = out_f / 64;
         let ntm = m.div_ceil(32);
         self.encode_tg_off(
@@ -992,11 +948,6 @@ impl MetalBackend {
         let rp_pso = self.pipelines.get("cmm_ks_reduce_unscaled")?;
         let mut rp = ((m * out_f) as u32).to_ne_bytes().to_vec();
         rp.extend_from_slice(&(ksplit as u32).to_ne_bytes());
-        if let Some(label) =
-            counter_linear_label(self.counter_set.is_some(), "cmm_ks_reduce_unscaled")
-        {
-            r.cur_op = label;
-        }
         self.encode_w(r, &rp_pso, &[parts.as_ref(), bd], 1 << 1, &rp, m * out_f);
         Ok(true)
     }
@@ -1051,15 +1002,9 @@ impl MetalBackend {
             p.clone()
                 .filter(|pl| pl.max_total_threads_per_threadgroup() >= 128)
         };
-        let native_cmm: Option<(&'static str, Pso)> = if let Some(pl) = cap_ok(&f16_cmm_pso) {
-            Some(("linear_f16_cmm", pl))
-        } else if let Some(pl) = cap_ok(&bf16_cmm_pso) {
-            Some(("linear_bf16_cmm", pl))
-        } else if let Some(pl) = cap_ok(&f32_cmm_pso) {
-            Some(("linear_f32_cmm", pl))
-        } else {
-            None
-        };
+        let native_cmm: Option<Pso> = cap_ok(&f16_cmm_pso)
+            .or_else(|| cap_ok(&bf16_cmm_pso))
+            .or_else(|| cap_ok(&f32_cmm_pso));
         let (kern, elem_bytes) = match wdt {
             DType::F16 if f16_native => ("linear_f16", 2u64),
             DType::F32 if f32_native => ("linear_f32", 4u64),
@@ -1068,7 +1013,7 @@ impl MetalBackend {
         };
         match select_float_linear(wdt, m, out_f, w_off, &shapes, mcfg, native_cmm.is_some()) {
             FloatLinearPath::Cmm => {
-                let (cmm_kern, cmm) = native_cmm.expect("FloatLinearPath::Cmm implies native_cmm");
+                let cmm = native_cmm.expect("FloatLinearPath::Cmm implies native_cmm");
                 let bw = metal_buf(bindings.get(weight).expect("metal backend: unbound Weight"));
                 let dummy = self.scratch_buf(1, 14)?;
                 if wdt == DType::F16
@@ -1077,9 +1022,6 @@ impl MetalBackend {
                 {
                     r.loc[dst.0 as usize] = Loc::Device;
                     return Ok(());
-                }
-                if let Some(label) = counter_linear_label(self.counter_set.is_some(), cmm_kern) {
-                    r.cur_op = label;
                 }
                 let mut cp = p.clone();
                 cp.extend_from_slice(&0u32.to_ne_bytes());
@@ -1103,9 +1045,6 @@ impl MetalBackend {
             FloatLinearPath::Mrv(mrv_kern) => {
                 let bw = metal_buf(bindings.get(weight).expect("metal backend: unbound Weight"));
                 let pso = self.pipelines.get(mrv_kern)?;
-                if let Some(label) = counter_linear_label(self.counter_set.is_some(), mrv_kern) {
-                    r.cur_op = label;
-                }
                 self.encode_tg_off(
                     r,
                     &pso,
@@ -1118,9 +1057,6 @@ impl MetalBackend {
             }
             FloatLinearPath::Rt(rt_kern) => {
                 let rt = self.pipelines.get(rt_kern)?;
-                if let Some(label) = counter_linear_label(self.counter_set.is_some(), rt_kern) {
-                    r.cur_op = label;
-                }
                 let bw = metal_buf(bindings.get(weight).expect("metal backend: unbound Weight"));
                 let dummy = self.scratch_buf(1, 14)?;
                 let mut rp = p.clone();
@@ -1146,9 +1082,6 @@ impl MetalBackend {
                 // avoid a host read and redundant f32 device-cache allocation.
                 let bw = metal_buf(bindings.get(weight).expect("metal backend: unbound Weight"));
                 let pso = self.pipelines.get(kern)?;
-                if let Some(label) = counter_linear_label(self.counter_set.is_some(), kern) {
-                    r.cur_op = label;
-                }
                 self.encode_tg_off(
                     r,
                     &pso,
@@ -1167,9 +1100,6 @@ impl MetalBackend {
                 // Forced-control float weight (native read disabled): dequant-to-f32 device cache.
                 let bw = self.weight_buf(weight, CacheUse::LinearFallback, g, bindings)?;
                 let pso = self.pipelines.get(kern)?;
-                if let Some(label) = counter_linear_label(self.counter_set.is_some(), kern) {
-                    r.cur_op = label;
-                }
                 self.encode_tg_off(
                     r,
                     &pso,

@@ -4,27 +4,28 @@
 
 `VulkanBackend::p2p_import` (`crates/infr-vulkan/src/p2p.rs`) queries
 `vkGetMemoryFdPropertiesKHR` for `P2pHandleType::DmaBuf` and intersects with
-`req.memory_type_bits`. Originally it tried only one memory type index
-(`export.mem_type`, which on identical discrete cards is type 0 `DEVICE_LOCAL`)
-and fell back to host RAM without trying other allowed memory type bits or
-remembering the refusal.
+`req.memory_type_bits`. Originally it tried only `export.mem_type` (type 0
+`DEVICE_LOCAL` on identical discrete cards). Commit `ec19043bb` added
+`import_memory_type_candidates` to try all allowed memory types and latched
+`AllReduceCache` (`crates/infr-vulkan/src/tp_allreduce.rs`) to host fallback on
+rejection; `PipelineBackend` (`crates/infr-vulkan/src/pipeline.rs`) also latches
+P2P off per session via `P2pLatch` so rejected pairs warn once instead of
+re-probing on every plan/shape.
 
-Commit `ec19043bb` landed `import_memory_type_candidates`
-(`crates/infr-vulkan/src/p2p.rs`) iterating `vkGetMemoryFdPropertiesKHR`
-`memoryTypeBits` (`fd_props.memory_type_bits & req.memory_type_bits`, preferring
-`export.mem_type` / device-local first when allowed, then remaining compatible
-types such as host-visible) and `AllReduceCache`
-(`crates/infr-vulkan/src/tp_allreduce.rs`) latching `p2p_enabled = false` on
-host fallback. This item stays open awaiting 2× Arc A770 re-test confirmation
-on issue `#219`.
+Re-testing on `994ec6e` (`netkid4ever`, `#219`) confirmed this is an upstream
+Mesa ANV `xe` driver limitation requiring host-bounce for now: `p2p_import`
+tried every allowed memory type and Mesa ANV rejected all of them.
 
 - **Evidence (#219, commit `b34efab`, 2× Arc A770, Linux 6.18 `xe`, Mesa 26.2.4
   ANV):**
   `p2p_import allocate_memory (import DmaBuf fd): ERROR_INVALID_EXTERNAL_HANDLE`
-  on memory type 0 (`p2p import rank1->rank0 rejected`), forcing host-bounce
-  across the identical-driver pair.
-- **To do:** re-test on 2× Arc A770 (`xe` KMD + Mesa ANV, `#219`) with
-  `p2p_external_memory_probe` and TP/EP runs to confirm whether
-  `import_memory_type_candidates` succeeds on a non-0 memory type for cross-GPU
-  dma-buf or still falls back to host RAM, and cache pair refusals in
-  `PipelineBackend` as well if it still re-probes after a refusal.
+  on memory type 0 (`p2p import rank1->rank0 rejected`).
+- **Evidence (#219, commit `994ec6e`, `netkid4ever`, 2× Arc A770, Linux 6.18
+  `xe`, Mesa `26.2.4-1ubuntu1~26.04.1` ANV):** `p2p_import` tried all 3 allowed
+  memory types (`[0, 1, 2]`, `allowed=0x7`) and Mesa ANV rejected all three with
+  `ERROR_INVALID_EXTERNAL_HANDLE`, confirming cross-device dma-buf import is
+  unsupported in this ANV/`xe` stack and host-bounce fallback is required for
+  now.
+- **To do:** re-test on 2× Arc A770 when a newer Mesa ANV or Linux `xe` KMD
+  release claims cross-device dma-buf import support (`#219`); keep host-bounce
+  fallback until upstream supports it.

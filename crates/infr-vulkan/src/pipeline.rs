@@ -48,6 +48,7 @@
 
 use std::collections::HashMap;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Capabilities, Plan};
 use infr_core::error::Result;
@@ -199,6 +200,35 @@ impl Plan for PipelinePlan {
     }
 }
 
+/// Session-level P2P availability latch shared across [`PipelineBackend`] plans and shapes.
+///
+/// Starts as the caller's `use_p2p` preference. Once a cross-device P2P export/import fails,
+/// [`get_or_fallback`](Self::get_or_fallback) latches P2P off for the rest of the session so
+/// subsequent plans and shapes skip re-probing and go straight to host-bounce without repeating
+/// the warning.
+struct P2pLatch(AtomicBool);
+
+impl P2pLatch {
+    fn new(use_p2p: bool) -> Self {
+        Self(AtomicBool::new(use_p2p))
+    }
+
+    fn get_or_fallback<T>(
+        &self,
+        supported: bool,
+        try_p2p: impl FnOnce() -> Option<T>,
+        host_fallback: impl FnOnce() -> T,
+    ) -> T {
+        if supported && self.0.load(Ordering::Relaxed) {
+            if let Some(p2p) = try_p2p() {
+                return p2p;
+            }
+            self.0.store(false, Ordering::Relaxed);
+        }
+        host_fallback()
+    }
+}
+
 /// Multi-device pipeline (layer-split) backend. Owns N real Vulkan devices and a per-layer device
 /// assignment; presents one [`Backend`] to the runner.
 pub struct PipelineBackend {
@@ -206,8 +236,9 @@ pub struct PipelineBackend {
     /// `layer_device[l]` = the device index that runs layer `l`. Non-decreasing (a forward
     /// pipeline crosses each device boundary once).
     layer_device: Vec<usize>,
-    /// Handoff transport preference: try P2P (dma-buf) first, else host-bounce.
-    use_p2p: bool,
+    /// Handoff transport preference + session latch: tries P2P (dma-buf) when requested and
+    /// latches off on the first export/import failure so later plans go straight to host-bounce.
+    p2p_latch: P2pLatch,
 }
 
 /// Resolve the device index for a `KvCache` allocation belonging to `layer`.
@@ -335,7 +366,8 @@ fn partition_pipeline_ops(
 impl PipelineBackend {
     /// Build a pipeline over `backends` with a per-layer device assignment `layer_device` (one
     /// entry per model layer, values indexing `backends`, non-decreasing). `use_p2p` requests the
-    /// host-less dma-buf handoff (silently falls back to host-bounce per boundary if unsupported).
+    /// host-less dma-buf handoff (falls back to host-bounce and latches off for the session on
+    /// export/import failure).
     pub fn new(
         backends: Vec<VulkanBackend>,
         layer_device: Vec<usize>,
@@ -345,7 +377,7 @@ impl PipelineBackend {
         Ok(Self {
             backends,
             layer_device,
-            use_p2p,
+            p2p_latch: P2pLatch::new(use_p2p),
         })
     }
 
@@ -492,7 +524,7 @@ impl PipelineBackend {
                         continue; // already resident on this device's replica (no handoff needed)
                     }
                     let bytes = pb.len_bytes();
-                    let ho = self.build_handoff(producer, d, bytes)?;
+                    let ho = self.build_handoff(producer, d, bytes);
                     cuts.push((t, producer, ho));
                 }
                 cuts
@@ -512,36 +544,43 @@ impl PipelineBackend {
         Ok(Prepared { segments })
     }
 
-    /// Set up a residual handoff producer→consumer: P2P dma-buf when both devices support it, else
-    /// host-bounce.
-    fn build_handoff(&self, producer: usize, consumer: usize, bytes: usize) -> Result<Handoff> {
-        if self.use_p2p
-            && self.backends[producer].p2p_supported(P2pHandleType::DmaBuf)
-            && self.backends[consumer].p2p_supported(P2pHandleType::DmaBuf)
-        {
-            // Try the host-less path; a per-pair rejection (some driver/direction combos refuse a
-            // cross-device import) is not fatal — fall back to host-bounce.
-            match self.backends[producer].p2p_export(bytes, P2pHandleType::DmaBuf) {
-                Ok(export) => match self.backends[consumer].p2p_import(&export) {
-                    Ok(imported) => {
-                        return Ok(Handoff::P2p {
+    /// Set up a residual handoff producer→consumer: P2P dma-buf when both devices support it and
+    /// the session latch remains enabled, else host-bounce.
+    fn build_handoff(&self, producer: usize, consumer: usize, bytes: usize) -> Handoff {
+        let supported = self.backends[producer].p2p_supported(P2pHandleType::DmaBuf)
+            && self.backends[consumer].p2p_supported(P2pHandleType::DmaBuf);
+        self.p2p_latch.get_or_fallback(
+            supported,
+            || {
+                // Try the host-less path; a per-pair rejection (some driver/direction combos refuse
+                // a cross-device import) is not fatal — fall back to host-bounce and latch off.
+                match self.backends[producer].p2p_export(bytes, P2pHandleType::DmaBuf) {
+                    Ok(export) => match self.backends[consumer].p2p_import(&export) {
+                        Ok(imported) => Some(Handoff::P2p {
                             export: Box::new(export),
                             imported,
-                        });
+                        }),
+                        Err(e) => {
+                            tracing::warn!(
+                                "pipeline: P2P import Vulkan{producer}→Vulkan{consumer} rejected \
+                                 ({e}); using host-bounce handoff"
+                            );
+                            None
+                        }
+                    },
+                    Err(e) => {
+                        tracing::warn!(
+                            "pipeline: P2P export on Vulkan{producer} failed ({e}); host-bounce \
+                             handoff"
+                        );
+                        None
                     }
-                    Err(e) => tracing::warn!(
-                        "pipeline: P2P import Vulkan{producer}→Vulkan{consumer} rejected \
-                         ({e}); using host-bounce handoff"
-                    ),
-                },
-                Err(e) => tracing::warn!(
-                    "pipeline: P2P export on Vulkan{producer} failed ({e}); host-bounce handoff"
-                ),
-            }
-        }
-        Ok(Handoff::Host {
-            scratch: Mutex::new(vec![0u8; bytes]),
-        })
+                }
+            },
+            || Handoff::Host {
+                scratch: Mutex::new(vec![0u8; bytes]),
+            },
+        )
     }
 
     /// Move the residual for cut tensor `t` from `producer` to `consumer` (the replicas live in the
@@ -1456,6 +1495,82 @@ mod tests {
         assert!(
             err.to_string().contains("reads operands on two devices"),
             "{err}"
+        );
+    }
+
+    #[test]
+    fn pipeline_p2p_latch_skips_reprobing_after_rejection_and_respects_flags() {
+        #[derive(Debug, PartialEq, Eq)]
+        enum Kind {
+            P2p,
+            Host,
+        }
+
+        // Disabled from the start (`use_p2p = false`): never probes.
+        let disabled = P2pLatch::new(false);
+        let mut probes = 0usize;
+        for _ in 0..3 {
+            let kind = disabled.get_or_fallback(
+                true,
+                || {
+                    probes += 1;
+                    Some(Kind::P2p)
+                },
+                || Kind::Host,
+            );
+            assert_eq!(kind, Kind::Host);
+        }
+        assert_eq!(probes, 0, "use_p2p=false must never probe P2P");
+
+        // Unsupported pair (`supported = false`) skips probing without disabling the latch for a
+        // subsequent supported pair, and healthy P2P keeps probing across plans/shapes.
+        let healthy = P2pLatch::new(true);
+        let mut probes = 0usize;
+        assert_eq!(
+            healthy.get_or_fallback(
+                false,
+                || {
+                    probes += 1;
+                    Some(Kind::P2p)
+                },
+                || Kind::Host,
+            ),
+            Kind::Host
+        );
+        assert_eq!(probes, 0);
+        for _ in 0..3 {
+            assert_eq!(
+                healthy.get_or_fallback(
+                    true,
+                    || {
+                        probes += 1;
+                        Some(Kind::P2p)
+                    },
+                    || Kind::Host,
+                ),
+                Kind::P2p
+            );
+        }
+        assert_eq!(probes, 3, "healthy P2P continues probing per boundary/plan");
+
+        // Rejection on the first plan latches off for the rest of the session: later plans/shapes
+        // skip probing and go straight to host-bounce (`1x` probe/warning instead of `3x`/`4x`).
+        let rejected = P2pLatch::new(true);
+        let mut probes = 0usize;
+        for _ in 0..4 {
+            let kind = rejected.get_or_fallback(
+                true,
+                || {
+                    probes += 1;
+                    None
+                },
+                || Kind::Host,
+            );
+            assert_eq!(kind, Kind::Host);
+        }
+        assert_eq!(
+            probes, 1,
+            "rejected P2P must probe once per session and latch off for later plans/shapes"
         );
     }
 }

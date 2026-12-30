@@ -283,20 +283,15 @@ fn a_replayed_state_is_captured_as_each_forward_found_and_left_it() {
     }
 }
 
-/// A streamed Linear reads its weight from the arena, so the tap has no bytes to give for it: the
-/// buffer bound for the weight is a placeholder.
-#[test]
-#[ignore = "requires a Vulkan-capable GPU"]
-fn a_replayed_linear_over_a_streamed_weight_is_reported_untapped() {
+/// Build a fused `Linear + Add` over a streamed `f16` weight followed by `rope_attention`, run one
+/// forward with the op tap open, and return the tapped record (`None` without `shaderFloat16`).
+fn run_streamed_linear_tap(be_: &VulkanBackend) -> Option<Tapped> {
     use crate::pager::{DenseBytes, DensePagerLayout, DensePoolSpec, DenseSource};
-    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
-        return; // no GPU — self-skip
-    };
     if !be_.caps().f16 {
         infr_testkit::note_skip(
             &"a Linear+Add over an f16 weight stays unfused without shaderFloat16",
         );
-        return;
+        return None;
     }
     be_.record_precision();
     be_.op_phase(Phase::Decode);
@@ -391,8 +386,48 @@ fn a_replayed_linear_over_a_streamed_weight_is_reported_untapped() {
 
     op_tap::start(|_, _| true);
     be_.execute(plan.as_ref(), &bindings).unwrap();
-    let tapped = op_tap::take();
+    Some(op_tap::take())
+}
+
+/// A streamed Linear reads its weight from the arena, so the tap has no bytes to give for it: the
+/// buffer bound for the weight is a placeholder.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_replayed_linear_over_a_streamed_weight_is_reported_untapped() {
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
+        return; // no GPU — self-skip
+    };
+    let Some(tapped) = run_streamed_linear_tap(&be_) else {
+        return;
+    };
     assert_eq!(be_.decode_recordings(), 1, "the forward was not replayed");
+    let untapped: Vec<(usize, &str)> = tapped.untapped.iter().map(|u| (u.op, u.why)).collect();
+    assert_eq!(
+        untapped,
+        [(0, "a streamed weight"), (1, "a streamed weight")]
+    );
+    assert_eq!(ops(&tapped), [vec![2], vec![3]]);
+}
+
+/// Same streamed fused Linear+Add on the static lowering (`StaticLowering::record_op`), forced
+/// with `kernels.vulkan.replay = false`.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_static_linear_over_a_streamed_weight_is_reported_untapped() {
+    let mut cfg = infr_testkit::env_config();
+    cfg.kernels.vulkan.replay = false;
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg))) else {
+        return; // no GPU — self-skip
+    };
+    let Some(tapped) = run_streamed_linear_tap(&be_) else {
+        return;
+    };
+    assert_eq!(be_.decode_recordings(), 0, "the forward replayed");
+    assert_eq!(
+        be_.static_executes(),
+        1,
+        "execute_static did not run the forward"
+    );
     let untapped: Vec<(usize, &str)> = tapped.untapped.iter().map(|u| (u.op, u.why)).collect();
     assert_eq!(
         untapped,

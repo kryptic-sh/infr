@@ -28,7 +28,7 @@ fn is_expert_scale_bank(name: &str) -> bool {
 /// ONLY that band; every other weight (router, attention, norms, embeddings, the LM head) is
 /// REPLICATED to every rank. Each slice/replica is padded to u32 alignment and uploaded to its
 /// rank's device, returned as an `infr_vulkan::EpBuffer`.
-fn expert_parallel_binder<'a>(
+pub fn expert_parallel_binder<'a>(
     ep: &'a infr_vulkan::ExpertParallelBackend,
     g: &'a Gguf,
     cfg: &'a Config,
@@ -144,27 +144,14 @@ pub fn expert_parallel_guard(cfg: &Config) -> AResult<&crate::MoeConfig> {
     Ok(moe)
 }
 
-/// Multi-GPU EXPERT-PARALLEL (MoE) generation — the model's experts are split across the `devices`
-/// (rank `r` owns experts `[r·E/W, (r+1)·E/W)`), the router + attention + norms run replicated on
-/// every rank, each rank computes only its band's experts, and one P2P all-reduce per MoE layer
-/// combines the partial expert outputs. The output equals the single-device MoE to reduction-order
-/// tolerance (token-identical greedy). qwen3moe (split gate/up, softmax, no shared expert) in v1.
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each argument is a separate input of the run"
-)]
-pub fn generate_moe_vulkan_ep(
+/// Open a multi-GPU [`infr_vulkan::ExpertParallelBackend`] for `devices`, checking EP guards and
+/// logging the expert band split. Shared by [`generate_moe_vulkan_ep`] and
+/// [`crate::SeamModel::bench_vulkan_multi`].
+pub fn open_ep_backend(
     devices: &[usize],
-    g: &Gguf,
     cfg: &Config,
     ec: &EngineConfig,
-    token_embd: TokenEmbd<'_>,
-    ple: Option<&PerLayerEmbd>,
-    prompt: &[u32],
-    max_new: usize,
-    on_token: impl FnMut(u32),
-) -> AResult<(Vec<u32>, GenStats)> {
+) -> AResult<infr_vulkan::ExpertParallelBackend> {
     let moe = expert_parallel_guard(cfg)?;
     let backends = open_vulkan_devices(devices, ec)?;
     let names = backends
@@ -194,6 +181,31 @@ pub fn generate_moe_vulkan_ep(
             moe.n_expert,
         );
     }
+    Ok(ep)
+}
+
+/// Multi-GPU EXPERT-PARALLEL (MoE) generation — the model's experts are split across the `devices`
+/// (rank `r` owns experts `[r·E/W, (r+1)·E/W)`), the router + attention + norms run replicated on
+/// every rank, each rank computes only its band's experts, and one P2P all-reduce per MoE layer
+/// combines the partial expert outputs. The output equals the single-device MoE to reduction-order
+/// tolerance (token-identical greedy). qwen3moe (split gate/up, softmax, no shared expert) in v1.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
+pub fn generate_moe_vulkan_ep(
+    devices: &[usize],
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    prompt: &[u32],
+    max_new: usize,
+    on_token: impl FnMut(u32),
+) -> AResult<(Vec<u32>, GenStats)> {
+    let ep = open_ep_backend(devices, cfg, ec)?;
     let bind = expert_parallel_binder(&ep, g, cfg);
     run_dense_oneshot(
         &ep, &*bind, g, cfg, ec, token_embd, ple, prompt, max_new, on_token,

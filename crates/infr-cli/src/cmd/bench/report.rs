@@ -62,14 +62,22 @@ pub(super) fn print_bench_avg_mtp(
 
 /// Serialize a [`infr_llama::BenchDevice`] into `infr bench --json`'s `"device"` object.
 pub(super) fn bench_device_json(d: &infr_llama::BenchDevice) -> serde_json::Value {
-    serde_json::json!({
+    let mut obj = serde_json::json!({
         "index": d.index,
         "name": d.name,
         "vendor": d.vendor,
         "backend": d.backend,
         "driver_name": d.driver_name,
         "driver_version": d.driver_version,
-    })
+    });
+    if let Some(m) = &d.multi {
+        obj["multi"] = serde_json::json!({
+            "mode": m.mode.as_str(),
+            "devices": m.devices,
+            "p2p": m.p2p,
+        });
+    }
+    obj
 }
 
 /// `infr bench --json`'s one output line, as a string — the SINGLE place the machine-readable

@@ -125,7 +125,7 @@ fn tp_slice_row(bytes: &[u8], dt: DType, in_f: usize, r: usize, world: usize) ->
 /// norms/biases/embeddings/lm_head are REPLICATED to every rank. Each slice is padded to u32
 /// alignment and uploaded to its rank's device, returned as an `infr_vulkan::TpBuffer` carrying the
 /// device role the TP lowering reads.
-fn tensor_parallel_binder<'a>(
+pub fn tensor_parallel_binder<'a>(
     tp: &'a infr_vulkan::TensorParallelBackend,
     g: &'a Gguf,
     cfg: &'a Config,
@@ -198,27 +198,14 @@ fn tensor_parallel_binder<'a>(
     })
 }
 
-/// Multi-GPU TENSOR-PARALLEL (dense) generation — each transformer layer's weight matrices are
-/// SHARDED across the `devices` (column-parallel q/k/v/gate/up, row-parallel o/down), each device
-/// computes its shard and the partials are all-reduced (P2P dma-buf) per attention + per FFN. The
-/// output equals the single-device forward to reduction-order tolerance. Dense attention models
-/// only.
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each argument is a separate input of the run"
-)]
-pub fn generate_dense_vulkan_tp(
+/// Open a multi-GPU [`infr_vulkan::TensorParallelBackend`] for `devices`, checking dense-model
+/// and TP guards and logging the rank split. Shared by [`generate_dense_vulkan_tp`] and
+/// [`crate::SeamModel::bench_vulkan_multi`].
+pub fn open_tp_backend(
     devices: &[usize],
-    g: &Gguf,
     cfg: &Config,
     ec: &EngineConfig,
-    token_embd: TokenEmbd<'_>,
-    ple: Option<&PerLayerEmbd>,
-    prompt: &[u32],
-    max_new: usize,
-    on_token: impl FnMut(u32),
-) -> AResult<(Vec<u32>, GenStats)> {
+) -> AResult<infr_vulkan::TensorParallelBackend> {
     dense_multi_gpu_guard(cfg, "INFR_TENSOR_PARALLEL")?;
     tp_guard(cfg)?;
     crate::seam::runner::refuse_unimplemented_arch_on(cfg, "vulkan")?;
@@ -254,6 +241,31 @@ pub fn generate_dense_vulkan_tp(
             cfg.n_ff,
         );
     }
+    Ok(tp)
+}
+
+/// Multi-GPU TENSOR-PARALLEL (dense) generation — each transformer layer's weight matrices are
+/// SHARDED across the `devices` (column-parallel q/k/v/gate/up, row-parallel o/down), each device
+/// computes its shard and the partials are all-reduced (P2P dma-buf) per attention + per FFN. The
+/// output equals the single-device forward to reduction-order tolerance. Dense attention models
+/// only.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
+pub fn generate_dense_vulkan_tp(
+    devices: &[usize],
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    prompt: &[u32],
+    max_new: usize,
+    on_token: impl FnMut(u32),
+) -> AResult<(Vec<u32>, GenStats)> {
+    let tp = open_tp_backend(devices, cfg, ec)?;
     let bind = tensor_parallel_binder(&tp, g, cfg);
     run_dense_oneshot(
         &tp, &*bind, g, cfg, ec, token_embd, ple, prompt, max_new, on_token,

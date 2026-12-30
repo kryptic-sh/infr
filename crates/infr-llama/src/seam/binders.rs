@@ -17,6 +17,8 @@ pub use ep::expert_parallel_devices;
 pub use ep::expert_parallel_guard;
 #[cfg(not(target_os = "macos"))]
 pub use ep::generate_moe_vulkan_ep;
+#[cfg(not(target_os = "macos"))]
+pub(super) use ep::{expert_parallel_binder, open_ep_backend};
 #[cfg(all(test, not(target_os = "macos")))]
 pub(super) use moe::DenseStreamParams;
 #[cfg(all(test, not(target_os = "macos")))]
@@ -30,9 +32,13 @@ pub use pipeline::generate_dense_vulkan_pipeline;
 #[cfg(not(target_os = "macos"))]
 pub use pipeline::pipeline_devices;
 #[cfg(not(target_os = "macos"))]
+pub(super) use pipeline::{open_pipeline_backend, pipeline_binder};
+#[cfg(not(target_os = "macos"))]
 pub use tp::generate_dense_vulkan_tp;
 #[cfg(not(target_os = "macos"))]
 pub use tp::tensor_parallel_devices;
+#[cfg(not(target_os = "macos"))]
+pub(super) use tp::{open_tp_backend, tensor_parallel_binder};
 #[cfg(all(test, not(target_os = "macos")))]
 pub use tp::{tp_guard, tp_weight_role};
 

@@ -97,16 +97,106 @@ pub struct BenchPlacement {
     pub rep_pause: std::time::Duration,
 }
 
+/// Which multi-GPU split a Vulkan benchmark ran.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BenchMultiMode {
+    /// Layer split (`multi.pipeline` / `INFR_PIPELINE`).
+    Pipeline,
+    /// Intra-op weight sharding (`multi.tensor_parallel` / `INFR_TENSOR_PARALLEL`).
+    TensorParallel,
+    /// MoE expert sharding (`multi.expert_parallel` / `INFR_EXPERT_PARALLEL`).
+    ExpertParallel,
+}
+
+impl BenchMultiMode {
+    /// Short human-readable / JSON name of the split mode.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pipeline => "pipeline",
+            Self::TensorParallel => "tensor_parallel",
+            Self::ExpertParallel => "expert_parallel",
+        }
+    }
+
+    /// Environment variable name for diagnostics (matching `infr run`).
+    pub const fn env_var(self) -> &'static str {
+        match self {
+            Self::Pipeline => "INFR_PIPELINE",
+            Self::TensorParallel => "INFR_TENSOR_PARALLEL",
+            Self::ExpertParallel => "INFR_EXPERT_PARALLEL",
+        }
+    }
+
+    /// Model kind this split serves, for diagnostics (matching `infr run`).
+    pub const fn model_kind(self) -> &'static str {
+        match self {
+            Self::Pipeline | Self::TensorParallel => "dense",
+            Self::ExpertParallel => "MoE",
+        }
+    }
+}
+
+/// Multi-GPU split metadata for a benchmark run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BenchMulti {
+    /// Which split mode ran (`pipeline`, `tensor_parallel`, or `expert_parallel`).
+    pub mode: BenchMultiMode,
+    /// Physical Vulkan device indices in rank/stage order (e.g. `[0, 1]`).
+    pub devices: Vec<usize>,
+    /// Whether P2P dma-buf transfer was enabled in config (`multi.*_p2p`).
+    pub p2p: bool,
+}
+
+impl BenchMulti {
+    /// Resolve the active `[multi]` split from `ec`, using the same precedence as `infr run`:
+    /// `pipeline` > `tensor_parallel` > `expert_parallel`.
+    pub fn from_cfg(ec: &crate::EngineConfig) -> Option<Self> {
+        if let Some(devices) = ec.multi.pipeline.as_deref() {
+            return Some(Self {
+                mode: BenchMultiMode::Pipeline,
+                devices: devices.to_vec(),
+                p2p: ec.multi.pipeline_p2p,
+            });
+        }
+        if let Some(devices) = ec.multi.tensor_parallel.as_deref() {
+            return Some(Self {
+                mode: BenchMultiMode::TensorParallel,
+                devices: devices.to_vec(),
+                p2p: ec.multi.tp_p2p,
+            });
+        }
+        ec.multi.expert_parallel.as_deref().map(|devices| Self {
+            mode: BenchMultiMode::ExpertParallel,
+            devices: devices.to_vec(),
+            p2p: ec.multi.ep_p2p,
+        })
+    }
+
+    /// Human-readable tag for `infr bench` text output, e.g. `" [pipeline Vulkan0,Vulkan1]"`
+    /// (with `", p2p=off"` when P2P is disabled).
+    pub fn bench_tag(&self) -> String {
+        let devs = self
+            .devices
+            .iter()
+            .map(|d| format!("Vulkan{d}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let p2p = if self.p2p { "" } else { ", p2p=off" };
+        format!(" [{} {devs}{p2p}]", self.mode.as_str())
+    }
+}
+
 /// The resolved device a benchmark ran on, reported in `infr bench --json`.
 ///
 /// Fields that do not apply to a backend (such as `driver_name` on Metal, or everything other
 /// than `backend` on CPU) are `None`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BenchDevice {
-    /// Physical device index (`VulkanN` index on Vulkan; `None` on Metal and CPU).
+    /// Physical device index (`VulkanN` index on single-device Vulkan; `None` on multi-GPU,
+    /// Metal, and CPU).
     pub index: Option<usize>,
-    /// Reported device name (`VkPhysicalDeviceProperties::deviceName` on Vulkan,
-    /// `MTLDevice.name` on Metal; `None` on CPU).
+    /// Reported device name (`VkPhysicalDeviceProperties::deviceName` on Vulkan, joined with
+    /// `" + "` on multi-GPU, `MTLDevice.name` on Metal; `None` on CPU).
     pub name: Option<String>,
     /// Short vendor name (`"amd"`, `"intel"`, `"nvidia"`, `"other"` on Vulkan, matching
     /// `DeviceFacts::vendor()`; `None` on Metal and CPU).
@@ -119,6 +209,8 @@ pub struct BenchDevice {
     /// Driver version hex string matching `infr tune show --json` (e.g. `"0x6803001"` on
     /// Vulkan; `None` on Metal and CPU).
     pub driver_version: Option<String>,
+    /// Multi-GPU split metadata when `[multi]` was active; `None` on single-device runs.
+    pub multi: Option<BenchMulti>,
 }
 
 impl BenchDevice {
@@ -131,6 +223,7 @@ impl BenchDevice {
             backend: "CPU",
             driver_name: None,
             driver_version: None,
+            multi: None,
         }
     }
 
@@ -146,6 +239,68 @@ impl BenchDevice {
             backend: "Vulkan",
             driver_name: facts.driver.clone(),
             driver_version: Some(format!("{:#x}", facts.driver_version)),
+            multi: None,
+        }
+    }
+
+    /// Device description for a multi-GPU Vulkan bench run, aggregating the resolved
+    /// `DeviceFacts` of each physical device in `backends`.
+    #[cfg(not(target_os = "macos"))]
+    pub fn vulkan_multi(multi: BenchMulti, backends: &[&infr_vulkan::VulkanBackend]) -> Self {
+        let facts: Vec<_> = backends
+            .iter()
+            .map(|vk| &vk.tuning_report().device)
+            .collect();
+        let index = if backends.len() == 1 {
+            Some(backends[0].device_index())
+        } else {
+            None
+        };
+        let name = if facts.is_empty() {
+            None
+        } else {
+            Some(
+                facts
+                    .iter()
+                    .map(|f| f.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" + "),
+            )
+        };
+        let vendor = facts.first().map(|first| {
+            let v0 = first.vendor();
+            if facts.iter().all(|f| f.vendor() == v0) {
+                v0.to_string()
+            } else {
+                facts
+                    .iter()
+                    .map(|f| f.vendor())
+                    .collect::<Vec<_>>()
+                    .join("+")
+            }
+        });
+        let driver_name = facts.first().and_then(|first| {
+            let d0 = first.driver.as_deref()?;
+            facts
+                .iter()
+                .all(|f| f.driver.as_deref() == Some(d0))
+                .then(|| d0.to_string())
+        });
+        let driver_version = facts.first().and_then(|first| {
+            let v0 = first.driver_version;
+            facts
+                .iter()
+                .all(|f| f.driver_version == v0)
+                .then(|| format!("{v0:#x}"))
+        });
+        Self {
+            index,
+            name,
+            vendor,
+            backend: "Vulkan",
+            driver_name,
+            driver_version,
+            multi: Some(multi),
         }
     }
 
@@ -158,6 +313,7 @@ impl BenchDevice {
             backend: "Metal",
             driver_name: None,
             driver_version: None,
+            multi: None,
         }
     }
 }

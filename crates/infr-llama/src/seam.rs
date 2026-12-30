@@ -83,6 +83,11 @@ use binders::{
     chunk_covered_dense_tensor, dense_multi_gpu_guard, dense_shape_dims, run_dense_oneshot,
 };
 #[cfg(not(target_os = "macos"))]
+use binders::{
+    expert_parallel_binder, open_ep_backend, open_pipeline_backend, open_tp_backend,
+    pipeline_binder, tensor_parallel_binder,
+};
+#[cfg(not(target_os = "macos"))]
 pub use binders::{expert_parallel_devices, pipeline_devices, tensor_parallel_devices};
 #[cfg(all(test, not(target_os = "macos")))]
 pub(crate) use binders::{expert_parallel_guard, tp_guard, tp_weight_role};

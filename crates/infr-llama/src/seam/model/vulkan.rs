@@ -1,8 +1,9 @@
 //! [`SeamModel`] on the Vulkan backend: the persistent session, generation and bench.
 
+#[cfg(test)]
+use super::bench::after_pause;
 use super::reply::ReplyStream;
 use super::*;
-use crate::seam::bench_depth::BenchDepth;
 
 /// Open a Vulkan backend on physical device `dev`: `Some(idx)` pins `VulkanN`
 /// ([`infr_vulkan::VulkanBackend::new_on_with`], bypassing `device.dev`/the discrete-default rule
@@ -503,6 +504,11 @@ impl SeamModel {
         reps: usize,
         rep_pause: std::time::Duration,
     ) -> Result<(Vec<f64>, BenchPlacement, BenchDevice)> {
+        if let Some(multi) = BenchMulti::from_cfg(&self.ecfg) {
+            return self.bench_vulkan_multi(
+                &multi, workload, n_prompt, n_gen, depth, pg, reps, rep_pause,
+            );
+        }
         crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "vulkan")?;
         let vk = infr_vulkan::VulkanBackend::new_with(self.ecfg.clone())
             .map_err(|e| anyhow!("vulkan init: {e}"))?;
@@ -525,139 +531,44 @@ impl SeamModel {
     ) -> Result<(Vec<f64>, BenchPlacement, BenchDevice)> {
         // One scope over every rep: they share one session, sized against these pins.
         let _scope = crate::seam::enter_model_scope(vk, &self.cfg);
-        let (p_eff, g_eff) = pg.unwrap_or((n_prompt, n_gen));
-        // +16: the untimed warmup runs an 8-prompt + 2-gen turn through the SAME session, so the
-        // KV must fit it even when the measured shape is tiny (pp2 with +8 sized the cache to 10
-        // and the warmup itself overflowed it).
-        let want = self.bench_ctx(depth + p_eff.max(1) + g_eff + 16);
-        // The depth warm's ids must be a prefix of the timed run's, so the session reuses the warm
-        // KV and times only the suffix; every workload's prompts are prefixes of its longer ones.
-        let vocab = self.cfg.vocab;
-        let mut bench_depth = BenchDepth::new(&self.cfg, depth, pg);
-        let mut state: Option<crate::seam::SeamKv> = None;
-        let run = |prompt_len: usize,
-                   gen_tokens: usize,
-                   state: &mut Option<crate::seam::SeamKv>|
-         -> Result<crate::GenStats> {
-            let prompt = workload.prompt(prompt_len.max(1), vocab)?;
-            let req = workload.decode_req(prompt.len(), gen_tokens, vocab);
-            let (_, stats) = crate::seam::generate_dense_vulkan_session(
-                vk,
-                &self.gguf,
-                &self.cfg,
-                &self.ecfg,
-                self.embd(),
-                self.per_layer_embd.as_ref(),
-                &prompt,
-                gen_tokens,
-                |_| {},
-                state,
-                want,
-                None, // constraint
-                // A sole sequence: env sampling, no gate; only the decode feed.
-                req.as_ref(),
-            )?;
-            // A stop cuts a generation short, and its time over the tokens asked for is no rate.
-            infr_core::shutdown::ensure_not_requested()?;
-            Ok(stats)
-        };
-        // Untimed work must stay out of the INFR_PROF_OPS profile: the warmup turn's m7 batched
-        // rows and the depth warm's huge prefill would otherwise dominate/pollute the per-shape
-        // aggregate for the tiny timed shape (recorders read the suppression flag at construction,
-        // so suppressing around a run() disables their timestamps entirely). Same pattern as
-        // DenseSeamChat::warmup. Routes through `with_profiling_suppressed` — an AtomicBool flag,
-        // NOT an `INFR_PROF_OPS` env mutation, so it never races the rayon-parallel forward inside
-        // `run` (env is a process-wide table; `set_var` is `unsafe` under edition 2024).
-        // `gpu_reset` additionally drops anything profiled before the timed reps (e.g. session-init
-        // submits) from the exit aggregate.
-        let unprofiled = |prompt_len: usize,
-                          gen_tokens: usize,
-                          state: &mut Option<crate::seam::SeamKv>|
-         -> Result<crate::GenStats> {
-            crate::with_profiling_suppressed(|| run(prompt_len, gen_tokens, state))
-        };
-        // ONE rep, exactly as measured: rewind the KV to `depth` (truncating or restoring the copy,
-        // else resetting and refilling untimed), time the metric, return it as tokens/sec. A
-        // closure so the discarded warm rep below and the measured reps run BYTE-IDENTICAL code —
-        // a warm rep that differs from a timed one in any way is not a warmup, it is a second
-        // measurement of something else.
-        let one_rep = |bench_depth: &mut BenchDepth,
-                       state: &mut Option<crate::seam::SeamKv>|
-         -> Result<f64> {
-            // `depth + 1`, for the SAME reason the timed prefill below adds one: at `gen == 0` the
-            // decode loop breaks before feeding the frontier token, so a warm of `n` tokens
-            // materializes only `n - 1` KV rows and records exactly those as resident (see
-            // `resident_after_gen` — it deliberately stopped recording un-written rows, because
-            // the next turn would otherwise attend a stale/zero row).
-            //
-            // Warming with a bare `depth` therefore left the cache one row SHORT, and the timed
-            // run silently absorbed that row: `pp4 @ d4096` batch-prefilled positions
-            // `depth-1 ..= depth+4` — five rows — while still dividing by `n_prompt = 4`. Shape
-            // profiling shows it plainly (`mrow_streamed:m5:...` where it must be `m4`), and it
-            // under-reported this shape by ~20% against the pre-`a8b1809` numbers even though
-            // per-row throughput had IMPROVED. Feeding one extra token here leaves exactly `depth`
-            // rows resident, so the timed window holds precisely the work it reports —
-            // llama-bench's `-d` semantics.
-            bench_depth.back_to_depth(
-                &self.cfg,
-                &mut &*vk,
-                |vk| *vk,
-                state,
-                |_, state| unprofiled(depth + 1, 0, state).map(drop),
-            )?;
-            // Idle, after the KV is back at `depth`: what `rep_pause` asks of a rep's start.
-            after_pause(rep_pause, || {
-                if let Some((p, g)) = pg {
-                    // coding-agent turn: prompt ingest + reply generation timed together.
-                    let s = run(depth + p, g, state)?;
-                    Ok((p + g) as f64 / (s.prompt_secs + s.decode_secs).max(1e-9))
-                } else if n_gen > 0 {
-                    // decode at depth: 1-token suffix feeds the loop, the timed part is the decode.
-                    let s = run(depth + 1, n_gen, state)?;
-                    Ok(n_gen as f64 / s.decode_secs.max(1e-9))
-                } else {
-                    // +1: the suffix's LAST token is the decode feed and is never processed at
-                    // gen=0, and a suffix of <= 2 skips batched prefill entirely — so `depth + N`
-                    // measured N-1 batched rows (and pp2 measured nothing, reporting the 1e-9
-                    // floor). With +1, exactly N rows batch-prefill (positions depth..depth+N) and
-                    // prompt_secs covers precisely them — llama-bench's -p N semantics.
-                    let s = run(depth + n_prompt + 1, 0, state)?;
-                    Ok(n_prompt as f64 / s.prompt_secs.max(1e-9))
+        let (samples, state) = self.bench_backend_loop(
+            vk,
+            workload,
+            n_prompt,
+            n_gen,
+            depth,
+            pg,
+            reps,
+            rep_pause,
+            |prompt, gen_tokens, want, req, state| {
+                let (_, stats) = crate::seam::generate_dense_vulkan_session(
+                    vk,
+                    &self.gguf,
+                    &self.cfg,
+                    &self.ecfg,
+                    self.embd(),
+                    self.per_layer_embd.as_ref(),
+                    prompt,
+                    gen_tokens,
+                    |_| {},
+                    state,
+                    want,
+                    None, // constraint
+                    // A sole sequence: env sampling, no gate; only the decode feed.
+                    req,
+                )?;
+                Ok(stats)
+            },
+            |state| {
+                // The second safe point: the paged placement is settled here, between the warm-up
+                // and the timed reps. If the device freed room since the load, promote a layer now
+                // (one per safe point, two readings confirmed) so a timed rep is not the first to
+                // pay for it.
+                if let Some(kv) = state.as_mut() {
+                    crate::seam::promote_moe_expert_layer(vk, &mut kv.moe_promotion, None);
                 }
-            })
-        };
-        // Untimed warmup: uploads the weights and compiles the pipelines a generic turn hits.
-        unprofiled(8, 2, &mut state)?;
-        // Untimed warm rep AT THE MEASURED SHAPE, discarded (docs/perf/benchmarking.md, "Run-to-run
-        // spread and the bench warmup"). The (8, 2) turn above does NOT cover the shape being
-        // timed — it prefills 7 rows and decodes 2 — so the first TIMED rep was paying that shape's
-        // one-time costs (its pipeline variants, its first-touch scratch pools) inside the
-        // measured window, and `avg_ts` averaged them in.
-        //
-        // Measured, Qwen3.6-35B-A3B UD-IQ3_S `pp4 @ d4096`, per-rep wall for the timed m=4 chunk
-        // (`INFR_PROF_STAGES=1`) across six processes: rep 1 came in at 24.6 / 40.1 / 45.6 / 42.3
-        // / 24.1 / 46.9 ms while reps 2-3 sat at 13.3-14.1 ms every single time. So rep 1 cost
-        // 1.8-3.5x steady state, and the SPREAD of that one rep was the whole cell's variance:
-        // avg_ts moved 220.1-251.2 t/s (14%) while the steady reps moved under 6%. The same
-        // effect is 3% on `pp512` (155.5 vs 150.4 ms) because there the fixed cost is small next
-        // to the work — which is exactly why the two prefill columns disagree about
-        // reproducibility, and why the shortest metric is the worst offender.
-        //
-        // This is what `bench_vulkan`'s doc always claimed to do, and llama-bench does the same
-        // (a discarded warmup iteration per shape). It removes a cold-start cost from the
-        // average; it does not make any kernel faster.
-        crate::with_profiling_suppressed(|| one_rep(&mut bench_depth, &mut state))?;
-        // The second safe point: the paged placement is settled here, between the warm-up
-        // and the timed reps. If the device freed room since the load, promote a layer now (one per
-        // safe point, two readings confirmed) so a timed rep is not the first to pay for it.
-        if let Some(kv) = state.as_mut() {
-            crate::seam::promote_moe_expert_layer(vk, &mut kv.moe_promotion, None);
-        }
-        infr_prof_rt::gpu_reset();
-        let mut samples = Vec::with_capacity(reps);
-        for _ in 0..reps.max(1) {
-            samples.push(one_rep(&mut bench_depth, &mut state)?);
-        }
+            },
+        )?;
         // Read the placement AFTER the reps: the session's `SeamKv` holds the exact (K, V) dtypes
         // allocated (covering explicit `kv.type_*`), and the submit cap can only have moved during
         // the runs.
@@ -694,16 +605,6 @@ impl SeamModel {
             rep_pause: std::time::Duration::ZERO,
         }
     }
-}
-
-/// Run `timed` once `pause` has passed with no GPU work and the thread busy, as llama-bench's is
-/// while it restores its cache.
-fn after_pause<T>(pause: std::time::Duration, timed: impl FnOnce() -> T) -> T {
-    let start = std::time::Instant::now();
-    while start.elapsed() < pause {
-        std::hint::spin_loop();
-    }
-    timed()
 }
 
 #[cfg(test)]

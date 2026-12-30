@@ -14,7 +14,10 @@ pub(crate) use chat::template_err;
 mod config;
 mod hadamard;
 pub mod seam;
-pub use seam::model::{BENCH_TEXT_BUILTIN, BenchDevice, BenchPlacement, BenchWorkload, SeamModel};
+pub use seam::model::{
+    BENCH_TEXT_BUILTIN, BenchDevice, BenchMulti, BenchMultiMode, BenchPlacement, BenchWorkload,
+    SeamModel,
+};
 pub mod diffusion;
 mod eog;
 mod gguf_meta;

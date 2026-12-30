@@ -113,6 +113,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Multi-GPU (`[multi]`) support in `infr bench`** — wired `multi.pipeline`,
+  `multi.tensor_parallel`, and `multi.expert_parallel` (with `*_p2p` flags and
+  `infr run` precedence/validation rules) into `infr bench`, uploading weights
+  once into a persistent `SeamKv` across `pp`/`tg`/`pg`/`depth` reps and
+  reporting `device.multi` in `--json` output while keeping single-device JSON
+  byte-identical (#219).
 - **Windows GNU (`x86_64-pc-windows-gnu`) toolchain support and CI job** —
   formatted all 35 non-`%Z` C99 `strftime` conversions in pure Rust from
   `CalendarTm` on Windows (delegating only C89 `%Z` to `strftime` and computing

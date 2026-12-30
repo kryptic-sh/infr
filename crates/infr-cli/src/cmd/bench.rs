@@ -88,6 +88,19 @@ pub fn cmd_bench(
         selected_backend(cfg)?
     };
     // Refused as soon as the device is chosen, before any model file is looked for.
+    let multi = infr_llama::BenchMulti::from_cfg(cfg);
+    if let Some(m) = &multi {
+        if cfg!(target_os = "macos") {
+            return Err(vulkan_unavailable());
+        }
+        if !matches!(backend, Backend::Vulkan(_)) {
+            anyhow::bail!(
+                "{} is a Vulkan {} path — not compatible with INFR_DEV=cpu / -ngl 0 / INFR_DEV=metal / diffusion",
+                m.mode.env_var(),
+                m.mode.model_kind(),
+            );
+        }
+    }
     if cfg!(not(target_os = "macos")) && matches!(backend, Backend::Metal) {
         return Err(metal_unavailable());
     }
@@ -103,7 +116,17 @@ pub fn cmd_bench(
     // diffusion-gemma (docs/models/diffusion-gemma.md): llama-bench has no diffusion mode, so
     // `infr bench` measures infr's OWN decode shape (block prefill + canvas denoise, see
     // `cmd_bench_diffusion_gemma`'s doc) instead of routing through the AR pp/tg arms below.
-    if infr_llama::diffusion::is_diffusion_gemma(&gguf)? {
+    let is_dg = infr_llama::diffusion::is_diffusion_gemma(&gguf)?;
+    if let Some(m) = &multi
+        && (is_dg || infr_llama::diffusion::is_text_diffusion(&gguf)?)
+    {
+        anyhow::bail!(
+            "{} is a Vulkan {} path — not compatible with INFR_DEV=cpu / -ngl 0 / INFR_DEV=metal / diffusion",
+            m.mode.env_var(),
+            m.mode.model_kind(),
+        );
+    }
+    if is_dg {
         anyhow::ensure!(
             rep_pause.is_zero(),
             "`--rep-pause-ms` does not apply to diffusion-gemma"
@@ -194,11 +217,13 @@ pub fn cmd_bench(
         };
         // MTP arm: a model that ships an MTP head gets its self-speculative decode measured
         // ADDITIONALLY alongside the baseline tg above (not instead: seeing the two side by side in one
-        // run is the point). Only when there's a decode length to measure (`-n > 0`) and no `--pg`
-        // (that's a combined ingest+reply shape the MTP arm doesn't have an equivalent for). Models
-        // without a head take the exact path above unchanged — `mtp` stays `None`,
-        // `print_bench_avg_mtp` falls straight through to the pre-existing `print_bench_avg` line.
-        let mtp = if infr_llama::mtp::mtp_enabled()
+        // run is the point). Only when there's a decode length to measure (`-n > 0`), no `--pg`
+        // (that's a combined ingest+reply shape the MTP arm doesn't have an equivalent for), and
+        // single-device Vulkan (the MTP driver is single-device). Models without a head take the
+        // exact path above unchanged — `mtp` stays `None`, `print_bench_avg_mtp` falls straight
+        // through to the pre-existing `print_bench_avg` line.
+        let mtp = if device.multi.is_none()
+            && infr_llama::mtp::mtp_enabled()
             && pg.is_none()
             && n_gen > 0
             && model.config().n_layer_nextn > 0
@@ -207,6 +232,10 @@ pub fn cmd_bench(
         } else {
             None
         };
+        let tag = device
+            .multi
+            .as_ref()
+            .map_or_else(String::new, infr_llama::BenchMulti::bench_tag);
         // Numbers measured against a mapping whose file moved under it are not numbers. Checked
         // before REPORTING rather than before running, so the whole timed window is covered.
         watch.check()?;
@@ -214,7 +243,7 @@ pub fn cmd_bench(
             &samples,
             &label,
             depth,
-            "",
+            &tag,
             reps,
             json,
             workload.label(),

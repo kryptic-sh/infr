@@ -156,4 +156,123 @@ impl SeamModel {
         )?;
         Ok(generated)
     }
+
+    /// Multi-GPU twin of [`bench_vulkan`](Self::bench_vulkan): opens the configured
+    /// [`PipelineBackend`](infr_vulkan::PipelineBackend),
+    /// [`TensorParallelBackend`](infr_vulkan::TensorParallelBackend), or
+    /// [`ExpertParallelBackend`](infr_vulkan::ExpertParallelBackend) for `multi`, uploads weights
+    /// ONCE into a persistent [`crate::seam::SeamKv`] during the untimed warmup, and runs the
+    /// shared pp/tg/pg + depth bench loop across `reps`.
+    #[expect(clippy::too_many_arguments, reason = "the shape of one bench")]
+    pub fn bench_vulkan_multi(
+        &self,
+        multi: &BenchMulti,
+        workload: &BenchWorkload,
+        n_prompt: usize,
+        n_gen: usize,
+        depth: usize,
+        pg: Option<(usize, usize)>,
+        reps: usize,
+        rep_pause: std::time::Duration,
+    ) -> Result<(Vec<f64>, BenchPlacement, BenchDevice)> {
+        match multi.mode {
+            BenchMultiMode::Pipeline => {
+                let pb = crate::seam::open_pipeline_backend(&multi.devices, &self.cfg, &self.ecfg)?;
+                let bind = crate::seam::pipeline_binder(&pb, &self.gguf, &self.cfg);
+                let ranks: Vec<&infr_vulkan::VulkanBackend> =
+                    (0..pb.n_devices()).map(|d| pb.backend(d)).collect();
+                self.bench_multi_on(
+                    &pb, &*bind, multi, &ranks, workload, n_prompt, n_gen, depth, pg, reps,
+                    rep_pause,
+                )
+            }
+            BenchMultiMode::TensorParallel => {
+                let tp = crate::seam::open_tp_backend(&multi.devices, &self.cfg, &self.ecfg)?;
+                let bind = crate::seam::tensor_parallel_binder(&tp, &self.gguf, &self.cfg);
+                let ranks: Vec<&infr_vulkan::VulkanBackend> =
+                    (0..tp.world()).map(|r| tp.rank(r)).collect();
+                self.bench_multi_on(
+                    &tp, &*bind, multi, &ranks, workload, n_prompt, n_gen, depth, pg, reps,
+                    rep_pause,
+                )
+            }
+            BenchMultiMode::ExpertParallel => {
+                let ep = crate::seam::open_ep_backend(&multi.devices, &self.cfg, &self.ecfg)?;
+                let bind = crate::seam::expert_parallel_binder(&ep, &self.gguf, &self.cfg);
+                let ranks: Vec<&infr_vulkan::VulkanBackend> =
+                    (0..ep.world()).map(|r| ep.rank(r)).collect();
+                self.bench_multi_on(
+                    &ep, &*bind, multi, &ranks, workload, n_prompt, n_gen, depth, pg, reps,
+                    rep_pause,
+                )
+            }
+        }
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the shape of one bench")]
+    fn bench_multi_on(
+        &self,
+        be: &dyn infr_core::backend::Backend,
+        bind: &crate::seam::BindWeight<'_>,
+        multi: &BenchMulti,
+        ranks: &[&infr_vulkan::VulkanBackend],
+        workload: &BenchWorkload,
+        n_prompt: usize,
+        n_gen: usize,
+        depth: usize,
+        pg: Option<(usize, usize)>,
+        reps: usize,
+        rep_pause: std::time::Duration,
+    ) -> Result<(Vec<f64>, BenchPlacement, BenchDevice)> {
+        let _scope = crate::seam::backend_chunk_scope(be, &self.cfg);
+        let warm = crate::seam::warm_binder();
+        let (samples, state) = self.bench_backend_loop(
+            be,
+            workload,
+            n_prompt,
+            n_gen,
+            depth,
+            pg,
+            reps,
+            rep_pause,
+            |prompt, gen_tokens, want, req, state| {
+                let binder: &crate::seam::BindWeight<'_> =
+                    if state.is_some() { &*warm } else { bind };
+                let (_, stats) = crate::seam::generate_dense_backend(
+                    be,
+                    binder,
+                    &self.gguf,
+                    &self.cfg,
+                    &self.ecfg,
+                    self.embd(),
+                    self.per_layer_embd.as_ref(),
+                    prompt,
+                    gen_tokens,
+                    |_| {},
+                    state,
+                    want,
+                    crate::seam::ForwardJob {
+                        req,
+                        ..Default::default()
+                    },
+                )?;
+                Ok(stats)
+            },
+            |_| {},
+        )?;
+        let submit_cap = ranks
+            .iter()
+            .map(|vk| vk.submit_cap_now())
+            .max()
+            .unwrap_or(0);
+        let placement = BenchPlacement {
+            rep_pause,
+            ..self.build_bench_placement(state.as_ref(), submit_cap, 0)
+        };
+        Ok((
+            samples,
+            placement,
+            BenchDevice::vulkan_multi(multi.clone(), ranks),
+        ))
+    }
 }

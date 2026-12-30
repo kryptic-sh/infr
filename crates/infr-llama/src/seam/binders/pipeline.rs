@@ -15,7 +15,7 @@ pub fn pipeline_devices(ec: &EngineConfig) -> Option<&[usize]> {
 /// [`infr_vulkan::PipelineBuffer`] so the executor can pin its readers to that device. Dense
 /// resident weights only (pipeline v1 is dense-attention; the MoE-paged / dense-streamed placement
 /// tiers of [`vulkan_moe_binder`] are out of scope).
-fn pipeline_binder<'a>(
+pub fn pipeline_binder<'a>(
     pb: &'a infr_vulkan::PipelineBackend,
     g: &'a Gguf,
     cfg: &'a Config,
@@ -45,31 +45,14 @@ fn pipeline_binder<'a>(
     })
 }
 
-/// Multi-GPU PIPELINE (layer-split) dense generation — the layers of ONE model are split across
-/// the `devices` (a physical index list, e.g. `[0, 1]`), each layer's weights + KV resident on its
-/// device, the residual hidden state handed across at the split (P2P dma-buf when available, else
-/// host-bounce). The forward is BIT-IDENTICAL to the same model run single-device (identical ops +
-/// per-device kernels; only the boundary residual crosses via a value-preserving copy).
-///
-/// Dense attention models only (Qwen3/Llama/Gemma-dense); MoE / qwen35 DeltaNet / gemma E2B / the
-/// paged + streamed weight tiers are rejected with a clear message (they need per-layer placement
-/// work beyond this slice). Runs one-shot (a single conversation, no slot pool).
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each argument is a separate input of the run"
-)]
-pub fn generate_dense_vulkan_pipeline(
+/// Open a multi-GPU [`infr_vulkan::PipelineBackend`] for `devices`, checking dense-model guards
+/// and logging the balanced layer split. Shared by [`generate_dense_vulkan_pipeline`] and
+/// [`crate::SeamModel::bench_vulkan_multi`].
+pub fn open_pipeline_backend(
     devices: &[usize],
-    g: &Gguf,
     cfg: &Config,
     ec: &EngineConfig,
-    token_embd: TokenEmbd<'_>,
-    ple: Option<&PerLayerEmbd>,
-    prompt: &[u32],
-    max_new: usize,
-    on_token: impl FnMut(u32),
-) -> AResult<(Vec<u32>, GenStats)> {
+) -> AResult<infr_vulkan::PipelineBackend> {
     dense_multi_gpu_guard(cfg, "INFR_PIPELINE")?;
     crate::seam::runner::refuse_unimplemented_arch_on(cfg, "vulkan")?;
     let backends = open_vulkan_devices(devices, ec)?;
@@ -108,6 +91,35 @@ pub fn generate_dense_vulkan_pipeline(
             _ => tracing::info!("  Vulkan{idx} ({}): (no layers)", names[di]),
         }
     }
+    Ok(pb)
+}
+
+/// Multi-GPU PIPELINE (layer-split) dense generation — the layers of ONE model are split across
+/// the `devices` (a physical index list, e.g. `[0, 1]`), each layer's weights + KV resident on its
+/// device, the residual hidden state handed across at the split (P2P dma-buf when available, else
+/// host-bounce). The forward is BIT-IDENTICAL to the same model run single-device (identical ops +
+/// per-device kernels; only the boundary residual crosses via a value-preserving copy).
+///
+/// Dense attention models only (Qwen3/Llama/Gemma-dense); MoE / qwen35 DeltaNet / gemma E2B / the
+/// paged + streamed weight tiers are rejected with a clear message (they need per-layer placement
+/// work beyond this slice). Runs one-shot (a single conversation, no slot pool).
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
+pub fn generate_dense_vulkan_pipeline(
+    devices: &[usize],
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    prompt: &[u32],
+    max_new: usize,
+    on_token: impl FnMut(u32),
+) -> AResult<(Vec<u32>, GenStats)> {
+    let pb = open_pipeline_backend(devices, cfg, ec)?;
     let bind = pipeline_binder(&pb, g, cfg);
     run_dense_oneshot(
         &pb, &*bind, g, cfg, ec, token_embd, ple, prompt, max_new, on_token,

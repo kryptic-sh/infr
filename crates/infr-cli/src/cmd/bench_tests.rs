@@ -73,6 +73,7 @@ fn bench_json_line_parses_and_leads_with_avg_ts() {
         backend: "Vulkan",
         driver_name: Some("MESA_RADV".into()),
         driver_version: Some("0x6803001".into()),
+        multi: None,
     };
     for (name, line) in [
         (
@@ -357,4 +358,144 @@ fn a_rep_pause_is_on_the_result_line_and_in_its_json() {
         rep_pause_from_ms(21.5).unwrap(),
         std::time::Duration::from_micros(21_500)
     );
+}
+
+/// Multi-GPU bench runs serialize `"multi"` inside `"device"` while keeping `avg_ts` first and
+/// omitting `"multi"` on single-device runs.
+#[test]
+fn multi_gpu_bench_json_and_tag_report_mode_devices_and_p2p() {
+    let multi = infr_llama::BenchMulti {
+        mode: infr_llama::BenchMultiMode::TensorParallel,
+        devices: vec![0, 1],
+        p2p: false,
+    };
+    assert_eq!(
+        multi.bench_tag(),
+        " [tensor_parallel Vulkan0,Vulkan1, p2p=off]"
+    );
+    let dev = infr_llama::BenchDevice {
+        index: None,
+        name: Some("Intel Arc A770 + Intel Arc A770".into()),
+        vendor: Some("intel".into()),
+        backend: "Vulkan",
+        driver_name: Some("MESA_ANV".into()),
+        driver_version: Some("0x1".into()),
+        multi: Some(multi),
+    };
+    let line = bench_json_line(&[80.0, 90.0], "llama-bench", None, None, &dev);
+    assert!(line.starts_with("[{\"avg_ts\": "), "{line}");
+    let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(v[0]["avg_ts"].as_f64(), Some(85.0));
+    assert!(v[0]["device"]["index"].is_null());
+    assert_eq!(
+        v[0]["device"]["name"].as_str(),
+        Some("Intel Arc A770 + Intel Arc A770")
+    );
+    assert_eq!(
+        v[0]["device"]["multi"]["mode"].as_str(),
+        Some("tensor_parallel")
+    );
+    assert_eq!(
+        v[0]["device"]["multi"]["devices"],
+        serde_json::json!([0, 1])
+    );
+    assert_eq!(v[0]["device"]["multi"]["p2p"].as_bool(), Some(false));
+
+    let single = infr_llama::BenchDevice::cpu();
+    let single_line = bench_json_line(&[10.0], "llama-bench", None, None, &single);
+    let sv: serde_json::Value = serde_json::from_str(&single_line).unwrap();
+    assert!(sv[0]["device"]["multi"].is_null());
+}
+
+/// `[multi]` splits are Vulkan-only and must be refused cleanly when combined with `--dev cpu`,
+/// `-ngl 0`, or `--dev metal`, before any model file is looked for.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn multi_gpu_is_refused_with_cpu_ngl0_or_metal() {
+    type SetMulti = fn(&mut Config);
+    let modes: [(&str, SetMulti); 3] = [
+        ("INFR_PIPELINE", |c| c.multi.pipeline = Some(vec![0, 1])),
+        ("INFR_TENSOR_PARALLEL", |c| {
+            c.multi.tensor_parallel = Some(vec![0, 1])
+        }),
+        ("INFR_EXPERT_PARALLEL", |c| {
+            c.multi.expert_parallel = Some(vec![0, 1])
+        }),
+    ];
+    for (var, set_multi) in modes {
+        // `--dev cpu`
+        let mut cfg = Config::default();
+        cfg.device.dev = Some("cpu".into());
+        set_multi(&mut cfg);
+        let err = cmd_bench("", 1, 0, 0, None, 1, 999, false, None, 0.0, &Arc::new(cfg))
+            .expect_err("cpu + multi must be refused")
+            .to_string();
+        assert!(err.contains(var), "{var} + cpu: {err}");
+        assert!(err.contains("not compatible"), "{var} + cpu: {err}");
+
+        // `-ngl 0`
+        let mut cfg = Config::default();
+        set_multi(&mut cfg);
+        let err = cmd_bench("", 1, 0, 0, None, 1, 0, false, None, 0.0, &Arc::new(cfg))
+            .expect_err("-ngl 0 + multi must be refused")
+            .to_string();
+        assert!(err.contains(var), "{var} + -ngl 0: {err}");
+        assert!(err.contains("not compatible"), "{var} + -ngl 0: {err}");
+
+        // `--dev metal`
+        let mut cfg = Config::default();
+        cfg.device.dev = Some("metal".into());
+        set_multi(&mut cfg);
+        let err = cmd_bench("", 1, 0, 0, None, 1, 999, false, None, 0.0, &Arc::new(cfg))
+            .expect_err("metal + multi must be refused")
+            .to_string();
+        assert!(err.contains(var), "{var} + metal: {err}");
+        assert!(err.contains("not compatible"), "{var} + metal: {err}");
+    }
+}
+
+/// On macOS, `[multi]` is refused as Vulkan-unavailable before looking for a model.
+#[cfg(target_os = "macos")]
+#[test]
+fn multi_gpu_is_refused_on_macos() {
+    let mut cfg = Config::default();
+    cfg.multi.pipeline = Some(vec![0, 1]);
+    let err = cmd_bench("", 1, 0, 0, None, 1, 999, false, None, 0.0, &Arc::new(cfg))
+        .expect_err("multi on macOS must be refused")
+        .to_string();
+    assert!(err.contains("not available on macOS"), "{err}");
+}
+
+/// `[multi]` splits do not support diffusion models and must refuse them cleanly.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn multi_gpu_is_refused_for_diffusion_gemma_model() {
+    use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};
+    let model = SyntheticModel {
+        meta: vec![(
+            "general.architecture".to_string(),
+            Meta::Str("diffusion-gemma".to_string()),
+        )],
+        tensors: Vec::new(),
+    };
+    let gguf = TempGguf::write("bench-multi-dg", &model);
+    let mut cfg = Config::default();
+    cfg.multi.pipeline = Some(vec![0, 1]);
+    let err = cmd_bench(
+        gguf.path().to_str().unwrap(),
+        4,
+        0,
+        0,
+        None,
+        1,
+        999,
+        false,
+        None,
+        0.0,
+        &Arc::new(cfg),
+    )
+    .expect_err("diffusion + multi must be refused")
+    .to_string();
+    assert!(err.contains("INFR_PIPELINE"), "{err}");
+    assert!(err.contains("not compatible"), "{err}");
 }

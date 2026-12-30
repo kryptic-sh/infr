@@ -4,6 +4,19 @@
 use anyhow::{Result, anyhow};
 
 use super::SeamModel;
+#[cfg(any(test, not(target_os = "macos")))]
+use crate::seam::bench_depth::BenchDepth;
+
+/// Run `timed` once `pause` has passed with no GPU work and the thread busy, as llama-bench's is
+/// while it restores its cache.
+#[cfg(any(test, not(target_os = "macos")))]
+pub(super) fn after_pause<T>(pause: std::time::Duration, timed: impl FnOnce() -> T) -> T {
+    let start = std::time::Instant::now();
+    while start.elapsed() < pause {
+        std::hint::spin_loop();
+    }
+    timed()
+}
 
 /// The multiple `infr bench` rounds its Vulkan context up to. `llama-bench` measures in a context
 /// padded to it (`GGML_PAD` of `n_ctx` in `llama-context.cpp`), and the coopmat attention kernels
@@ -24,6 +37,95 @@ impl SeamModel {
     /// or the trained context without one.
     pub fn bench_ctx(&self, want: usize) -> usize {
         bench_ctx_rows(want, crate::seam::one_shot_ctx(&self.cfg, &self.ecfg))
+    }
+
+    /// Shared pp/tg/pg + depth benchmark loop over any [`infr_core::backend::Backend`] — used by
+    /// both single-device [`Self::bench_vulkan`] and multi-GPU [`Self::bench_vulkan_multi`], and
+    /// directly testable on CPU with a synthetic model.
+    #[cfg(any(test, not(target_os = "macos")))]
+    #[expect(clippy::too_many_arguments, reason = "the shape of one bench")]
+    pub(super) fn bench_backend_loop<F, W>(
+        &self,
+        be: &dyn infr_core::backend::Backend,
+        workload: &BenchWorkload,
+        n_prompt: usize,
+        n_gen: usize,
+        depth: usize,
+        pg: Option<(usize, usize)>,
+        reps: usize,
+        rep_pause: std::time::Duration,
+        run_step: F,
+        on_after_warmup: W,
+    ) -> Result<(Vec<f64>, Option<crate::seam::SeamKv>)>
+    where
+        F: Fn(
+            &[u32],
+            usize,
+            usize,
+            Option<&crate::sampling::RequestCtx>,
+            &mut Option<crate::seam::SeamKv>,
+        ) -> Result<crate::GenStats>,
+        W: FnOnce(&mut Option<crate::seam::SeamKv>),
+    {
+        let (p_eff, g_eff) = pg.unwrap_or((n_prompt, n_gen));
+        // +16: the untimed warmup runs an 8-prompt + 2-gen turn through the SAME session, so the
+        // KV must fit it even when the measured shape is tiny (pp2 with +8 sized the cache to 10
+        // and the warmup itself overflowed it).
+        let want = self.bench_ctx(depth + p_eff.max(1) + g_eff + 16);
+        let vocab = self.cfg.vocab;
+        let mut bench_depth = BenchDepth::new(&self.cfg, depth, pg);
+        let mut state: Option<crate::seam::SeamKv> = None;
+        let run = |prompt_len: usize,
+                   gen_tokens: usize,
+                   state: &mut Option<crate::seam::SeamKv>|
+         -> Result<crate::GenStats> {
+            let prompt = workload.prompt(prompt_len.max(1), vocab)?;
+            let req = workload.decode_req(prompt.len(), gen_tokens, vocab);
+            let stats = run_step(&prompt, gen_tokens, want, req.as_ref(), state)?;
+            // A stop cuts a generation short, and its time over the tokens asked for is no rate.
+            infr_core::shutdown::ensure_not_requested()?;
+            Ok(stats)
+        };
+        let unprofiled = |prompt_len: usize,
+                          gen_tokens: usize,
+                          state: &mut Option<crate::seam::SeamKv>|
+         -> Result<crate::GenStats> {
+            crate::with_profiling_suppressed(|| run(prompt_len, gen_tokens, state))
+        };
+        let one_rep = |bench_depth: &mut BenchDepth,
+                       state: &mut Option<crate::seam::SeamKv>|
+         -> Result<f64> {
+            bench_depth.back_to_depth(
+                &self.cfg,
+                &mut &*be,
+                |be| *be,
+                state,
+                |_, state| unprofiled(depth + 1, 0, state).map(drop),
+            )?;
+            after_pause(rep_pause, || {
+                if let Some((p, g)) = pg {
+                    let s = run(depth + p, g, state)?;
+                    Ok((p + g) as f64 / (s.prompt_secs + s.decode_secs).max(1e-9))
+                } else if n_gen > 0 {
+                    let s = run(depth + 1, n_gen, state)?;
+                    Ok(n_gen as f64 / s.decode_secs.max(1e-9))
+                } else {
+                    let s = run(depth + n_prompt + 1, 0, state)?;
+                    Ok(n_prompt as f64 / s.prompt_secs.max(1e-9))
+                }
+            })
+        };
+        // Untimed warmup: uploads the weights and compiles the pipelines a generic turn hits.
+        unprofiled(8, 2, &mut state)?;
+        // Untimed warm rep AT THE MEASURED SHAPE, discarded (docs/perf/benchmarking.md).
+        crate::with_profiling_suppressed(|| one_rep(&mut bench_depth, &mut state))?;
+        on_after_warmup(&mut state);
+        infr_prof_rt::gpu_reset();
+        let mut samples = Vec::with_capacity(reps);
+        for _ in 0..reps.max(1) {
+            samples.push(one_rep(&mut bench_depth, &mut state)?);
+        }
+        Ok((samples, state))
     }
 }
 
@@ -174,5 +276,123 @@ mod tests {
         assert_eq!(bench_ctx_rows(768, TRAINED), 768);
         assert_eq!(bench_ctx_rows(560, 700), 700, "padded up to the limit only");
         assert_eq!(bench_ctx_rows(560, 512), 560, "a cell past the limit stays");
+    }
+
+    #[test]
+    fn bench_multi_from_cfg_resolves_modes_p2p_and_precedence() {
+        use super::super::{BenchMulti, BenchMultiMode};
+
+        let mut ec = crate::EngineConfig::default();
+        assert_eq!(BenchMulti::from_cfg(&ec), None);
+
+        // Expert parallel alone.
+        ec.multi.expert_parallel = Some(vec![0, 1]);
+        ec.multi.ep_p2p = false;
+        let m = BenchMulti::from_cfg(&ec).expect("ep");
+        assert_eq!(m.mode, BenchMultiMode::ExpertParallel);
+        assert_eq!(m.devices, vec![0, 1]);
+        assert!(!m.p2p);
+        assert_eq!(m.bench_tag(), " [expert_parallel Vulkan0,Vulkan1, p2p=off]");
+
+        // Tensor parallel beats expert parallel (matching `infr run`).
+        ec.multi.tensor_parallel = Some(vec![1, 2]);
+        ec.multi.tp_p2p = true;
+        let m = BenchMulti::from_cfg(&ec).expect("tp");
+        assert_eq!(m.mode, BenchMultiMode::TensorParallel);
+        assert_eq!(m.devices, vec![1, 2]);
+        assert!(m.p2p);
+        assert_eq!(m.bench_tag(), " [tensor_parallel Vulkan1,Vulkan2]");
+
+        // Pipeline beats tensor parallel (matching `infr run`).
+        ec.multi.pipeline = Some(vec![0, 1, 2]);
+        ec.multi.pipeline_p2p = false;
+        let m = BenchMulti::from_cfg(&ec).expect("pipeline");
+        assert_eq!(m.mode, BenchMultiMode::Pipeline);
+        assert_eq!(m.devices, vec![0, 1, 2]);
+        assert!(!m.p2p);
+        assert_eq!(
+            m.bench_tag(),
+            " [pipeline Vulkan0,Vulkan1,Vulkan2, p2p=off]"
+        );
+    }
+
+    /// The shared `bench_backend_loop` (used by both single-device and multi-GPU Vulkan benches)
+    /// must bind weights once on the cold warmup and reuse the session across `pp`, `tg`, `pg`,
+    /// and `depth > 0` reps without re-binding.
+    #[test]
+    fn bench_backend_loop_runs_pp_tg_pg_and_depth_binding_weights_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let gguf = super::super::bench_placement_tests::tiny_llama_gguf("bench-loop");
+        let model = super::SeamModel::load_with(
+            gguf.path(),
+            None,
+            std::sync::Arc::new(crate::EngineConfig::default()),
+        )
+        .expect("load tiny model");
+        let cpu = infr_cpu::CpuBackend::new();
+        for (name, n_prompt, n_gen, depth, pg) in [
+            ("pp", 4, 0, 0, None),
+            ("tg", 0, 3, 0, None),
+            ("pg", 0, 0, 0, Some((4, 2))),
+            ("pp_depth", 4, 0, 4, None),
+        ] {
+            let cold_calls = AtomicUsize::new(0);
+            let bind = crate::seam::cpu_bind_with(&cpu, None, None);
+            let warm: Box<crate::seam::BindWeight<'_>> = Box::new(|w, _tb, _dt, _n| {
+                Err(anyhow::anyhow!("warm bench rep must not re-bind {w}"))
+            });
+            let (samples, state) = model
+                .bench_backend_loop(
+                    &cpu,
+                    &BenchWorkload::LlamaBench,
+                    n_prompt,
+                    n_gen,
+                    depth,
+                    pg,
+                    2,
+                    std::time::Duration::ZERO,
+                    |prompt, gen_tokens, want, req, state| {
+                        let binder: &crate::seam::BindWeight<'_> = if state.is_some() {
+                            &*warm
+                        } else {
+                            cold_calls.fetch_add(1, Ordering::Relaxed);
+                            &*bind
+                        };
+                        let (_, stats) = crate::seam::generate_dense_backend(
+                            &cpu,
+                            binder,
+                            &model.gguf,
+                            &model.cfg,
+                            &model.ecfg,
+                            model.embd(),
+                            model.per_layer_embd.as_ref(),
+                            prompt,
+                            gen_tokens,
+                            |_| {},
+                            state,
+                            want,
+                            crate::seam::ForwardJob {
+                                req,
+                                ..Default::default()
+                            },
+                        )?;
+                        Ok(stats)
+                    },
+                    |_| {},
+                )
+                .unwrap_or_else(|e| panic!("{name}: {e:#}"));
+            assert_eq!(samples.len(), 2, "{name}");
+            assert!(
+                samples.iter().all(|s| s.is_finite() && *s > 0.0),
+                "{name}: {samples:?}"
+            );
+            assert!(state.is_some(), "{name}: session populated");
+            assert_eq!(
+                cold_calls.load(Ordering::Relaxed),
+                1,
+                "{name}: weights bound once"
+            );
+        }
     }
 }

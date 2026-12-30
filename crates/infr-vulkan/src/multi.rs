@@ -77,6 +77,52 @@ pub fn segment(graph: &Graph, ops: std::ops::Range<usize>) -> Graph {
     sub
 }
 
+/// Run `f(r)` for every rank `r` in `0..world`, concurrently when `world > 1`.
+///
+/// - `world == 0`: no-op (`Ok(())`).
+/// - `world == 1`: runs `f(0)` inline on the calling thread with no thread-spawn overhead.
+/// - `world > 1`: spawns `world - 1` scoped worker threads for ranks `1..world` and runs rank 0
+///   on the calling thread, then joins every worker before returning.
+///
+/// Every rank finishes before this function returns. If one or more ranks return `Err`, the error
+/// from the lowest-numbered failing rank is returned.
+pub fn run_ranks_parallel<E: Send>(
+    world: usize,
+    f: impl Fn(usize) -> std::result::Result<(), E> + Sync,
+) -> std::result::Result<(), E> {
+    if world == 0 {
+        return Ok(());
+    }
+    if world == 1 {
+        return f(0);
+    }
+    let f = &f;
+    std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(world - 1);
+        for r in 1..world {
+            handles.push(s.spawn(move || f(r)));
+        }
+        let rank0 = f(0);
+        // Join every worker even if rank 0 or an earlier worker failed, so all ranks finish
+        // cleanly and we return the earliest error in rank order.
+        let mut first_err = rank0.err();
+        for h in handles {
+            match h.join() {
+                Ok(res) => {
+                    if let Err(e) = res {
+                        first_err.get_or_insert(e);
+                    }
+                }
+                Err(payload) => std::panic::resume_unwind(payload),
+            }
+        }
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    })
+}
+
 /// The capabilities a multi-device wrapper reports for the work the runner sizes from them: the
 /// MOST conservative value over every rank. A world mixing a discrete card with an integrated GPU
 /// must size its prefill chunk for the integrated one (whose hang watchdog the smaller chunk
@@ -400,5 +446,110 @@ mod tests {
         for (name, be) in wrappers {
             assert!(be.memory().is_none(), "{name}");
         }
+    }
+
+    /// `world == 0` is a no-op and `world == 1` executes rank 0 inline on the calling thread.
+    #[test]
+    fn run_ranks_parallel_handles_empty_and_single_rank_inline() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = AtomicUsize::new(0);
+        run_ranks_parallel::<&str>(0, |_| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+        .expect("empty world succeeds");
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+        let caller = std::thread::current().id();
+        run_ranks_parallel::<&str>(1, |r| {
+            assert_eq!(r, 0);
+            assert_eq!(std::thread::current().id(), caller);
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+        .expect("single rank succeeds");
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+        let err = run_ranks_parallel(1, |r| Err(format!("rank {r} failed"))).unwrap_err();
+        assert_eq!(err, "rank 0 failed");
+    }
+
+    /// `world > 1` runs all ranks concurrently: a `Barrier::new(w)` inside the closure would
+    /// deadlock under serial execution.
+    #[test]
+    fn run_ranks_parallel_executes_multiple_ranks_concurrently() {
+        use std::sync::Barrier;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let caller = std::thread::current().id();
+        for w in [2usize, 4] {
+            let barrier = Barrier::new(w);
+            let seen: Vec<AtomicBool> = (0..w).map(|_| AtomicBool::new(false)).collect();
+            run_ranks_parallel::<()>(w, |r| {
+                if r == 0 {
+                    assert_eq!(std::thread::current().id(), caller);
+                } else {
+                    assert_ne!(std::thread::current().id(), caller);
+                }
+                barrier.wait();
+                seen[r].store(true, Ordering::Release);
+                Ok(())
+            })
+            .expect("all ranks succeed concurrently");
+            assert!(
+                seen.iter().all(|s| s.load(Ordering::Acquire)),
+                "every rank in 0..{w} must run"
+            );
+        }
+    }
+
+    /// When one or more ranks fail, every rank still finishes cleanly and the lowest-numbered
+    /// failing rank's error is returned.
+    #[test]
+    fn run_ranks_parallel_returns_earliest_error_after_all_ranks_finish() {
+        use std::sync::Barrier;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Single non-zero rank failure: all ranks pass the barrier and finish cleanly.
+        let w = 4usize;
+        let barrier = Barrier::new(w);
+        let finished = AtomicUsize::new(0);
+        let err = run_ranks_parallel(w, |r| {
+            barrier.wait();
+            finished.fetch_add(1, Ordering::AcqRel);
+            if r == 1 {
+                Err(be("rank 1 failed"))
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap_err();
+        assert_eq!(finished.load(Ordering::Acquire), w);
+        assert!(err.to_string().contains("rank 1 failed"), "{err}");
+
+        // Multiple failing ranks (1 and 3): rank 1's error wins in rank order.
+        let barrier = Barrier::new(w);
+        let finished = AtomicUsize::new(0);
+        let err = run_ranks_parallel(w, |r| {
+            barrier.wait();
+            finished.fetch_add(1, Ordering::AcqRel);
+            if r == 1 || r == 3 { Err(r) } else { Ok(()) }
+        })
+        .unwrap_err();
+        assert_eq!(finished.load(Ordering::Acquire), w);
+        assert_eq!(err, 1);
+
+        // Rank 0 and rank 2 both fail: rank 0's error wins and all ranks still finish.
+        let barrier = Barrier::new(w);
+        let finished = AtomicUsize::new(0);
+        let err = run_ranks_parallel(w, |r| {
+            barrier.wait();
+            finished.fetch_add(1, Ordering::AcqRel);
+            if r == 0 || r == 2 { Err(r) } else { Ok(()) }
+        })
+        .unwrap_err();
+        assert_eq!(finished.load(Ordering::Acquire), w);
+        assert_eq!(err, 0);
     }
 }

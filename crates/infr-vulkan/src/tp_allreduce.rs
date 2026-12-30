@@ -660,10 +660,10 @@ impl AllReduce {
         self.run_reduce_plans(ranks, bufs)
     }
 
-    /// Run each rank's compiled Add-chain: `bufs[r] += Σ scratch[r][peer]`.
+    /// Run each rank's compiled Add-chain concurrently: `bufs[r] += Σ scratch[r][peer]`.
     fn run_reduce_plans(&self, ranks: &[VulkanBackend], bufs: &[Box<dyn Buffer>]) -> Result<()> {
         let w = ranks.len();
-        for r in 0..w {
+        if let Err(msg) = crate::multi::run_ranks_parallel(w, |r| {
             let mut b = Bindings::new();
             b.bind(self.sub_tid, bufs[r].as_ref());
             // scratch_tids are ordered by peer index skipping self; bind them to this rank's peers
@@ -679,16 +679,15 @@ impl AllReduce {
                 b.bind(self.scratch_tids[k], sc.as_ref());
                 k += 1;
             }
-            if let Err(e) = ranks[r].execute(self.reduce_plans[r].as_ref(), &b) {
-                return Err(self.poison_with(format!(
-                    "tp all-reduce (reduce execute) on rank {r} failed: {e}"
-                )));
-            }
-            if let Err(e) = ranks[r].sync() {
-                return Err(self.poison_with(format!(
-                    "tp all-reduce (reduce sync) on rank {r} failed: {e}"
-                )));
-            }
+            ranks[r]
+                .execute(self.reduce_plans[r].as_ref(), &b)
+                .map_err(|e| format!("tp all-reduce (reduce execute) on rank {r} failed: {e}"))?;
+            ranks[r]
+                .sync()
+                .map_err(|e| format!("tp all-reduce (reduce sync) on rank {r} failed: {e}"))?;
+            Ok(())
+        }) {
+            return Err(self.poison_with(msg));
         }
         Ok(())
     }

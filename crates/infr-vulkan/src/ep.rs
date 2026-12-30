@@ -598,8 +598,8 @@ impl Backend for ExpertParallelBackend {
         let w = self.world();
 
         for seg in &prep.segments {
-            // Run this segment on every rank (independent devices).
-            for r in 0..w {
+            // Run this segment on every rank (independent devices) concurrently.
+            crate::multi::run_ranks_parallel(w, |r| {
                 let mut sub = Bindings::new();
                 for &t in &seg.needed {
                     if let Some(bufs) = prep.boundary.get(&t) {
@@ -610,8 +610,8 @@ impl Backend for ExpertParallelBackend {
                     }
                     // (unbound = an Internal scratch the rank allocates itself)
                 }
-                self.ranks[r].execute(seg.plans[r].as_ref(), &sub)?;
-            }
+                self.ranks[r].execute(seg.plans[r].as_ref(), &sub)
+            })?;
             // All-reduce the MoE `dst` partial across ranks (sum) → the full weighted top-k output,
             // identical on every rank, so the following residual Add reads the same value everywhere.
             if let Some(tid) = seg.reduce {

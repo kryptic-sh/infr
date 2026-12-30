@@ -1184,6 +1184,193 @@ async fn the_body_limit_is_configurable() {
     assert_eq!(max_body_bytes(&zero), 2 << 20);
 }
 
+/// Multiple replicas sharing one wire `model_id` appear ONCE in `GET /v1/models` and alternate
+/// cleanly round-robin across idle replicas.
+#[tokio::test]
+async fn multiple_replicas_deduplicate_models_list_and_round_robin_when_idle() {
+    let r0: Arc<dyn ChatGenerator> = Arc::new(EchoGen("rep0"));
+    let r1: Arc<dyn ChatGenerator> = Arc::new(EchoGen("rep1"));
+    let other: Arc<dyn ChatGenerator> = Arc::new(EchoGen("gemma"));
+    let state = AppState::multi(
+        vec![
+            ("qwen3".into(), r0, 2),
+            ("qwen3".into(), r1, 2),
+            ("gemma".into(), other, 1),
+        ],
+        Arc::new(Config::default()),
+    );
+    let router = build_router(state);
+
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/v1/models")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let list = body_json(resp).await;
+    let ids: Vec<&str> = list["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec!["qwen3", "gemma"]);
+
+    let req_body = r#"{"model":"qwen3","messages":[{"role":"user","content":"hi"}]}"#;
+    let mut replies = Vec::new();
+    for _ in 0..4 {
+        let resp = post_chat(router.clone(), req_body).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let j = body_json(resp).await;
+        replies.push(
+            j["choices"][0]["message"]["content"]
+                .as_str()
+                .unwrap()
+                .to_owned(),
+        );
+    }
+    assert_eq!(
+        replies,
+        vec!["from:rep0", "from:rep1", "from:rep0", "from:rep1"]
+    );
+}
+
+/// When one replica is busy (holding slot permits), new requests route to the least-loaded
+/// replica rather than round-robinning onto the busy one. Equal available permits break ties by
+/// lowest busy count, then shortest queue.
+#[tokio::test]
+async fn replica_routing_prefers_least_loaded_replica() {
+    let r0: Arc<dyn ChatGenerator> = Arc::new(EchoGen("rep0"));
+    let r1: Arc<dyn ChatGenerator> = Arc::new(EchoGen("rep1"));
+    let state = AppState::multi(
+        vec![("qwen3".into(), r0, 2), ("qwen3".into(), r1, 2)],
+        Arc::new(Config::default()),
+    );
+    let router = build_router(state.clone());
+    let req_body = r#"{"model":"qwen3","messages":[{"role":"user","content":"hi"}]}"#;
+
+    // Hold a slot permit on replica 0: all incoming requests must go to replica 1.
+    let held0 = state.models[0].slots.clone().acquire_owned().await.unwrap();
+    for _ in 0..3 {
+        let resp = post_chat(router.clone(), req_body).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let j = body_json(resp).await;
+        assert_eq!(j["choices"][0]["message"]["content"], "from:rep1");
+    }
+    drop(held0);
+
+    // Hold a slot permit on replica 1: all incoming requests must go to replica 0.
+    let held1 = state.models[1].slots.clone().acquire_owned().await.unwrap();
+    for _ in 0..3 {
+        let resp = post_chat(router.clone(), req_body).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let j = body_json(resp).await;
+        assert_eq!(j["choices"][0]["message"]["content"], "from:rep0");
+    }
+    drop(held1);
+
+    // Tie-breaker 1: equal available permits (2 vs 2), prefer lower busy count (0 vs 2).
+    let het = AppState::multi(
+        vec![
+            ("m".into(), Arc::new(EchoGen("big")), 4),
+            ("m".into(), Arc::new(EchoGen("small")), 2),
+        ],
+        Arc::new(Config::default()),
+    );
+    let _p1 = het.models[0].slots.clone().acquire_owned().await.unwrap();
+    let _p2 = het.models[0].slots.clone().acquire_owned().await.unwrap();
+    for _ in 0..3 {
+        let picked = het.route("m");
+        assert_eq!(
+            picked.engine.as_ref().unwrap().status().device.as_deref(),
+            Some("dev-small")
+        );
+    }
+
+    // Tie-breaker 2: both saturated (0 available, 1 busy), prefer lower queued count.
+    let sat = AppState::multi(
+        vec![
+            ("m".into(), Arc::new(EchoGen("q0")), 1),
+            ("m".into(), Arc::new(EchoGen("q1")), 1),
+        ],
+        Arc::new(Config::default()),
+    );
+    let _s0 = sat.models[0].slots.clone().acquire_owned().await.unwrap();
+    let _s1 = sat.models[1].slots.clone().acquire_owned().await.unwrap();
+    sat.models[0].stats.queued.store(2, Ordering::Relaxed);
+    for _ in 0..3 {
+        let picked = sat.route("m");
+        assert_eq!(
+            picked.engine.as_ref().unwrap().status().device.as_deref(),
+            Some("dev-q1")
+        );
+    }
+}
+
+/// `/health` turns 503 if any replica of a replicated model is poisoned.
+#[tokio::test]
+async fn health_turns_503_when_any_replica_is_poisoned() {
+    let flag = Arc::new(AtomicBool::new(false));
+    let r0: Arc<dyn ChatGenerator> = Arc::new(EchoGen("rep0"));
+    let r1: Arc<dyn ChatGenerator> = Arc::new(PoisonableGen(flag.clone()));
+    let router = build_router(AppState::multi(
+        vec![("qwen3".into(), r0, 1), ("qwen3".into(), r1, 1)],
+        Arc::new(Config::default()),
+    ));
+    let resp = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    flag.store(true, Ordering::SeqCst);
+    let resp = router
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+/// A poisoned replica never steals traffic from a healthy replica, even when the healthy replica
+/// has busy slots while the poisoned replica holds no permits.
+#[tokio::test]
+async fn replica_routing_deprioritises_poisoned_replica_even_when_healthy_is_busy() {
+    let poisoned = Arc::new(AtomicBool::new(true));
+    let r0: Arc<dyn ChatGenerator> = Arc::new(PoisonableGen(poisoned));
+    let r1: Arc<dyn ChatGenerator> = Arc::new(EchoGen("healthy"));
+    let state = AppState::multi(
+        vec![("qwen3".into(), r0, 2), ("qwen3".into(), r1, 2)],
+        Arc::new(Config::default()),
+    );
+    // Hold a slot permit on the healthy replica so it has fewer available permits than the
+    // poisoned replica; routing must still select the healthy replica every time.
+    let _held = state.models[1].slots.clone().acquire_owned().await.unwrap();
+    for _ in 0..4 {
+        let picked = state.route("qwen3");
+        assert!(!picked.is_poisoned());
+        assert_eq!(
+            picked.engine.as_ref().unwrap().status().device.as_deref(),
+            Some("dev-healthy")
+        );
+    }
+}
+
 // --- the log ------------------------------------------------------------
 
 /// From now on, keep the thread that logs a line holding `text` for `time`.

@@ -283,9 +283,11 @@ pub async fn serve_listener_with_shutdown(
     .await
 }
 
-/// Start the server hosting SEVERAL models at once, each routed by its `model_id` and admitted with
-/// its own `n_parallel` slot count (`entries[0]` is the default route). This is the multi-device
-/// host (`infr multi`): each generator can be pinned to a different physical GPU, and the server
+/// Start the server hosting SEVERAL models (or multiple replicas of the same model) at once, each
+/// routed by its `model_id` and admitted with its own `n_parallel` slot count (the first distinct
+/// `model_id` is the default route). Entries sharing a `model_id` are load-balanced across their
+/// replicas (least-loaded first, round-robin on ties). This is the multi-device host
+/// (`infr multi`): each generator can be pinned to a different physical GPU, and the server
 /// dispatches a request to the generator for the model it names. Graceful shutdown drains EVERY
 /// model's in-flight requests before any backend drops (the axum layer stops accepting, then each
 /// generation returns at its next abort poll — see `shutdown_latched`); when `serve_multi`
@@ -334,7 +336,8 @@ async fn serve_state_listener(
     listener: tokio::net::TcpListener,
     stop: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
-    let n_models = state.models.len();
+    let n_models = state.groups.len();
+    let n_replicas = state.models.len();
     // The bound address, not the requested one: with port 0 only the listener knows the port a
     // client's `Host` will name.
     let addr = listener.local_addr()?;
@@ -347,7 +350,7 @@ async fn serve_state_listener(
         .map(|period| tokio::spawn(stats_reporter(state.clone(), period)));
     let models = state.models.clone();
     let router = build_router(state);
-    tracing::info!(%addr, %n_models, "infr-server listening");
+    tracing::info!(%addr, %n_models, %n_replicas, "infr-server listening");
     let stop = async move {
         tokio::select! {
             () = stop => {}

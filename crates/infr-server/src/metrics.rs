@@ -16,7 +16,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-use crate::{AppState, GeneratorStatus, ReqRecord, auth_gate, openai_response};
+use crate::{AppState, ReqRecord, auth_gate, openai_response};
 
 /// The media type of the text exposition format.
 const CONTENT_TYPE_TEXT: &str = "text/plain; version=0.0.4; charset=utf-8";
@@ -77,33 +77,47 @@ impl AtomicHistogram {
     }
 
     fn render_series(&self, out: &mut String, name: &str, extra_labels: &[(&str, &str)]) {
+        Self::render_combined_series(&[self], out, name, extra_labels);
+    }
+
+    fn render_combined_series(
+        histograms: &[&Self],
+        out: &mut String,
+        name: &str,
+        extra_labels: &[(&str, &str)],
+    ) {
         let bucket_name = format!("{name}_bucket");
         let mut cumulative = 0u64;
         let mut labels = Vec::with_capacity(extra_labels.len() + 1);
         labels.extend_from_slice(extra_labels);
-        for (&(_, le), bucket) in LATENCY_BUCKETS.iter().zip(&self.buckets) {
-            cumulative += bucket.load(Ordering::Relaxed);
+        for (idx, &(_, le)) in LATENCY_BUCKETS.iter().enumerate() {
+            cumulative += histograms
+                .iter()
+                .map(|h| h.buckets[idx].load(Ordering::Relaxed))
+                .sum::<u64>();
             labels.push(("le", le));
             sample(out, &bucket_name, &labels, cumulative);
             labels.pop();
         }
-        cumulative += self.overflow.load(Ordering::Relaxed);
+        cumulative += histograms
+            .iter()
+            .map(|h| h.overflow.load(Ordering::Relaxed))
+            .sum::<u64>();
         labels.push(("le", "+Inf"));
         sample(out, &bucket_name, &labels, cumulative);
+        let sum_nanos: u64 = histograms
+            .iter()
+            .map(|h| h.sum_nanos.load(Ordering::Relaxed))
+            .sum();
         let sum_name = format!("{name}_sum");
-        sample(
-            out,
-            &sum_name,
-            extra_labels,
-            self.sum_nanos.load(Ordering::Relaxed) as f64 / 1e9,
-        );
+        sample(out, &sum_name, extra_labels, sum_nanos as f64 / 1e9);
         let count_name = format!("{name}_count");
         sample(out, &count_name, extra_labels, cumulative);
     }
 }
 
 /// Point-in-time copy of [`Lifetime`] counters for `/metrics` and `/status`.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Default, Clone, Copy)]
 pub struct LifetimeSnapshot {
     pub ok: u64,
     pub failed: u64,
@@ -113,6 +127,19 @@ pub struct LifetimeSnapshot {
     pub gen_tokens: u64,
     pub prefill_nanos: u64,
     pub decode_nanos: u64,
+}
+
+impl LifetimeSnapshot {
+    fn add(&mut self, other: Self) {
+        self.ok += other.ok;
+        self.failed += other.failed;
+        self.cancelled += other.cancelled;
+        self.prompt_tokens += other.prompt_tokens;
+        self.cached_prompt_tokens += other.cached_prompt_tokens;
+        self.gen_tokens += other.gen_tokens;
+        self.prefill_nanos += other.prefill_nanos;
+        self.decode_nanos += other.decode_nanos;
+    }
 }
 
 /// The never-drained half of [`crate::ServeStats`]. Fed from the same fold points the periodic
@@ -313,7 +340,7 @@ fn render(state: &AppState) -> String {
     );
     sample(&mut out, "infr_requests_waiting", &[], load(&stats.queued));
 
-    if state.models.len() > 1 {
+    if state.groups.len() > 1 {
         render_per_model_stats(&mut out, state);
     }
 
@@ -323,8 +350,9 @@ fn render(state: &AppState) -> String {
         "gauge",
         "Concurrent generation slots per model (--parallel).",
     );
-    for m in state.models.iter() {
-        sample(&mut out, "infr_slots", &[("model", &m.id)], m.capacity);
+    for g in state.groups.iter() {
+        let capacity: usize = g.replicas.iter().map(|&i| state.models[i].capacity).sum();
+        sample(&mut out, "infr_slots", &[("model", &g.id)], capacity);
     }
     family(
         &mut out,
@@ -332,35 +360,68 @@ fn render(state: &AppState) -> String {
         "gauge",
         "Slots generating right now, per model.",
     );
-    for m in state.models.iter() {
-        sample(&mut out, "infr_slots_busy", &[("model", &m.id)], m.busy());
+    for g in state.groups.iter() {
+        let busy: usize = g.replicas.iter().map(|&i| state.models[i].busy()).sum();
+        sample(&mut out, "infr_slots_busy", &[("model", &g.id)], busy);
     }
 
-    // What each generator can see of its device. A model whose backend reports nothing gets no
-    // sample, which Prometheus reads as "no data" rather than as a zero.
-    let reported: Vec<_> = state
-        .models
+    // What each generator can see of its device, aggregated per model id so replicas never emit
+    // duplicate Prometheus series. A model whose backend reports nothing gets no sample, which
+    // Prometheus reads as "no data" rather than as a zero.
+    struct GroupStatus {
+        ctx_per_slot: Option<u64>,
+        memory_total_bytes: Option<u64>,
+        memory_available_bytes: Option<u64>,
+    }
+    let reported: Vec<(&str, GroupStatus)> = state
+        .groups
         .iter()
-        .filter_map(|m| Some((&*m.id, m.engine.as_ref()?.status())))
+        .map(|g| {
+            let mut ctx_per_slot: Option<u64> = None;
+            let mut memory_total_bytes: Option<u64> = None;
+            let mut memory_available_bytes: Option<u64> = None;
+            for &idx in &g.replicas {
+                let Some(engine) = state.models[idx].engine.as_ref() else {
+                    continue;
+                };
+                let s = engine.status();
+                if let Some(c) = s.ctx_per_slot {
+                    let c = c as u64;
+                    ctx_per_slot = Some(ctx_per_slot.map_or(c, |prev| prev.min(c)));
+                }
+                if let Some(mem) = s.memory {
+                    *memory_total_bytes.get_or_insert(0) += mem.total_bytes;
+                    *memory_available_bytes.get_or_insert(0) += mem.available_bytes;
+                }
+            }
+            (
+                &*g.id,
+                GroupStatus {
+                    ctx_per_slot,
+                    memory_total_bytes,
+                    memory_available_bytes,
+                },
+            )
+        })
         .collect();
-    type Reading = fn(&GeneratorStatus) -> Option<u64>;
+    type Reading = fn(&GroupStatus) -> Option<u64>;
     let gauges: [(&str, &str, Reading); 3] = [
         (
             "infr_context_tokens",
             "Context window each slot holds, per model.",
-            |s| s.ctx_per_slot.map(|c| c as u64),
+            |s| s.ctx_per_slot,
         ),
         (
             "infr_device_memory_total_bytes",
             "Memory of the device serving each model; on an integrated GPU, the shared pool; on \
              Metal, the recommended working set.",
-            |s| Some(s.memory?.total_bytes),
+            |s| s.memory_total_bytes,
         ),
         (
             "infr_device_memory_available_bytes",
             "Device memory this process could still allocate: by the driver's budget, the host's \
              free memory, or on Metal the working-set budget less this process's allocations.",
-            |s| Some(s.memory?.available_bytes),
+            |s| s.memory_available_bytes,
         ),
     ];
     for (name, help, read) in gauges {
@@ -378,9 +439,15 @@ fn render(state: &AppState) -> String {
 /// families so PromQL aggregations over either `infr_*` or `infr_model_*` never double-count.
 fn render_per_model_stats(out: &mut String, state: &AppState) {
     let snapshots: Vec<_> = state
-        .models
+        .groups
         .iter()
-        .map(|m| (&*m.id, m.stats.lifetime.snapshot()))
+        .map(|g| {
+            let mut sum = LifetimeSnapshot::default();
+            for &idx in &g.replicas {
+                sum.add(state.models[idx].stats.lifetime.snapshot());
+            }
+            (&*g.id, sum)
+        })
         .collect();
 
     family(
@@ -413,8 +480,13 @@ fn render_per_model_stats(out: &mut String, state: &AppState) {
 
     for (_, name, help, pick) in LIFETIME_HISTOGRAMS {
         family(out, name, "histogram", help);
-        for m in state.models.iter() {
-            pick(&m.stats.lifetime).render_series(out, name, &[("model", &m.id)]);
+        for g in state.groups.iter() {
+            let histograms: Vec<&AtomicHistogram> = g
+                .replicas
+                .iter()
+                .map(|&idx| pick(&state.models[idx].stats.lifetime))
+                .collect();
+            AtomicHistogram::render_combined_series(&histograms, out, name, &[("model", &g.id)]);
         }
     }
 
@@ -424,12 +496,17 @@ fn render_per_model_stats(out: &mut String, state: &AppState) {
         "gauge",
         "Requests holding a slot and generating, per model.",
     );
-    for m in state.models.iter() {
+    for g in state.groups.iter() {
+        let running: u64 = g
+            .replicas
+            .iter()
+            .map(|&idx| state.models[idx].stats.active.load(Ordering::Relaxed))
+            .sum();
         sample(
             out,
             "infr_model_requests_running",
-            &[("model", &m.id)],
-            m.stats.active.load(Ordering::Relaxed),
+            &[("model", &g.id)],
+            running,
         );
     }
 
@@ -439,12 +516,17 @@ fn render_per_model_stats(out: &mut String, state: &AppState) {
         "gauge",
         "Requests waiting to be prepared or for a free slot, per model.",
     );
-    for m in state.models.iter() {
+    for g in state.groups.iter() {
+        let waiting: u64 = g
+            .replicas
+            .iter()
+            .map(|&idx| state.models[idx].stats.queued.load(Ordering::Relaxed))
+            .sum();
         sample(
             out,
             "infr_model_requests_waiting",
-            &[("model", &m.id)],
-            m.stats.queued.load(Ordering::Relaxed),
+            &[("model", &g.id)],
+            waiting,
         );
     }
 }
@@ -1275,5 +1357,117 @@ mod tests {
             ),
             0.0
         );
+    }
+
+    /// Multiple replicas sharing a wire model id aggregate into one Prometheus series per metric
+    /// (never emitting duplicate label sets).
+    #[tokio::test]
+    async fn replicas_aggregate_slots_and_stats_without_duplicate_series() {
+        let r0: Arc<dyn ChatGenerator> = Arc::new(crate::tests::EchoGen("r0"));
+        let r1: Arc<dyn ChatGenerator> = Arc::new(crate::tests::EchoGen("r1"));
+        let other: Arc<dyn ChatGenerator> = Arc::new(crate::tests::EchoGen("other"));
+        let state = AppState::multi(
+            vec![
+                ("qwen3".into(), r0, 2),
+                ("qwen3".into(), r1, 3),
+                ("gemma".into(), other, 1),
+            ],
+            Arc::new(Config::default()),
+        );
+        let _h0 = state.models[0].slots.clone().acquire_owned().await.unwrap();
+        let _h1 = state.models[1].slots.clone().acquire_owned().await.unwrap();
+        let _h2 = state.models[1].slots.clone().acquire_owned().await.unwrap();
+
+        let make_rec = |prefill_ms: u64, total_ms: u64| {
+            let mut rec = ReqTally::new().finish(
+                crate::ChatOutcome {
+                    finish: Finish::Stop,
+                    prompt_tokens: 10,
+                    cached_tokens: 0,
+                    completion_tokens: 5,
+                    ..Default::default()
+                },
+                Finish::Stop,
+            );
+            rec.prefill = std::time::Duration::from_millis(prefill_ms);
+            rec.total = std::time::Duration::from_millis(total_ms);
+            rec
+        };
+        // Replica 0: 20 ms prefill (<= 0.025s), 80 ms total (<= 0.1s).
+        state.models[0].stats.fold_completion(&make_rec(20, 80));
+        // Replica 1: 150 ms prefill (<= 0.25s), 400 ms total (<= 0.5s) + 1 answered.
+        state.models[1].stats.fold_completion(&make_rec(150, 400));
+        state.models[1].stats.fold_answered();
+
+        let body = render(&state);
+
+        assert_eq!(value_of(&body, r#"infr_slots{model="qwen3"}"#), 5.0);
+        assert_eq!(value_of(&body, r#"infr_slots_busy{model="qwen3"}"#), 3.0);
+        assert_eq!(
+            value_of(
+                &body,
+                r#"infr_model_requests_total{model="qwen3",result="ok"}"#
+            ),
+            3.0
+        );
+        assert_eq!(
+            value_of(
+                &body,
+                r#"infr_model_time_to_first_token_seconds_count{model="qwen3"}"#
+            ),
+            2.0
+        );
+        assert!(
+            (value_of(
+                &body,
+                r#"infr_model_time_to_first_token_seconds_sum{model="qwen3"}"#
+            ) - 0.17)
+                .abs()
+                < 1e-9
+        );
+        assert_eq!(
+            value_of(
+                &body,
+                r#"infr_model_time_to_first_token_seconds_bucket{model="qwen3",le="0.025"}"#
+            ),
+            1.0
+        );
+        assert_eq!(
+            value_of(
+                &body,
+                r#"infr_model_time_to_first_token_seconds_bucket{model="qwen3",le="0.25"}"#
+            ),
+            2.0
+        );
+        assert_eq!(
+            value_of(
+                &body,
+                r#"infr_model_request_duration_seconds_count{model="qwen3"}"#
+            ),
+            2.0
+        );
+        assert!(
+            (value_of(
+                &body,
+                r#"infr_model_request_duration_seconds_sum{model="qwen3"}"#
+            ) - 0.48)
+                .abs()
+                < 1e-9
+        );
+        assert_eq!(
+            value_of(
+                &body,
+                r#"infr_model_request_duration_seconds_bucket{model="qwen3",le="0.1"}"#
+            ),
+            1.0
+        );
+        assert_eq!(
+            value_of(
+                &body,
+                r#"infr_model_request_duration_seconds_bucket{model="qwen3",le="0.5"}"#
+            ),
+            2.0
+        );
+        assert_eq!(value_of(&body, r#"infr_slots{model="gemma"}"#), 1.0);
     }
 }

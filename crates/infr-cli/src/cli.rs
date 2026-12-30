@@ -604,13 +604,15 @@ pub enum Cmd {
         #[arg(last = true, allow_hyphen_values = true, value_name = "HARNESS_ARGS")]
         harness_args: Vec<std::ffi::OsString>,
     },
-    /// Host SEVERAL models at once, each pinned to a physical GPU, on ONE HTTP server
-    /// (routed by model name). Data-parallel multi-device serving: `infr multi qwen@Vulkan0
-    /// gemma@Vulkan1` runs the two models concurrently on the two GPUs — a request naming a model is
-    /// dispatched to the generator on that model's device. Each spec is `MODEL[@VulkanN]` (a `.gguf`
-    /// path or an `org/repo[:quant]` HF ref, optionally with a device suffix); omit `@VulkanN` to
-    /// round-robin the specs across the enumerated Vulkan devices. Vulkan seam only (the concurrent
-    /// engine) — `INFR_DEV=cpu`/`INFR_DEV=metal`/diffusion-gemma models aren't hosted here.
+    /// Host SEVERAL models (or multiple load-balanced replicas of the same model) at once, each
+    /// pinned to a physical GPU, on ONE HTTP server (routed by model name). Data-parallel
+    /// multi-device serving: `infr multi qwen@Vulkan0 gemma@Vulkan1` runs two models concurrently
+    /// on two GPUs, and `infr multi qwen@Vulkan0 qwen@Vulkan1` load-balances replicas of `qwen`
+    /// across both GPUs (least-loaded first, round-robin on ties). Each spec is `MODEL[@VulkanN]`
+    /// (a `.gguf` path or an `org/repo[:quant]` HF ref, optionally with a device suffix); omit
+    /// `@VulkanN` to round-robin the specs across the enumerated Vulkan devices. Vulkan seam only
+    /// (the concurrent engine) — `INFR_DEV=cpu`/`INFR_DEV=metal`/diffusion-gemma models aren't
+    /// hosted here.
     Multi {
         /// Model specs `MODEL[@VulkanN]`, one per hosted model. At least one; devices without a
         /// suffix are assigned round-robin over the enumerated GPUs.

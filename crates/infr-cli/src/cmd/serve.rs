@@ -12,6 +12,9 @@ mod generator;
 #[cfg(test)]
 #[path = "serve/messages_tests.rs"]
 mod messages_tests;
+#[cfg(test)]
+#[path = "serve/multi_tests.rs"]
+mod multi_tests;
 mod prepare;
 mod reply;
 mod stops;
@@ -292,7 +295,7 @@ pub fn cmd_serve(
 /// text after the LAST `@` when it is `VulkanN` (case-insensitive) or bare digits; anything else is
 /// treated as part of the model reference (so an `@` inside a path or HF ref is left alone).
 /// Returns an error for an `@`-suffix that looks device-shaped but isn't a valid index.
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(any(test, not(target_os = "macos")))]
 fn parse_model_spec(spec: &str) -> anyhow::Result<(&str, Option<usize>)> {
     let Some(at) = spec.rfind('@') else {
         return Ok((spec, None));
@@ -311,6 +314,68 @@ fn parse_model_spec(spec: &str) -> anyhow::Result<(&str, Option<usize>)> {
     }
 }
 
+/// Record `(model_id, dev)` as a hosted replica. Multiple replicas of the same `model_id` on
+/// DIFFERENT devices are allowed and load-balanced behind one wire id; two replicas of the same
+/// `model_id` on the SAME device are rejected (use `--parallel N` instead).
+#[cfg(any(test, not(target_os = "macos")))]
+fn register_multi_replica(
+    seen: &mut std::collections::HashSet<(String, usize)>,
+    model_id: &str,
+    dev: usize,
+) -> anyhow::Result<()> {
+    if !seen.insert((model_id.to_string(), dev)) {
+        anyhow::bail!(
+            "duplicate replica `{model_id}` on Vulkan{dev}: use `--parallel N` for multiple slots \
+             on one device, or pin each replica to a different GPU"
+        );
+    }
+    Ok(())
+}
+
+/// Format the `infr multi` startup banner and routing table, grouping replicas that share a wire
+/// `model_id` in first-seen order.
+#[cfg(any(test, not(target_os = "macos")))]
+fn format_multi_banner(addr: std::net::SocketAddr, routing: &[(String, usize, String)]) -> String {
+    use std::fmt::Write as _;
+
+    let mut groups: Vec<(&str, Vec<(usize, &str)>)> = Vec::new();
+    for (id, dev, name) in routing {
+        if let Some((_, devs)) = groups.iter_mut().find(|(gid, _)| *gid == id.as_str()) {
+            devs.push((*dev, name.as_str()));
+        } else {
+            groups.push((id.as_str(), vec![(*dev, name.as_str())]));
+        }
+    }
+
+    let n_models = groups.len();
+    let n_replicas = routing.len();
+    let mut out = String::new();
+    if n_replicas > n_models {
+        let _ = writeln!(
+            out,
+            "\ninfr multi: {n_models} model(s), {n_replicas} replicas on http://{addr}  (OpenAI /v1)"
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "\ninfr multi: {n_models} model(s) on http://{addr}  (OpenAI /v1)"
+        );
+    }
+    let _ = writeln!(out, "  routing (model -> device):");
+    for (id, devs) in &groups {
+        if devs.len() == 1 {
+            let (dev, name) = devs[0];
+            let _ = writeln!(out, "    {id}  ->  Vulkan{dev} ({name})");
+        } else {
+            let _ = writeln!(out, "    {id} ({} replicas, least-loaded):", devs.len());
+            for (dev, name) in devs {
+                let _ = writeln!(out, "      ->  Vulkan{dev} ({name})");
+            }
+        }
+    }
+    out
+}
+
 /// Start the process chat templates render in, so that a system which refuses it shows in the log
 /// now and not first in the answer to a request. The server starts all the same: each render tries
 /// again.
@@ -320,12 +385,13 @@ fn start_template_worker() {
     }
 }
 
-/// `infr multi` — host several models at once, each pinned to a physical GPU, on ONE OpenAI server
-/// routed by model name. Data-parallel multi-device serving: each model is a self-contained
-/// concurrent-slot [`infr_llama::parallel::ParallelSeam`] on its OWN backend/device (`new_on`), so
-/// nothing crosses devices; the server dispatches a request to the generator for the model it
-/// names. Graceful shutdown drains EVERY device (the server aborts all in-flight requests, then
-/// each generator — and its backend — drops as `serve_multi` returns).
+/// `infr multi` — host several models (or multiple load-balanced replicas of the same model) at
+/// once, each pinned to a physical GPU, on ONE OpenAI server routed by model name. Data-parallel
+/// multi-device serving: each replica is a self-contained concurrent-slot
+/// [`infr_llama::parallel::ParallelSeam`] on its OWN backend/device (`new_on`), so nothing crosses
+/// devices; the server dispatches a request to the least-loaded replica for the model it names.
+/// Graceful shutdown drains EVERY device (the server aborts all in-flight requests, then each
+/// generator — and its backend — drops as `serve_multi` returns).
 pub fn cmd_multi(
     specs: &[String],
     addr: &str,
@@ -377,7 +443,8 @@ pub fn cmd_multi(
             usize,
         )> = Vec::with_capacity(specs.len());
         let mut routing: Vec<(String, usize, String)> = Vec::with_capacity(specs.len());
-        let mut used_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut seen_replicas: std::collections::HashSet<(String, usize)> =
+            std::collections::HashSet::new();
 
         for (i, spec) in specs.iter().enumerate() {
             let (model_ref, dev_opt) = parse_model_spec(spec)?;
@@ -411,19 +478,10 @@ pub fn cmd_multi(
             // `cfg` (user-specified overrides in `specified` still win for every model).
             let model_cfg = apply_model_sampling_defaults(cfg, specified, &gguf);
 
-            // A stable, unique wire id, disambiguated by device when two specs collide (e.g. the same
-            // model hosted twice on two GPUs — the demo).
-            let stem = model_id_of(model_ref, &gguf);
-            let mut model_id = stem.clone();
-            if !used_ids.insert(model_id.clone()) {
-                model_id = format!("{stem}@Vulkan{dev}");
-                // Extremely unlikely second collision (same model, same device, twice): number it.
-                let mut n = 2;
-                while !used_ids.insert(model_id.clone()) {
-                    model_id = format!("{stem}@Vulkan{dev}#{n}");
-                    n += 1;
-                }
-            }
+            // Replicas of the same model on different GPUs share one wire `model_id` and are
+            // load-balanced by `infr-server`; duplicates on the same GPU are rejected up front.
+            let model_id = model_id_of(model_ref, &gguf);
+            register_multi_replica(&mut seen_replicas, &model_id, dev)?;
 
             tracing::info!(
                 "[multi] loading {model_id} on Vulkan{dev} ({})",
@@ -444,18 +502,7 @@ pub fn cmd_multi(
 
         // Print the model → device routing so the demo shows exactly which model landed on which GPU.
         // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
-        println!(
-            "\ninfr multi: {} model(s) on http://{sockaddr}  (OpenAI /v1)",
-            entries.len()
-        );
-        // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
-        println!("  routing (model -> device):");
-        for (id, dev, name) in &routing {
-            // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
-            println!("    {id}  ->  Vulkan{dev} ({name})");
-        }
-        // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
-        println!();
+        println!("{}", format_multi_banner(sockaddr, &routing));
 
         let rt = tokio::runtime::Runtime::new()?;
         rt.block_on(infr_server::serve_multi(entries, sockaddr, cfg.clone()))

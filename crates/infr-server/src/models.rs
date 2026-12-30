@@ -11,27 +11,37 @@ use axum::{
 };
 
 use crate::{
-    AppState, Failure, ModelCard, ModelsResponse, auth_gate, openai_response, state::ModelEntry,
+    AppState, Failure, ModelCard, ModelsResponse, auth_gate, openai_response, state::ReplicaGroup,
 };
 
-fn card(state: &AppState, entry: &ModelEntry) -> ModelCard {
+fn card(state: &AppState, group: &ReplicaGroup) -> ModelCard {
+    let context_length = group
+        .replicas
+        .iter()
+        .filter_map(|&idx| {
+            state.models[idx]
+                .engine
+                .as_ref()
+                .and_then(|e| e.context_length())
+        })
+        .min();
     ModelCard {
-        id: entry.id.to_string(),
+        id: group.id.to_string(),
         object: "model",
         owned_by: "local",
         created: state.created,
-        context_length: entry.engine.as_ref().and_then(|e| e.context_length()),
+        context_length,
     }
 }
 
-/// The hosted model list.
+/// The hosted model list (deduplicated across replicas of the same model id).
 pub async fn list_handler(State(state): State<AppState>, headers: HeaderMap) -> Response {
     if let Some(denied) = auth_gate(&state.cfg, &headers) {
         return openai_response(&denied);
     }
     Json(ModelsResponse {
         object: "list",
-        data: state.models.iter().map(|m| card(&state, m)).collect(),
+        data: state.groups.iter().map(|g| card(&state, g)).collect(),
     })
     .into_response()
 }
@@ -48,8 +58,8 @@ pub async fn model_handler(
     }
     // A path that is not UTF-8 once decoded names no model either.
     let id = id.map_or_else(|_| String::new(), |Path(id)| id);
-    match state.models.iter().find(|m| *m.id == *id) {
-        Some(entry) => Json(card(&state, entry)).into_response(),
+    match state.groups.iter().find(|g| *g.id == *id) {
+        Some(group) => Json(card(&state, group)).into_response(),
         None => openai_response(&Failure::model_not_found(&id)),
     }
 }

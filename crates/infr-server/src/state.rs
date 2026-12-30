@@ -1,9 +1,13 @@
 //! The hosted models and the state every handler shares.
 
 use std::{
+    cmp::Reverse,
     collections::HashSet,
     net::SocketAddr,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Instant,
 };
 
@@ -90,15 +94,68 @@ impl ModelEntry {
     pub(crate) fn working(&self) -> bool {
         self.busy() > 0 || self.prepares.available_permits() < self.capacity
     }
+
+    /// Whether this entry's backend is poisoned (see [`ChatGenerator::poisoned`]).
+    pub(crate) fn is_poisoned(&self) -> bool {
+        self.engine.as_ref().is_some_and(|e| e.poisoned())
+    }
 }
 
-/// Shared server state — a non-empty, ordered set of hosted `ModelEntry`s. A request is routed to
-/// the entry whose `id` matches its `model` field; an unknown/empty `model` falls to the DEFAULT
-/// (the first entry). The single-model server is just the one-entry case.
+/// All replicas serving one wire `model_id`, in registration order, plus a round-robin cursor
+/// for tie-breaking when multiple replicas carry the same load.
+pub struct ReplicaGroup {
+    pub(crate) id: Arc<str>,
+    /// Indices into [`AppState::models`]. Invariant: non-empty.
+    pub(crate) replicas: Vec<usize>,
+    /// Round-robin cursor incremented on every routed request to this group when it has more than
+    /// one replica, so equally loaded (including idle) replicas alternate cleanly across requests.
+    pub(crate) next: AtomicUsize,
+}
+
+/// Group `models` by wire `id`, preserving first-seen order.
+fn build_groups(models: &[ModelEntry]) -> Arc<Vec<ReplicaGroup>> {
+    let mut groups: Vec<ReplicaGroup> = Vec::new();
+    for (idx, entry) in models.iter().enumerate() {
+        if let Some(group) = groups.iter_mut().find(|g| g.id == entry.id) {
+            group.replicas.push(idx);
+        } else {
+            groups.push(ReplicaGroup {
+                id: entry.id.clone(),
+                replicas: vec![idx],
+                next: AtomicUsize::new(0),
+            });
+        }
+    }
+    Arc::new(groups)
+}
+
+/// Higher is better (healthier / less loaded):
+/// 1. Healthy (`!is_poisoned()`) always beats a poisoned replica, even when the healthy replica is
+///    busy (a poisoned replica fails immediately without holding permits and would otherwise look
+///    idle).
+/// 2. Most available slot permits (`slots.available_permits().min(capacity)`).
+/// 3. Fewest busy slots (`busy()`), preferring an idle replica over a busy one with the same
+///    available permits when capacities differ.
+/// 4. Shortest waiting queue (`stats.queued`), breaking ties when all replicas are saturated.
+fn replica_score(entry: &ModelEntry) -> (bool, usize, Reverse<usize>, Reverse<u64>) {
+    let healthy = !entry.is_poisoned();
+    let avail = entry.slots.available_permits().min(entry.capacity);
+    let busy = entry.busy();
+    let queued = entry.stats.queued.load(Ordering::Relaxed);
+    (healthy, avail, Reverse(busy), Reverse(queued))
+}
+
+/// Shared server state — a non-empty, ordered set of hosted `ModelEntry`s grouped by wire id. A
+/// request is routed to the least-loaded replica whose `id` matches its `model` field; an
+/// unknown/empty `model` falls to the DEFAULT group (the first). The single-model server is just
+/// the one-entry case.
 #[derive(Clone)]
 pub struct AppState {
-    /// Invariant: non-empty. `models[0]` is the default route.
+    /// Invariant: non-empty. Every hosted replica (used by drain, health, status, and tests).
     pub(crate) models: Arc<Vec<ModelEntry>>,
+    /// Invariant: non-empty. Distinct wire model IDs in registration order, each pointing to its
+    /// non-empty list of replica indices in `models`. `groups[0]` is the default route.
+    pub(crate) groups: Arc<Vec<ReplicaGroup>>,
     /// The resolved process configuration. The handler reads `serve.api_keys` and
     /// `serve.max_reply_tokens` off it instead of the environment; it is an EXPLICIT constructor
     /// parameter on every entry point that can host a real model, so an embedder cannot silently
@@ -131,12 +188,15 @@ impl AppState {
         n_parallel: usize,
         cfg: Arc<Config>,
     ) -> Self {
+        let models = vec![ModelEntry::new(
+            &model_id.into(),
+            Some(generator),
+            n_parallel,
+        )];
+        let groups = build_groups(&models);
         Self {
-            models: Arc::new(vec![ModelEntry::new(
-                &model_id.into(),
-                Some(generator),
-                n_parallel,
-            )]),
+            models: Arc::new(models),
+            groups,
             cfg,
             stats: Arc::default(),
             started: Instant::now(),
@@ -146,11 +206,12 @@ impl AppState {
         }
     }
 
-    /// Host SEVERAL models at once, each with its OWN generator and per-model slot count. Each
-    /// `(model_id, generator, n_parallel)` becomes a routable entry; the FIRST is the default route
-    /// (used for a request with an unknown or empty `model`). This is the multi-device host: pass a
-    /// generator pinned to each physical GPU and the server routes by model name — see
-    /// `infr multi`.
+    /// Host SEVERAL models (or multiple replicas of the same model) at once, each with its OWN
+    /// generator and per-replica slot count. Entries sharing a `model_id` form a load-balanced
+    /// replica group routed to the least-loaded replica (breaking ties round-robin); the FIRST
+    /// group is the default route (used for a request with an unknown or empty `model`). This is
+    /// the multi-device host: pass a generator pinned to each physical GPU and the server routes
+    /// by model name — see `infr multi`.
     ///
     /// # Panics
     ///
@@ -160,12 +221,14 @@ impl AppState {
             !entries.is_empty(),
             "AppState::multi needs at least one model"
         );
-        let models = entries
+        let models: Vec<ModelEntry> = entries
             .into_iter()
             .map(|(id, generator, n)| ModelEntry::new(&id, Some(generator), n))
             .collect();
+        let groups = build_groups(&models);
         Self {
             models: Arc::new(models),
+            groups,
             cfg,
             stats: Arc::default(),
             started: Instant::now(),
@@ -178,8 +241,11 @@ impl AppState {
     /// No-engine state — for /health, /v1/models, and serialisation tests. Takes the config too,
     /// so an auth/cap test drives `serve.*` through a `Config` value rather than the environment.
     pub fn headless(model_id: impl Into<String>, cfg: Arc<Config>) -> Self {
+        let models = vec![ModelEntry::new(&model_id.into(), None, 1)];
+        let groups = build_groups(&models);
         Self {
-            models: Arc::new(vec![ModelEntry::new(&model_id.into(), None, 1)]),
+            models: Arc::new(models),
+            groups,
             cfg,
             stats: Arc::default(),
             started: Instant::now(),
@@ -191,9 +257,7 @@ impl AppState {
 
     /// Does any hosted model sit on a poisoned backend (see [`ChatGenerator::poisoned`])?
     pub(crate) fn any_poisoned(&self) -> bool {
-        self.models
-            .iter()
-            .any(|m| m.engine.as_ref().is_some_and(|e| e.poisoned()))
+        self.models.iter().any(ModelEntry::is_poisoned)
     }
 
     /// KV slot occupancy across every hosted model: `(busy, total)` permits.
@@ -204,14 +268,33 @@ impl AppState {
     }
 
     /// Route a generation request's `model` field to a hosted entry: an exact id match, else
-    /// the default (first) entry, where OpenAI answers `model_not_found`. Only
-    /// `GET /v1/models/{id}` does that here. Returns a clone of the entry's `Arc` handles
-    /// (cheap) so the caller owns them across the `spawn_blocking`.
+    /// the default (first) group, where OpenAI answers `model_not_found`. Only
+    /// `GET /v1/models/{id}` does that here. When a model has multiple replicas, picks the
+    /// healthiest, least-loaded replica (non-poisoned first, then highest available slot permits,
+    /// then lowest busy slots, then shortest queue) with atomic round-robin tie-breaking. Returns
+    /// a clone of the entry's `Arc` handles (cheap) so the caller owns them across the
+    /// `spawn_blocking`.
     pub(crate) fn route(&self, requested: &str) -> ModelEntry {
-        self.models
+        let group = self
+            .groups
             .iter()
-            .find(|m| &*m.id == requested)
-            .unwrap_or(&self.models[0])
-            .clone()
+            .find(|g| &*g.id == requested)
+            .unwrap_or(&self.groups[0]);
+        if group.replicas.len() == 1 {
+            return self.models[group.replicas[0]].clone();
+        }
+        let n = group.replicas.len();
+        let start = group.next.fetch_add(1, Ordering::Relaxed) % n;
+        let mut best_idx = group.replicas[start];
+        let mut best_score = replica_score(&self.models[best_idx]);
+        for offset in 1..n {
+            let idx = group.replicas[(start + offset) % n];
+            let score = replica_score(&self.models[idx]);
+            if score > best_score {
+                best_score = score;
+                best_idx = idx;
+            }
+        }
+        self.models[best_idx].clone()
     }
 }

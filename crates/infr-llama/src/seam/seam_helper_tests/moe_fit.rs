@@ -38,10 +38,7 @@ fn an_moe_model_holds_back_its_own_activation_reserve() {
         budget >= experts,
         "budget {budget} < the experts' {experts}"
     );
-    assert_eq!(
-        super::moe_expert_budget(&mx550, dense, 0, kv, FIXED),
-        Some(0)
-    );
+    assert_eq!(super::moe_expert_budget(&mx550, dense, 0, kv, FIXED), None);
 
     // Llama 4 Scout 17B-16E: hidden 5120, FFN 16384, expert FFN 8192, 40 heads of 128, one
     // expert used. Its pager placement is known to need more than 512 MiB.
@@ -439,10 +436,10 @@ fn the_paged_fit_and_the_pager_grant_price_one_chunk() {
          ({ladder} vs {fit})"
     );
     let (kv_l, act_l) = super::moe_kv_and_act_at(&cfg, &ec, ladder, ub, align);
-    let grant_l = super::moe_expert_budget(&vram, resident, staging, kv_l, act_l)
-        .expect("the ladder window's cache still fits beside the resident half");
+    let grant_l = super::moe_expert_budget(&vram, resident, staging, kv_l, act_l);
     // What the ladder window costs beyond the minimum's: its extra cache and activation. More
-    // than the floors the fit left, so the grant at the session's chunk is overdrawn whole.
+    // than the floors the fit left, so the grant at the session's chunk is overdrawn whole (and
+    // past the ceiling altogether once the activation reserve exceeds what the pager held).
     let extra = kv_l.saturating_sub(kv) + act_l.saturating_sub(act);
     assert!(
         extra > floor + ring,
@@ -450,9 +447,9 @@ fn the_paged_fit_and_the_pager_grant_price_one_chunk() {
          {ub}-row chunk, not more than the {floor}-byte floor + {ring}-byte ring"
     );
     assert_eq!(
-        grant_l, 0,
-        "the ladder fit of {ladder} tokens grants {grant_l} at the {ub}-row chunk: the \
-         {floor}-byte floor + {ring}-byte ring are not covered"
+        grant_l, None,
+        "the ladder fit of {ladder} tokens overflows at the {ub}-row chunk: the {floor}-byte \
+         floor + {ring}-byte ring + activation reserve are not covered"
     );
     // The rungs disagree by more than the floors allow: the activation reserve alone, between
     // the shortest rung and the session's chunk, exceeds them at the admitted window.
@@ -1313,5 +1310,43 @@ fn qwen4_ple_table_is_excluded_from_moe_resident_vram_fit() {
     assert!(
         fit >= super::MIN_SESSION_CTX,
         "paged fit {fit} < MIN_SESSION_CTX"
+    );
+}
+
+/// When resident weights, upload staging, post-KV reserve and KV cache fit in `alloc_room`
+/// on their own, but adding the activation reserve pushes the total past `alloc_room`,
+/// `moe_expert_budget` must return `None` (the hard-error refusal) instead of `Some(0)`.
+#[test]
+fn moe_expert_budget_refuses_when_activation_reserve_exceeds_room() {
+    const MIB: u64 = 1 << 20;
+    const GIB: u64 = 1 << 30;
+    let vram = infr_vulkan::VramInfo {
+        total: 8 * GIB,
+        available: 8 * GIB,
+        live: true,
+        uma: false,
+        limited_from: None,
+        ..Default::default()
+    };
+    let room = vram.alloc_room();
+    let resident = 4 * GIB;
+    let staging = 128 * MIB;
+    let kv = 2 * GIB;
+    let base = resident + staging + vram.post_kv_reserve + kv;
+    assert!(
+        base < room,
+        "base without activation reserve must fit in alloc_room"
+    );
+
+    let exact_act = room - base;
+    assert_eq!(
+        super::moe_expert_budget(&vram, resident, staging, kv, exact_act),
+        Some(0),
+        "exact fit including activation reserve leaves a 0-byte expert budget"
+    );
+    assert_eq!(
+        super::moe_expert_budget(&vram, resident, staging, kv, exact_act + 1),
+        None,
+        "exceeding alloc_room only via the activation reserve must return None, not Some(0)"
     );
 }

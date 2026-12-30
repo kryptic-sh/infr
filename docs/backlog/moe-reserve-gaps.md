@@ -22,10 +22,6 @@ instead of a fixed 2 GiB.
   own comment names, the bucket arrays (`bucket_rows`, `bucket_wts`, `inv_pos`,
   ids, weights) and the expert GEMM's row padding. A few percent of the term,
   inside `ACT_RESERVE_PAD`.
-- **`moe_expert_budget`'s `None` arm** tests the resident weights, the upload
-  staging past the reserve, the post-KV reserve and the cache without the
-  activation reserve, so a session those fit and the reserve does not gets a
-  budget of 0 and pages at the floor slot count instead of the clear error.
 - **The binder's pin path has no unit test.** `moe_resident_rung` is tested on
   its own; the pin and the re-read through it live in the Vulkan MoE binder,
   which needs a device, and the MX550 runs fit at the first rung.

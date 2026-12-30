@@ -58,7 +58,8 @@ pub(super) fn moe_placement(cx: &Place<'_>, first_load: bool) -> AResult<(usize,
                 // The KV cache (SWA layers ring at window+ubatch rows, see `kv_rows_at`, and the
                 // pair is the one the runner will allocate) and the activation reserve at the
                 // session's chunk height (`moe_kv_and_act_at`).
-                let (kv_bytes, act) = moe_kv_and_act_at(cfg, ec, want_ctx, ubatch_rows(ec), align);
+                let (mut kv_bytes, mut act) =
+                    moe_kv_and_act_at(cfg, ec, want_ctx, ubatch_rows(ec), align);
                 // What a paged load keeps resident beside its expert banks and its upload staging
                 // past the reserve, priced exactly as the default-context fit prices it
                 // (`paged_load_held` → `moe_resident_load_held`): the resident weights at the
@@ -73,15 +74,20 @@ pub(super) fn moe_placement(cx: &Place<'_>, first_load: bool) -> AResult<(usize,
                 // refuse arms the wait; a reading that already keeps them resident costs no extra
                 // read. When the wait finds nothing better the decision below is exactly the one
                 // it would have made.
-                let refused = moe_expert_budget(&vram, resident, staging, kv_bytes, act).is_none();
+                let has_resident_rung = |v: &infr_vulkan::VramInfo| {
+                    moe_resident_rung(cfg, ec, resident, staging, experts, v, want_ctx, align)
+                        .is_some()
+                };
+                let refused = moe_expert_budget(&vram, resident, staging, kv_bytes, act).is_none()
+                    && !has_resident_rung(&vram);
                 // The decision a reading implies: the refusal lifted (it was refusing), or SOME
                 // height on the placement ladder keeps the experts resident (it would have paged).
                 let mut decided = |v: &infr_vulkan::VramInfo| -> bool {
                     if refused {
                         moe_expert_budget(v, resident, staging, kv_bytes, act).is_some()
+                            || has_resident_rung(v)
                     } else {
-                        moe_resident_rung(cfg, ec, resident, staging, experts, v, want_ctx, align)
-                            .is_some()
+                        has_resident_rung(v)
                     }
                 };
                 if !decided(&vram) {
@@ -136,45 +142,49 @@ pub(super) fn moe_placement(cx: &Place<'_>, first_load: bool) -> AResult<(usize,
                 // scope for dense layer streaming — `None`, and we fail with a clear message
                 // instead of letting a degenerate expert budget stumble into the alloc-time VRAM
                 // guard's generic over-commit error.
-                let Some(mut budget) = moe_expert_budget(&vram, resident, staging, kv_bytes, act)
-                else {
-                    return Err(anyhow!(
-                        "this MoE model's resident weights ({:.2} GB) + upload staging beyond the \
-                         reserve ({:.2} GB) + driver reserve + KV cache ({:.2} GB) exceed the \
-                         allocatable VRAM ({:.2} GB, free minus the guard headroom) — dense layer \
-                         streaming does not cover MoE models' dense parts; reduce ctx or run on \
-                         the CPU backend (INFR_DEV=cpu)",
-                        resident as f64 / 1e9,
-                        staging as f64 / 1e9,
-                        kv_bytes as f64 / 1e9,
-                        vram.alloc_room() as f64 / 1e9,
-                    ));
-                };
+                let mut budget = moe_expert_budget(&vram, resident, staging, kv_bytes, act);
                 // A shorter prefill chunk shrinks the activation reserve (the score tiles of a
                 // model whose head dim is not 128, the ring rows of an SWA cache) and can keep the
-                // experts resident where the session's chunk pages them: paged experts never
-                // replay their decode, so the same trade the dense sweep in `dense.rs` makes. An
-                // explicit INFR_UBATCH is the user's height.
-                if budget < experts
+                // experts resident where the session's chunk pages or refuses them: paged experts
+                // never replay their decode, so the same trade the dense sweep in `dense.rs`
+                // makes. An explicit INFR_UBATCH is the user's height.
+                if budget.is_none_or(|b| b < experts)
                     && !user_pinned_ubatch(ec)
                     && let Some(rung) = moe_resident_rung(
                         cfg, ec, resident, staging, experts, &vram, want_ctx, align,
                     )
                 {
+                    let outcome = if budget.is_none() {
+                        "refused"
+                    } else {
+                        "paged them"
+                    };
                     pin_ubatch(rung);
                     // Re-read through the pin (a racing earlier set wins: use what stuck).
-                    let (kv, act) = moe_kv_and_act_at(cfg, ec, want_ctx, ubatch_rows(ec), align);
-                    if let Some(b) = moe_expert_budget(&vram, resident, staging, kv, act) {
-                        budget = b;
-                    }
-                    if budget >= experts {
+                    (kv_bytes, act) = moe_kv_and_act_at(cfg, ec, want_ctx, ubatch_rows(ec), align);
+                    budget = moe_expert_budget(&vram, resident, staging, kv_bytes, act);
+                    if budget.is_some_and(|b| b >= experts) {
                         tracing::warn!(
                             "MoE placement: experts resident with a {}-row prefill chunk (the \
-                                 session's chunk would have paged them); set INFR_UBATCH to override",
+                                 session's chunk would have {outcome}); set INFR_UBATCH to override",
                             ubatch_rows(ec).min(want_ctx),
                         );
                     }
                 }
+                let Some(budget) = budget else {
+                    return Err(anyhow!(
+                        "this MoE model's resident weights ({:.2} GB) + upload staging beyond the \
+                         reserve ({:.2} GB) + driver reserve + KV cache ({:.2} GB) + activation \
+                         reserve ({:.2} GB) exceed the allocatable VRAM ({:.2} GB, free minus the \
+                         guard headroom) — dense layer streaming does not cover MoE models' \
+                         dense parts; reduce ctx or run on the CPU backend (INFR_DEV=cpu)",
+                        resident as f64 / 1e9,
+                        staging as f64 / 1e9,
+                        kv_bytes as f64 / 1e9,
+                        act as f64 / 1e9,
+                        vram.alloc_room() as f64 / 1e9,
+                    ));
+                };
                 if budget < experts {
                     // Page every expert layer that can page, with the WHOLE budget (tier-2
                     // semantics), NOT "keep the first gpu_layers banks resident and page the

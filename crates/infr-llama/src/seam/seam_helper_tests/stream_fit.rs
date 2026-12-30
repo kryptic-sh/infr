@@ -147,14 +147,14 @@ fn budgets_agree_with_the_allocator_ceiling() {
         "the upload staging is held back beside the weights"
     );
     assert_eq!(
-        super::moe_expert_budget(&vram, xtx_room() - held, 0, 0, act),
+        super::moe_expert_budget(&vram, xtx_room() - held - act, 0, 0, act),
         Some(0)
     );
     assert_eq!(
-        super::moe_expert_budget(&vram, xtx_room() - held + 1, 0, 0, act),
+        super::moe_expert_budget(&vram, xtx_room() - held - act + 1, 0, 0, act),
         None,
-        "a resident half past the ceiling (staging and reserve included) is a hard error, \
-         not a 256 MiB overdraft"
+        "a resident half + activation reserve past the ceiling (staging and reserve included) is \
+         a hard error, not a 256 MiB overdraft"
     );
     assert!(
         xtx_room() < vram.available,

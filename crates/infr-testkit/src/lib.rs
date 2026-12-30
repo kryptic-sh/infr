@@ -57,7 +57,8 @@ mod temp_path;
 pub use attn_temp::{AttnTempCase, attn_temp_cases, check_attn_temp};
 pub use gpu_env::{
     env_config, env_device_config, env_settings_left_out, env_settings_left_out_line,
-    gpu_devices_or_skip_noted, gpu_or_skip, gpu_or_skip_noted, honour_env,
+    gpu_devices_or_skip_noted, gpu_devices_or_skip_noted_in, gpu_or_skip, gpu_or_skip_in,
+    gpu_or_skip_noted, gpu_or_skip_noted_in, honour_env, is_vulkan_unavailable,
     note_env_settings_left_out, note_skip,
 };
 pub use linear::{

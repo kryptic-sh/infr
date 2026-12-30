@@ -22,30 +22,19 @@ pub fn optional_backend() -> Option<VulkanBackend> {
     initialize(true, |_| {})
 }
 
-fn unavailable(error: &infr_core::Error, explicit: bool) -> bool {
-    !explicit
-        && matches!(error, infr_core::Error::Backend(message)
-            if message.starts_with("ash::Entry::load:")
-                || message == "no Vulkan physical devices"
-                || message == "create_instance: Unable to find a Vulkan driver"
-                || message.starts_with("Vulkan is not supported on Apple."))
-}
-
 fn configure(mut cfg: Config, f: impl FnOnce(&mut VulkanCfg)) -> Config {
     f(&mut cfg.kernels.vulkan);
     cfg
 }
 
 fn initialize(optional: bool, f: impl FnOnce(&mut VulkanCfg)) -> Option<VulkanBackend> {
-    let cfg = configure(infr_testkit::env_config(), f);
+    let cfg = Arc::new(configure(infr_testkit::env_config(), f));
     let selected = cfg.device.dev.clone();
-    let be = match VulkanBackend::new_with(Arc::new(cfg)) {
-        Ok(be) => be,
-        Err(error) if optional && unavailable(&error, selected.is_some()) => {
-            infr_testkit::note_skip(&error);
-            return None;
-        }
-        Err(error) => panic!("benchmark Vulkan device initialization: {error}"),
+    let opened = VulkanBackend::new_with(Arc::clone(&cfg));
+    let be = if optional {
+        infr_testkit::gpu_or_skip_noted_in(&cfg, opened)?
+    } else {
+        opened.unwrap_or_else(|error| panic!("benchmark Vulkan device initialization: {error}"))
     };
     let caps = be.capabilities();
     println!(
@@ -285,30 +274,6 @@ mod tests {
             remaining -= n;
         }
         assert_eq!(batches, [8, 8, 3]);
-    }
-
-    #[test]
-    fn optional_backend_only_skips_unrequested_absence() {
-        for message in [
-            "ash::Entry::load: library not found",
-            "no Vulkan physical devices",
-            "create_instance: Unable to find a Vulkan driver",
-            "Vulkan is not supported on Apple. Use the native Metal backend:",
-        ] {
-            let error = infr_core::Error::Backend(message.into());
-            assert!(unavailable(&error, false));
-            assert!(!unavailable(&error, true));
-        }
-        for message in [
-            "invalid INFR_TUNE",
-            "INFR_DEV: no such Vulkan device",
-            "create_device: ERROR_DEVICE_LOST",
-        ] {
-            assert!(!unavailable(
-                &infr_core::Error::Backend(message.into()),
-                false
-            ));
-        }
     }
 
     #[test]

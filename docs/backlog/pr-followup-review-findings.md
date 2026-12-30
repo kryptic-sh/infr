@@ -23,15 +23,6 @@ reviewer, none was run.
   a Vulkan device, as `infr_core::config::vulkan_dev_spec` reads it (the
   predicate `resolve_infr_dev_index` is built on, so a bare index or a padded
   value counts). What is left:
-  - **Three skip policies, not one.** `tests/bench_support/mod.rs`
-    (`unavailable`) skips only on a no-driver or no-device message and fails on
-    any other init error, but only when no device is named;
-    `tests/work_split_parity.rs` fails when a device is present or named and the
-    backend did not open; the testkit helpers skip on any error unless a device
-    is named. Unifying them, and classifying "no driver, no device" against a
-    real init failure on a present GPU so that the latter fails with no device
-    named, is not done. There is no switch that makes a GPU test fail when none
-    opens and none is named (`INFR_TEST_REQUIRE_MODELS` is about models only).
   - **A listing does not fail for a missing named device.**
     `VulkanBackend::enumerate_devices` drops the pick error (`.ok()`) and
     returns the list with no device marked `is_default_pick`. The tests that

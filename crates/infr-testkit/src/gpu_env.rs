@@ -181,25 +181,52 @@ fn carry_gpu_knobs(layer: &PartialConfig, cfg: &mut Config) {
 /// decided by the predicate the backend's own resolver is built on
 /// ([`infr_core::config::vulkan_dev_spec`]): a bare index and a padded value name a device as
 /// much as `VulkanN` does, and `cpu`, `metal` and an empty value name none.
+#[cfg(test)]
 fn named_vulkan_device_in(layer: &PartialConfig) -> Option<String> {
     let cfg = Config::load_from_layers(std::slice::from_ref(layer));
     infr_core::config::vulkan_dev_spec(cfg.device.dev.as_deref()).map(str::to_string)
 }
 
-/// [`named_vulkan_device_in`] the process environment.
-fn named_vulkan_device() -> Option<String> {
-    named_vulkan_device_in(&ConfigLayer::env().expect("test environment config"))
+fn is_unavailable_backend_message(message: &str) -> bool {
+    message.starts_with("ash::Entry::load:")
+        || message == "no Vulkan physical devices"
+        || message == "create_instance: Unable to find a Vulkan driver"
+        || message.starts_with("Vulkan is not supported on Apple.")
 }
 
-/// Panic with `e` if the test environment says a backend was expected (the cases
-/// [`gpu_or_skip`] lists). The skip policy of every test that goes through this module's
-/// helpers; a test that classifies the failure itself has its own.
-fn refuse_an_expected_backend(e: &dyn Display) {
-    if force_wave64() {
-        panic!("INFR_FORCE_WAVE64 is set but the Vulkan backend did not open: {e}");
+/// Whether `error` indicates that no Vulkan driver or physical GPU is available on this host
+/// (missing loader, no ICD, no physical GPUs, or Vulkan unsupported on macOS), as opposed to an
+/// initialization failure on a present GPU (e.g. `ERROR_DEVICE_LOST`, `ERROR_OUT_OF_HOST_MEMORY`,
+/// `ERROR_INITIALIZATION_FAILED`, or a missing feature, extension, or bad config/tuning).
+pub fn is_vulkan_unavailable(error: &infr_core::Error) -> bool {
+    matches!(
+        error,
+        infr_core::Error::Backend(message) if is_unavailable_backend_message(message)
+    )
+}
+
+/// [`is_vulkan_unavailable`] for any `Display` error returned by a backend constructor or wrapper
+/// (e.g. `infr_core::Error` formatted as `backend: ...`, or `open_backend`'s `vulkan init: ...`
+/// wrapper).
+fn is_vulkan_unavailable_display(error: &dyn Display) -> bool {
+    let text = error.to_string();
+    let tail = text.strip_prefix("vulkan init: ").unwrap_or(&text);
+    tail.strip_prefix("backend: ")
+        .is_some_and(is_unavailable_backend_message)
+}
+
+/// Enforce the unified Vulkan skip policy on `e` under `cfg` (`device.dev` and
+/// `kernels.vulkan.force_wave64`): panic if a Vulkan device or wave64 path was explicitly
+/// requested, or if `e` is a real initialization failure rather than an absent driver/device.
+fn check_vulkan_skip(cfg: &Config, e: &dyn Display, context: &str) {
+    if cfg.kernels.vulkan.force_wave64 {
+        panic!("INFR_FORCE_WAVE64 is set but {context}: {e}");
     }
-    if let Some(dev) = named_vulkan_device() {
-        panic!("INFR_DEV={dev} is set but the Vulkan backend did not open: {e}");
+    if let Some(dev) = infr_core::config::vulkan_dev_spec(cfg.device.dev.as_deref()) {
+        panic!("INFR_DEV={dev} is set but {context}: {e}");
+    }
+    if !is_vulkan_unavailable_display(e) {
+        panic!("{context} (real initialization failure, not an absent driver/device): {e}");
     }
 }
 
@@ -210,18 +237,42 @@ pub fn note_skip(why: &dyn Display) {
     writeln!(std::io::stderr(), "skip: {why}").expect("stderr");
 }
 
-/// A backend for a test that skips when there is none: `Some` on success; on failure, `None` (the
-/// caller prints its own skip line) — unless the environment says a backend was expected, where
-/// the failure to open IS the result and this panics with it rather than letting the test report
-/// a pass it never ran: `INFR_FORCE_WAVE64` is set (the forced path is unavailable on this
-/// device), or `INFR_DEV` names a Vulkan device (every GPU gate run does).
-pub fn gpu_or_skip<B, E: Display>(opened: Result<B, E>) -> Option<B> {
+/// [`gpu_or_skip`] using `cfg`'s `device.dev` and `kernels.vulkan.force_wave64` instead of reading
+/// the process environment — for callers that build a `Config` with test-local overrides.
+pub fn gpu_or_skip_in<B, E: Display>(cfg: &Config, opened: Result<B, E>) -> Option<B> {
     match opened {
         Ok(be) => Some(be),
         Err(e) => {
-            refuse_an_expected_backend(&e);
+            check_vulkan_skip(cfg, &e, "the Vulkan backend did not open");
             None
         }
+    }
+}
+
+/// [`gpu_or_skip_noted`] using `cfg`'s `device.dev` and `kernels.vulkan.force_wave64` instead of
+/// reading the process environment — for callers that build a `Config` with test-local overrides.
+pub fn gpu_or_skip_noted_in<B, E: Display>(cfg: &Config, opened: Result<B, E>) -> Option<B> {
+    match opened {
+        Ok(be) => Some(be),
+        Err(e) => {
+            check_vulkan_skip(cfg, &e, "the Vulkan backend did not open");
+            note_skip(&format_args!("the Vulkan backend did not open: {e}"));
+            None
+        }
+    }
+}
+
+/// A backend for a test that skips when no Vulkan driver or physical device is available: `Some`
+/// on success; on an absent-driver/absent-device error ([`is_vulkan_unavailable`]), `None` (the
+/// caller prints its own skip line) — unless the environment says a backend was expected
+/// (`INFR_FORCE_WAVE64` is set or `INFR_DEV` names a Vulkan device), or the error is a real
+/// initialization failure on a present GPU (such as `ERROR_DEVICE_LOST`,
+/// `ERROR_OUT_OF_HOST_MEMORY`, `ERROR_INITIALIZATION_FAILED`, or a feature/tuning refusal), in
+/// which case this panics with it rather than letting the test report a pass it never ran.
+pub fn gpu_or_skip<B, E: Display>(opened: Result<B, E>) -> Option<B> {
+    match opened {
+        Ok(be) => Some(be),
+        Err(e) => gpu_or_skip_in(&env_config(), Err(e)),
     }
 }
 
@@ -230,9 +281,31 @@ pub fn gpu_or_skip<B, E: Display>(opened: Result<B, E>) -> Option<B> {
 pub fn gpu_or_skip_noted<B, E: Display>(opened: Result<B, E>) -> Option<B> {
     match opened {
         Ok(be) => Some(be),
+        Err(e) => gpu_or_skip_noted_in(&env_config(), Err(e)),
+    }
+}
+
+/// [`gpu_devices_or_skip_noted`] using `cfg`'s `device.dev` and `kernels.vulkan.force_wave64`
+/// instead of reading the process environment.
+pub fn gpu_devices_or_skip_noted_in<D, E: Display>(
+    cfg: &Config,
+    listed: Result<Vec<D>, E>,
+    is_pick: impl Fn(&D) -> bool,
+) -> Option<Vec<D>> {
+    match listed {
+        Ok(devs) => {
+            if let Some(dev) = infr_core::config::vulkan_dev_spec(cfg.device.dev.as_deref()) {
+                assert!(
+                    devs.iter().any(is_pick),
+                    "INFR_DEV={dev} is set but names none of the {} Vulkan devices listed",
+                    devs.len()
+                );
+            }
+            Some(devs)
+        }
         Err(e) => {
-            refuse_an_expected_backend(&e);
-            note_skip(&format_args!("the Vulkan backend did not open: {e}"));
+            check_vulkan_skip(cfg, &e, "the Vulkan device listing failed");
+            note_skip(&format_args!("no Vulkan devices were listed: {e}"));
             None
         }
     }
@@ -246,23 +319,7 @@ pub fn gpu_devices_or_skip_noted<D, E: Display>(
     listed: Result<Vec<D>, E>,
     is_pick: impl Fn(&D) -> bool,
 ) -> Option<Vec<D>> {
-    match listed {
-        Ok(devs) => {
-            if let Some(dev) = named_vulkan_device() {
-                assert!(
-                    devs.iter().any(is_pick),
-                    "INFR_DEV={dev} is set but names none of the {} Vulkan devices listed",
-                    devs.len()
-                );
-            }
-            Some(devs)
-        }
-        Err(e) => {
-            refuse_an_expected_backend(&e);
-            note_skip(&format_args!("no Vulkan devices were listed: {e}"));
-            None
-        }
-    }
+    gpu_devices_or_skip_noted_in(&env_config(), listed, is_pick)
 }
 
 /// The test environment's config with Vulkan tuning parameters pinned on top of it, in code, so
@@ -573,6 +630,168 @@ mod tests {
                     let resolved = Config::load_from_layers(std::slice::from_ref(&layer));
                     assert_ne!(resolved, Config::default(), "{}={value}", key.env);
                 }
+            }
+        }
+    }
+
+    const UNAVAILABLE_MESSAGES: &[&str] = &[
+        "ash::Entry::load: library not found",
+        "no Vulkan physical devices",
+        "create_instance: Unable to find a Vulkan driver",
+        "Vulkan is not supported on Apple. Use the native Metal backend:",
+    ];
+
+    fn cfg_from_vars(vars: &[(&str, &str)]) -> Config {
+        Config::load_from_layers(&[env_layer(vars)])
+    }
+
+    fn panic_message(f: impl FnOnce()) -> Option<String> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+            .err()
+            .map(|payload| {
+                if let Some(s) = payload.downcast_ref::<String>() {
+                    s.clone()
+                } else if let Some(s) = payload.downcast_ref::<&'static str>() {
+                    (*s).to_string()
+                } else {
+                    String::new()
+                }
+            })
+    }
+
+    /// Absent driver or absent physical device errors skip cleanly when no Vulkan device or
+    /// wave64 override is requested.
+    #[test]
+    fn no_driver_or_no_device_errors_skip_when_no_device_is_named() {
+        for vars in [
+            &[][..],
+            &[("INFR_DEV", "")],
+            &[("INFR_DEV", "cpu")],
+            &[("INFR_DEV", "metal")],
+        ] {
+            let cfg = cfg_from_vars(vars);
+            for message in UNAVAILABLE_MESSAGES {
+                let err = || infr_core::Error::Backend((*message).into());
+                assert!(is_vulkan_unavailable(&err()), "{message}");
+                assert_eq!(gpu_or_skip_in(&cfg, Err::<(), _>(err())), None);
+                assert_eq!(gpu_or_skip_noted_in(&cfg, Err::<(), _>(err())), None);
+                assert_eq!(
+                    gpu_devices_or_skip_noted_in(&cfg, Err::<Vec<()>, _>(err()), |_| true),
+                    None
+                );
+                let wrapped = format!("vulkan init: {}", err());
+                assert_eq!(gpu_or_skip_in(&cfg, Err::<(), _>(&wrapped)), None);
+                assert_eq!(gpu_or_skip_noted_in(&cfg, Err::<(), _>(&wrapped)), None);
+            }
+        }
+    }
+
+    /// Absent driver or absent physical device errors fail loudly when `INFR_DEV` names a Vulkan
+    /// device or `INFR_FORCE_WAVE64` is set.
+    #[test]
+    fn no_driver_or_no_device_errors_fail_when_device_or_wave64_is_requested() {
+        let cases: &[(&[(&str, &str)], &str)] = &[
+            (&[("INFR_DEV", "Vulkan0")], "INFR_DEV=Vulkan0"),
+            (&[("INFR_DEV", "0")], "INFR_DEV=0"),
+            (&[("INFR_DEV", "VulkanX")], "INFR_DEV=VulkanX"),
+            (&[("INFR_FORCE_WAVE64", "1")], "INFR_FORCE_WAVE64"),
+        ];
+        for &(vars, expected) in cases {
+            let cfg = cfg_from_vars(vars);
+            for message in UNAVAILABLE_MESSAGES {
+                let err = || infr_core::Error::Backend((*message).into());
+                for msg in [
+                    panic_message(|| {
+                        gpu_or_skip_in(&cfg, Err::<(), _>(err()));
+                    }),
+                    panic_message(|| {
+                        gpu_or_skip_noted_in(&cfg, Err::<(), _>(err()));
+                    }),
+                    panic_message(|| {
+                        gpu_devices_or_skip_noted_in(&cfg, Err::<Vec<()>, _>(err()), |_| true);
+                    }),
+                ] {
+                    let msg = msg.unwrap_or_else(|| {
+                        panic!("expected panic for {vars:?} on {message:?}, got skip")
+                    });
+                    assert!(
+                        msg.contains(expected),
+                        "expected {expected:?} in panic {msg:?}"
+                    );
+                }
+            }
+        }
+
+        let cfg_dev = cfg_from_vars(&[("INFR_DEV", "Vulkan0")]);
+        let msg = panic_message(|| {
+            gpu_devices_or_skip_noted_in(
+                &cfg_dev,
+                Ok::<Vec<()>, infr_core::Error>(vec![()]),
+                |_| false,
+            );
+        })
+        .expect("missing named pick in Ok listing must panic");
+        assert!(msg.contains("INFR_DEV=Vulkan0"), "{msg}");
+    }
+
+    /// Real initialization failures on a present GPU fail loudly even when no device is named.
+    #[test]
+    fn real_vulkan_init_failures_fail_even_when_no_device_is_named() {
+        let real_errors = || {
+            [
+                infr_core::Error::Backend("create_device: ERROR_DEVICE_LOST".into()),
+                infr_core::Error::Backend("create_instance: ERROR_OUT_OF_HOST_MEMORY".into()),
+                infr_core::Error::Backend(
+                    "enumerate_physical_devices: ERROR_INITIALIZATION_FAILED".into(),
+                ),
+                infr_core::Error::Backend(
+                    "infr's Vulkan backend requires the shaderInt8 device feature, which this \
+                     device does not report — falling back to another backend"
+                        .into(),
+                ),
+                infr_core::Error::Backend(
+                    "kernels.vulkan.subgroup_width is set to 64, but this device cannot pin a \
+                     subgroup size of 64 — falling back to another backend"
+                        .into(),
+                ),
+                infr_core::Error::Backend("invalid INFR_TUNE".into()),
+                infr_core::Error::Backend("INFR_DEV: no such Vulkan device".into()),
+                infr_core::Error::Other("unexpected init failure".into()),
+            ]
+        };
+        for vars in [&[][..], &[("INFR_DEV", "cpu")]] {
+            let cfg = cfg_from_vars(vars);
+            for err in real_errors() {
+                assert!(!is_vulkan_unavailable(&err), "{err}");
+                let display = err.to_string();
+                let msg = panic_message(|| {
+                    gpu_or_skip_in(&cfg, Err::<(), _>(err));
+                })
+                .unwrap_or_else(|| panic!("expected panic for {vars:?} on {display:?}, got skip"));
+                assert!(
+                    msg.contains(&display),
+                    "expected {display:?} in panic {msg:?}"
+                );
+            }
+            for err in real_errors() {
+                let display = err.to_string();
+                let msg = panic_message(|| {
+                    gpu_or_skip_noted_in(&cfg, Err::<(), _>(err));
+                })
+                .unwrap_or_else(|| {
+                    panic!("expected panic in noted helper for {display:?}, got skip")
+                });
+                assert!(msg.contains(&display), "{msg}");
+            }
+            for err in real_errors() {
+                let display = err.to_string();
+                let msg = panic_message(|| {
+                    gpu_devices_or_skip_noted_in(&cfg, Err::<Vec<()>, _>(err), |_| true);
+                })
+                .unwrap_or_else(|| {
+                    panic!("expected panic in device-list helper for {display:?}, got skip")
+                });
+                assert!(msg.contains(&display), "{msg}");
             }
         }
     }

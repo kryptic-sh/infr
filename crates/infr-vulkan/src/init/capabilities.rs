@@ -42,6 +42,8 @@ pub(super) struct DeviceSupport {
     pub(super) coopmat_f16: Option<(u32, u32, u32)>,
     pub(super) coopmat_i8: Option<(u32, u32, u32)>,
     pub(super) has_coopvec_f16_f32: bool,
+    pub(super) has_coopvec_i8_i32: bool,
+    pub(super) has_coopvec_f8_f32: bool,
     pub(super) i8_dot_detected: bool,
 }
 
@@ -264,17 +266,18 @@ pub(super) fn probe_support(
     let has_f8 = has_f8_ext && post_ash.f8;
     let has_coopmat2 = coopmat2.is_ok() && has_coop_matrix;
     let has_coopvec = has_coopvec_ext && post_ash.coopvec;
-    // What the coopvec GEMVs need beyond the feature bit: the F16-input / F16-matrix /
-    // F32-result combination in the device's property list, and the memory model their SPIR-V
-    // declares.
-    let has_coopvec_f16_f32 = has_coopvec
-        && has_memmodel
-        && crate::caps::coopvec_f16_f32_supported(probe_coopvec_combos(
-            entry,
-            instance,
-            physical_device,
-            has_coopvec_ext,
-        ));
+    // What the coopvec GEMVs need beyond the feature bit: the F16/INT8/FP8 combinations in the
+    // device's property list, and the memory model their SPIR-V declares.
+    let coopvec_combos = if has_coopvec && has_memmodel {
+        probe_coopvec_combos(entry, instance, physical_device, has_coopvec_ext)
+    } else {
+        Vec::new()
+    };
+    let has_coopvec_f16_f32 =
+        crate::caps::coopvec_f16_f32_supported(coopvec_combos.iter().copied());
+    let has_coopvec_i8_i32 = crate::caps::coopvec_i8_i32_supported(coopvec_combos.iter().copied());
+    let has_coopvec_f8_f32 =
+        crate::caps::coopvec_f8_e4m3_f32_supported(coopvec_combos.iter().copied());
     let has_subgroup_rotate = has_subgroup_rotate_ext && post_ash.subgroup_rotate;
     let enable_bf16_ext = has_bf16 || has_bf16_dot || coopmat_bf16.is_some();
     let enable_f8_ext = has_f8 || coopmat_f8.is_some();
@@ -332,6 +335,8 @@ pub(super) fn probe_support(
         coopmat_f16,
         coopmat_i8,
         has_coopvec_f16_f32,
+        has_coopvec_i8_i32,
+        has_coopvec_f8_f32,
         i8_dot_detected,
     };
     Ok((tiers, support))

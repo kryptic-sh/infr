@@ -21,6 +21,156 @@ pub fn f8cm_coopmat2_ok(
 ) -> bool {
     caps.f8_coopmat() && caps.coopmat2 && tuning.gemm_f8cm_enabled && tuning.gemm_f8cm_coopmat2
 }
+
+/// Whether the opt-in `VK_NV_cooperative_matrix2` workgroup-scope F16 projection GEMM
+/// (`native_gemm_cm2_f16{,_srow}`) may dispatch.
+pub fn f16_coopmat2_gemm_ok(
+    caps: &infr_core::backend::Capabilities,
+    tuning: &crate::tuning::Tuning,
+) -> bool {
+    caps.coopmat2 && caps.f16_coopmat() && tuning.gemm_float_coopmat && tuning.gemm_f8cm_coopmat2
+}
+
+/// Whether the opt-in `VK_NV_cooperative_matrix2` workgroup-scope BF16 projection GEMM
+/// (`native_gemm_cm2_bf16{,_srow}`) may dispatch.
+#[allow(
+    dead_code,
+    reason = "opt-in BF16 coopmat2 GEMM ready for hardware validation; called in unit tests"
+)]
+pub fn bf16_coopmat2_gemm_ok(
+    caps: &infr_core::backend::Capabilities,
+    tuning: &crate::tuning::Tuning,
+) -> bool {
+    caps.coopmat2 && caps.bf16_coopmat() && tuning.gemm_float_coopmat && tuning.gemm_f8cm_coopmat2
+}
+
+/// SPIR-V (kernel-cache name + words) for `native_gemm_f16.comp -DUSE_CM2` (`srow = false`) and
+/// its `-DACT_SCALE` row-scaled twin (`srow = true`).
+pub fn native_gemm_f16_cm2_spv(srow: bool) -> (&'static str, &'static [u32]) {
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            ($name, s)
+        }};
+    }
+    if srow {
+        v!("native_gemm_cm2_f16_srow")
+    } else {
+        v!("native_gemm_cm2_f16")
+    }
+}
+
+/// SPIR-V (kernel-cache name + words) for `native_gemm_f16.comp -DUSE_CM2 -DFMT_BF16`
+/// (`srow = false`) and its `-DACT_SCALE` row-scaled twin (`srow = true`).
+#[allow(
+    dead_code,
+    reason = "opt-in BF16 coopmat2 GEMM ready for hardware validation; called in unit tests"
+)]
+pub fn native_gemm_bf16_cm2_spv(srow: bool) -> (&'static str, &'static [u32]) {
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            ($name, s)
+        }};
+    }
+    if srow {
+        v!("native_gemm_cm2_bf16_srow")
+    } else {
+        v!("native_gemm_cm2_bf16")
+    }
+}
+
+/// Whether the opt-in `VK_NV_cooperative_matrix2` per-element-rescale K-quant (`Q4_K` / `Q6_K`)
+/// int8 coopmat GEMM (`native_gemm_i8cm_cm2_{q4k,q6k}{,_res}`) may dispatch.
+pub fn i8cm_kq_coopmat2_ok(
+    caps: &infr_core::backend::Capabilities,
+    tuning: &crate::tuning::Tuning,
+    dtype: infr_core::DType,
+) -> bool {
+    caps.coopmat2
+        && caps.i8_coopmat()
+        && tuning.i8cm_kq_enabled
+        && tuning.gemm_f8cm_coopmat2
+        && matches!(dtype, infr_core::DType::Q4K | infr_core::DType::Q6K)
+}
+
+/// SPIR-V (kernel-cache name + words) for `native_gemm_i8cm_kq.comp -DUSE_CM2` (`Q4_K` / `Q6_K`,
+/// optional `-DUSE_RES`). Layout-independent via `coopMatPerElementNV`.
+pub fn native_gemm_i8cm_cm2_kq_spv(
+    dtype: infr_core::DType,
+    res: bool,
+) -> Option<(&'static str, &'static [u32])> {
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            ($name, s)
+        }};
+    }
+    use infr_core::DType::{Q4K, Q6K};
+    Some(match (dtype, res) {
+        (Q4K, false) => v!("native_gemm_i8cm_cm2_q4k"),
+        (Q4K, true) => v!("native_gemm_i8cm_cm2_q4k_res"),
+        (Q6K, false) => v!("native_gemm_i8cm_cm2_q6k"),
+        (Q6K, true) => v!("native_gemm_i8cm_cm2_q6k_res"),
+        _ => return None,
+    })
+}
+
+/// Whether the opt-in `VK_NV_cooperative_matrix2` per-element-rescale K-quant (`Q4_K` / `Q6_K`)
+/// MoE expert GEMM (`native_gemm_i8cm_cm2_{q4k,q6k}_xp{,32}`) may dispatch.
+pub fn moe_i8cm_kq_coopmat2_ok(
+    caps: &infr_core::backend::Capabilities,
+    tuning: &crate::tuning::Tuning,
+    dtype: infr_core::DType,
+) -> bool {
+    caps.coopmat2
+        && caps.i8_coopmat()
+        && tuning.moe_coopmat_experts
+        && tuning.gemm_f8cm_coopmat2
+        && matches!(dtype, infr_core::DType::Q4K | infr_core::DType::Q6K)
+}
+
+/// SPIR-V (kernel-cache name + words) for `native_gemm_i8cm_kq.comp -DEXPERT_GRID -DUSE_CM2`
+/// (`Q4_K` / `Q6_K`, `BM=64` or `BM=32`).
+pub fn native_gemm_i8cm_cm2_kq_xp_spv(
+    dtype: infr_core::DType,
+    bm32: bool,
+) -> Option<(&'static str, &'static [u32])> {
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            ($name, s)
+        }};
+    }
+    use infr_core::DType::{Q4K, Q6K};
+    Some(match (dtype, bm32) {
+        (Q4K, false) => v!("native_gemm_i8cm_cm2_q4k_xp"),
+        (Q4K, true) => v!("native_gemm_i8cm_cm2_q4k_xp32"),
+        (Q6K, false) => v!("native_gemm_i8cm_cm2_q6k_xp"),
+        (Q6K, true) => v!("native_gemm_i8cm_cm2_q6k_xp32"),
+        _ => return None,
+    })
+}
 /// The `-DSTREAMED` dense tiled dp4a (mmq) GEMM (kernel-cache name + SPIR-V) — the weight read from
 /// a `bufferDeviceAddress` arena; the sole weight build for the dense mmq set. Production
 /// dispatches it via [`crate::recorder::Recorder::matmul_mmq_at`] (the adapter's

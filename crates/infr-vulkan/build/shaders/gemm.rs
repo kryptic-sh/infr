@@ -8,6 +8,14 @@ pub(super) const PROJ: &[Entry] = &[
     ("native_gemm_warp_ab_f16", "native_gemm_warp_ab_f16", &[]),
     ("quant_q8", "quant_q8", &[]),
     ("native_gemm_f16", "native_gemm_f16", &[]),
+    // Opt-in VK_NV_cooperative_matrix2 workgroup-scope F16 & BF16 projection GEMMs (also gets
+    // automatic `_srow` twins via build/main.rs).
+    ("native_gemm_f16", "native_gemm_cm2_f16", &["-DUSE_CM2"]),
+    (
+        "native_gemm_f16",
+        "native_gemm_cm2_bf16",
+        &["-DUSE_CM2", "-DFMT_BF16"],
+    ),
     ("native_gemm_warp_f16", "native_gemm_warp_f16", &[]),
 ];
 
@@ -1344,6 +1352,31 @@ pub(super) const INT8: &[Entry] = &[
         "native_gemm_f8cm_q8_0",
         "native_gemm_f8cm_cm2_q8_0_n128",
         &["-DUSE_CM2", "-DNARROW_N"],
+    ),
+    // Opt-in VK_NV_cooperative_matrix2 per-element-rescale K-quant (Q4_K / Q6_K) int8 coopmat
+    // GEMMs (layout-independent via `coopMatPerElementNV`; gets automatic `_res` twins via
+    // build/main.rs, no `_gfx12` twin).
+    (
+        "native_gemm_i8cm_kq",
+        "native_gemm_i8cm_cm2_q4k",
+        &[
+            "-DFMT_Q4K",
+            "-DTILE_BT=64u",
+            "-DTILE_BW=64u",
+            "-DTILE_BKS=4u",
+            "-DUSE_CM2",
+        ],
+    ),
+    (
+        "native_gemm_i8cm_kq",
+        "native_gemm_i8cm_cm2_q6k",
+        &[
+            "-DFMT_Q6K",
+            "-DTILE_BT=64u",
+            "-DTILE_BW=64u",
+            "-DTILE_BKS=4u",
+            "-DUSE_CM2",
+        ],
     ),
     // Row-wise activation quant for the fp8-coopmat GEMM (whole-K amax -> scale = amax/448,
     // range-scales activations into E4M3 before the cast; see quant_f8_row.comp). Gated by

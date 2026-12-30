@@ -449,7 +449,13 @@ impl<'a> Recorder<'a> {
         n_splits: u32,
     ) {
         let mpad = rows.div_ceil(MLA_FLASH_BM) * MLA_FLASH_BM;
-        let tile_wg = (mpad / MLA_FLASH_BM) * n_head;
+        let use_cm2 =
+            po.is_some() && crate::kernels::flash_coopmat2_ok(self.be.caps(), self.be.tuning());
+        let tile_wg = if use_cm2 {
+            mpad.div_ceil(32) * n_head
+        } else {
+            (mpad / MLA_FLASH_BM) * n_head
+        };
         let ksplit = kv_len.div_ceil(n_splits).div_ceil(64) * 64;
         let kv_pad_bytes = kv_len.div_ceil(64) as usize * 64 * (MLA_FLASH_HD_K as usize) * 2;
         debug_assert!(
@@ -465,10 +471,11 @@ impl<'a> Recorder<'a> {
             lat_out.len_bytes() >= mpad as usize * n_head as usize * MLA_FLASH_HD_V as usize * 4,
             "mla_flash_576_512: lat_out buffer too small",
         );
-        let out_buf = if n_splits == 1 {
+        let direct_out = n_splits == 1 && !use_cm2;
+        let out_buf = if direct_out {
             lat_out
         } else {
-            let po = po.expect("mla_flash_576_512: n_splits > 1 requires po scratch");
+            let po = po.expect("mla_flash_576_512: n_splits > 1 or cm2 requires po scratch");
             debug_assert!(
                 po.len_bytes()
                     >= n_splits as usize
@@ -482,7 +489,11 @@ impl<'a> Recorder<'a> {
             );
             po
         };
-        let (pname, pspv) = crate::kernels::attn_flash_own_hd576_512_spv();
+        let (pname, pspv) = if use_cm2 {
+            crate::kernels::attn_flash_cm2_hd576_512_spv()
+        } else {
+            crate::kernels::attn_flash_own_hd576_512_spv()
+        };
         let kp = self.be.kernel_sg(pname, pspv, 6, 36, 32);
         let mut pp = [0u8; 36];
         pp[0..4].copy_from_slice(&mpad.to_ne_bytes());
@@ -511,7 +522,7 @@ impl<'a> Recorder<'a> {
             n_splits,
             1,
         );
-        if n_splits > 1 {
+        if !direct_out {
             self.attn_flash_combine(
                 [out_buf, pm, pl],
                 None,

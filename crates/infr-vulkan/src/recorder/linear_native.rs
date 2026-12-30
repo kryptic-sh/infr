@@ -97,6 +97,21 @@ impl<'a> Recorder<'a> {
         // `_streamed` twin (the build tables are 1:1 mirrored — see `linear_native`'s doc). Every
         // branch reachable here has a streamed kernel to route to.
         if rows == 1 {
+            if w_base == 0
+                && crate::kernels::quant_coopvec_gemv_ok(
+                    self.be.caps(),
+                    self.tuning(),
+                    self.be.coopvec_i8_i32(),
+                    dtype,
+                    rows,
+                    in_f,
+                    out_f,
+                    arena_addr,
+                )
+            {
+                self.linear_native_at(dtype, arena_addr, w_base, x, y, rows, in_f, out_f);
+                return;
+            }
             if let Some(nr) = native_sg_choice(dtype, in_f, out_f, self.tuning())
                 && crate::kernels::native_sg_streamed_build_spv(dtype, false).is_some()
             {
@@ -155,6 +170,37 @@ impl<'a> Recorder<'a> {
         out_f: usize,
     ) {
         if !self.native_k_fits("linear_native_at", in_f) {
+            return;
+        }
+        if w_base == 0
+            && crate::kernels::quant_coopvec_gemv_ok(
+                self.be.caps(),
+                self.tuning(),
+                self.be.coopvec_i8_i32(),
+                dtype,
+                rows,
+                in_f,
+                out_f,
+                arena_addr,
+            )
+            && let Some((name, spv)) = crate::kernels::native_quant_coopvec_spv(dtype, false)
+        {
+            self.label_gemv(name, rows, in_f, out_f);
+            let k = self.be.kernel(name, spv, 3, 20);
+            let mut push = [0u8; 20];
+            push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+            push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
+            push[8..12].copy_from_slice(&(out_f as u32).to_ne_bytes());
+            push[12..16].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+            push[16..20].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+            self.math(om::int8(crate::recorder::Q8_PLAIN));
+            self.dispatch_wide(
+                k,
+                &[Self::vkb(x), Self::vkb(x), Self::vkb(y)],
+                1,
+                &push,
+                crate::kernels::quant_coopvec_groups(out_f),
+            );
             return;
         }
         self.label_gemv("gemv_streamed", rows, in_f, out_f);
@@ -918,6 +964,31 @@ impl<'a> Recorder<'a> {
                 );
             }
             self.math(om::f16_operand(infr_core::DType::F16));
+            self.dispatch_wide(k, &bufs, 1, &push, groups);
+            return;
+        }
+        if crate::kernels::moe_quant_coopvec_ok(
+            self.be.caps(),
+            self.tuning(),
+            self.be.coopvec_i8_i32(),
+            dtype,
+            in_f,
+            out_f,
+            arena_addr,
+            stride_bytes,
+        ) && let Some((name, spv)) = crate::kernels::native_idm_quant_coopvec_spv(dtype)
+        {
+            self.label_gemv(name, rows, in_f, out_f);
+            let k = self.be.kernel(name, spv, 4, 32);
+            let groups = crate::kernels::idm_quant_coopvec_groups(rows, n_used, out_f);
+            if rows > 1 {
+                self.work_next(
+                    crate::work::Family::Gemv,
+                    crate::work::gemm_flops(rows * n_used, in_f, out_f),
+                    crate::work::Split::WideGrid,
+                );
+            }
+            self.math(om::int8(crate::recorder::Q8_PLAIN));
             self.dispatch_wide(k, &bufs, 1, &push, groups);
             return;
         }

@@ -111,6 +111,15 @@ pub struct VulkanShared {
     /// run that could use one. Read through [`VulkanBackend::i8cm_layout`], where unset means "not
     /// usable".
     pub(crate) i8cm_layout: OnceLock<Option<crate::caps::I8cmLayout>>,
+    /// Probed `VK_NV_cooperative_vector` INT8-in / INT32-result combo support (for quantized
+    /// `Q8_0` / `Q4_K` / `INT8` coopvec GEMVs).
+    pub(crate) coopvec_i8_i32: bool,
+    /// Probed `VK_NV_cooperative_vector` E4M3 FP8-in / F32-result combo support.
+    #[expect(
+        dead_code,
+        reason = "probed for opt-in E4M3 FP8 coopvec GEMV pending hardware validation"
+    )]
+    pub(crate) coopvec_f8_f32: bool,
     /// `VK_KHR_push_descriptor` loader, when the device supports it — every dispatch's
     /// descriptor binding then records via `cmd_push_descriptor_set` (`recorder/binding.rs`,
     /// `bind_descriptors`) instead of a pooled `alloc_set` + `update_descriptor_sets` +

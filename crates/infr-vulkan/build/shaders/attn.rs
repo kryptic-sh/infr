@@ -1130,10 +1130,23 @@ pub(super) const ATTN: &[Entry] = &[
         "attn_flash_warp_bm32_bda_fa",
         &["-DFRESH_ACC", "-DKV_COOPMAT_BDA", "-DBM_TILE=32"],
     ),
-    // Opt-in VK_NV_cooperative_matrix2 build (`attn_flash.coopmat2`, gated on caps.coopmat2 +
+    // Opt-in VK_NV_cooperative_matrix2 builds (`attn_flash.coopmat2`, gated on caps.coopmat2 +
     // the f16 coopmat tier): workgroup-scope S/P/O with the softmax done in-fragment
-    // (coopMatPerElementNV / coopMatReduceNV). Compile-checked only.
+    // (coopMatPerElementNV / coopMatReduceNV). Covers hd=64/128/256/512 and MLA 576/512.
+    // Compile-checked and spirv-val validated only.
+    ("attn_flash_cm2", "attn_flash_cm2_hd64", &["-DHD_K=64"]),
     ("attn_flash_cm2", "attn_flash_cm2", &[]),
+    ("attn_flash_cm2", "attn_flash_cm2_hd256", &["-DHD_K=256"]),
+    (
+        "attn_flash_cm2",
+        "attn_flash_cm2_hd512",
+        &["-DHD_K=512", "-DBR_TILE=32"],
+    ),
+    (
+        "attn_flash_cm2",
+        "attn_flash_cm2_hd576_512",
+        &["-DHD_K=576", "-DHD_V=512", "-DBR_TILE=32"],
+    ),
     // KV-cache u64/BDA twins: the hd==128 register-O DEFAULT prefill
     // kernel reading K/V by device address (`attn_flash.kv_bda`, default OFF). See the
     // attn_flash_partial_bda note above; base .spv byte-identical (all new code under the ifdef).

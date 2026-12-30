@@ -97,7 +97,9 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
             if matches!(src_stem, "native_gemm_i8cm_q8_0" | "native_gemm_i8cm_kq") {
                 let twins: Vec<_> = out
                     .iter()
-                    .filter(|(_, (_, dst, _))| !dst.ends_with("_gfx12"))
+                    .filter(|(_, (_, dst, defines))| {
+                        !dst.ends_with("_gfx12") && !defines.iter().any(|d| d == "-DUSE_CM2")
+                    })
                     .map(|(family, (src, dst, defines))| {
                         let mut gfx12 = defines.clone();
                         gfx12.push("-DI8CM_GFX12".to_string());
@@ -126,7 +128,7 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
                 "-DFMT_TQ1_0",
             ];
             let fresh_acc = match src_stem {
-                "native_gemm_f16" | "native_gemm_warp_f16" => true,
+                "native_gemm_f16" | "native_gemm_warp_f16" => !f.iter().any(|d| d == "-DUSE_CM2"),
                 "native_gemm_warp" => {
                     f.iter().any(|d| FRESH_ACC_FORMATS.contains(&d.as_str()))
                         && !f.iter().any(|d| d == "-DBF16CM" || d == "-DCM_M=8")

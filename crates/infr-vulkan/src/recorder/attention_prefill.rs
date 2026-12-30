@@ -429,6 +429,12 @@ impl<'a> Recorder<'a> {
         if hd == ATTN_FLASH_HD256_MAX_HD {
             // The hd=256 path is its own BM=16 accumulator-O build, not the shared-O hd<=128
             // limit's wider form.
+        } else if hd == 512
+            && matches!(stage, FlashStage::Off)
+            && kv_addr.is_none()
+            && crate::kernels::flash_coopmat2_hd_ok(self.be.caps(), self.be.tuning(), hd)
+        {
+            // Opt-in VK_NV_cooperative_matrix2 hd=512 build (attn_flash_cm2_hd512).
         } else {
             assert_shared_limit("attention_prefill_flash", "hd", hd, ATTN_FLASH_MAX_HD);
         }
@@ -478,6 +484,7 @@ impl<'a> Recorder<'a> {
         });
         if n_splits == 1
             && !warp
+            && !cm2
             && !sg_rows
             && matches!(stage, FlashStage::Off)
             && hd != ATTN_FLASH_HD256_MAX_HD
@@ -550,7 +557,11 @@ impl<'a> Recorder<'a> {
                     crate::kernels::attn_flash_own_fold_spv(bm)
                 }
             }
-            FlashStage::Off if cm2 => ("attn_flash_cm2", crate::kernels::attn_flash_cm2_spv()),
+            FlashStage::Off if cm2 => {
+                let (name, spv, _) = crate::kernels::attn_flash_cm2_spv_for_hd(hd)
+                    .expect("attention_prefill_flash: cm2 gated on hd in 64|128|256|512");
+                (name, spv)
+            }
             FlashStage::Off if sg_rows => {
                 if hd == 64 {
                     (
@@ -704,6 +715,28 @@ impl<'a> Recorder<'a> {
         let staged = !matches!(stage, FlashStage::Off);
         // `attn_flash.splits`, else the `attn_flash.*` policy.
         let base_wg = (mpad / 64) * nh as u32;
+        // `attn_flash.coopmat2`: bound f16 flash at hd=64/128/256/512 takes the
+        // `VK_NV_cooperative_matrix2` build ahead of the fold, `sg_rows`, `row_own` and hd=256
+        // `attn_flash_own` paths.
+        if matches!(stage, FlashStage::Off)
+            && kv_addr.is_none()
+            && crate::kernels::flash_coopmat2_hd_ok(self.be.caps(), self.be.tuning(), hd)
+        {
+            let (_, _, bm) = crate::kernels::attn_flash_cm2_spv_for_hd(hd).expect("checked");
+            let tile_wg = (mpad / bm) * nh as u32;
+            let n_splits = self.be.tuning().flash.count(tile_wg, kv_len as u32);
+            return Ok(FlashPlan {
+                stage,
+                warp: false,
+                cm2: true,
+                row_own: false,
+                sg_rows: false,
+                fold: None,
+                n_splits,
+                bm,
+                tile_wg,
+            });
+        }
         // hd=256: supports GQA-folded `attn_flash_own_fold*_hd256`, subgroup-row
         // `attn_flash_sg_hd256`, in-flash KV dequant `attn_flash_own_bm16_hd256_deq_*`, and the
         // BM=16 accumulator-O `attn_flash_own_bm16_hd256` fallback. No f16 `Stage` or BDA builds.
@@ -805,23 +838,17 @@ impl<'a> Recorder<'a> {
             && hd == 128
             && flash_warp_on(self.be.tuning());
         let bound_off_warp = warp && matches!(stage, FlashStage::Off) && kv_addr.is_none();
-        // `attn_flash.coopmat2`: the bound f16 warp path takes the VK_NV_cooperative_matrix2
-        // build (64 rows a workgroup, clamped K/V loads), ahead of the fold, `sg_rows` and
-        // `row_own`; every other path keeps its build.
-        let cm2 =
-            bound_off_warp && crate::kernels::flash_coopmat2_ok(self.be.caps(), self.be.tuning());
         // `attn_flash.row_own` takes the accumulator-O build, which has no BDA twin —
         // an address-read KV cache keeps the shared-O `_bda` build.
-        let row_own = bound_off_warp && !cm2 && self.be.tuning().flash_row_own;
+        let row_own = bound_off_warp && self.be.tuning().flash_row_own;
         // The GQA fold picks its own tile (the build the folded rows fill) and split
         // count (raised to refill the grid the fold shrank). When it activates it takes precedence
         // over `attn_flash.sg_rows` and `attn_flash.row_own`; unfolded calls keep their own route.
-        let fold = if (bound_off_warp
+        let fold = if bound_off_warp
             || (hd == 64
                 && matches!(stage, FlashStage::Off)
                 && kv_addr.is_none()
-                && flash_warp_on(self.be.tuning())))
-            && !cm2
+                && flash_warp_on(self.be.tuning()))
         {
             flash_fold_plan(
                 self.be.tuning(),
@@ -844,7 +871,6 @@ impl<'a> Recorder<'a> {
                 && matches!(stage, FlashStage::Off)
                 && kv_addr.is_none()
                 && flash_warp_on(self.be.tuning())))
-            && !cm2
             && fold.is_none();
         let sg_rows = bound_off_sg && self.be.tuning().flash_sg_rows;
         let n_splits = fold.map_or(unfolded_splits, |(_, splits)| splits);
@@ -853,7 +879,6 @@ impl<'a> Recorder<'a> {
         // the device-based pick — BM=64 wins there when shared fits.
         let bm = match fold {
             Some((bm, _)) => bm,
-            None if cm2 => 64,
             None if sg_rows => {
                 if shared < FLASH_SG_SHARED_BYTES {
                     return Err(be(format!(
@@ -902,7 +927,7 @@ impl<'a> Recorder<'a> {
         Ok(FlashPlan {
             stage,
             warp,
-            cm2,
+            cm2: false,
             row_own,
             sg_rows,
             fold,

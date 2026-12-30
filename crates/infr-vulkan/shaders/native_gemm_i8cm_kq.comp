@@ -42,6 +42,15 @@
 #extension GL_EXT_shader_16bit_storage : require
 #extension GL_EXT_control_flow_attributes : require
 #extension GL_KHR_shader_subgroup_basic : require
+#ifdef USE_CM2
+#extension GL_NV_cooperative_matrix2 : require
+#if !defined(FMT_Q4K) && !defined(FMT_Q6K)
+#error "native_gemm_i8cm_kq: USE_CM2 currently supports FMT_Q4K and FMT_Q6K"
+#endif
+#if defined(I8CM_GFX12)
+#error "native_gemm_i8cm_kq: USE_CM2 is layout-independent and mutually exclusive with I8CM_GFX12"
+#endif
+#endif
 
 #include "native_weight_addr.glsl"
 
@@ -101,6 +110,47 @@ layout(binding = 3) writeonly buffer CB { float c[]; };        // [m, n]
 
 #include "kq_stage.glsl"
 
+#ifdef USE_CM2
+#ifdef FMT_Q4K
+// Portable per-element rescale for Q4_K under VK_NV_cooperative_matrix2: addresses `(row, col)`
+// directly via `coopMatPerElementNV`, removing any dependence on vendor fragment layouts.
+float kq_cm2_q4k_accum(const in uint row, const in uint col, const in float cur,
+                       const in float dot_i, const in uint ks, const in uint tr0,
+                       const in uint wr0) {
+    float ad = Ad[ks * BT + tr0 + row];
+    float as_ = Asum[ks * BT + tr0 + row];
+    float bd = Bd[ks * BW + wr0 + col];
+    float bm = Bmin[ks * BW + wr0 + col];
+    return fma(as_, bm, fma(dot_i * ad, bd, cur));
+}
+#endif
+#ifdef FMT_Q6K
+// Portable per-element rescale for Q6_K under VK_NV_cooperative_matrix2 (two 16-element half
+// scales per 32-element block).
+float kq_cm2_q6k_accum(const in uint row, const in uint col, const in float cur,
+                       const in float dot0, const in float dot1, const in uint ks,
+                       const in uint tr0, const in uint wr0) {
+    float ad = Ad[ks * BT + tr0 + row];
+    float bd0 = Bd[(ks * KSCALES) * BW + wr0 + col];
+    float bd1 = Bd[(ks * KSCALES + 1u) * BW + wr0 + col];
+    return fma(fma(dot0, bd0, dot1 * bd1), ad, cur);
+}
+#endif
+float kq_cm2_store(const in uint row, const in uint col, const in float val,
+                   const in uint tr0, const in uint oc0) {
+    uint tr = tr0 + row;
+    if (tr < KQ_ROW_END) {
+        uint oc = oc0 + col;
+#ifdef USE_RES
+        c[tr * pc.n + oc] = res[tr * pc.n + oc] + val;
+#else
+        c[tr * pc.n + oc] = val;
+#endif
+    }
+    return val;
+}
+#endif
+
 void main() {
 #ifdef EXPERT_GRID
     uint tiles_w = pc.n / BW;
@@ -122,6 +172,78 @@ void main() {
     uint lane = gl_SubgroupInvocationID;
     uint wt0 = (sg % SG_T) * 32u; // this subgroup's token offset in the tile
     uint ww0 = (sg / SG_T) * 32u; // and its weight-row offset
+#ifdef USE_CM2
+    coopmat<float, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseAccumulator> sums[2][2];
+    [[unroll]] for (uint r = 0u; r < 2u; r++) {
+        [[unroll]] for (uint cf = 0u; cf < 2u; cf++) {
+            sums[r][cf] =
+                coopmat<float, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseAccumulator>(0.0);
+        }
+    }
+
+    uint nblk = pc.k / 32u;
+    prefetch(t0, o0, 0u, tid);
+    for (uint kb = 0u; kb < nblk; kb += BK_STEP) {
+        store_to_shared(o0, kb, tid);
+        barrier();
+        if (kb + BK_STEP < nblk) {
+            prefetch(t0, o0, kb + BK_STEP, tid);
+        }
+        [[unroll]] for (uint ks = 0u; ks < BK_STEP; ks++) {
+            coopmat<int8_t, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseA> fa[4];
+            coopmat<int8_t, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseB> fb[4];
+            [[unroll]] for (uint r = 0u; r < 2u; r++) {
+                [[unroll]] for (uint h = 0u; h < 2u; h++) {
+                    coopMatLoad(fa[r * 2u + h], As, (wt0 + r * FRAG) * QP + ks * 8u + h * 4u, QP,
+                                gl_CooperativeMatrixLayoutRowMajor);
+                }
+            }
+            [[unroll]] for (uint cf = 0u; cf < 2u; cf++) {
+                [[unroll]] for (uint h = 0u; h < 2u; h++) {
+                    coopMatLoad(fb[cf * 2u + h], Bs, (ww0 + cf * FRAG) * QP + ks * 8u + h * 4u, QP,
+                                gl_CooperativeMatrixLayoutColumnMajor);
+                }
+            }
+            [[unroll]] for (uint r = 0u; r < 2u; r++) {
+                uint tr0 = wt0 + r * FRAG;
+                [[unroll]] for (uint cf = 0u; cf < 2u; cf++) {
+                    uint wr0 = ww0 + cf * FRAG;
+#ifdef FMT_Q6K
+                    coopmat<int, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseAccumulator> acc0 =
+                        coopmat<int, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseAccumulator>(0);
+                    coopmat<int, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseAccumulator> acc1 =
+                        coopmat<int, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseAccumulator>(0);
+                    acc0 = coopMatMulAdd(fa[r * 2u], fb[cf * 2u], acc0);
+                    acc1 = coopMatMulAdd(fa[r * 2u + 1u], fb[cf * 2u + 1u], acc1);
+                    coopmat<float, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseAccumulator> dot0 =
+                        coopmat<float, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseAccumulator>(acc0);
+                    coopmat<float, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseAccumulator> dot1 =
+                        coopmat<float, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseAccumulator>(acc1);
+                    coopMatPerElementNV(sums[r][cf], sums[r][cf], kq_cm2_q6k_accum, dot0, dot1, ks,
+                                        tr0, wr0);
+#else
+                    coopmat<int, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseAccumulator> acc =
+                        coopmat<int, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseAccumulator>(0);
+                    acc = coopMatMulAdd(fa[r * 2u], fb[cf * 2u], acc);
+                    acc = coopMatMulAdd(fa[r * 2u + 1u], fb[cf * 2u + 1u], acc);
+                    coopmat<float, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseAccumulator> dotf =
+                        coopmat<float, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseAccumulator>(acc);
+                    coopMatPerElementNV(sums[r][cf], sums[r][cf], kq_cm2_q4k_accum, dotf, ks, tr0,
+                                        wr0);
+#endif
+                }
+            }
+        }
+        barrier();
+    }
+
+    [[unroll]] for (uint r = 0u; r < 2u; r++) {
+        [[unroll]] for (uint cf = 0u; cf < 2u; cf++) {
+            coopMatPerElementNV(sums[r][cf], sums[r][cf], kq_cm2_store, t0 + wt0 + r * FRAG,
+                                o0 + ww0 + cf * FRAG);
+        }
+    }
+#else
     uint col = lane & 15u;
     uint rhalf = lane >> 4u;
 
@@ -247,4 +369,5 @@ void main() {
             }
         }
     }
+#endif
 }

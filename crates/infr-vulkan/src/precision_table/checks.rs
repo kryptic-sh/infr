@@ -103,8 +103,14 @@ pub(super) fn unit_admits(unit: Option<ComputeUnit>, prec: &Precision) -> Result
     let math = prec.math();
     let ok = match unit {
         None | Some(ComputeUnit::Scalar) => false,
-        Some(ComputeUnit::Coopmat | ComputeUnit::CoopVec) => {
+        Some(ComputeUnit::Coopmat) => {
             matches!(math, Math::F16Operand | Math::Bf16Operand)
+        }
+        Some(ComputeUnit::CoopVec) => {
+            matches!(
+                math,
+                Math::F16Operand | Math::Bf16Operand | Math::Int8(_) | Math::Fp8
+            )
         }
         Some(ComputeUnit::Bf16Dot) => matches!(math, Math::Bf16Operand),
         Some(ComputeUnit::Int8Coopmat | ComputeUnit::Dp4a) => matches!(math, Math::Int8(_)),

@@ -8,11 +8,27 @@
 // Requires requiredSubgroupSize=32, N%64==0, K%32==0.
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_KHR_memory_scope_semantics : require
+#ifdef FMT_BF16
+#extension GL_EXT_bfloat16 : require
+#else
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#endif
 #extension GL_KHR_shader_subgroup_basic : require
+#ifdef USE_CM2
+#extension GL_NV_cooperative_matrix2 : require
+#endif
+#if defined(FMT_BF16) && !defined(USE_CM2)
+#error "native_gemm_f16: FMT_BF16 requires USE_CM2"
+#endif
+#if defined(USE_CM2) && defined(FRESH_ACC)
+#error "native_gemm_f16: USE_CM2 and FRESH_ACC are mutually exclusive"
+#endif
 // -DFRESH_ACC (the `_fa` build, `gemm.coopmat_fresh_acc`): each BK k-tile accumulates into zeroed
 // tile accumulators added into acc00..acc11 in f32 after the tile; see native_gemm_warp.comp's
 // FRESH_ACC.
+// -DUSE_CM2 (opt-in VK_NV_cooperative_matrix2): workgroup-scope 64x64x32 cooperative matrix with
+// clamped tensor store and (under -DACT_SCALE) in-register `coopMatPerElementNV` descale.
+// -DFMT_BF16 (with -DUSE_CM2): BF16 weight/activation operand type (`bfloat16_t`).
 
 layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 
@@ -36,42 +52,115 @@ layout(binding = 2) writeonly buffer CBuf { float c[]; };
 #include "native_weight_addr.glsl"
 #define NW(i) arena_word(i)
 
-shared float16_t As[BM * BK];
-shared float16_t Bs[BN * BK]; // [n][k] — staged k-inner so the global weight reads coalesce
+#ifdef FMT_BF16
+#define GEMM_ELEM bfloat16_t
+#else
+#define GEMM_ELEM float16_t
+#endif
+
+shared GEMM_ELEM As[BM * BK];
+shared GEMM_ELEM Bs[BN * BK]; // [n][k] — staged k-inner so the global weight reads coalesce
 #ifdef ACT_SCALE
 shared float srow_sh[BM];
 shared float inv_srow_sh[BM];
+#ifndef USE_CM2
 shared uint tile_any_scaled;
 #endif
+#endif
 
+#ifdef FMT_BF16
+// bf16 weight element g (global index into [N,K] = out*K + in)
+float wf(uint g) {
+    uint w = (NW(g >> 1u) >> ((g & 1u) * 16u)) & 0xFFFFu;
+    return uintBitsToFloat(w << 16u);
+}
+#else
 // f16 weight element g (global index into [N,K] = out*K + in)
 float wf(uint g) { return unpackHalf2x16(NW(g >> 1u))[g & 1u]; }
+#endif
+
+#if defined(USE_CM2) && defined(ACT_SCALE)
+// In-register per-row descale for workgroup-scope accumulator under `-DUSE_CM2 -DACT_SCALE`.
+float gemm_f16_cm2_descale(const in uint row, const in uint col, const in float val) {
+    return val * srow_sh[row];
+}
+#endif
 
 void main() {
     w_addr = arena_base(pc.arena_lo, pc.arena_hi); // resident tensor base byte address
     uint tilesN = pc.n / BN;
     uint wgRow = (gl_WorkGroupID.x / tilesN) * BM;
     uint wgCol = (gl_WorkGroupID.x % tilesN) * BN;
-    uint sgid = gl_SubgroupID;
-    uint sgRow = (sgid / 2u) * 32u;
-    uint sgCol = (sgid % 2u) * 32u;
     uint li = gl_LocalInvocationIndex;
 #ifdef ACT_SCALE
+#ifndef USE_CM2
     if (li == 0u) {
         tile_any_scaled = 0u;
     }
     barrier();
+#endif
     if (li < BM) {
         uint gr = wgRow + li;
         float s = (gr < pc.m) ? srow[gr] : 1.0;
         srow_sh[li] = s;
         inv_srow_sh[li] = uintBitsToFloat(0x7F000000u - floatBitsToUint(s));
+#ifndef USE_CM2
         if (s != 1.0) {
             atomicOr(tile_any_scaled, 1u);
         }
+#endif
     }
     barrier();
 #endif
+
+#ifdef USE_CM2
+    coopmat<float, gl_ScopeWorkgroup, BM, BN, gl_MatrixUseAccumulator> acc =
+        coopmat<float, gl_ScopeWorkgroup, BM, BN, gl_MatrixUseAccumulator>(0.0);
+
+    for (uint k0 = 0u; k0 < pc.k; k0 += BK) {
+        for (uint idx = li; idx < BM * BK; idx += 128u) {
+            uint r = idx / BK;
+            uint cc = idx % BK;
+            uint gr = wgRow + r;
+#ifdef ACT_SCALE
+            if (gr < pc.m) {
+                float v = a[gr * pc.k + k0 + cc];
+                float inv_s = inv_srow_sh[r];
+                As[idx] = GEMM_ELEM((inv_s != 1.0) ? (v * inv_s) : v);
+            } else {
+                As[idx] = GEMM_ELEM(0.0);
+            }
+#else
+            As[idx] = (gr < pc.m) ? GEMM_ELEM(a[gr * pc.k + k0 + cc]) : GEMM_ELEM(0.0);
+#endif
+        }
+        for (uint idx = li; idx < BN * BK; idx += 128u) {
+            uint cc = idx / BK;
+            uint kk = idx % BK;
+            Bs[cc * BK + kk] = GEMM_ELEM(wf((wgCol + cc) * pc.k + (k0 + kk)));
+        }
+        barrier();
+
+        coopmat<GEMM_ELEM, gl_ScopeWorkgroup, BM, BK, gl_MatrixUseA> ma;
+        coopmat<GEMM_ELEM, gl_ScopeWorkgroup, BK, BN, gl_MatrixUseB> mb;
+        coopMatLoad(ma, As, 0, BK, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(mb, Bs, 0, BK, gl_CooperativeMatrixLayoutColumnMajor);
+        acc = coopMatMulAdd(ma, mb, acc);
+        barrier();
+    }
+
+#ifdef ACT_SCALE
+    coopMatPerElementNV(acc, acc, gemm_f16_cm2_descale);
+#endif
+    tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> tlC =
+        createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
+    tlC = setTensorLayoutDimensionNV(tlC, pc.m, pc.n);
+    tlC = setTensorLayoutStrideNV(tlC, pc.n, 1);
+    coopMatStoreTensorNV(acc, c, 0, sliceTensorLayoutNV(tlC, wgRow, BM, wgCol, BN));
+#else
+    uint sgid = gl_SubgroupID;
+    uint sgRow = (sgid / 2u) * 32u;
+    uint sgCol = (sgid % 2u) * 32u;
 
     coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> acc00 =
         coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>(0.0);
@@ -161,5 +250,6 @@ void main() {
             }
         }
     }
+#endif
 #endif
 }

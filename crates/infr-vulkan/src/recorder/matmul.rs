@@ -84,49 +84,55 @@ impl<'a> Recorder<'a> {
         n: usize,
     ) {
         let base = gemm_proj_kernel(self.tuning(), m, n);
-        let (name, spv, tiles_n) = match (base, srow.is_some()) {
-            ("native_gemm_warp_f16", false) => (
-                "native_gemm_warp_f16",
-                crate::kernels::native_gemm_warp_f16_spv(),
-                n / 256,
-            ),
-            ("native_gemm_warp_f16", true) => (
-                "native_gemm_warp_f16_srow",
-                crate::kernels::native_gemm_warp_f16_srow_spv(),
-                n / 256,
-            ),
-            ("native_gemm_warp_f16_fa", false) => (
-                "native_gemm_warp_f16_fa",
-                crate::kernels::native_gemm_warp_f16_fa_spv(),
-                n / 256,
-            ),
-            ("native_gemm_warp_f16_fa", true) => (
-                "native_gemm_warp_f16_fa_srow",
-                crate::kernels::native_gemm_warp_f16_fa_srow_spv(),
-                n / 256,
-            ),
-            ("native_gemm_f16", false) => (
-                "native_gemm_f16",
-                crate::kernels::native_gemm_f16_spv(),
-                n / 64,
-            ),
-            ("native_gemm_f16", true) => (
-                "native_gemm_f16_srow",
-                crate::kernels::native_gemm_f16_srow_spv(),
-                n / 64,
-            ),
-            ("native_gemm_f16_fa", false) => (
-                "native_gemm_f16_fa",
-                crate::kernels::native_gemm_f16_fa_spv(),
-                n / 64,
-            ),
-            ("native_gemm_f16_fa", true) => (
-                "native_gemm_f16_fa_srow",
-                crate::kernels::native_gemm_f16_fa_srow_spv(),
-                n / 64,
-            ),
-            (other, _) => unreachable!("gemm_proj_kernel named `{other}`"),
-        };
+        let (name, spv, tiles_n) =
+            if crate::kernels::f16_coopmat2_gemm_ok(self.be.caps(), self.tuning()) {
+                let (name, spv) = crate::kernels::native_gemm_f16_cm2_spv(srow.is_some());
+                (name, spv, n / 64)
+            } else {
+                match (base, srow.is_some()) {
+                    ("native_gemm_warp_f16", false) => (
+                        "native_gemm_warp_f16",
+                        crate::kernels::native_gemm_warp_f16_spv(),
+                        n / 256,
+                    ),
+                    ("native_gemm_warp_f16", true) => (
+                        "native_gemm_warp_f16_srow",
+                        crate::kernels::native_gemm_warp_f16_srow_spv(),
+                        n / 256,
+                    ),
+                    ("native_gemm_warp_f16_fa", false) => (
+                        "native_gemm_warp_f16_fa",
+                        crate::kernels::native_gemm_warp_f16_fa_spv(),
+                        n / 256,
+                    ),
+                    ("native_gemm_warp_f16_fa", true) => (
+                        "native_gemm_warp_f16_fa_srow",
+                        crate::kernels::native_gemm_warp_f16_fa_srow_spv(),
+                        n / 256,
+                    ),
+                    ("native_gemm_f16", false) => (
+                        "native_gemm_f16",
+                        crate::kernels::native_gemm_f16_spv(),
+                        n / 64,
+                    ),
+                    ("native_gemm_f16", true) => (
+                        "native_gemm_f16_srow",
+                        crate::kernels::native_gemm_f16_srow_spv(),
+                        n / 64,
+                    ),
+                    ("native_gemm_f16_fa", false) => (
+                        "native_gemm_f16_fa",
+                        crate::kernels::native_gemm_f16_fa_spv(),
+                        n / 64,
+                    ),
+                    ("native_gemm_f16_fa", true) => (
+                        "native_gemm_f16_fa_srow",
+                        crate::kernels::native_gemm_f16_fa_srow_spv(),
+                        n / 64,
+                    ),
+                    (other, _) => unreachable!("gemm_proj_kernel named `{other}`"),
+                }
+            };
         self.label_gemm(name, m, k, n);
         let nbufs = if srow.is_some() { 4 } else { 3 };
         let kern = self.be.kernel_sg(name, spv, nbufs, 20, 32);

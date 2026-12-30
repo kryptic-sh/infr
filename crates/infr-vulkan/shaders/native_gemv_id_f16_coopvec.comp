@@ -1,25 +1,38 @@
 #version 460
-// Opt-in small-batch MoE expert GEMV over an F16 expert bank using VK_NV_cooperative_vector
-// (`moe.coopvec = true`, gated on `caps.f16 && caps.coopvec_f16_f32`, `in_f % 32 == 0 &&
-// out_f % 16 == 0` and 64-byte alignment of the arena base and the per-expert byte stride, per
-// VUID-RuntimeSpirv-OpCooperativeVectorMatrixMulNV-10097). The coopvec twin of
-// native_gemv_id_multi.comp's -DSTREAMED build: same push constants, bindings, `(row, slot)`
-// flattening and `x_per_slot` input choice, so `Recorder::linear_native_id_multi_at` swaps it in
-// without touching its caller. `y` is [rows * n_used, out_f].
+// Opt-in small-batch MoE expert GEMV using VK_NV_cooperative_vector (`moe.coopvec = true`).
+// Single-body `#ifdef` variants:
+//   - default (F16): gated on `caps.f16 && caps.coopvec_f16_f32`, `in_f % 32 == 0 &&
+//     out_f % 16 == 0`, and 64-byte alignment of the arena base and per-expert byte stride.
+//     Uses per-32-block exact power-of-two scaling when `amax > 32768.0` so `down_proj`
+//     activations past f16's 65504 range never overflow to `inf`.
+//   - `-DFMT_Q8_0`: Q8_0 expert bank unpacked per 32-element block into per-invocation shared
+//     `int8_t` staging + `gl_ComponentTypeSignedInt8NV` coopvec multiply.
+//   - `-DFMT_Q4K`: Q4_K expert bank unpacked per 32-element sub-block into per-invocation shared
+//     `int8_t` staging + `gl_ComponentTypeSignedInt8NV` coopvec multiply.
 //
-// One invocation owns 16 consecutive output rows of one `(row, slot)` pair and accumulates them
-// with coopVecMatMulNV (M = 16, K = 32) over `in_f` in steps of 32, exactly as
-// native_gemv_f16_coopvec.comp does for the dense m = 1 GEMV; the expert's matrix base is
-// `arena + ids[slot_global] * stride_bytes + o * in_f * 2`, which the alignment gate keeps 64-byte
-// aligned. `x` is rounded to f16 on the way in, so an activation past f16's range becomes inf.
+// The coopvec twin of native_gemv_id_multi.comp's -DSTREAMED build: same push constants, bindings,
+// `(row, slot)` flattening and `x_per_slot` input choice, so `Recorder::linear_native_id_multi_at`
+// swaps it in without touching its caller. `y` is [rows * n_used, out_f].
 #extension GL_NV_cooperative_vector : require
-#extension GL_EXT_shader_16bit_storage : require
-#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_EXT_buffer_reference2 : require
 #extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #extension GL_EXT_control_flow_attributes : require
 
+#if defined(FMT_Q8_0) && defined(FMT_Q4K)
+#error "native_gemv_id_f16_coopvec: FMT_Q8_0 and FMT_Q4K are mutually exclusive"
+#endif
+
+#if defined(FMT_Q8_0) || defined(FMT_Q4K)
+#extension GL_EXT_shader_8bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int8 : require
+const uint COOPVEC_WG = 32u;
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+#else
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+const uint COOPVEC_WG = 64u;
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#endif
 
 // `stride` is the per-expert BYTE stride (native_gemv_id_multi.comp's STREAMED convention).
 layout(push_constant) uniform PC {
@@ -27,37 +40,168 @@ layout(push_constant) uniform PC {
     uint arena_lo; uint arena_hi;
 } pc;
 
+#if defined(FMT_Q8_0) || defined(FMT_Q4K)
+#include "native_weight_addr.glsl"
+#define NW(i) arena_word(i)
+#include "wb_rb.glsl"
+#include "wb_ru16.glsl"
+#include "wb_f16.glsl"
+#ifdef FMT_Q4K
+#include "wb_k4.glsl"
+#endif
+shared int8_t Wsh[COOPVEC_WG * 16u * 32u];
+#else
 layout(buffer_reference, std430, buffer_reference_align = 64) readonly buffer ArenaW { float16_t v[]; };
+#endif
+
 // Binding 0 takes a filler (the weight is read by device address), as in the STREAMED build.
 layout(binding = 1) readonly buffer XB { float x_buf[]; };
 layout(binding = 2) readonly buffer IDB { uint ids[]; };
 layout(binding = 3) buffer YB { float y_buf[]; };
+
+#if !defined(FMT_Q8_0) && !defined(FMT_Q4K)
+// Exact power-of-two scale keeping `amax * inv_scale` in `[16384, 32768)` when
+// `amax > 32768.0 && !isinf(amax)`, avoiding f16 overflow with zero mantissa rounding loss.
+void coopvec_pow2_scale(float amax, out float scale, out float inv_scale) {
+    scale = 1.0;
+    inv_scale = 1.0;
+    if (amax > 32768.0 && !isinf(amax)) {
+        uint exp_bits = floatBitsToUint(amax) & 0x7F800000u;
+        scale = uintBitsToFloat(exp_bits - (14u << 23u));
+        inv_scale = uintBitsToFloat(0x7F000000u - floatBitsToUint(scale));
+    }
+}
+#endif
 
 void main() {
     uint tiles = pc.out_f / 16u;
     // Flat-index recovery for a possibly-2-D dispatch grid (see native_gemv_f16_anyk.comp's
     // main()).
     uint wg = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
-    uint unit = wg * 64u + gl_LocalInvocationID.x;
+    uint unit = wg * COOPVEC_WG + gl_LocalInvocationID.x;
     if (unit >= pc.rows * pc.n_used * tiles) { return; }
     uint slot_global = unit / tiles;
     uint o = (unit - slot_global * tiles) * 16u;
     uint row = slot_global / pc.n_used;
+    uint xbase = (pc.x_per_slot != 0u ? slot_global : row) * pc.in_f;
 
+#if defined(FMT_Q8_0) || defined(FMT_Q4K)
+    w_addr = arena_base(pc.arena_lo, pc.arena_hi) + uint64_t(ids[slot_global]) * uint64_t(pc.stride);
+    uint sh_off = gl_LocalInvocationID.x * 512u;
+    float acc[16];
+    [[unroll]] for (uint i = 0u; i < 16u; i++) {
+        acc[i] = 0.0;
+    }
+#ifdef FMT_Q8_0
+    uint row_bytes = (pc.in_f / 32u) * 34u;
+#else
+    uint row_bytes = (pc.in_f / 256u) * 144u;
+#endif
+    for (uint k = 0u; k < pc.in_f; k += 32u) {
+        float xf[32];
+        float amax = 0.0;
+#ifdef FMT_Q4K
+        float xsum = 0.0;
+#endif
+        [[unroll]] for (uint i = 0u; i < 32u; i++) {
+            float v = x_buf[xbase + k + i];
+            xf[i] = v;
+            amax = max(amax, abs(v));
+#ifdef FMT_Q4K
+            xsum += v;
+#endif
+        }
+        float dx = amax / 127.0;
+        float inv_dx = (amax > 0.0) ? (127.0 / amax) : 0.0;
+        coopvecNV<int8_t, 32> xv;
+        [[unroll]] for (uint i = 0u; i < 32u; i++) {
+            xv[i] = int8_t(clamp(int(roundEven(xf[i] * inv_dx)), -127, 127));
+        }
+
+        float dw[16];
+#ifdef FMT_Q4K
+        float dm[16];
+        uint sb_idx = k >> 8u;
+        uint sub = (k >> 5u) & 7u;
+        uint chunk = sub >> 1u;
+        uint shift = (sub & 1u) * 4u;
+#else
+        uint blk_idx = k >> 5u;
+#endif
+        for (uint r = 0u; r < 16u; r++) {
+#ifdef FMT_Q8_0
+            uint b0 = (o + r) * row_bytes + blk_idx * 34u;
+            dw[r] = wb_f16tof32(wb_ru16(b0));
+            uint dst = sh_off + r * 32u;
+            [[unroll]] for (uint j = 0u; j < 32u; j++) {
+                Wsh[dst + j] = int8_t(int(wb_rb(b0 + 2u + j)));
+            }
+#else
+            uint b0 = (o + r) * row_bytes + sb_idx * 144u;
+            float d = wb_f16tof32(wb_ru16(b0));
+            float dmin = wb_f16tof32(wb_ru16(b0 + 2u));
+            uvec2 sm = wb_k4(sub, b0 + 4u);
+            dw[r] = d * float(sm.x);
+            dm[r] = -dmin * float(sm.y);
+            uint qbase = b0 + 16u + chunk * 32u;
+            uint dst = sh_off + r * 32u;
+            [[unroll]] for (uint j = 0u; j < 32u; j++) {
+                Wsh[dst + j] = int8_t((wb_rb(qbase + j) >> shift) & 0xFu);
+            }
+#endif
+        }
+
+        coopvecNV<int, 16> prod;
+        coopVecMatMulNV(
+            prod,
+            xv,
+            gl_ComponentTypeSignedInt8NV,
+            Wsh,
+            sh_off,
+            gl_ComponentTypeSignedInt8NV,
+            16,
+            32,
+            gl_CooperativeVectorMatrixLayoutRowMajorNV,
+            false,
+            32u
+        );
+        [[unroll]] for (uint r = 0u; r < 16u; r++) {
+#ifdef FMT_Q4K
+            acc[r] = fma(xsum, dm[r], fma(float(prod[r]), dx * dw[r], acc[r]));
+#else
+            acc[r] = fma(float(prod[r]), dx * dw[r], acc[r]);
+#endif
+        }
+    }
+
+    uint ybase = slot_global * pc.out_f + o;
+    [[unroll]] for (uint i = 0u; i < 16u; i++) {
+        y_buf[ybase + i] = acc[i];
+    }
+#else
     uint64_t base = (uint64_t(pc.arena_hi) << 32) | uint64_t(pc.arena_lo);
     uint64_t row_ptr = base + uint64_t(ids[slot_global]) * uint64_t(pc.stride)
                        + uint64_t(o) * uint64_t(pc.in_f) * 2ul;
     ArenaW w = ArenaW(row_ptr);
     uint byte_stride = pc.in_f * 2u;
-    uint xbase = (pc.x_per_slot != 0u ? slot_global : row) * pc.in_f;
 
     // The first K step initialises the accumulator: a `coopvecNV<float, 16>(0.0)` constructor
     // compiles to OpConstantCompositeReplicateEXT, which needs VK_EXT_shader_replicated_composites.
     coopvecNV<float, 16> acc;
     for (uint k = 0u; k < pc.in_f; k += 32u) {
+        float xf[32];
+        float amax = 0.0;
+        [[unroll]] for (uint i = 0u; i < 32u; i++) {
+            float v = x_buf[xbase + k + i];
+            xf[i] = v;
+            amax = max(amax, abs(v));
+        }
+        float scale;
+        float inv_scale;
+        coopvec_pow2_scale(amax, scale, inv_scale);
         coopvecNV<float16_t, 32> xv;
         [[unroll]] for (uint i = 0u; i < 32u; i++) {
-            xv[i] = float16_t(x_buf[xbase + k + i]);
+            xv[i] = float16_t(xf[i] * inv_scale);
         }
         coopvecNV<float, 16> prod;
         coopVecMatMulNV(
@@ -73,6 +217,11 @@ void main() {
             false,
             byte_stride
         );
+        if (scale != 1.0) {
+            [[unroll]] for (uint i = 0u; i < 16u; i++) {
+                prod[i] *= scale;
+            }
+        }
         if (k == 0u) {
             acc = prod;
         } else {
@@ -84,4 +233,5 @@ void main() {
     [[unroll]] for (uint i = 0u; i < 16u; i++) {
         y_buf[ybase + i] = acc[i];
     }
+#endif
 }

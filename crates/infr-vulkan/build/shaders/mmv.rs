@@ -5,20 +5,68 @@ use super::Entry;
 
 pub(super) const LINEAR: &[Entry] = &[
     ("native_gemv_f16_anyk", "native_gemv_f16_anyk", &[]),
-    // Opt-in VK_NV_cooperative_vector F16 decode GEMV (`gemv.coopvec = true`, gated on
-    // `caps.f16 && caps.coopvec_f16_f32 && rows == 1 && in_f % 32 == 0 &&
-    // out_f % 16 == 0` and 64-byte BDA alignment). Default-off; compile-checked and spirv-val
-    // validated, ready for NVIDIA Ada/Blackwell.
+    // Opt-in VK_NV_cooperative_vector decode GEMVs (`gemv.coopvec = true`): F16 (with per-32-block
+    // power-of-two overflow protection), Q8_0, Q4_K, raw INT8, and E4M3 FP8. Default-off;
+    // compile-checked and spirv-val validated, ready for NVIDIA Ada/Blackwell.
     ("native_gemv_f16_coopvec", "native_f16_coopvec", &[]),
     (
         "native_gemv_f16_coopvec",
         "native_f16_coopvec_res",
         &["-DUSE_RES"],
     ),
-    // Its small-batch MoE expert twin over an F16 expert bank (`moe.coopvec = true`, gated on
-    // `caps.f16 && caps.coopvec_f16_f32`, the same shape gate and 64-byte alignment of the
-    // arena and the per-expert stride). Default-off; compile-checked and spirv-val validated only.
+    (
+        "native_gemv_f16_coopvec",
+        "native_coopvec_q8_0",
+        &["-DFMT_Q8_0"],
+    ),
+    (
+        "native_gemv_f16_coopvec",
+        "native_coopvec_q8_0_res",
+        &["-DFMT_Q8_0", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_f16_coopvec",
+        "native_coopvec_q4k",
+        &["-DFMT_Q4K"],
+    ),
+    (
+        "native_gemv_f16_coopvec",
+        "native_coopvec_q4k_res",
+        &["-DFMT_Q4K", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_f16_coopvec",
+        "native_coopvec_i8",
+        &["-DFMT_INT8"],
+    ),
+    (
+        "native_gemv_f16_coopvec",
+        "native_coopvec_i8_res",
+        &["-DFMT_INT8", "-DUSE_RES"],
+    ),
+    (
+        "native_gemv_f16_coopvec",
+        "native_coopvec_f8",
+        &["-DFMT_FP8"],
+    ),
+    (
+        "native_gemv_f16_coopvec",
+        "native_coopvec_f8_res",
+        &["-DFMT_FP8", "-DUSE_RES"],
+    ),
+    // Small-batch MoE expert twins (`moe.coopvec = true`) over F16, Q8_0, and Q4_K expert banks.
+    // Default-off; compile-checked and spirv-val validated only.
     ("native_gemv_id_f16_coopvec", "native_idm_f16_coopvec", &[]),
+    (
+        "native_gemv_id_f16_coopvec",
+        "native_idm_coopvec_q8_0",
+        &["-DFMT_Q8_0"],
+    ),
+    (
+        "native_gemv_id_f16_coopvec",
+        "native_idm_coopvec_q4k",
+        &["-DFMT_Q4K"],
+    ),
     // !caps.f16 fallback (no shaderFloat16 ext): reads the f16 weight buffer as packed u32 +
     // unpackHalf2x16 (core GLSL) instead of a float16_t SSBO read.
     (

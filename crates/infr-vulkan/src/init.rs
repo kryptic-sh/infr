@@ -446,6 +446,8 @@ impl VulkanBackend {
                     .contains(vk::SubgroupFeatureFlags::SHUFFLE),
                 slow_device,
                 i8cm_layout: OnceLock::new(),
+                coopvec_i8_i32: support.has_coopvec_i8_i32,
+                coopvec_f8_f32: support.has_coopvec_f8_f32,
                 push_descriptor,
                 external_memory_fd,
                 has_dma_buf: has_ext_mem_dma_buf,

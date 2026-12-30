@@ -26,6 +26,62 @@ moe_weight_scale
 moe_paged_hit
   1 const NOT_RESIDENT=0xFFFFFFFFu
 
+native_gemm_i8cm_cm2_q4k_xp
+  1 call unpackHalf2x16
+  1 const BK_STEP=2u
+  1 const BT=64u
+  1 const BW=64u
+  1 const FRAG=16u
+  1 const KSCALES=1u
+  1 const SB_WORDS=36u
+  4 coopmat float
+  2 coopmat int
+  2 coopmat int8_t
+  1 type float16_t
+  1 type int16_t
+
+native_gemm_i8cm_cm2_q4k_xp32
+  1 call unpackHalf2x16
+  1 const BK_STEP=2u
+  1 const BT=32u
+  1 const BW=64u
+  1 const FRAG=16u
+  1 const KSCALES=1u
+  1 const SB_WORDS=36u
+  4 coopmat float
+  2 coopmat int
+  2 coopmat int8_t
+  1 type float16_t
+  1 type int16_t
+
+native_gemm_i8cm_cm2_q6k_xp
+  1 call unpackHalf2x16
+  1 const BK_STEP=2u
+  1 const BT=64u
+  1 const BW=64u
+  1 const FRAG=16u
+  1 const KSCALES=2u
+  1 const SB_BYTES=210u
+  6 coopmat float
+  4 coopmat int
+  2 coopmat int8_t
+  1 type float16_t
+  1 type int16_t
+
+native_gemm_i8cm_cm2_q6k_xp32
+  1 call unpackHalf2x16
+  1 const BK_STEP=2u
+  1 const BT=32u
+  1 const BW=64u
+  1 const FRAG=16u
+  1 const KSCALES=2u
+  1 const SB_BYTES=210u
+  6 coopmat float
+  4 coopmat int
+  2 coopmat int8_t
+  1 type float16_t
+  1 type int16_t
+
 native_gemm_i8cm_mxfp4_xp
 native_gemm_i8cm_mxfp4_xp_gfx12
   1 const BK_STEP=2u

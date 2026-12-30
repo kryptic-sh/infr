@@ -102,11 +102,18 @@ attn_flash_partial_bm32
   5 type float16_t
 
 attn_flash_cm2
+attn_flash_cm2_hd256
+attn_flash_cm2_hd512
+attn_flash_cm2_hd64
   1 const BC=64u
-  1 const BR=64u
-  1 const HD=128u
   14 coopmat float
   5 coopmat float16_t
+  3 type float16_t
+
+attn_flash_cm2_hd576_512
+  1 const BC=64u
+  14 coopmat float
+  7 coopmat float16_t
   3 type float16_t
 
 attn_flash_own

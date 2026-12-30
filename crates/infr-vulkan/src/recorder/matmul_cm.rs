@@ -188,9 +188,15 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        let (name, spv) = match (residual.is_some(), self.be.i8cm_build_layout()) {
-            (false, layout) => crate::kernels::native_gemm_i8cm_kq_spv(dtype, tile, layout),
-            (true, layout) => crate::kernels::native_gemm_i8cm_kq_res_spv(dtype, tile, layout),
+        let (name, spv) = if tile == crate::kernels::I8cmTile::M
+            && crate::kernels::i8cm_kq_coopmat2_ok(self.be.caps(), self.tuning(), dtype)
+        {
+            crate::kernels::native_gemm_i8cm_cm2_kq_spv(dtype, residual.is_some())
+        } else {
+            match (residual.is_some(), self.be.i8cm_build_layout()) {
+                (false, layout) => crate::kernels::native_gemm_i8cm_kq_spv(dtype, tile, layout),
+                (true, layout) => crate::kernels::native_gemm_i8cm_kq_res_spv(dtype, tile, layout),
+            }
         }
         .unwrap_or_else(|| panic!("matmul_i8cm_kq: no int8 coopmat build for {dtype:?}"));
         let block_align = match dtype {

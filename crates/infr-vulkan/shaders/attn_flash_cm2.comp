@@ -1,8 +1,9 @@
 #version 460
-// VK_NV_cooperative_matrix2 flash-attention partial (hd=128), the opt-in `attn_flash.coopmat2`
-// build. Same contract as attn_flash_warp: fused QK -> online softmax -> PV over one 64-row query
-// tile of one head, split-K over kv via gl_WorkGroupID.y, un-normalized partials (O, m, l) out for
-// attn_flash_combine, the same push constants and bindings.
+// VK_NV_cooperative_matrix2 flash-attention partial (hd=64/128/256/512 and MLA 576/512), the
+// opt-in `attn_flash.coopmat2` build. Same contract as attn_flash_warp: fused QK -> online softmax
+// -> PV over one BR-row query tile of one head, split-K over kv via gl_WorkGroupID.y,
+// un-normalized partials (O, m, l) out for attn_flash_combine, the same push constants and
+// bindings.
 //
 // Where attn_flash_warp splits the tile into 16x16 subgroup fragments and does the softmax through
 // shared memory (S and P staged in Ss/Ps, a cluster of lanes per row), this build holds S, P, O
@@ -37,25 +38,36 @@
 
 layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 
-const uint BR = 64u;  // query rows per workgroup
-const uint BC = 64u;  // keys per block
-const uint HD = 128u;
+#ifndef BR_TILE
+#define BR_TILE 64
+#endif
+#ifndef HD_K
+#define HD_K 128
+#endif
+#ifndef HD_V
+#define HD_V HD_K
+#endif
+
+const uint BR = uint(BR_TILE);  // query rows per workgroup (32 or 64)
+const uint BC = 64u;            // keys per block
+const uint HDK = uint(HD_K);    // key/query head dim (64, 128, 256, 512, or 576 for MLA)
+const uint HDV = uint(HD_V);    // value/output head dim (== HDK, or 512 for MLA 576/512)
 
 layout(push_constant) uniform PC {
     uint q_len;     // mpad
     uint kv_len;
     uint nh;
     uint nkv;
-    uint hd;        // == 128
+    uint hd;        // == HDV (output/value head dim)
     uint pos_offset;
     uint n_splits;
     uint ksplit;
-    float scale;    // score scale; 0 -> 1/sqrt(hd)
+    float scale;    // score scale; 0 -> 1/sqrt(HDK)
 } pc;
-layout(binding = 0) readonly buffer QB { float16_t q[]; };   // [mpad, nh, hd]
-layout(binding = 1) readonly buffer KB { float16_t k[]; };   // [kv_len, nkv, hd]
-layout(binding = 2) readonly buffer VB { float16_t v[]; };   // [kv_len, nkv, hd]
-layout(binding = 3) writeonly buffer POB { float po[]; };    // [n_splits, mpad, nh, hd]
+layout(binding = 0) readonly buffer QB { float16_t q[]; };   // [mpad, nh, HDK]
+layout(binding = 1) readonly buffer KB { float16_t k[]; };   // [kv_len, nkv, HDK]
+layout(binding = 2) readonly buffer VB { float16_t v[]; };   // [kv_len, nkv, HDK] (first HDV cols)
+layout(binding = 3) writeonly buffer POB { float po[]; };    // [n_splits, mpad, nh, HDV]
 layout(binding = 4) writeonly buffer PMB { float pm[]; };    // [n_splits, mpad, nh]
 layout(binding = 5) writeonly buffer PLB { float pl[]; };    // [n_splits, mpad, nh]
 
@@ -103,10 +115,12 @@ float attn_cm2_smear_reduce(const in float a, const in float b) {
 }
 
 // Write a row statistic (every column of a row-reduced matrix holds it) once per row, from column
-// 0: stat[(row0 + row) * nh + h]. `which` 0 = m (pm), 1 = l (pl).
+// 0: stat[(row0 + row) * nh + h]. `which` 0 = m (pm), 1 = l (pl). Guarded by `qr0 + row < q_len`
+// so partial query tiles (e.g. MLA mpad padded to 16 while BR = 32) never write past `pm`/`pl`.
 float attn_cm2_store_row_stat(const in uint row, const in uint col, const in float x,
-                              const in uint row0, const in uint h, const in uint which) {
-    if (col == 0u) {
+                              const in uint qr0, const in uint row0, const in uint h,
+                              const in uint which) {
+    if (col == 0u && qr0 + row < pc.q_len) {
         uint idx = (row0 + row) * pc.nh + h;
         if (which == 0u) {
             pm[idx] = x;
@@ -123,35 +137,59 @@ void main() {
     uint split = gl_WorkGroupID.y;
     uint qr0 = qt * BR;
     uint kvh = h / (pc.nh / pc.nkv);
-    uint nhhd = pc.nh * HD;
-    uint nkvhd = pc.nkv * HD;
-    float scale = pc.scale > 0.0 ? pc.scale : inversesqrt(float(HD));
+    uint nhhd_k = pc.nh * HDK;
+    uint nkvhd_k = pc.nkv * HDK;
+    uint nhhd_v = pc.nh * HDV;
+    float scale = pc.scale > 0.0 ? pc.scale : inversesqrt(float(HDK));
     uint qpos0 = pc.pos_offset + qr0;
 
     tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> tlQ =
         createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
-    tlQ = setTensorLayoutDimensionNV(tlQ, pc.q_len, nhhd);
-    tlQ = setTensorLayoutStrideNV(tlQ, nhhd, 1);
+    tlQ = setTensorLayoutDimensionNV(tlQ, pc.q_len, nhhd_k);
+    tlQ = setTensorLayoutStrideNV(tlQ, nhhd_k, 1);
     tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> tlKV =
         createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
-    tlKV = setTensorLayoutDimensionNV(tlKV, pc.kv_len, nkvhd);
-    tlKV = setTensorLayoutStrideNV(tlKV, nkvhd, 1);
+    tlKV = setTensorLayoutDimensionNV(tlKV, pc.kv_len, nkvhd_k);
+    tlKV = setTensorLayoutStrideNV(tlKV, nkvhd_k, 1);
     tensorViewNV<2, false, 1, 0> transposed = createTensorViewNV(2, false, 1, 0);
 
-    coopmat<float16_t, gl_ScopeWorkgroup, BR, HD, gl_MatrixUseA> Qa;
-    coopMatLoadTensorNV(Qa, q, 0, sliceTensorLayoutNV(tlQ, qr0, BR, h * HD, HD));
+#if HD_K > 512
+    // Split Q/K along HDK into a 512-column chunk and the tail (e.g. 576 = 512 + 64 for MLA)
+    // so every cooperative-matrix dimension stays <= COOPMAT2_MIN_MAX_DIMENSION (512).
+    const uint HDK_LO = 512u;
+    const uint HDK_HI = HDK - 512u;
+    coopmat<float16_t, gl_ScopeWorkgroup, BR, HDK_LO, gl_MatrixUseA> Qa0;
+    coopmat<float16_t, gl_ScopeWorkgroup, BR, HDK_HI, gl_MatrixUseA> Qa1;
+    coopMatLoadTensorNV(Qa0, q, 0, sliceTensorLayoutNV(tlQ, qr0, BR, h * HDK, HDK_LO));
+    coopMatLoadTensorNV(Qa1, q, 0, sliceTensorLayoutNV(tlQ, qr0, BR, h * HDK + HDK_LO, HDK_HI));
+#else
+    coopmat<float16_t, gl_ScopeWorkgroup, BR, HDK, gl_MatrixUseA> Qa;
+    coopMatLoadTensorNV(Qa, q, 0, sliceTensorLayoutNV(tlQ, qr0, BR, h * HDK, HDK));
+#endif
 
-    ACC(BR, HD) O = ACC(BR, HD)(0.0);
+    ACC(BR, HDV) O = ACC(BR, HDV)(0.0);
     ACC(BR, BC) L = ACC(BR, BC)(0.0);
     ACC(BR, BC) M = ACC(BR, BC)(-1e30);
 
     uint qmax = qpos0 + BR - 1u;
     uint kvend = min(min(pc.kv_len, qmax + 1u), split * pc.ksplit + pc.ksplit);
     [[dont_unroll]] for (uint kv0 = split * pc.ksplit; kv0 < kvend; kv0 += BC) {
-        coopmat<float16_t, gl_ScopeWorkgroup, HD, BC, gl_MatrixUseB> KT;
-        coopMatLoadTensorNV(KT, k, 0, sliceTensorLayoutNV(tlKV, kv0, BC, kvh * HD, HD), transposed);
         ACC(BR, BC) S = ACC(BR, BC)(0.0);
+#if HD_K > 512
+        coopmat<float16_t, gl_ScopeWorkgroup, HDK_LO, BC, gl_MatrixUseB> KT0;
+        coopmat<float16_t, gl_ScopeWorkgroup, HDK_HI, BC, gl_MatrixUseB> KT1;
+        coopMatLoadTensorNV(
+            KT0, k, 0, sliceTensorLayoutNV(tlKV, kv0, BC, kvh * HDK, HDK_LO), transposed);
+        coopMatLoadTensorNV(
+            KT1, k, 0, sliceTensorLayoutNV(tlKV, kv0, BC, kvh * HDK + HDK_LO, HDK_HI), transposed);
+        S = coopMatMulAdd(Qa0, KT0, S);
+        S = coopMatMulAdd(Qa1, KT1, S);
+#else
+        coopmat<float16_t, gl_ScopeWorkgroup, HDK, BC, gl_MatrixUseB> KT;
+        coopMatLoadTensorNV(
+            KT, k, 0, sliceTensorLayoutNV(tlKV, kv0, BC, kvh * HDK, HDK), transposed);
         S = coopMatMulAdd(Qa, KT, S);
+#endif
         coopMatPerElementNV(S, S, attn_cm2_score, qpos0, kv0, pc.kv_len, scale);
 
         ACC(BR, BC) rowmax;
@@ -168,23 +206,25 @@ void main() {
         coopMatReduceNV(rowsum, P, gl_CooperativeMatrixReduceRowNV, attn_cm2_add_reduce);
         L = FLASH_SUM(L, eM, rowsum);
 
-        ACC(BR, HD) corr;
+        ACC(BR, HDV) corr;
         coopMatReduceNV(corr, eM, gl_CooperativeMatrixReduceRowNV, attn_cm2_smear_reduce);
         O = O * corr;
 
         coopmat<float16_t, gl_ScopeWorkgroup, BR, BC, gl_MatrixUseA> Pa =
             coopmat<float16_t, gl_ScopeWorkgroup, BR, BC, gl_MatrixUseA>(P);
-        coopmat<float16_t, gl_ScopeWorkgroup, BC, HD, gl_MatrixUseB> V;
-        coopMatLoadTensorNV(V, v, 0, sliceTensorLayoutNV(tlKV, kv0, BC, kvh * HD, HD));
+        coopmat<float16_t, gl_ScopeWorkgroup, BC, HDV, gl_MatrixUseB> V;
+        coopMatLoadTensorNV(V, v, 0, sliceTensorLayoutNV(tlKV, kv0, BC, kvh * HDK, HDV));
         O = coopMatMulAdd(Pa, V, O);
     }
 
     uint row0 = split * pc.q_len + qr0;
     tensorLayoutNV<2, gl_CooperativeMatrixClampModeConstantNV> tlO =
         createTensorLayoutNV(2, gl_CooperativeMatrixClampModeConstantNV);
-    tlO = setTensorLayoutDimensionNV(tlO, pc.n_splits * pc.q_len, nhhd);
-    tlO = setTensorLayoutStrideNV(tlO, nhhd, 1);
-    coopMatStoreTensorNV(O, po, 0, sliceTensorLayoutNV(tlO, row0, BR, h * HD, HD));
-    coopMatPerElementNV(M, M, attn_cm2_store_row_stat, row0, h, 0u);
-    coopMatPerElementNV(L, L, attn_cm2_store_row_stat, row0, h, 1u);
+    // Clamp to this split's own slice `(split + 1) * q_len` so when `q_len % BR != 0` and
+    // `n_splits > 1`, tail rows clamp within this split instead of overwriting `split + 1`.
+    tlO = setTensorLayoutDimensionNV(tlO, (split + 1u) * pc.q_len, nhhd_v);
+    tlO = setTensorLayoutStrideNV(tlO, nhhd_v, 1);
+    coopMatStoreTensorNV(O, po, 0, sliceTensorLayoutNV(tlO, row0, BR, h * HDV, HDV));
+    coopMatPerElementNV(M, M, attn_cm2_store_row_stat, qr0, row0, h, 0u);
+    coopMatPerElementNV(L, L, attn_cm2_store_row_stat, qr0, row0, h, 1u);
 }

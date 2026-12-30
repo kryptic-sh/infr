@@ -50,6 +50,72 @@ pub fn native_idm_f16_coopvec_spv() -> (&'static str, &'static [u32]) {
     ("native_idm_f16_coopvec", s.as_slice())
 }
 
+/// `native_gemv_id_f16_coopvec.comp`'s `local_size_x` under `-DFMT_Q8_0` / `-DFMT_Q4K`.
+const IDM_QUANT_COOPVEC_WG: usize = 32;
+
+/// Whether the opt-in `VK_NV_cooperative_vector` MoE expert GEMV over a `Q8_0` or `Q4_K` expert
+/// bank (`native_idm_coopvec_{q8_0,q4k}`) may dispatch.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pure gate function over caps, tuning, probed combo flag, dtype, and shape"
+)]
+pub fn moe_quant_coopvec_ok(
+    caps: &infr_core::backend::Capabilities,
+    tuning: &crate::tuning::Tuning,
+    coopvec_i8_i32: bool,
+    dtype: infr_core::DType,
+    in_f: usize,
+    out_f: usize,
+    arena_addr: u64,
+    stride_bytes: u32,
+) -> bool {
+    let k_align = match dtype {
+        infr_core::DType::Q8_0 => 32,
+        infr_core::DType::Q4K => 256,
+        _ => return false,
+    };
+    caps.i8
+        && caps.coopvec
+        && coopvec_i8_i32
+        && tuning.moe_coopvec
+        && in_f > 0
+        && out_f > 0
+        && in_f.is_multiple_of(k_align)
+        && out_f.is_multiple_of(16)
+        && arena_addr.is_multiple_of(4)
+        && stride_bytes.is_multiple_of(4)
+}
+
+/// Workgroups for `native_idm_coopvec_{q8_0,q4k}` (`local_size_x = 32`, 16 output rows per
+/// invocation).
+pub fn idm_quant_coopvec_groups(rows: usize, n_used: usize, out_f: usize) -> u32 {
+    (rows * n_used * (out_f / 16)).div_ceil(IDM_QUANT_COOPVEC_WG) as u32
+}
+
+/// SPIR-V (kernel-cache name + words) for `native_gemv_id_f16_coopvec.comp` quantized builds
+/// (`Q8_0` / `Q4_K`).
+pub fn native_idm_quant_coopvec_spv(
+    dtype: infr_core::DType,
+) -> Option<(&'static str, &'static [u32])> {
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            ($name, s)
+        }};
+    }
+    use infr_core::DType::{Q4K, Q8_0};
+    Some(match dtype {
+        Q8_0 => v!("native_idm_coopvec_q8_0"),
+        Q4K => v!("native_idm_coopvec_q4k"),
+        _ => return None,
+    })
+}
+
 /// Paged variant of the id-indexed native GEMV (`infr_vulkan::pager`) — one extra LUT-buffer
 /// binding. (The old bound-SSBO resident id GEMV is gone; STREAMED / this paged build are the
 /// only weight builds.)

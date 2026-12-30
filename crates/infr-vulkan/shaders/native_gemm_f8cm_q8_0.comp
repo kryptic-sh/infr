@@ -155,7 +155,7 @@ shared float tile16[WARPS_M * WARPS_N * 256u];
 // In-fragment per-element descale callback for `coopMatPerElementNV`: multiplies each element
 // `(row, col)` of the 16x16 accumulator tile by its row's activation descale `srow[rowOff + row]`,
 // avoiding the shared-memory `tile16` round-trip on full interior tiles.
-float descaleElem(const in uint row, const in uint col, const in float val, const in uint rowOff) {
+float gemm_f8cm_descale(const in uint row, const in uint col, const in float val, const in uint rowOff) {
     return val * srow[rowOff + row];
 }
 #endif
@@ -172,7 +172,7 @@ void storeScaledTile(coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumu
 #ifdef USE_CM2
     if (rowOff + 16u <= pc.m && colOff + 16u <= pc.n) {
         coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator> scaled;
-        coopMatPerElementNV(scaled, t, descaleElem, rowOff);
+        coopMatPerElementNV(scaled, t, gemm_f8cm_descale, rowOff);
         coopMatStore(scaled, c, rowOff * pc.n + colOff, pc.n, gl_CooperativeMatrixLayoutRowMajor);
         return;
     }

@@ -1557,7 +1557,17 @@ fn coopvec_builds_declare_no_replicated_composites() {
     for (name, words) in [
         native_f16_coopvec_spv(false),
         native_f16_coopvec_spv(true),
+        native_quant_coopvec_spv(infr_core::DType::Q8_0, false).expect("q8_0"),
+        native_quant_coopvec_spv(infr_core::DType::Q8_0, true).expect("q8_0_res"),
+        native_quant_coopvec_spv(infr_core::DType::Q4K, false).expect("q4k"),
+        native_quant_coopvec_spv(infr_core::DType::Q4K, true).expect("q4k_res"),
+        native_i8_coopvec_spv(false),
+        native_i8_coopvec_spv(true),
+        native_f8_coopvec_spv(false),
+        native_f8_coopvec_spv(true),
         native_idm_f16_coopvec_spv(),
+        native_idm_quant_coopvec_spv(infr_core::DType::Q8_0).expect("idm_q8_0"),
+        native_idm_quant_coopvec_spv(infr_core::DType::Q4K).expect("idm_q4k"),
     ] {
         let caps = spirv_capabilities(words);
         // The scan sees the module's capabilities at all.
@@ -1567,6 +1577,217 @@ fn coopvec_builds_declare_no_replicated_composites() {
             "{name} declares ReplicatedCompositesEXT"
         );
     }
+}
+
+#[test]
+fn attn_flash_cm2_hd_and_mla_gates_and_spvs() {
+    let mut caps = infr_core::backend::Capabilities::default();
+    let mut tuning = crate::tuning::Tuning::default();
+    caps.coopmat2 = true;
+    caps.coopmat_f16 = Some(infr_core::backend::COOPMAT_TILE_16);
+
+    // Default off.
+    for hd in [64, 128, 256, 512] {
+        assert!(!flash_coopmat2_hd_ok(&caps, &tuning, hd));
+    }
+
+    tuning.flash_coopmat2 = true;
+    for (hd, want_name, want_br) in [
+        (64, "attn_flash_cm2_hd64", 64),
+        (128, "attn_flash_cm2", 64),
+        (256, "attn_flash_cm2_hd256", 64),
+        (512, "attn_flash_cm2_hd512", 32),
+    ] {
+        assert!(flash_coopmat2_hd_ok(&caps, &tuning, hd));
+        let (name, spv, br) = attn_flash_cm2_spv_for_hd(hd).expect("cm2 build");
+        assert_eq!(name, want_name);
+        assert_eq!(br, want_br);
+        assert!(!spv.is_empty());
+    }
+    assert!(!flash_coopmat2_hd_ok(&caps, &tuning, 96));
+    assert!(attn_flash_cm2_spv_for_hd(96).is_none());
+
+    let (mla_name, mla_spv) = attn_flash_cm2_hd576_512_spv();
+    assert_eq!(mla_name, "attn_flash_cm2_hd576_512");
+    assert!(!mla_spv.is_empty());
+}
+
+#[test]
+fn coopmat2_gemm_and_moe_gates_and_spvs() {
+    use infr_core::DType::{Q4K, Q6K, Q8_0};
+    let mut caps = infr_core::backend::Capabilities::default();
+    let mut tuning = crate::tuning::Tuning::default();
+    caps.coopmat2 = true;
+    caps.coopmat_f16 = Some(infr_core::backend::COOPMAT_TILE_16);
+    caps.coopmat_bf16 = Some(infr_core::backend::COOPMAT_TILE_16);
+    caps.coopmat_i8 = Some(infr_core::backend::COOPMAT_TILE_16);
+
+    // Off by default even with full hardware capabilities.
+    assert!(!f16_coopmat2_gemm_ok(&caps, &tuning));
+    assert!(!bf16_coopmat2_gemm_ok(&caps, &tuning));
+    assert!(!i8cm_kq_coopmat2_ok(&caps, &tuning, Q4K));
+    assert!(!moe_i8cm_kq_coopmat2_ok(&caps, &tuning, Q4K));
+
+    // Opt-in flags gate each family cleanly.
+    tuning.gemm_f8cm_coopmat2 = true;
+    tuning.gemm_float_coopmat = true;
+    assert!(f16_coopmat2_gemm_ok(&caps, &tuning));
+    assert!(bf16_coopmat2_gemm_ok(&caps, &tuning));
+    assert!(!native_gemm_f16_cm2_spv(false).1.is_empty());
+    assert!(!native_gemm_f16_cm2_spv(true).1.is_empty());
+    assert!(!native_gemm_bf16_cm2_spv(false).1.is_empty());
+    assert!(!native_gemm_bf16_cm2_spv(true).1.is_empty());
+
+    tuning.i8cm_kq_enabled = true;
+    assert!(i8cm_kq_coopmat2_ok(&caps, &tuning, Q4K));
+    assert!(i8cm_kq_coopmat2_ok(&caps, &tuning, Q6K));
+    assert!(!i8cm_kq_coopmat2_ok(&caps, &tuning, Q8_0));
+    for dt in [Q4K, Q6K] {
+        for res in [false, true] {
+            assert!(
+                !native_gemm_i8cm_cm2_kq_spv(dt, res)
+                    .expect("spv")
+                    .1
+                    .is_empty()
+            );
+        }
+    }
+    assert!(native_gemm_i8cm_cm2_kq_spv(Q8_0, false).is_none());
+
+    tuning.moe_coopmat_experts = true;
+    assert!(moe_i8cm_kq_coopmat2_ok(&caps, &tuning, Q4K));
+    assert!(moe_i8cm_kq_coopmat2_ok(&caps, &tuning, Q6K));
+    assert!(!moe_i8cm_kq_coopmat2_ok(&caps, &tuning, Q8_0));
+    for dt in [Q4K, Q6K] {
+        for bm32 in [false, true] {
+            assert!(
+                !native_gemm_i8cm_cm2_kq_xp_spv(dt, bm32)
+                    .expect("xp spv")
+                    .1
+                    .is_empty()
+            );
+        }
+    }
+    assert!(native_gemm_i8cm_cm2_kq_xp_spv(Q8_0, false).is_none());
+
+    // Dropping caps.coopmat2 gates everything back off.
+    caps.coopmat2 = false;
+    assert!(!f16_coopmat2_gemm_ok(&caps, &tuning));
+    assert!(!bf16_coopmat2_gemm_ok(&caps, &tuning));
+    assert!(!i8cm_kq_coopmat2_ok(&caps, &tuning, Q4K));
+    assert!(!moe_i8cm_kq_coopmat2_ok(&caps, &tuning, Q4K));
+}
+
+#[test]
+fn quantized_coopvec_gates_and_combo_probes() {
+    use ash::vk::ComponentTypeKHR as Ct;
+    use infr_core::DType::{F16, Q4K, Q8_0};
+
+    assert!(crate::caps::coopvec_i8_i32_supported([(
+        Ct::SINT8,
+        Ct::SINT8,
+        Ct::SINT8,
+        Ct::SINT32,
+        Ct::SINT32,
+    )]));
+    assert!(!crate::caps::coopvec_i8_i32_supported([(
+        Ct::FLOAT16,
+        Ct::FLOAT16,
+        Ct::FLOAT16,
+        Ct::FLOAT32,
+        Ct::FLOAT32,
+    )]));
+    let e4m3 = Ct::from_raw(crate::caps::CT_E4M3);
+    assert!(crate::caps::coopvec_f8_e4m3_f32_supported([(
+        Ct::FLOAT16,
+        e4m3,
+        e4m3,
+        Ct::FLOAT32,
+        Ct::FLOAT32,
+    )]));
+    assert!(!crate::caps::coopvec_f8_e4m3_f32_supported([(
+        Ct::FLOAT16,
+        Ct::FLOAT16,
+        Ct::FLOAT16,
+        Ct::FLOAT32,
+        Ct::FLOAT32,
+    )]));
+
+    let mut caps = infr_core::backend::Capabilities::default();
+    let mut tuning = crate::tuning::Tuning::default();
+    caps.i8 = true;
+    caps.coopvec = true;
+
+    // Off by default.
+    assert!(!quant_coopvec_gemv_ok(
+        &caps, &tuning, true, Q8_0, 1, 64, 64, 64
+    ));
+    assert!(!raw_quant_coopvec_gemv_ok(
+        &caps, &tuning, true, false, 1, 64, 64, 64
+    ));
+    assert!(!moe_quant_coopvec_ok(
+        &caps, &tuning, true, Q8_0, 64, 64, 64, 64
+    ));
+
+    tuning.gemv_coopvec = true;
+    assert!(quant_coopvec_gemv_ok(
+        &caps, &tuning, true, Q8_0, 1, 64, 64, 4
+    ));
+    assert!(quant_coopvec_gemv_ok(
+        &caps, &tuning, true, Q4K, 1, 256, 64, 4
+    ));
+    assert!(!quant_coopvec_gemv_ok(
+        &caps, &tuning, true, Q4K, 1, 128, 64, 4
+    ));
+    assert!(!quant_coopvec_gemv_ok(
+        &caps, &tuning, true, F16, 1, 64, 64, 64
+    ));
+    assert!(!quant_coopvec_gemv_ok(
+        &caps, &tuning, false, Q8_0, 1, 64, 64, 64
+    ));
+    assert!(raw_quant_coopvec_gemv_ok(
+        &caps, &tuning, true, false, 1, 64, 64, 64
+    ));
+    assert!(!raw_quant_coopvec_gemv_ok(
+        &caps, &tuning, true, false, 1, 32, 64, 64
+    ));
+    assert!(!raw_quant_coopvec_gemv_ok(
+        &caps, &tuning, true, false, 1, 64, 64, 32
+    ));
+    // FP8 raw coopvec also requires caps.f16; INT8 and FP8 both require caps.i8.
+    assert!(!raw_quant_coopvec_gemv_ok(
+        &caps, &tuning, true, true, 1, 64, 64, 64
+    ));
+    caps.f16 = true;
+    assert!(raw_quant_coopvec_gemv_ok(
+        &caps, &tuning, true, true, 1, 64, 64, 64
+    ));
+    caps.i8 = false;
+    assert!(!raw_quant_coopvec_gemv_ok(
+        &caps, &tuning, true, false, 1, 64, 64, 64
+    ));
+    assert!(!raw_quant_coopvec_gemv_ok(
+        &caps, &tuning, true, true, 1, 64, 64, 64
+    ));
+    caps.i8 = true;
+    assert_eq!(quant_coopvec_groups(512), 1);
+    assert_eq!(quant_coopvec_groups(528), 2);
+
+    tuning.moe_coopvec = true;
+    assert!(moe_quant_coopvec_ok(
+        &caps, &tuning, true, Q8_0, 64, 64, 4, 4
+    ));
+    assert!(moe_quant_coopvec_ok(
+        &caps, &tuning, true, Q4K, 256, 64, 4, 4
+    ));
+    assert!(!moe_quant_coopvec_ok(
+        &caps, &tuning, true, Q4K, 128, 64, 4, 4
+    ));
+    assert!(!moe_quant_coopvec_ok(
+        &caps, &tuning, true, F16, 64, 64, 64, 64
+    ));
+    assert_eq!(idm_quant_coopvec_groups(2, 4, 64), 1);
+    assert_eq!(idm_quant_coopvec_groups(2, 4, 128), 2);
 }
 
 #[test]

@@ -167,6 +167,11 @@ impl VulkanBackend {
         self.shared.i8cm_layout.get().copied().flatten()
     }
 
+    /// Whether the device reported the INT8-in / INT32-result `VK_NV_cooperative_vector` combo.
+    pub(crate) fn coopvec_i8_i32(&self) -> bool {
+        self.shared.coopvec_i8_i32
+    }
+
     /// The layout whose int8 coopmat GEMM build the recorder dispatches: the probed one, else the
     /// RDNA3 build. The fallback only reaches a direct recorder caller that skips the adapter's
     /// gate, which is the resident-vs-streamed parity test: it compares two spellings of one

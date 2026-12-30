@@ -1208,6 +1208,56 @@ pub(super) const EXPERT_MMQ: &[Entry] = &[
             "-DTILE_BKS=2u",
         ],
     ),
+    // Opt-in VK_NV_cooperative_matrix2 per-element-rescale K-quant MoE expert GEMMs
+    // (`-DEXPERT_GRID -DUSE_CM2`, layout-independent via `coopMatPerElementNV`).
+    (
+        "native_gemm_i8cm_kq",
+        "native_gemm_i8cm_cm2_q4k_xp",
+        &[
+            "-DFMT_Q4K",
+            "-DEXPERT_GRID",
+            "-DTILE_BT=64u",
+            "-DTILE_BW=64u",
+            "-DTILE_BKS=2u",
+            "-DUSE_CM2",
+        ],
+    ),
+    (
+        "native_gemm_i8cm_kq",
+        "native_gemm_i8cm_cm2_q4k_xp32",
+        &[
+            "-DFMT_Q4K",
+            "-DEXPERT_GRID",
+            "-DTILE_BT=32u",
+            "-DTILE_BW=64u",
+            "-DTILE_BKS=2u",
+            "-DUSE_CM2",
+        ],
+    ),
+    (
+        "native_gemm_i8cm_kq",
+        "native_gemm_i8cm_cm2_q6k_xp",
+        &[
+            "-DFMT_Q6K",
+            "-DEXPERT_GRID",
+            "-DTILE_BT=64u",
+            "-DTILE_BW=64u",
+            "-DTILE_BKS=2u",
+            "-DUSE_CM2",
+        ],
+    ),
+    (
+        "native_gemm_i8cm_kq",
+        "native_gemm_i8cm_cm2_q6k_xp32",
+        &[
+            "-DFMT_Q6K",
+            "-DEXPERT_GRID",
+            "-DTILE_BT=32u",
+            "-DTILE_BW=64u",
+            "-DTILE_BKS=2u",
+            "-DUSE_CM2",
+        ],
+    ),
     (
         "native_gemm_mmq_q4_1",
         "native_gemm_mmq_q4_1_xpg",

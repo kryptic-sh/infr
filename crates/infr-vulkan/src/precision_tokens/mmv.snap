@@ -64,6 +64,30 @@ native_bf16_dot_res
   2 ctor bf16vec4
   4 type bf16vec4
 
+native_coopvec_f8
+native_coopvec_f8_res
+  1 const COOPVEC_WG=64u
+  1 ctor float16_t
+  1 type float16_t
+  1 type uint8_t
+
+native_coopvec_i8
+native_coopvec_i8_res
+  1 const COOPVEC_WG=64u
+  1 ctor int8_t
+  2 type int8_t
+
+native_coopvec_q4k
+native_coopvec_q4k_res
+native_coopvec_q8_0
+native_coopvec_q8_0_res
+native_idm_coopvec_q4k
+native_idm_coopvec_q8_0
+  1 call unpackHalf2x16
+  1 const COOPVEC_WG=32u
+  2 ctor int8_t
+  2 type int8_t
+
 native_f16
 native_f16_res
 native_f16_rm2
@@ -77,6 +101,7 @@ native_f16_rm4_res
 native_f16_coopvec
 native_f16_coopvec_res
 native_idm_f16_coopvec
+  1 const COOPVEC_WG=64u
   1 ctor float16_t
   2 type float16_t
 

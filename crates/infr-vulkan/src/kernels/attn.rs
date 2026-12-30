@@ -679,7 +679,7 @@ pub fn attn_flash_fresh_acc_spv(plain: &str) -> Option<(&'static str, &'static [
         _ => return None,
     })
 }
-/// Whether the opt-in `VK_NV_cooperative_matrix2` flash partial (`attn_flash_cm2`) may dispatch:
+/// Whether the opt-in `VK_NV_cooperative_matrix2` flash partial (`attn_flash_cm2*`) may dispatch:
 /// `attn_flash.coopmat2` on a device that passed the coopmat2 gate and has the 16x16x16 f16
 /// cooperative-matrix tier the flash prefill runs on.
 pub fn flash_coopmat2_ok(
@@ -687,6 +687,53 @@ pub fn flash_coopmat2_ok(
     tuning: &crate::tuning::Tuning,
 ) -> bool {
     caps.coopmat2 && caps.f16_coopmat() && tuning.flash_coopmat2
+}
+
+/// Whether `attn_flash_cm2` has a build for symmetric head dimension `hd` (`64`, `128`, `256`,
+/// or `512`) and the opt-in `attn_flash.coopmat2` gate is satisfied.
+pub fn flash_coopmat2_hd_ok(
+    caps: &infr_core::backend::Capabilities,
+    tuning: &crate::tuning::Tuning,
+    hd: usize,
+) -> bool {
+    flash_coopmat2_ok(caps, tuning) && matches!(hd, 64 | 128 | 256 | 512)
+}
+
+/// SPIR-V (kernel-cache name, words, and query-row tile `BR`) for `attn_flash_cm2.comp` at
+/// symmetric head dimension `hd` (`64`, `128`, `256`, or `512`).
+pub fn attn_flash_cm2_spv_for_hd(hd: usize) -> Option<(&'static str, &'static [u32], u32)> {
+    macro_rules! v {
+        ($name:literal, $br:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            ($name, s, $br)
+        }};
+    }
+    Some(match hd {
+        64 => v!("attn_flash_cm2_hd64", 64),
+        128 => ("attn_flash_cm2", attn_flash_cm2_spv(), 64),
+        256 => v!("attn_flash_cm2_hd256", 64),
+        512 => v!("attn_flash_cm2_hd512", 32),
+        _ => return None,
+    })
+}
+
+/// SPIR-V (kernel-cache name + words) for `attn_flash_cm2.comp` MLA `576/512` (`BR = 32`).
+pub fn attn_flash_cm2_hd576_512_spv() -> (&'static str, &'static [u32]) {
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    let s = S
+        .get_or_init(|| {
+            spv_words(include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/attn_flash_cm2_hd576_512.spv"
+            )))
+        })
+        .as_slice();
+    ("attn_flash_cm2_hd576_512", s)
 }
 /// Lever 2 on the WARP kernel (`attn_flash.dequant`): dequant-in-flash build that KEEPS the fast
 /// register-tiled warp path — decodes the quantized GGUF block cache (Q4_0/Q4_1/Q5_0/Q5_1) to f16

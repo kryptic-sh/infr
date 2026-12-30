@@ -92,6 +92,157 @@ pub fn native_f16_coopvec_spv(res: bool) -> (&'static str, &'static [u32]) {
     }
 }
 
+/// Whether the opt-in `VK_NV_cooperative_vector` quantized (`Q8_0` / `Q4_K`) decode (`m = 1`)
+/// GEMV (`native_coopvec_{q8_0,q4k}{,_res}`) may dispatch for this device, tuning, dtype, shape,
+/// and BDA alignment.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pure gate function over caps, tuning, probed combo flag, dtype, and shape"
+)]
+pub fn quant_coopvec_gemv_ok(
+    caps: &infr_core::backend::Capabilities,
+    tuning: &crate::tuning::Tuning,
+    coopvec_i8_i32: bool,
+    dtype: infr_core::DType,
+    rows: usize,
+    in_f: usize,
+    out_f: usize,
+    arena_addr: u64,
+) -> bool {
+    let k_align = match dtype {
+        infr_core::DType::Q8_0 => 32,
+        infr_core::DType::Q4K => 256,
+        _ => return false,
+    };
+    caps.i8
+        && caps.coopvec
+        && coopvec_i8_i32
+        && tuning.gemv_coopvec
+        && rows == 1
+        && in_f > 0
+        && out_f > 0
+        && in_f.is_multiple_of(k_align)
+        && out_f.is_multiple_of(16)
+        && arena_addr.is_multiple_of(4)
+}
+
+/// Whether the opt-in `VK_NV_cooperative_vector` raw INT8 or E4M3 FP8 decode (`m = 1`) GEMV
+/// (`native_coopvec_{i8,f8}{,_res}`) may dispatch for this device, tuning, shape, and 64-byte
+/// BDA alignment.
+#[allow(
+    dead_code,
+    reason = "opt-in raw INT8/FP8 coopvec GEMV ready for hardware validation; called in unit tests"
+)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "pure gate function over caps, tuning, probed combo flag, format, and shape"
+)]
+pub fn raw_quant_coopvec_gemv_ok(
+    caps: &infr_core::backend::Capabilities,
+    tuning: &crate::tuning::Tuning,
+    combo_supported: bool,
+    is_fp8: bool,
+    rows: usize,
+    in_f: usize,
+    out_f: usize,
+    arena_addr: u64,
+) -> bool {
+    caps.i8
+        && (!is_fp8 || caps.f16)
+        && caps.coopvec
+        && combo_supported
+        && tuning.gemv_coopvec
+        && rows == 1
+        && in_f > 0
+        && out_f > 0
+        && in_f.is_multiple_of(64)
+        && out_f.is_multiple_of(16)
+        && arena_addr.is_multiple_of(64)
+}
+
+/// Workgroups for the quantized (`Q8_0` / `Q4_K`) coopvec decode GEMV (`local_size_x = 32`,
+/// 16 output rows per invocation).
+pub fn quant_coopvec_groups(out_f: usize) -> u32 {
+    (out_f / 16).div_ceil(32) as u32
+}
+
+/// SPIR-V (kernel-cache name + words) for `native_gemv_f16_coopvec.comp` quantized builds
+/// (`Q8_0` / `Q4_K`, optional `-DUSE_RES`).
+pub fn native_quant_coopvec_spv(
+    dtype: infr_core::DType,
+    res: bool,
+) -> Option<(&'static str, &'static [u32])> {
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            ($name, s)
+        }};
+    }
+    use infr_core::DType::{Q4K, Q8_0};
+    Some(match (dtype, res) {
+        (Q8_0, false) => v!("native_coopvec_q8_0"),
+        (Q8_0, true) => v!("native_coopvec_q8_0_res"),
+        (Q4K, false) => v!("native_coopvec_q4k"),
+        (Q4K, true) => v!("native_coopvec_q4k_res"),
+        _ => return None,
+    })
+}
+
+/// SPIR-V (kernel-cache name + words) for `native_gemv_f16_coopvec.comp -DFMT_INT8`
+/// (`res = false`) and its `-DUSE_RES` twin (`res = true`).
+#[allow(
+    dead_code,
+    reason = "opt-in raw INT8 coopvec GEMV ready for hardware validation; called in unit tests"
+)]
+pub fn native_i8_coopvec_spv(res: bool) -> (&'static str, &'static [u32]) {
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            ($name, s)
+        }};
+    }
+    if res {
+        v!("native_coopvec_i8_res")
+    } else {
+        v!("native_coopvec_i8")
+    }
+}
+
+/// SPIR-V (kernel-cache name + words) for `native_gemv_f16_coopvec.comp -DFMT_FP8`
+/// (`res = false`) and its `-DUSE_RES` twin (`res = true`).
+#[allow(
+    dead_code,
+    reason = "opt-in E4M3 FP8 coopvec GEMV ready for hardware validation; called in unit tests"
+)]
+pub fn native_f8_coopvec_spv(res: bool) -> (&'static str, &'static [u32]) {
+    macro_rules! v {
+        ($name:literal) => {{
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            let s = S
+                .get_or_init(|| {
+                    spv_words(include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv")))
+                })
+                .as_slice();
+            ($name, s)
+        }};
+    }
+    if res {
+        v!("native_coopvec_f8_res")
+    } else {
+        v!("native_coopvec_f8")
+    }
+}
+
 /// SPIR-V (kernel-cache name + words) for `native_gemv_bf16.comp`'s opt-in variants
 /// (`Bf16Dot` / `SubgroupRotate`) and default build.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

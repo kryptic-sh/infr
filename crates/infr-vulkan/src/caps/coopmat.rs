@@ -150,6 +150,34 @@ pub fn coopvec_f16_f32_supported(combos: impl IntoIterator<Item = CoopvecCombo>)
         })
 }
 
+/// Whether a device's cooperative-vector property list has the INT8-in / INT32-result combination
+/// used by the quantized (`Q8_0`, `Q4_K`, `INT8`) coopvec GEMVs.
+pub fn coopvec_i8_i32_supported(combos: impl IntoIterator<Item = CoopvecCombo>) -> bool {
+    use vk::ComponentTypeKHR as Ct;
+    combos
+        .into_iter()
+        .any(|(input, input_interp, matrix, _bias, result)| {
+            input == Ct::SINT8
+                && input_interp == Ct::SINT8
+                && matrix == Ct::SINT8
+                && result == Ct::SINT32
+        })
+}
+
+/// Whether a device's cooperative-vector property list has the E4M3 FP8 combination
+/// (FLOAT16 input interpreted as E4M3, E4M3 matrix, FLOAT32 result) used by `native_coopvec_f8`.
+pub fn coopvec_f8_e4m3_f32_supported(combos: impl IntoIterator<Item = CoopvecCombo>) -> bool {
+    use vk::ComponentTypeKHR as Ct;
+    combos
+        .into_iter()
+        .any(|(input, input_interp, matrix, _bias, result)| {
+            input == Ct::FLOAT16
+                && input_interp.as_raw() == CT_E4M3
+                && matrix.as_raw() == CT_E4M3
+                && result == Ct::FLOAT32
+        })
+}
+
 // ── cooperative-matrix trust ─────────────────────────────────────────────────────────────────────
 
 /// How far this driver's cooperative-matrix ENUMERATION may be believed.

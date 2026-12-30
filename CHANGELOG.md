@@ -8,6 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **Removed `kernels.vulkan.gemm_warp` (`INFR_GEMM_WARP`),
+  `kernels.vulkan.mmq_fallback` (`INFR_MMQ_FALLBACK`), `kernels.vulkan.f32_mrow`
+  (`INFR_F32_MROW`), and `kernels.vulkan.f32_v4` (`INFR_F32_V4`)** — replaced by
+  Vulkan tuning parameters `gemm_warp.enabled`, `gemm.mmq_fallback`,
+  `gemv_f32.mrow`, and `gemv_f32.v4` (all `bool`, default `true`) under
+  `INFR_TUNE`, `[kernels.vulkan.tune]`, and `--set kernels.vulkan.tune.*`.
 - **Removed `kernels.vulkan.attn_hd_spec` (`INFR_ATTN_HD_SPEC`),
   `kv.inline_decode` (`INFR_KV_INLINE`), and `device.submit_dispatches`
   (`INFR_SUBMIT_DISPATCHES`)** — replaced by Vulkan tuning parameters

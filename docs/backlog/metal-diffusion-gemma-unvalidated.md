@@ -4,8 +4,10 @@
 
 Blocked on a Mac that can hold the model.
 
-The Metal denoise path is built, and CI's `macos` job checks its kernels against
-the CPU. No real model has run. To do on a Mac:
+The Metal denoise path is built (including `head_dim = 512` bidirectional and
+causal split-KV attention for Gemma 4 global layers via
+`attention_canvas_hd512_*` / `attnsplit_hd512_*`), and CI's `macos` job checks
+its kernels against the CPU. No real model has run. To do on a Mac:
 
 - `infr run --dev metal <gguf>`: coherent text over several self-conditioned
   steps. This is the first dispatch of `softmax_wide_f32` and of `sc_embT`'s f32

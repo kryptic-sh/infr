@@ -168,7 +168,7 @@ pub fn select_attention<E>(
     if split && kv_len >= 128 && hd <= 128 && usable(AttnPipe::Split32)? {
         return Ok(AttnKernel::Split32);
     }
-    if split && hd <= 256 && usable(AttnPipe::Split)? {
+    if split && hd <= 512 && usable(AttnPipe::Split)? {
         return Ok(AttnKernel::Split);
     }
     Ok(AttnKernel::Plain)

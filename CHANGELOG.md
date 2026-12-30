@@ -113,6 +113,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Metal `head_dim = 512` bidirectional and causal split-KV attention** — added
+  dedicated `NSG=8, MAXHD=512` MSL kernels (`attention_canvas_hd512_{f32,f16kv}`
+  and `attnsplit_hd512_{f32,f16kv}`) using 16 registers/lane and 16.06 KiB
+  threadgroup memory (leaving `head_dim <= 256` kernels untouched), unblocking
+  DiffusionGemma and Gemma 4 global attention layers on Apple Silicon (#215).
 - **Metal text-diffusion support and M0 synthetic parity tests** — added
   `text_diffusion_logits_metal`, `MetalMaskedDiffusionSession`,
   `TextDiffusionChat::new_metal`, and `infr` CLI Metal routing for
@@ -881,6 +886,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Split `moe.coopmat_mxfp4` off from `moe.coopmat_experts` and enabled
+  `Q4_K`/`Q6_K` coopmat experts on discrete RDNA3 RADV** — added
+  `moe.coopmat_mxfp4` (`bool`, default `false`) so
+  `radv-rdna3-moe-coopmat-experts` enables `Q4_K`/`Q6_K` int8 cooperative-matrix
+  experts without regressing `MXFP4`. On RX 7900 XTX (`Qwen3.6-35B-A3B`),
+  `pp512@d0` rises `+6.75%` (`4,404` to `4,701 t/s`) and `pp2048@d0` `+4.88%`
+  (`4,968` to `5,211 t/s`).
 - **Vulkan small-M `Q5_K` MoE experts on `native_mmv_idm_q5k`** — enabled
   `DType::Q5K` in `small_m_int8_dtype_ok` so `rows > 1` resident and paged
   `Q5_K` routed experts run on the multi-row int8 `dp4a` id-GEMV

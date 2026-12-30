@@ -238,10 +238,17 @@ fn narrow_short_or_f32_launches_never_take_flash() {
         pick(shape(false, 512, 32, 512, 256), any),
         AttnKernel::Split
     );
-    // Heads wider than 256 (e.g. DeepSeek V4 / V4.1 hd=512) must not select split-KV kernels
-    // whose threadgroup accumulators cap at 256.
-    assert_eq!(pick(shape(true, 1, 64, 512, 512), any), AttnKernel::Plain);
-    assert_eq!(pick(shape(false, 8, 64, 512, 512), any), AttnKernel::Plain);
+    // Heads up to 512 (Gemma 4 global layers, DeepSeek V4 / V4.1) take the 8-way hd512 split-KV
+    // kernel when usable, and degrade to Plain when its pipeline does not fit; widths past 512
+    // never take split-KV (and are refused by the executor's MAX_HD cap).
+    assert_eq!(pick(shape(true, 1, 64, 512, 512), any), AttnKernel::Split);
+    assert_eq!(pick(shape(false, 8, 64, 512, 512), any), AttnKernel::Split);
+    assert_eq!(
+        pick(shape(true, 1, 64, 512, 512), |p| p != AttnPipe::Split),
+        AttnKernel::Plain
+    );
+    assert_eq!(pick(shape(true, 32, 16, 63, 512), any), AttnKernel::Plain);
+    assert_eq!(pick(shape(true, 1, 64, 512, 544), any), AttnKernel::Plain);
 }
 
 /// Decode degrades through the split family as pipelines go missing.

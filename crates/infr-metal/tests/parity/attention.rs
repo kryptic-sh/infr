@@ -1680,3 +1680,247 @@ fn attention_reads_fused_kv_write_parity() {
     ];
     assert_parity(&g, &bound, dst, rows * nh * hd, 2e-3);
 }
+
+// ---- head_dim = 512 (Gemma 4 / DiffusionGemma global layers, DeepSeek V4 / V4.1) ----
+
+/// Causal `head_dim = 512` across decode (8-way split-KV `attnsplit_hd512_*` on both F16 and F32
+/// caches), wide short prefill (plain `attention_f16kv` with `MAX_DPL = 16`), and wide long
+/// prefill (`attnsplit_hd512_f16kv`).
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_causal_hd512_decode_and_prefill_parity() {
+    let be = MetalBackend::new().expect("metal backend");
+    let cpu = CpuBackend::new();
+    let cases = [
+        // Decode (rows=1, kv_len=200): routes to attnsplit_hd512_f16kv.
+        (
+            "hd512 decode f16",
+            1usize,
+            200usize,
+            8usize,
+            2usize,
+            199usize,
+            DType::F16,
+            "attnsplit_hd512_f16kv",
+            701u64,
+        ),
+        // Decode over F32 cache: routes to attnsplit_hd512_f32.
+        (
+            "hd512 decode f32",
+            1,
+            200,
+            8,
+            2,
+            199,
+            DType::F32,
+            "attnsplit_hd512_f32",
+            704,
+        ),
+        // Wide short prefill (rows*nh = 128, kv_len < 128): routes to plain attention_f16kv.
+        (
+            "hd512 wide short prefill f16",
+            16,
+            24,
+            8,
+            2,
+            8,
+            DType::F16,
+            "attention_f16kv",
+            707,
+        ),
+        // Wide long prefill (rows*nh = 128, kv_len >= 128): routes to attnsplit_hd512_f16kv.
+        (
+            "hd512 wide long prefill f16",
+            16,
+            136,
+            8,
+            2,
+            120,
+            DType::F16,
+            "attnsplit_hd512_f16kv",
+            710,
+        ),
+    ];
+    for (what, rows, kv_len, nh, nkv, pos, kv, expected_kern, seed) in cases {
+        let hd = 512usize;
+        let cache = |v: &[f32]| {
+            if kv == DType::F16 {
+                f16_bytes(v)
+            } else {
+                f32_bytes(v)
+            }
+        };
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], kv));
+        let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], kv));
+        let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        g.push(Op::Attention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask: AttnMask::Causal,
+            pos: pos as u32,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        let bound = vec![
+            (q, f32_bytes(&rand_f32(rows * nh * hd, seed))),
+            (kc, cache(&rand_f32(kv_len * nkv * hd, seed + 1))),
+            (vc, cache(&rand_f32(kv_len * nkv * hd, seed + 2))),
+        ];
+        let out_n = rows * nh * hd;
+        let want = run(&cpu, &g, &bound, dst, out_n);
+        be.observe_dispatches(true);
+        let got = run(&be, &g, &bound, dst, out_n);
+        be.assert_kernel_dispatched(expected_kern);
+        be.observe_dispatches(false);
+        assert_close(&want, &got, 1e-4, what);
+    }
+}
+
+/// Bidirectional `head_dim = 512` (`AttnMask::Canvas` — DiffusionGemma's global layers — over F16
+/// and F32 caches, plus `BidirectionalSwa` over F16): routes to `attention_canvas_hd512_*`
+/// (NSG=8, MAXHD=512, 16 KiB threadgroup accumulator) and matches the CPU reference.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_bidir_hd512_matches_reference() {
+    let be = MetalBackend::new().expect("metal backend");
+    let cpu = CpuBackend::new();
+    let cases = [
+        (
+            "hd512 canvas f16",
+            AttnMask::Canvas { lo: 40 },
+            DType::F16,
+            "attention_canvas_hd512_f16kv",
+            721u64,
+        ),
+        (
+            "hd512 canvas f32",
+            AttnMask::Canvas { lo: 40 },
+            DType::F32,
+            "attention_canvas_hd512_f32",
+            724,
+        ),
+        (
+            "hd512 bidir swa f16",
+            AttnMask::BidirectionalSwa(32),
+            DType::F16,
+            "attention_canvas_hd512_f16kv",
+            727,
+        ),
+    ];
+    let (rows, kv_len, nh, nkv, hd) = (17usize, 136usize, 4usize, 1usize, 512usize);
+    for (what, mask, kv, expected_kern, seed) in cases {
+        let cache = |v: &[f32]| {
+            if kv == DType::F16 {
+                f16_bytes(v)
+            } else {
+                f32_bytes(v)
+            }
+        };
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], kv));
+        let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], kv));
+        let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        g.push(Op::Attention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask,
+            pos: 0,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        let bound = vec![
+            (q, f32_bytes(&rand_f32(rows * nh * hd, seed))),
+            (kc, cache(&rand_f32(kv_len * nkv * hd, seed + 1))),
+            (vc, cache(&rand_f32(kv_len * nkv * hd, seed + 2))),
+        ];
+        let out_n = rows * nh * hd;
+        let want = run(&cpu, &g, &bound, dst, out_n);
+        be.observe_dispatches(true);
+        let got = run(&be, &g, &bound, dst, out_n);
+        be.assert_kernel_dispatched(expected_kern);
+        be.observe_dispatches(false);
+        assert_close(&want, &got, 1e-4, what);
+    }
+}
+
+/// `head_dim > 512` is still cleanly refused with `Error::Unsupported` on both causal and
+/// bidirectional attention (shader `MAX_HD` / `MAXHD` cap is 512).
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_hd_above_512_is_refused() {
+    let be = MetalBackend::new().expect("metal backend");
+    for (what, mask) in [
+        ("causal", AttnMask::Causal),
+        ("canvas", AttnMask::Canvas { lo: 0 }),
+    ] {
+        let (rows, kv_len, nh, nkv, hd) = (2usize, 4usize, 2usize, 1usize, 544usize);
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+        let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        g.push(Op::Attention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask,
+            pos: 0,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        let q_buf = be
+            .alloc(rows * nh * hd * 4, BufferUsage::Activations)
+            .unwrap();
+        let k_buf = be
+            .alloc(kv_len * nkv * hd * 2, BufferUsage::Activations)
+            .unwrap();
+        let v_buf = be
+            .alloc(kv_len * nkv * hd * 2, BufferUsage::Activations)
+            .unwrap();
+        let d_buf = be
+            .alloc(rows * nh * hd * 4, BufferUsage::Activations)
+            .unwrap();
+        let mut binds = Bindings::new();
+        binds.bind(q, q_buf.as_ref());
+        binds.bind(kc, k_buf.as_ref());
+        binds.bind(vc, v_buf.as_ref());
+        binds.bind(dst, d_buf.as_ref());
+        let plan = be.compile(&g).unwrap();
+        let err = be
+            .execute(plan.as_ref(), &binds)
+            .expect_err(&format!("{what}: hd=544 must be refused"));
+        assert!(
+            matches!(err, infr_core::Error::Unsupported(_)),
+            "{what}: expected Error::Unsupported, got {err:?}"
+        );
+    }
+}

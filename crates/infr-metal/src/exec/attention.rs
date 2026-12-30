@@ -870,9 +870,9 @@ impl MetalBackend {
             ref bd,
             ..
         } = a;
-        if hd > 256 {
+        if hd > 512 {
             return Err(Error::Unsupported(format!(
-                "metal attention: bidirectional head_dim {hd} exceeds split kernel cap 256"
+                "metal attention: bidirectional head_dim {hd} exceeds split kernel cap 512"
             )));
         }
         let split32_name = if f16 {
@@ -880,10 +880,11 @@ impl MetalBackend {
         } else {
             "attention_canvas32_f32"
         };
-        let split_name = if f16 {
-            "attention_canvas_f16kv"
-        } else {
-            "attention_canvas_f32"
+        let split_name = match (f16, hd > 256) {
+            (true, true) => "attention_canvas_hd512_f16kv",
+            (true, false) => "attention_canvas_f16kv",
+            (false, true) => "attention_canvas_hd512_f32",
+            (false, false) => "attention_canvas_f32",
         };
         // Same threadgroup-cap gating as the ordinary split32/split kernels below
         // (maxTotalThreadsPerThreadgroup is per-pipeline; a paravirtual/CI device can
@@ -1024,6 +1025,12 @@ impl MetalBackend {
             pos: pos as usize,
             kv_cap_rows,
         };
+        let split_kern = match (f16, hd > 256) {
+            (true, true) => "attnsplit_hd512_f16kv",
+            (true, false) => "attnsplit_f16kv",
+            (false, true) => "attnsplit_hd512_f32",
+            (false, false) => "attnsplit_f32",
+        };
         let choice = policy::select_attention(&shape, |pipe| -> Result<bool> {
             use policy::AttnPipe as P;
             Ok(match pipe {
@@ -1038,14 +1045,7 @@ impl MetalBackend {
                     },
                     1024,
                 )?,
-                P::Split => fits(
-                    if f16 {
-                        "attnsplit_f16kv"
-                    } else {
-                        "attnsplit_f32"
-                    },
-                    256,
-                )?,
+                P::Split => fits(split_kern, 256)?,
             })
         })?;
         use policy::AttnKernel as K;
@@ -1063,10 +1063,9 @@ impl MetalBackend {
             (K::Flash, _) => "attnflash_f16kv",
             (K::Vec, _) => vec_kern.expect("Vec is chosen only for a named pipeline"),
             (K::Split32, true) => "attnsplit32_f16kv",
-            (K::Split, true) => "attnsplit_f16kv",
+            (K::Split, _) => split_kern,
             (K::Plain, true) => "attention_f16kv",
             (K::Split32, false) => "attnsplit32_f32",
-            (K::Split, false) => "attnsplit_f32",
             (K::Plain, false) => "attention_f32",
         };
         let pso = self.pipelines.get(kern)?;

@@ -384,7 +384,7 @@ kernel void NAME(device const float* q   [[buffer(0)]],                         
     uint h = tg % p.n_head;                                                                       \
     uint group = p.n_head / p.n_kv;                                                               \
     uint kvh = h / group;                                                                         \
-    uint qb = tg * p.head_dim;                                                                    \
+    ulong qb = (ulong)tg * p.head_dim;                                                            \
     uint abs = p.pos + ti;                                                                        \
     uint lo = (p.window > 0u && abs + 1u > p.window) ? (abs + 1u - p.window) : 0u;                \
                                                                                                   \
@@ -436,6 +436,8 @@ kernel void NAME(device const float* q   [[buffer(0)]],                         
 
 ATTNSPLIT_KERNEL(attnsplit_f32, float, 8u, 256u)
 ATTNSPLIT_KERNEL(attnsplit_f16kv, half, 8u, 256u)
+ATTNSPLIT_KERNEL(attnsplit_hd512_f32, float, 8u, 512u)
+ATTNSPLIT_KERNEL(attnsplit_hd512_f16kv, half, 8u, 512u)
 ATTNSPLIT_KERNEL(attnsplit32_f32, float, 32u, 128u)
 ATTNSPLIT_KERNEL(attnsplit32_f16kv, half, 32u, 128u)
 
@@ -493,7 +495,7 @@ kernel void NAME(device const float* q     [[buffer(0)]],                       
     uint h = tg % p.n_head;                                                                        \
     uint group = p.n_head / p.n_kv;                                                                \
     uint kvh = h / group;                                                                          \
-    uint qb = tg * p.head_dim;                                                                     \
+    ulong qb = (ulong)tg * p.head_dim;                                                             \
     uint qpos = p.pos + ti;                                                                        \
     uint lo = 0u;                                                                                  \
     uint hi = p.kv_len;                                                                            \
@@ -515,7 +517,7 @@ kernel void NAME(device const float* q     [[buffer(0)]],                       
     for (uint t = 0; t < MAXHD / 32u; t++) acc[t] = 0.0f;                                          \
     float m = -INFINITY, l = 0.0f;                                                                 \
     for (uint j = lo + sgid; j < hi; j += NSG) {                                                   \
-        uint kb = (j * p.n_kv + kvh) * p.head_dim;                                                 \
+        ulong kb = ((ulong)j * p.n_kv + kvh) * p.head_dim;                                         \
         float part = 0.0f;                                                                         \
         for (uint d = lane; d < p.head_dim; d += 32u) part += q[qb + d] * (float)k[kb + d];        \
         float sc = simd_sum(part) * p.scale;                                                       \
@@ -569,6 +571,8 @@ kernel void NAME(device const float* q     [[buffer(0)]],                       
 
 ATTNSPLIT_CANVAS_KERNEL(attention_canvas_f32, float, 8u, 256u)
 ATTNSPLIT_CANVAS_KERNEL(attention_canvas_f16kv, half, 8u, 256u)
+ATTNSPLIT_CANVAS_KERNEL(attention_canvas_hd512_f32, float, 8u, 512u)
+ATTNSPLIT_CANVAS_KERNEL(attention_canvas_hd512_f16kv, half, 8u, 512u)
 ATTNSPLIT_CANVAS_KERNEL(attention_canvas32_f32, float, 32u, 128u)
 ATTNSPLIT_CANVAS_KERNEL(attention_canvas32_f16kv, half, 32u, 128u)
 

@@ -10,10 +10,3 @@
 - **Never run through a model on the new math:** the final-logit softcap, MTP's
   `ArgmaxProb`, `MoeSharedExpertAdd`, diffusion with self-conditioning. The ops
   themselves are in `op_hashes.rs`.
-- **MoE chunk-height identity on Linux:**
-  `cpu_rows_give_the_same_bits_in_any_chunks` passed on Windows; no Linux run is
-  recorded. It is ignored and loads ERNIE-4.5-21B-A3B, then Qwen3-30B-A3B.
-
-Not reviewed: `Op::MoeFfn` at several rows against one, beyond the V4 fixtures
-and `expert_gemm_range_matches_the_single_token_kernels_bitwise`; and
-`Op::Linear` on paged weights.

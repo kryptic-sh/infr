@@ -226,7 +226,8 @@ and how:
   bits in everything the last position and the decode steps write, at heights
   512, 7, 3 and 1, on Qwen3, gemma-3, Qwen3.5, LFM3, ERNIE-4.5 and SmolLM3 and
   on the synthetic LFM3 file in CI, and since one-row `Op::MoeFfn` takes int8
-  activations (2026-11-18) on ERNIE-4.5-21B-A3B and Qwen3-30B-A3B (Windows).
+  activations (2026-11-18) on ERNIE-4.5-21B-A3B and Qwen3-30B-A3B (Windows and
+  Linux).
 - **Windows and Linux** reproduce all of the above with the same values. aarch64
   runs the scalar kernels and, for Q4_K, Q6_K and Q8_0, the NEON `dotprod`
   kernels (below); CI's macOS jobs run `tier_tests` and `op_hashes` at both
@@ -1695,8 +1696,8 @@ tier was run on **[ran]**: every kernel family and the op suite at each tier,
 thread counts 1 to 33, prefill chunk heights for six cached dense families. Its
 listed exception was `Op::MoeFfn` across row counts; one row has taken the int8
 expert kernels since 2026-11-18, and ERNIE-4.5-21B-A3B and Qwen3-30B-A3B are
-bit-identical at the same heights on Windows **[ran]** (WSL not run). L3 **[ran,
-CI 2026-11-17]**: on `macos-15` (aarch64) the op suite, the math grid hashes and
+bit-identical at the same heights on Windows and Linux **[ran]**. L3 **[ran, CI
+2026-11-17]**: on `macos-15` (aarch64) the op suite, the math grid hashes and
 `mul_add_exact` passed in the normal test job, and the goldens subset
 (Qwen3-0.6B, Qwen3.5-0.8B) reproduced the same hashes as Linux and Windows; that
 step is now required. Not run there: the other goldens, the exhaustive math

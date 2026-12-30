@@ -20,11 +20,13 @@
 //! Run: `cargo nextest run -p infr-cpu --test linear_batch_identity`
 
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Plan};
+use infr_core::blockio::{BlockDesc, BlockIo};
 use infr_core::config::{Config, CpuCfg, KernelCfg};
 use infr_core::decode_spec::{WEIGHT_QUANTS, block_spec};
 use infr_core::graph::{Graph, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 use infr_cpu::CpuBackend;
+use infr_cpu::paged::{MIN_PAGED_BYTES, Pageable, PagedWeights, Reads, plan_pools};
 use std::sync::Arc;
 
 /// Prefill row counts: 2 to 5 (both sides of the packed K-quant GEMM's token tile and of Q6_K's
@@ -609,4 +611,231 @@ fn first_token_spikes_keep_the_rest_of_their_32_block() {
         checked >= 13,
         "only {checked} dtypes take 32-element int8 activations at width {in_f}"
     );
+}
+
+struct MemIo {
+    bytes: Vec<u8>,
+}
+
+impl BlockIo for MemIo {
+    fn read_block(&self, desc: &BlockDesc, dst: &mut [u8]) -> infr_core::error::Result<()> {
+        let mut at = 0;
+        for e in &desc.extents {
+            let o = e.offset as usize;
+            dst[at..at + e.len].copy_from_slice(&self.bytes[o..o + e.len]);
+            at += e.len;
+        }
+        Ok(())
+    }
+}
+
+/// Output feature count >= `MIN_PAGED_BYTES` with `out_f % 8 == 3` so both packed/tiled 8-row
+/// groups and remainder/tail rows run.
+fn paged_out_f(dt: DType, in_f: usize) -> usize {
+    let row_bytes = infr_gguf::nbytes(dt, in_f);
+    let min_rows = MIN_PAGED_BYTES.div_ceil(row_bytes).max(11);
+    min_rows + ((11 - (min_rows % 8)) % 8)
+}
+
+/// Build and run a two-weight `Op::Linear` graph on `be` using either resident or paged weights,
+/// returning `(y0, y1)` concatenated.
+fn run_two_linears(
+    be: &CpuBackend,
+    dt: DType,
+    dims: [usize; 3],
+    pairs: [(&[f32], &dyn Buffer); 2],
+) -> Vec<f32> {
+    let [m, in_f, out_f] = dims;
+    let [(x0, w0), (x1, w1)] = pairs;
+    let mut g = Graph::new();
+    let x0_id = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let x1_id = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let w0_id = g.weight(TensorDesc::new(vec![out_f, in_f], dt));
+    let w1_id = g.weight(TensorDesc::new(vec![out_f, in_f], dt));
+    let y0_id = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    let y1_id = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x: x0_id,
+        weight: w0_id,
+        dst: y0_id,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    g.push(Op::Linear {
+        x: x1_id,
+        weight: w1_id,
+        dst: y1_id,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    let plan = be.compile(&g).expect("compile");
+    let bx0 = be
+        .alloc(m * in_f * 4, BufferUsage::Activations)
+        .expect("alloc x0");
+    let bx1 = be
+        .alloc(m * in_f * 4, BufferUsage::Activations)
+        .expect("alloc x1");
+    let by0 = be
+        .alloc(m * out_f * 4, BufferUsage::Readback)
+        .expect("alloc y0");
+    let by1 = be
+        .alloc(m * out_f * 4, BufferUsage::Readback)
+        .expect("alloc y1");
+    be.upload(bx0.as_ref(), bytemuck::cast_slice(x0))
+        .expect("upload x0");
+    be.upload(bx1.as_ref(), bytemuck::cast_slice(x1))
+        .expect("upload x1");
+    let mut binds = Bindings::new();
+    binds.bind(x0_id, bx0.as_ref());
+    binds.bind(x1_id, bx1.as_ref());
+    binds.bind(w0_id, w0);
+    binds.bind(w1_id, w1);
+    binds.bind(y0_id, by0.as_ref());
+    binds.bind(y1_id, by1.as_ref());
+    be.execute(plan.as_ref(), &binds).expect("execute");
+    let mut out = vec![0f32; 2 * m * out_f];
+    be.download(
+        by0.as_ref(),
+        bytemuck::cast_slice_mut(&mut out[..m * out_f]),
+    )
+    .expect("download y0");
+    be.download(
+        by1.as_ref(),
+        bytemuck::cast_slice_mut(&mut out[m * out_f..]),
+    )
+    .expect("download y1");
+    out
+}
+
+/// `Op::Linear` on host-paged weights (`CpuBackend::paged_weight`, `PagedWeights`) matches
+/// resident weights bit for bit (`to_bits()`) across representative dtypes (`F32`, `F16`, `Q4_0`,
+/// `Q8_0` 256- and 32-block, `Q4_K`, `Q6_K`), single-row (`rows = 1`) and batched (`rows = 9`),
+/// and thread counts (`1` vs `4`), with active pager eviction between the two weights.
+#[test]
+fn paged_linear_matches_resident_bitwise_across_dtypes_rows_and_threads() {
+    let cases = [
+        (DType::F32, 512usize),
+        (DType::F16, 512),
+        (DType::Q4_0, 512),
+        (DType::Q8_0, 512),
+        (DType::Q8_0, 288),
+        (DType::Q4K, 512),
+        (DType::Q6K, 512),
+    ];
+    for (ci, &(dt, in_f)) in cases.iter().enumerate() {
+        let out_f = paged_out_f(dt, in_f);
+        let w0_bytes = weight(dt, in_f, out_f, 0x41 + ci as u32 * 2);
+        let w1_bytes = weight(dt, in_f, out_f, 0x42 + ci as u32 * 2);
+        let slot_bytes = w0_bytes.len();
+        assert_eq!(slot_bytes, w1_bytes.len());
+        assert!(
+            slot_bytes >= MIN_PAGED_BYTES,
+            "{dt:?} in_f={in_f}: {slot_bytes} < MIN_PAGED_BYTES"
+        );
+        let mut file = Vec::with_capacity(2 * slot_bytes);
+        file.extend_from_slice(&w0_bytes);
+        file.extend_from_slice(&w1_bytes);
+        let io = Arc::new(MemIo { bytes: file });
+        let pageables = [
+            Pageable {
+                nbytes: slot_bytes,
+                reads: Reads::Whole,
+            },
+            Pageable {
+                nbytes: slot_bytes,
+                reads: Reads::Whole,
+            },
+        ];
+        // One slot for two weights forces eviction on every op transition.
+        let plans = plan_pools(slot_bytes, &pageables);
+        assert_eq!(plans.len(), 1, "{dt:?}: expected one pool");
+        assert_eq!(plans[0].n_slots, 1, "{dt:?}: expected one slot");
+
+        let res_be = CpuBackend::new_with(Arc::new(Config::default()));
+        let w0_res = res_be
+            .alloc(slot_bytes, BufferUsage::Weights)
+            .expect("alloc res w0");
+        let w1_res = res_be
+            .alloc(slot_bytes, BufferUsage::Weights)
+            .expect("alloc res w1");
+        res_be
+            .upload(w0_res.as_ref(), &w0_bytes)
+            .expect("upload w0");
+        res_be
+            .upload(w1_res.as_ref(), &w1_bytes)
+            .expect("upload w1");
+
+        for m in [1usize, 9] {
+            let x0: Vec<f32> = (0..m).flat_map(|r| act_row(r, in_f)).collect();
+            let x1: Vec<f32> = (0..m).flat_map(|r| act_row(r + 3, in_f)).collect();
+            let want = run_two_linears(
+                &res_be,
+                dt,
+                [m, in_f, out_f],
+                [(&x0, w0_res.as_ref()), (&x1, w1_res.as_ref())],
+            );
+            assert!(
+                want.iter().any(|&v| v != 0.0) && want.iter().all(|v| v.is_finite()),
+                "{dt:?} in_f={in_f} m={m}: unexpected resident output"
+            );
+
+            for threads in [1usize, 4] {
+                let store =
+                    Arc::new(PagedWeights::new(&plans, io.clone(), None).expect("paged store"));
+                let id0 = store
+                    .register(&[(0, slot_bytes)])
+                    .expect("reg w0")
+                    .expect("paged w0");
+                let id1 = store
+                    .register(&[(slot_bytes as u64, slot_bytes)])
+                    .expect("reg w1")
+                    .expect("paged w1");
+                let be = CpuBackend::new_with(Arc::new(Config::default()));
+                let w0_paged = be.paged_weight(store.clone(), id0, slot_bytes);
+                let w1_paged = be.paged_weight(store.clone(), id1, slot_bytes);
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .expect("rayon pool");
+                pool.install(|| {
+                    for pass in 0..2 {
+                        let got = run_two_linears(
+                            &be,
+                            dt,
+                            [m, in_f, out_f],
+                            [(&x0, w0_paged.as_ref()), (&x1, w1_paged.as_ref())],
+                        );
+                        assert_eq!(
+                            be.pool_threads(),
+                            Some(threads),
+                            "{dt:?} in_f={in_f} m={m} threads={threads}: pool size mismatch"
+                        );
+                        for (idx, (&g, &w)) in got.iter().zip(&want).enumerate() {
+                            assert_eq!(
+                                g.to_bits(),
+                                w.to_bits(),
+                                "{dt:?} in_f={in_f} m={m} threads={threads} pass={pass} idx={idx}: \
+                                 paged {g:e} ({:#010x}) != resident {w:e} ({:#010x})",
+                                g.to_bits(),
+                                w.to_bits()
+                            );
+                        }
+                    }
+                });
+                let evictions: u64 = store
+                    .pool_stats()
+                    .iter()
+                    .map(|p| p.stats.pager.evictions)
+                    .sum();
+                assert!(
+                    evictions > 0,
+                    "{dt:?} in_f={in_f} m={m} threads={threads}: pager never evicted"
+                );
+            }
+        }
+    }
 }

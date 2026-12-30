@@ -23,13 +23,6 @@ and parity-tested on CPU + Vulkan (and typechecked on Metal). What is left:
   `rows × 24` floats of work, so it is unlikely to matter; `hyper_post` writes
   `rows × hc × n_embd` and is the one to measure first. Nothing here is
   measured.
-- **`hc_mult` is capped at `HYPER_CONNECT_MAX_MULT`** by a host check in each
-  backend, and the kernels size a private array by their own copy of it.
-  `adapter::tests::shader_bounds::hyper_mix_bound_matches_host` fails if
-  `hyper_mix.comp`'s `HC_MAX` drifts from the Rust constant; the MSL copy in
-  `elementwise_norms.metal` has no such test (Metal is not built on the Linux
-  box, so the test would have to live in `infr-metal` and run on the macOS CI
-  job).
 - **`n_iter` is not exercised above 40, and `eps` only at 1e-6 / 1e-2.** The
   real V4 values come from `{arch}.hyper_connection.sinkhorn_iterations` and
   `.epsilon`, neither of which has been recorded from a real GGUF (the op is

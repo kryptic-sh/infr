@@ -972,3 +972,55 @@ fn rope_sincos_max_matches_core_rope_angle_max_and_no_shader_uses_pow_on_theta()
         "attention.metal must read host rope_freqs instead of shader pow(p.theta, ...)"
     );
 }
+
+/// Read a `constant [constexpr] uint <name> = <integer>[u];` back out of MSL source. Panics when
+/// the declaration is missing or malformed so shader drift fails the test instead of passing
+/// silently.
+fn msl_const_u32(src: &str, name: &str) -> u32 {
+    for line in src.lines() {
+        let code = line.split("//").next().unwrap_or("").trim();
+        let Some(rest) = code.strip_prefix("constant ") else {
+            continue;
+        };
+        let rest = rest.strip_prefix("constexpr ").unwrap_or(rest).trim_start();
+        let Some(rest) = rest.strip_prefix("uint ") else {
+            continue;
+        };
+        let Some((lhs, rhs)) = rest.split_once('=') else {
+            continue;
+        };
+        if lhs.trim() == name {
+            let val = rhs.trim().trim_end_matches(';').trim();
+            return val
+                .strip_suffix('u')
+                .unwrap_or(val)
+                .parse()
+                .unwrap_or_else(|e| panic!("`{name} = {val}` is not a u32: {e}"));
+        }
+    }
+    panic!("`constant [constexpr] uint {name}` not found in the shader source");
+}
+
+/// `elementwise_norms.metal` uses `HC_MAX` in two kernels guarded by `HYPER_CONNECT_MAX_MULT` on
+/// the host: `hyper_mix_one` has no bounds check on `m[HC_MAX*HC_MAX]` (wider admitted streams
+/// read/write past the private array), whereas `altup_predict_f32` guards `xv[HC_MAX]` with
+/// `if (p.n_altup <= HC_MAX)` so raising the host bound without `HC_MAX` silently sends
+/// `HC_MAX < n_altup <= HYPER_CONNECT_MAX_MULT` into the non-in-place-safe `else` branch and
+/// corrupts `dst == x`.
+#[test]
+fn hyper_mix_bound_matches_host() {
+    let src = include_str!("../shaders/elementwise_norms.metal");
+    assert_eq!(
+        msl_const_u32(src, "HC_MAX"),
+        infr_core::graph::HYPER_CONNECT_MAX_MULT,
+        "elementwise_norms.metal's HC_MAX drifted from HYPER_CONNECT_MAX_MULT"
+    );
+    assert!(
+        src.contains("float m[HC_MAX*HC_MAX];"),
+        "elementwise_norms.metal's hyper_mix matrix is no longer sized by HC_MAX"
+    );
+    assert!(
+        src.contains("float xv[HC_MAX];"),
+        "elementwise_norms.metal's altup_predict cache is no longer sized by HC_MAX"
+    );
+}

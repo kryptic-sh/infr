@@ -429,7 +429,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Streamed qwen35 prefill runs layer-major with no test](deltanet-layer-major-untested.md)
 - [Dependencies held back at an old major version](dependency-majors-waiting.md)
 - [The twin-build error path is only tested in part](dispatch-base-twin-test.md)
-- [A one-layer DeepSeek V4 fixture with `hc_mult = 1`](dsv4-hc1-fixture.md)
 - [Catch out-of-bounds and freed-buffer bugs in the shaders](gpu-memory-safety-net.md)
 - [Int8 tests that expect an int8 decode kernel or a variable](int8-tests-other-cards.md)
 - [The llama.cpp logit check passes a wrong ERNIE graph](llama-debug-oracle-bounds.md)

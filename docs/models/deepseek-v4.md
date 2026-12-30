@@ -594,10 +594,16 @@ What binds the emit and every later change:
   "What the Hadamard rotation actually gates").
 - **No scatter is needed [I]:** committed rows are consecutive and the persisted
   ring rows are at most two contiguous runs.
-- **Still owed:** a one-layer `hc_mult = 1` fixture for from-definition checks
-  (llama.cpp asserts `hc_mult == 4`), checkable only against a hand computation;
-  [`dsv4-hc1-fixture`](../backlog/dsv4-hc1-fixture.md). The compressor's ops are
-  checked alone instead.
+- **One-layer `hc_mult = 1` from-definition check:** llama.cpp asserts
+  `hc_mult == 4`, so `hc_mult = 1` cannot be checked against it.
+  `synthetic_deepseek4_hc1_ratio0_matches_definition`,
+  `synthetic_deepseek4_hc1_csa_matches_definition`, and
+  `synthetic_deepseek4_hc1_hca_matches_definition` (in
+  `crates/infr-llama/tests/synthetic_deepseek2/deepseek4_hc1.rs`) build
+  one-layer `hc_mult = 1` synthetic fixtures for each tier and check every
+  prefill and decode position's logits on `infr-cpu` (F32 and default F16
+  caches) against a host computation written from the mathematical definition,
+  alongside the stand-alone compressor op tests.
 - **No self-blessed lock on the ratio-0 logits.** A temporary test once wrote
   the bit patterns of four ratio-0 fixtures (`PROMPT`; windows 1 and 3 at a
   40-token prompt; hash-routed) on CPU, Vulkan0 and Vulkan1, and a changed tree

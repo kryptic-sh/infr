@@ -604,6 +604,7 @@ fn synthetic_deepseek2_names_the_settings_it_leaves_out() {
 mod deepseek2;
 mod deepseek32;
 mod deepseek4;
+mod deepseek4_hc1;
 mod llama_cpp_oracle;
 mod mistral3;
 mod mistral3_vulkan;

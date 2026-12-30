@@ -27,11 +27,11 @@ the deeper reference.
 
 Where things live: `contributing/` (project-wide commands, workflow, engineering
 rules, and lessons learned linked from `AGENTS.md`), `models/` (one doc per
-model family and the recipe for a new one), `backends/` (the Metal and
-integrated-GPU pages), `perf/` (measurements, benchmarking and the per-device
-pages), `internals/` (machinery shared across backends), `testing/` (the
-tolerance gate, fixtures, oracles, CI), `plan/` (plans still to build) and, at
-the top level, `setup.md`, `architecture.md`, `config.md`, `kernel-tuning.md`
+model family and the recipe for a new one), `backends/` (the Vulkan, CPU, Metal,
+and integrated-GPU pages), `perf/` (measurements, benchmarking and the
+per-device pages), `internals/` (machinery shared across backends), `testing/`
+(the tolerance gate, fixtures, oracles, CI), `plan/` (plans still to build) and,
+at the top level, `setup.md`, `architecture.md`, `config.md`, `kernel-tuning.md`
 (with `kernel-tuning/`), `server.md` (user-facing reference) and
 `sponsoring.md`.
 
@@ -100,6 +100,14 @@ the top level, `setup.md`, `architecture.md`, `config.md`, `kernel-tuning.md`
 - [hardware-features.md](hardware-features.md): hardware features, extensions,
   and ISA tiers across Vulkan, Metal, and CPU — support status, target hardware,
   tuning flags, and testing status.
+- [backends/vulkan.md](backends/vulkan.md): the Vulkan GPU backend
+  (`infr-vulkan`) architecture — capability probing, BDA arenas and UMA
+  placement, submit/work-bound splitting, decode replay, shaders, tuning, and
+  multi-GPU.
+- [backends/cpu.md](backends/cpu.md): the CPU reference and production backend
+  (`infr-cpu`) — zero-copy mmap and bounded arena paging, SIMD tiers and the
+  `CAPPED` bit-identity contract, `Q8`/`Q8x32` outlier splitting, `SpinPool`,
+  and prefill cache blocking.
 - [backends/metal.md](backends/metal.md): the Apple GPU backend (`infr-metal`)
   architecture and its decode-parity campaign.
 - [backends/igpu.md](backends/igpu.md): the integrated-GPU correctness campaign,

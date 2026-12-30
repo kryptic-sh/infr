@@ -1,7 +1,7 @@
 # CI platform matrix
 
-**Landed.** What CI does now, and the two things that deliberately stayed
-single-platform.
+What CI runs on each platform, why the single-platform jobs stay
+single-platform, and the traps to know before editing `.github/workflows/`.
 
 ## The matrix
 
@@ -20,18 +20,19 @@ so a broken setup is reported once. One job per OS, rather than a job per check,
 keeps the number of concurrent jobs and the runner starts, checkouts and
 toolchain installs down, and one platform's failure never hides another's.
 
-| Job       | `rust-checks` runs                                                                                        | Steps after it                                                    |
-| --------- | --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
-| `linux`   | fmt, doc (intra-doc links), audit, machete, clippy and two clippy feature sets, build, nextest, doc tests | the planted-bug CPU demonstration                                 |
-| `windows` | clippy, build, nextest, doc tests                                                                         | the two CPU goldens                                               |
-| `macos`   | clippy, build, nextest, doc tests                                                                         | Metal parity suite, goldens, kernel timings, packaging, CPU bench |
+| Job       | `rust-checks` runs                                                                                        | Steps after it                                                                                                    |
+| --------- | --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `linux`   | fmt, doc (intra-doc links), audit, machete, clippy and two clippy feature sets, build, nextest, doc tests | the planted-bug CPU demonstration                                                                                 |
+| `windows` | clippy, build, nextest, doc tests                                                                         | the two CPU goldens and three `/v1/completions` real-model tests                                                  |
+| `macos`   | clippy, build, nextest, doc tests                                                                         | Metal parity suite, Metal doc tests, two CPU goldens and three completions tests, kbench, dist dry run, CPU bench |
 
 The two clippy feature sets (`infr-llama/mutations`, and `profile` on
 `infr-cli`) are Linux only: the code is the same on every platform. The `macos`
 job runs clippy, the workspace tests and the Metal suite on a single runner, so
 macOS pays one runner start, checkout, toolchain and cache restore instead of
-several. It also packages the Apple release target (see below) and, on pushes to
-`main` and manual runs, runs the informational CPU bench (`infr bench`, scalar
+several. It also runs `kernels::bench` (`kbench:`, scalar against NEON),
+packages the Apple release target (see below) and, on pushes to `main` and
+manual runs, runs the informational CPU bench (`mbench:`, `infr bench`, scalar
 against NEON) on the aarch64 packaging step's binary. The job's single
 rust-cache entry is saved from `main` only, and the packaging builds go to a
 target directory outside `target/`, so the entry holds no packaging artifacts
@@ -63,14 +64,20 @@ build jobs skips a release.
 
 ## Single-platform jobs, and why
 
-- **`cpu-goldens`** asserts exact-token FNV hashes against real models. Commit
-  `273f8d4` records that `cpu_golden_qwen35`'s hash was not reproducible between
-  the GitHub x86 runner and the dev box — same OS, same ISA family, different
-  microarchitecture, coherent output, different tokens. Fanning that across
-  three platforms multiplies a known-flaky check. The fix is
-  [synthetic-models.md](synthetic-models.md): tolerance-scored logit goldens on
-  synthetic fixtures are portable by construction. **That plan is the enabler
-  for model-level coverage on all three platforms.**
+- **`cpu-goldens`** asserts exact-token FNV hashes against real models in
+  release (`gemma-3-1b-it`, `Qwen3-0.6B`, and `Qwen3.5-0.8B`, ~1.7 GB total),
+  together with six real-model `infr-cli` serve/template tests and
+  `infr-llama --lib` under `INFR_TEST_REQUIRE_MODELS=1`. Before
+  [`infr_core::math`](../internals/math.md) established cross-platform CPU
+  bit-identity, commit `273f8d4` noted `cpu_golden_qwen35` was not portable
+  across x86 microarchitectures; today all three goldens run on Linux while
+  `windows` and `macos` run the two smaller representative goldens (`Qwen3-0.6B`
+  and `Qwen3.5-0.8B`, ~0.9 GB) plus three `/v1/completions` tests using their
+  debug build (`infr-cpu` compiles at `opt-level = 3` in dev). Keeping the full
+  three-model release suite as one Linux job avoids duplicating the larger cache
+  and cold release build on Windows and macOS;
+  [synthetic-models.md](synthetic-models.md) covers fast, model-free logit
+  tolerance checks in the main workspace suite.
 - **`macos`** runs, among its steps, the Metal parity suite, which needs a real
   Metal device and `--include-ignored`. `tests/pcache.rs`'s `--nocapture` output
   is the only place the cold-vs-warm pipeline-cache measurement is recorded for
@@ -220,8 +227,8 @@ replaces `.cargo/config.toml`'s `target-cpu=native` (see below).
   Monday, for the workflows and for the composite actions under
   `.github/actions/`, which it scans only because `directories` lists them;
   minors and patches are bumped by hand, re-resolving the tag's commit with
-  `gh api`. The shared actions are all pinned to the v0.8.0 commit of
-  `kryptic-sh/actions`. The `aur-bin` shared action
+  `gh api`. The `kryptic-sh/actions` steps are pinned to v0.9.0
+  (`crates-publish` to v0.11.1). The `aur-bin` shared action
   (`kryptic-sh/actions/aur-bin`) pins its own `mirror.gcr.io` Arch image by
   digest and runs `pacman -Sy archlinux-keyring` followed by `pacman -Su` inside
   `docker run` before generating `.SRCINFO`.
@@ -250,7 +257,8 @@ replaces `.cargo/config.toml`'s `target-cpu=native` (see below).
   names (`infr-prof-rt`, through `#[infr_prof::instrument]`) is listed under
   `[package.metadata.cargo-machete]` in its manifest with the reason.
 - **`ci-verdict` is the run's one verdict.** It needs every check job of
-  `ci.yml` (`linux`, `windows`, `macos` and `dist`'s legs are in), runs
+  `ci.yml` (`linux`, `windows`, `cpu-goldens`, `build`, `metal-check`,
+  `linux-arm-check`, `macos`, `windows-smoke`, and `dist` are in), runs
   `if: !cancelled()` (and not on a pull request's `closed` event, where every
   check job and `ci-verdict` itself are skipped) and calls
   `kryptic-sh/actions/ci-verdict`: a needed job that failed, was cancelled or

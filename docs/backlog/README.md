@@ -417,7 +417,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 ## Build, CI and tests
 
 - [Assertions weaker than the tests' names](assertions-weaker-than-names.md)
-- [Write a hub doc for the Vulkan and CPU backends](backend-doc-hubs.md)
 - [A bench test fails on a GPU time 1% over its budget](bench-budget-test-timing.md)
 - [The Actions cache is over its limit](ci-cache-over-limit.md)
 - [Run only the CI jobs a pull request needs](ci-pr-scope.md)

@@ -1749,11 +1749,72 @@ fn act_arena_reserve_covers_router_split_scratch_without_score_tile() {
     }
 }
 
+/// On a device without the score tile, the reserve covers the real Vulkan router's rows-batched
+/// split-K partials for 1-KV-head (8 and 16 Q heads, 32768 keys, 23-row turn) and 2-KV-head (16 Q
+/// heads, 131072 keys, 11-row turn) head-128 no-window models.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn act_arena_reserve_covers_head128_no_window_rows_batched_split_k() {
+    let no_tile_fixtures: Vec<&'static str> = infr_vulkan::builtin_fixture_ids()
+        .into_iter()
+        .filter_map(|(id, has_tile)| (!has_tile).then_some(id))
+        .collect();
+    assert!(!no_tile_fixtures.is_empty());
+
+    let head128_spec = |name: &'static str, n_head: usize, n_kv: usize| {
+        let base = qwen3_8b_spec();
+        let n_layer = 2;
+        ModelSpec {
+            name,
+            cfg: Config {
+                n_layer,
+                n_head,
+                n_kv,
+                n_kv_swa: n_kv,
+                n_embd: 1024,
+                n_ff: 3072,
+                n_ff_layers: vec![3072; n_layer],
+                n_layer_kv_from_start: n_layer,
+                ..base.cfg
+            },
+            ..base
+        }
+    };
+
+    let cases = [
+        (head128_spec("hd128-1kv-8q", 8, 1), 32_768usize, 23usize),
+        (head128_spec("hd128-1kv-16q", 16, 1), 32_768usize, 23usize),
+        (head128_spec("hd128-2kv-16q", 16, 2), 131_072usize, 11usize),
+    ];
+
+    for (spec, want_ctx, rows) in &cases {
+        let depth = want_ctx - rows;
+        let g = build_model_graph_for(spec, *rows, depth, *want_ctx, false);
+        for &fixture_id in &no_tile_fixtures {
+            let mut split_seen = false;
+            for &ubatch in &[*rows, 128, 256, DEFAULT_PREFILL_CHUNK] {
+                split_seen |= assert_no_tile_reserve_covers(
+                    spec, &g, *rows, *want_ctx, ubatch, fixture_id, true,
+                );
+            }
+            if fixture_id != "intel-rplu-igpu-anv" {
+                assert!(
+                    split_seen,
+                    "{} {fixture_id}: expected rows-batched split-K at rows={rows} ctx={want_ctx}",
+                    spec.name
+                );
+            }
+        }
+    }
+}
+
 /// The placement price never falls as the context or the chunk height grows, on every shape in the
 /// model list, with and without the score tile, for both reserve paths.
 #[test]
 fn reserve_price_never_falls_as_ctx_or_ubatch_grows() {
-    const CTX: [usize; 8] = [64, 128, 192, 193, 256, 257, 512, 4096];
+    const CTX: [usize; 11] = [
+        64, 128, 192, 193, 256, 257, 512, 4096, 32_768, 131_072, 262_144,
+    ];
     const UBATCH: [usize; 4] = [128, 256, 512, 1024];
     let mut failures = Vec::new();
     for spec in all_model_specs() {
@@ -1810,8 +1871,8 @@ fn reserve_price_never_falls_as_ctx_or_ubatch_grows() {
 /// both reserve paths over contexts and chunk heights.
 #[test]
 fn no_tile_price_is_never_below_tile_price_for_head128_no_window() {
-    const CTX: [usize; 8] = [64, 128, 192, 193, 256, 257, 4096, 32_768];
-    const UBATCH: [usize; 6] = [1, 23, 128, 256, 512, 1024];
+    const CTX: [usize; 10] = [64, 128, 192, 193, 256, 257, 4096, 32_768, 131_072, 262_144];
+    const UBATCH: [usize; 7] = [1, 11, 23, 128, 256, 512, 1024];
     let mut shapes: Vec<(String, Config)> = all_model_specs()
         .into_iter()
         .filter(|s| s.cfg.max_head_dim() == 128 && s.cfg.swa_window == 0)

@@ -923,35 +923,163 @@ fn a_device_without_the_score_tile_is_not_charged_for_it() {
     );
 }
 
-/// A head-128 no-window model is charged the part of a short turn's split-K partials (63 rows
-/// over the adaptive grid's 33 chunks) beyond its `nonfa_pv` room below the 256-row rung; at 256
-/// rows and up the price does not change, and at 40960 keys the 128-row price stays no larger than
-/// the 256-row one.
+/// A head-128 no-window model is charged the part of a short turn's split-K partials beyond its
+/// `nonfa_pv` room whenever the bound exceeds `nonfa_pv`; at 512 rows and up at 4096 keys the
+/// price does not change, and at 40960 keys the 128-row price stays no larger than the 256-row one.
 #[test]
-fn a_head128_model_without_a_window_prices_short_turn_split_below_256_rows() {
+fn a_head128_model_without_a_window_prices_short_turn_split_shortfall() {
     let cfg = qwen3_14b();
     let ctx = 4096usize;
-    let rows = 128u64;
     let split = 63u64 * 40 * 33 * (128 + 2) * 4;
-    let pv_extra = rows * 40 * (32 * 128 + 64);
-    let shortfall = split - pv_extra;
     for arena in [false, true] {
+        for rows in [128u64, 256] {
+            let pv_extra = rows * 40 * (32 * 128 + 64);
+            let shortfall = split - pv_extra;
+            assert_eq!(
+                reserve_pricing_tile(&cfg, ctx, rows as usize, false, arena)
+                    - reserve_pricing_tile(&cfg, ctx, rows as usize, true, arena),
+                shortfall,
+                "arena {arena}: short turn at {rows} rows"
+            );
+        }
         assert_eq!(
-            reserve_pricing_tile(&cfg, ctx, 128, false, arena)
-                - reserve_pricing_tile(&cfg, ctx, 128, true, arena),
-            shortfall,
-            "arena {arena}: short turn below 256 rows"
-        );
-        assert_eq!(
-            reserve_pricing_tile(&cfg, ctx, 256, false, arena),
-            reserve_pricing_tile(&cfg, ctx, 256, true, arena),
-            "arena {arena}: 256-row rung must be unchanged"
+            reserve_pricing_tile(&cfg, ctx, 512, false, arena),
+            reserve_pricing_tile(&cfg, ctx, 512, true, arena),
+            "arena {arena}: 512-row rung must be unchanged at 4096 keys"
         );
         assert!(
             reserve_pricing_tile(&cfg, 40_960, 128, false, arena)
                 <= reserve_pricing_tile(&cfg, 40_960, 256, false, arena),
             "arena {arena}: the 128-row price must not exceed the 256-row price at 40960 keys"
         );
+    }
+}
+
+/// A head-128 no-window shape with one KV head (8 and 16 Q heads, 32768 keys, 23-row turn below
+/// `attn_nc_fa.min_head_rows = 24`) covers the 12.25 MB / 24.49 MB rows-batched split-K partials
+/// (`23 * n_head * 128 * 130 * 4` bytes) across turn and placement chunk heights.
+#[test]
+fn a_head128_no_window_one_kv_head_covers_rows_batched_partials() {
+    let ctx = 32_768usize;
+    let turn = 23usize;
+    let batched_chunks = 128u64; // 32768 / 256
+    for (n_head, expected_partials) in [(8usize, 12_247_040u64), (16usize, 24_494_080u64)] {
+        assert_eq!(
+            expected_partials,
+            turn as u64 * n_head as u64 * batched_chunks * (128 + 2) * 4
+        );
+        let cfg = Config {
+            n_layer: 1,
+            n_head,
+            n_kv: 1,
+            head_dim: 128,
+            vocab: 151_936,
+            ..Default::default()
+        };
+        assert_eq!(
+            super::head128_split_bound(&cfg, ctx, turn),
+            expected_partials
+        );
+        assert_eq!(
+            super::head128_split_bound(&cfg, ctx, 128),
+            expected_partials
+        );
+        for arena in [false, true] {
+            for ub in [turn, 128, 256, 512, 1024] {
+                let reserve = reserve_pricing_tile(&cfg, ctx, ub, false, arena);
+                assert!(
+                    reserve >= expected_partials,
+                    "n_head={n_head} arena={arena} ub={ub}: reserve {reserve} < partials {expected_partials}"
+                );
+            }
+        }
+    }
+}
+
+/// A head-128 no-window shape with two KV heads (16 Q heads, 131072 keys, 11-row turn below
+/// `attn_nc_fa.min_head_rows = 24`) covers the 46.86 MB rows-batched split-K partials
+/// (`11 * 16 * 512 * 130 * 4` bytes) and never falls as `ubatch` grows.
+#[test]
+fn a_head128_no_window_two_kv_heads_covers_rows_batched_partials_at_depth() {
+    let ctx = 131_072usize;
+    let turn = 11usize;
+    let batched_chunks = 512u64; // 131072 / 256
+    let expected_partials = turn as u64 * 16 * batched_chunks * (128 + 2) * 4;
+    assert_eq!(expected_partials, 46_858_240);
+    let cfg = Config {
+        n_layer: 1,
+        n_head: 16,
+        n_kv: 2,
+        head_dim: 128,
+        vocab: 151_936,
+        ..Default::default()
+    };
+    assert_eq!(
+        super::head128_split_bound(&cfg, ctx, turn),
+        expected_partials
+    );
+    assert_eq!(
+        super::head128_split_bound(&cfg, ctx, 128),
+        expected_partials
+    );
+    for arena in [false, true] {
+        let mut prev = 0u64;
+        for ub in [turn, 128, 256, 512, 1024] {
+            let reserve = reserve_pricing_tile(&cfg, ctx, ub, false, arena);
+            assert!(
+                reserve >= expected_partials,
+                "arena={arena} ub={ub}: reserve {reserve} < partials {expected_partials}"
+            );
+            assert!(
+                reserve >= prev,
+                "arena={arena} ub={ub}: reserve {reserve} fell below previous {prev}"
+            );
+            prev = reserve;
+        }
+    }
+}
+
+/// A head-128 no-window model with a quantized KV cache prices `kvdeq_k`/`kvdeq_v` (33.55 MB for
+/// 16 heads, 2 KV heads at 32768 keys) independently of whether `Backend::attn_score_tile` is on.
+#[test]
+fn a_head128_no_window_prices_kvdeq_independently_of_score_tile() {
+    let cfg = Config {
+        n_layer: 2,
+        n_head: 16,
+        n_kv: 2,
+        head_dim: 128,
+        vocab: 151_936,
+        ..Default::default()
+    };
+    let ctx = 32_768usize;
+    let expected_kvdeq = (ctx * cfg.n_kv * cfg.head_dim * 2 * 2) as u64;
+    assert_eq!(expected_kvdeq, 33_554_432);
+    for score_tile in [false, true] {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(
+            PlacementPins::default().with_score_tile(score_tile),
+        ));
+        for arena in [false, true] {
+            for ub in [128usize, 1024] {
+                let f16_res = super::dense_act_reserve_for_kv(
+                    &cfg,
+                    ctx,
+                    ub,
+                    arena,
+                    false,
+                    DType::F16,
+                    DType::F16,
+                );
+                for dt in [DType::Q8_0, DType::Q4_0, DType::Bf16, DType::Turbo3] {
+                    let quant_res =
+                        super::dense_act_reserve_for_kv(&cfg, ctx, ub, arena, false, dt, dt);
+                    assert_eq!(
+                        quant_res - f16_res,
+                        expected_kvdeq,
+                        "score_tile={score_tile} arena={arena} ub={ub} dt={dt:?}: kvdeq delta mismatch"
+                    );
+                }
+            }
+        }
     }
 }
 

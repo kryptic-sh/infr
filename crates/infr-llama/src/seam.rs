@@ -155,7 +155,7 @@ pub(crate) use moe_promote::{MoePromotion, promote_moe_expert_layer};
 #[cfg(all(test, not(target_os = "macos")))]
 use placement::vram_settle_reads;
 #[cfg(test)]
-use placement::{ACT_RESERVE_PAD, default_ubatch_rows};
+use placement::{ACT_RESERVE_PAD, default_ubatch_rows, head128_split_bound};
 #[cfg(test)]
 pub(crate) use placement::{
     DENSE_UBATCH_LADDER, HOST_LAYER_MAJOR_MIN_ROWS, NONFA_TILE_BIND_MAX_BYTES,

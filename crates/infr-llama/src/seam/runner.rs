@@ -23,6 +23,7 @@ use anyhow::{Result as AResult, anyhow};
 use build::BuildCx;
 use decode::{Drive, drive};
 pub(super) use denoise::canvas_in_graph;
+pub(super) use denoise::prepare_denoise;
 use denoise::{DenoiseCtx, denoise_forward};
 pub(super) use drafter::scatter_d2t_logits;
 
@@ -762,6 +763,8 @@ pub fn generate_dense_backend_bound(
         cached,
         written_end,
         denoise_cache,
+        #[cfg(test)]
+        denoise_plan_builds,
         self_cond_w,
         sc_embt,
         sc_ping,
@@ -956,6 +959,8 @@ pub fn generate_dense_backend_bound(
             bufs,
             written_end,
             denoise_cache,
+            #[cfg(test)]
+            denoise_plan_builds,
             self_cond_w,
             sc_embt,
             sc_ping,

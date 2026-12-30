@@ -3,6 +3,11 @@
 `infr bench` matches `llama-bench`'s `-p`/`-n`/`-d`/`-r` flags, so the two are
 directly comparable. Pipelines are compiled and GPU state is first-touched at
 model load (`Llama::warmup`), so timing measures compute, not one-time setup.
+DiffusionGemma's one-time session state (the host `token_embd` table, the
+self-conditioning weights, the denoise plans and per-session buffers) is built
+by `DiffusionGemmaSession::prepare` before the reps and reported as
+`setup <secs>` (`setup_secs` in `--json`), excluded from every rate; see
+[`docs/models/diffusion-gemma.md`](../models/diffusion-gemma.md#benchmarking).
 **Run benchmarks one at a time** — concurrent GPU work skews results.
 
 ```bash
@@ -668,7 +673,8 @@ fallback caveat). It prints two rows instead of the usual pp/tg matrix:
 `dg-step` (in-step-parallel tok/s ratio — the apples-to-apples number, since
 both implementations run entropy-bound and take a different number of denoise
 steps) and `dg-e2e` (informational end-to-end tok/s, each side's own step count
-folded into the row so the mismatch is visible). Details in
+folded into the row so the mismatch is visible; infr's side also shows the
+one-time `setup` time, excluded from both rates). Details in
 [`docs/models/diffusion-gemma.md`](../models/diffusion-gemma.md).
 
 Useful knobs: `--temp` / `--top-k` / `--top-p` (sampling; `--temp 0` → greedy),

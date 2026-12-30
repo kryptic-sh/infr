@@ -20,6 +20,11 @@ pub struct DgBenchResult {
     /// Directly comparable to llama.cpp's own `llama-diffusion-cli` "in-step parallel N tok/s".
     pub parallel_ts: f64,
     pub steps: f64,
+    /// Wall time of the one-time per-session denoise preparation (`DiffusionGemmaSession::prepare`
+    /// plus the untimed prefill that puts the session at the timed prompt length), measured before
+    /// the timed reps and excluded from `pp_ts`/`gen_ts`/`parallel_ts`. Zero for `-n 0` (no denoise
+    /// to prepare).
+    pub setup_secs: f64,
     last_np: usize,
     last_ng: usize,
     pub device: infr_llama::BenchDevice,
@@ -163,6 +168,7 @@ pub fn dg_bench_run(
     let mut steps_v = Vec::with_capacity(reps.max(1));
     let mut parallel_v = Vec::with_capacity(reps.max(1));
     let (mut last_np, mut last_ng) = (0usize, 0usize);
+    let mut setup_secs = 0.0f64;
     // Untimed pipeline-warmup tokens: NOT a prefix of the timed sequence (reversed), so the
     // warmup only pre-compiles the lazily-built prefill pipelines before the rep loop resets
     // the session, matching the AR bench arms' untimed warmup (a cold DG prefill measured
@@ -196,11 +202,28 @@ pub fn dg_bench_run(
         gens: &mut Vec<f64>,
         parallel_v: &mut Vec<f64>,
         steps_v: &mut Vec<f64>,
+        setup_secs: &mut f64,
         last_np: &mut usize,
         last_ng: &mut usize,
     ) -> anyhow::Result<()> {
         // Warm up prefill pipelines once on this session before resetting for the timed reps.
         sess.prefill(model, warm_ids)?;
+        // One-time per-session denoise state (host `token_embd` table, self-conditioning
+        // weights, denoise plans, ping pair, reducer plan) built BEFORE the timed reps and
+        // reported separately, so the decode numbers exclude it. The plan cache is keyed by the
+        // prompt length, so warm at the exact prompt length the timed reps run at; `prepare`
+        // leaves the session's KV slots reset. `-n 0` never denoises, so it builds none of it
+        // and reports zero setup.
+        if n_gen > 0 {
+            let t_setup = std::time::Instant::now();
+            if depth > 0 {
+                sess.prefill(model, &dummy(depth))?;
+            }
+            sess.prefill(model, &dummy(depth + p_eff))?;
+            let canvas_tokens = vec![0u32; canvas_len];
+            sess.prepare(model, &canvas_tokens)?;
+            *setup_secs = t_setup.elapsed().as_secs_f64();
+        }
         for _ in 0..reps.max(1) {
             // Reset KV positions and `sc_ping_valid` between reps while keeping weights,
             // buffers, and the 1.48 GB `sc_embt` soft-embedding weight resident across reps.
@@ -270,6 +293,7 @@ pub fn dg_bench_run(
                 &mut gens,
                 &mut parallel_v,
                 &mut steps_v,
+                &mut setup_secs,
                 &mut last_np,
                 &mut last_ng,
             )?;
@@ -308,6 +332,7 @@ pub fn dg_bench_run(
         gen_ts: avg(&gens),
         parallel_ts: avg(&parallel_v),
         steps: avg(&steps_v),
+        setup_secs,
         last_np,
         last_ng,
         device,
@@ -357,26 +382,29 @@ pub(super) fn cmd_bench_diffusion_gemma(
         let device = bench_device_json(&r.device);
         // print-ok: program OUTPUT — an `infr bench` result line (`--json` shape included).
         println!(
-            "[{{\"avg_ts\": {a:.2}, \"workload\": \"{SENTENCE_WORKLOAD}\", \"device\": {device}}}]"
+            "[{{\"avg_ts\": {a:.2}, \"setup_secs\": {:.2}, \"workload\": \"{SENTENCE_WORKLOAD}\", \"device\": {device}}}]",
+            r.setup_secs
         );
     } else if n_gen > 0 {
         // print-ok: program OUTPUT — an `infr bench` result line (`--json` shape included).
         println!(
-            "pp{}: {:.1} t/s | gen{}: {:.1} t/s (end-to-end) | {:.1} steps | in-step parallel {:.1} t/s{tag}  ({reps} reps){}",
+            "pp{}: {:.1} t/s | gen{}: {:.1} t/s (end-to-end) | {:.1} steps | in-step parallel {:.1} t/s | setup {:.2}s{tag}  ({reps} reps){}",
             r.last_np,
             r.pp_ts,
             r.last_ng,
             r.gen_ts,
             r.steps,
             r.parallel_ts,
+            r.setup_secs,
             workload_note(SENTENCE_WORKLOAD),
         );
     } else {
         // print-ok: program OUTPUT — an `infr bench` result line (`--json` shape included).
         println!(
-            "pp{}: {:.1} t/s{tag}  ({reps} reps){}",
+            "pp{}: {:.1} t/s | setup {:.2}s{tag}  ({reps} reps){}",
             r.last_np,
             r.pp_ts,
+            r.setup_secs,
             workload_note(SENTENCE_WORKLOAD),
         );
     }

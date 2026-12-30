@@ -6,9 +6,7 @@ use super::SeamModel;
 use crate::seam::{
     BindWeight, DenoiseOutcome, DenoiseReq, ForwardJob, PlacementScope, ScLogits, SeamKv,
 };
-use anyhow::Result;
-#[cfg(any(vulkan_backend, metal_backend))]
-use anyhow::anyhow;
+use anyhow::{Result, anyhow};
 use infr_cpu::CpuBackend;
 
 /// What differs between the backends of a [`DiffusionGemmaSession`]: how weights bind, the
@@ -213,6 +211,59 @@ impl<B: infr_core::backend::Backend> DiffusionGemmaSession<B> {
         if let Some(kv) = &mut self.state {
             kv.reset();
         }
+    }
+
+    /// Build the session's one-time DiffusionGemma state ahead of the first denoise step, so a
+    /// caller that times denoise steps (`infr bench`) starts from a session whose first step
+    /// builds nothing: the host f32 `token_embd` table, the backend's self-conditioning weights
+    /// (the device soft-embedding weight `sc_embt` where SC runs in the graph, the host
+    /// self-cond MLP weights where it runs on the host), both denoise plans where the graph
+    /// varies with self-conditioning, the ping-pong logits pair on the in-graph SC backends, and
+    /// the entropy-bound reducer plan where the backend reduces on device.
+    ///
+    /// The session must already be prefilled (`prefill`) with the prompt the timed steps will
+    /// run at: the denoise plans are keyed by that prompt length. Runs one self-conditioning-off
+    /// and one self-conditioning-on denoise step over `canvas_tokens` (the model's
+    /// `canvas_length` tokens the timed steps will use), then [`reset`](Self::reset)s the KV
+    /// slots — every one-time allocation and plan stays, the next prefill starts at position 0,
+    /// and generated output is unchanged.
+    pub fn prepare(&mut self, model: &SeamModel, canvas_tokens: &[u32]) -> Result<()> {
+        {
+            let Some(kv) = self.state.as_mut() else {
+                return Err(anyhow!(
+                    "denoise prepare: prefill the session before preparing it"
+                ));
+            };
+            let _scope = self.binding.enter();
+            crate::seam::runner::prepare_denoise(
+                &self.be,
+                &model.cfg,
+                &model.gguf,
+                model.embd(),
+                kv,
+            )?;
+        }
+        // The two step shapes a block starts with — step 0 with self-conditioning off, then the
+        // first self-conditioned step — the same pair `denoise_block` runs, so the denoise
+        // plans, ping pair and reducer plan (where the backend has them) are built here instead
+        // of on the clock.
+        let u = vec![0.5f32; canvas_tokens.len()];
+        let temp_inv = 1.0f32;
+        let first = self.denoise(model, canvas_tokens, None, temp_inv, temp_inv, Some(&u))?;
+        let seed: Vec<f32> = match first {
+            DenoiseOutcome::Logits(logits) => logits,
+            DenoiseOutcome::Reduced(_) => Vec::new(),
+        };
+        self.denoise(
+            model,
+            canvas_tokens,
+            Some(&seed),
+            temp_inv,
+            temp_inv,
+            Some(&u),
+        )?;
+        self.reset();
+        Ok(())
     }
 
     /// The prompt tokens the cache holds.

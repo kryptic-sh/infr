@@ -6,25 +6,33 @@ use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Plan};
 use infr_core::graph::{Graph, Op};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
+use infr_gguf::Gguf;
 
-/// One (canvas_len, prompt_len)-shaped DiffusionGemma canvas-denoise graph, compiled once and
-/// replayed across every denoise step that shares the shape (see the `denoise_req` branch in
-/// `generate_dense_backend`). `cc` (canvas length) never changes within a session — it's the
-/// model's fixed `canvas_length` — and `p` (prompt length) only changes when a block commits and
-/// the next block's prefill grows the prefix. So within one block every step hits this cache: only
-/// the canvas hidden/positions get re-uploaded into the buffers held here, the plan itself replays.
+/// The compiled denoise graphs of ONE `(cc, p, route)` shape — one per self-conditioning shape
+/// (`DenoisePlan`): a block's step 0 runs with self-conditioning off and its steps 1+ with it on,
+/// and on a backend whose graph varies with SC (Vulkan, Metal, an emulated canvas-in-graph CPU
+/// run) those are TWO graphs (`gpu_sc: Some(false)` vs `Some(true)`, see `build_graph`'s doc).
+/// Both stay compiled for the shape, so an SC on/off transition replays the other graph instead
+/// of rebuilding the one it replaced. A plain CPU run (host SC: the graph never varies with SC)
+/// builds only the no-SC plan.
+///
+/// Keyed by `(cc, p, route)` — `cc` (canvas length) is the model's fixed `canvas_length` within a
+/// session and `p` (prompt length) only changes when a block commits and the next block's
+/// prefill grows the prefix, so within one block every step hits this cache: only the canvas
+/// hidden/positions get re-uploaded into the buffers held here, the plans themselves replay.
 pub(super) struct DenoiseCache {
     pub(super) cc: usize,
     pub(super) p: usize,
-    /// Whether this plan bakes the in-graph SC subgraph (`gpu_sc: Some(true)` — see
-    /// `build_graph`'s doc). Always `false` on a plain CPU run (its graph never varies with SC).
-    /// A DIFFERENT graph shape from the no-SC plan (extra ops + an extra weight/input), so it's
-    /// part of the cache key: step 0 (no SC) and steps 1+ (SC on) hit two separate cached plans
-    /// instead of one runtime-gated plan — see docs/models/diffusion-gemma.md.
-    pub(super) sc: bool,
-    /// What the plan reads back of the routers for a `RouteTap`, `None` for an untapped call: a
+    /// What the plans read back of the routers for a `RouteTap`, `None` for an untapped call: a
     /// part of the key, since it adds ops and inputs.
     pub(super) route: Option<super::routing::RouteAsk>,
+    /// Indexed by whether the plan holds the in-graph SC subgraph (`ScMode::plan_sc`): `[0]` the
+    /// no-SC plan, `[1]` the SC plan.
+    pub(super) plans: [Option<DenoisePlan>; 2],
+}
+
+/// One compiled denoise graph of a [`DenoiseCache`] shape and the buffers it keeps.
+pub(super) struct DenoisePlan {
     pub(super) plan: Box<dyn Plan>,
     pub(super) dh: DecodeHandles,
     pub(super) hidden_buf: Box<dyn Buffer>,
@@ -141,6 +149,39 @@ pub(super) struct SelfCondWeights {
     /// precision as the reference, whose `sc_embT` is f16 (its CPU matmul then also converts
     /// through f16). Built once per session.
     pub(super) emb16: Vec<u16>,
+}
+
+impl SelfCondWeights {
+    /// Dequantize the self-cond MLP tensors from `g` and convert `token_embd` (the host f32
+    /// `[vocab, ne]` table) to [`emb16`](Self::emb16). Once per session: four
+    /// `load_tensor_dequant`s every step are too slow.
+    pub(super) fn load(g: &Gguf, token_embd: &[f32]) -> AResult<Self> {
+        let (pre_norm, _) = crate::load_tensor_dequant(g, "self_cond_pre_norm.weight")?;
+        let (gate_w, _) = crate::load_tensor_dequant(g, "self_cond_gate.weight")?; // [nff, ne]
+        let (up_w, _) = crate::load_tensor_dequant(g, "self_cond_up.weight")?; // [nff, ne]
+        let (down_w, _) = crate::load_tensor_dequant(g, "self_cond_down.weight")?; // [ne, nff]
+
+        // One-time f16 conversion of the embedding table (see `SelfCondWeights::emb16`).
+        let mut emb16 = vec![0u16; token_embd.len()];
+        {
+            use rayon::prelude::*;
+            emb16
+                .par_chunks_mut(1 << 16)
+                .zip(token_embd.par_chunks(1 << 16))
+                .for_each(|(dst, src)| {
+                    for (d, &v) in dst.iter_mut().zip(src) {
+                        *d = half::f16::from_f32(v).to_bits();
+                    }
+                });
+        }
+        Ok(Self {
+            pre_norm,
+            gate_w,
+            up_w,
+            down_w,
+            emb16,
+        })
+    }
 }
 
 /// Size `ping` — the denoise loop's ping-pong canvas-logits pair (`SeamKv::sc_ping`) — for a

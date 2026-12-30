@@ -722,7 +722,7 @@ pub fn run_single_with(
             let e2e = sweep::DgE2eInfo {
                 model: name.to_string(),
                 quant: quant.to_string(),
-                infr: infr.ok().map(|r| (r.gen_ts, r.steps)),
+                infr: infr.ok().map(|r| (r.gen_ts, r.steps, r.setup_secs)),
                 llama: llama.map(|r| (r.e2e_ts, r.steps)),
             };
             sections.diffusion_gemma = Some(DgSection {

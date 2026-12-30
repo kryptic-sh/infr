@@ -260,6 +260,8 @@ pub(super) fn init_session(
         written_end: 0,
         delta_snapshot_refused: false,
         denoise_cache: None,
+        #[cfg(test)]
+        denoise_plan_builds: 0,
         self_cond_w: None,
         sc_embt: None,
         sc_ping: None,

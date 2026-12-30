@@ -399,6 +399,8 @@ pub struct DgInfrMeasure {
     pub gen_ts: f64,
     pub parallel_ts: f64,
     pub steps: f64,
+    /// One-time per-session setup, excluded from the throughput figures (see `DgBenchResult`).
+    pub setup_secs: f64,
     pub device: Option<infr_llama::BenchDevice>,
 }
 
@@ -408,6 +410,7 @@ impl From<DgBenchResult> for DgInfrMeasure {
             gen_ts: r.gen_ts,
             parallel_ts: r.parallel_ts,
             steps: r.steps,
+            setup_secs: r.setup_secs,
             device: Some(r.device),
         }
     }

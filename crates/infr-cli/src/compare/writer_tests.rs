@@ -229,6 +229,7 @@ impl BenchRunner for StubRunner {
             gen_ts: 42.0,
             parallel_ts: 180.0,
             steps: 20.0,
+            setup_secs: 1.25,
             device: None,
         })
     }
@@ -663,6 +664,10 @@ fn all_three_modes_emit_self_describing_md_and_json_via_synthetic_model() {
     assert_eq!(
         dg_json["sections"]["diffusion_gemma"]["dg_e2e"]["informational"],
         true
+    );
+    assert_eq!(
+        dg_json["sections"]["diffusion_gemma"]["dg_e2e"]["infr"]["setup_secs"],
+        1.25
     );
 
     // 5. Interrupted `--standard` run via injected stop leaves NO file and NO `.partial`.

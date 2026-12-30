@@ -4,7 +4,8 @@ use super::{SessionBufs, bind_layer_io, upload_step_inputs, validate_token_ids};
 use crate::seam::TokenEmbd;
 use crate::seam::routing::{RouteBufs, RouteTap};
 use crate::seam::sc::{
-    DenoiseCache, DenoiseReq, EbPlan, ScLogits, SelfCondWeights, build_sc_embt, diffusion_self_cond,
+    DenoiseCache, DenoisePlan, DenoiseReq, EbPlan, ScLogits, SelfCondWeights, build_sc_embt,
+    diffusion_self_cond,
 };
 use crate::{Config, EngineConfig, GenStats};
 use anyhow::{Result as AResult, anyhow};
@@ -31,6 +32,10 @@ pub(super) struct DenoiseCtx<'a, 'r, 't> {
     pub(super) bufs: SessionBufs<'a>,
     pub(super) written_end: &'a mut usize,
     pub(super) denoise_cache: &'a mut Option<DenoiseCache>,
+    /// Compiled denoise graphs on this slot so far, for tests to observe that a prepared session
+    /// builds none inside a timed run.
+    #[cfg(test)]
+    pub(super) denoise_plan_builds: &'a mut usize,
     pub(super) self_cond_w: &'a mut Option<std::sync::Arc<SelfCondWeights>>,
     pub(super) sc_embt: &'a mut Option<std::sync::Arc<dyn Buffer>>,
     pub(super) sc_ping: &'a mut Option<[Box<dyn Buffer>; 2]>,
@@ -83,20 +88,43 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
     let sc_secs = t_sc0.elapsed().as_secs_f64();
     let dn_positions: Vec<i32> = (p as i32..(p + cc) as i32).collect();
 
-    // Cache the compiled plan + its staging buffers across denoise() calls,
-    // keyed by (cc, p, sc, route) — see `DenoiseCache`'s doc. A hit skips `build_graph`+`compile`+N
-    // `alloc`s entirely; a miss (first call, a block boundary, a resized canvas, or an SC on/off
-    // transition on the gpu_sc path) rebuilds once and the NEXT call on this key hits.
+    // Cache the compiled plans + their staging buffers across denoise() calls, keyed by
+    // (cc, p, route) — see `DenoiseCache`'s doc; it holds one plan per in-graph SC shape. A hit
+    // skips `build_graph`+`compile`+N `alloc`s entirely; a miss (first call, a block boundary, a
+    // resized canvas, or that shape's first SC-on/off step) builds that shape once and every
+    // later step of the shape replays it.
     let t_build0 = std::time::Instant::now();
     let route_ask = cx.build.route_ask;
-    let stale = match cx.denoise_cache {
-        Some(dcache) => {
-            (dcache.cc, dcache.p, dcache.sc, dcache.route) != (cc, p, plan_sc, route_ask)
-        }
-        None => true,
+    let same_shape = cx
+        .denoise_cache
+        .as_ref()
+        .is_some_and(|c| (c.cc, c.p, c.route) == (cc, p, route_ask));
+    if !same_shape {
+        *cx.denoise_cache = Some(DenoiseCache {
+            cc,
+            p,
+            route: route_ask,
+            plans: [None, None],
+        });
+    }
+    let slot = if plan_sc { 1 } else { 0 };
+    let built = match cx
+        .denoise_cache
+        .as_ref()
+        .and_then(|c| c.plans[slot].as_ref())
+    {
+        Some(_) => None,
+        None => Some(build_denoise_plan(&cx, mode, cc)?),
     };
-    if stale {
-        *cx.denoise_cache = Some(build_denoise_plan(&cx, mode, cc)?);
+    if let Some(dp) = built {
+        cx.denoise_cache
+            .as_mut()
+            .expect("just ensured present above")
+            .plans[slot] = Some(dp);
+        #[cfg(test)]
+        {
+            *cx.denoise_plan_builds += 1;
+        }
     }
     let DenoiseCtx {
         be,
@@ -120,20 +148,17 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
     }
     let build_secs = t_build0.elapsed().as_secs_f64();
 
-    // Ensure the one-time SC soft-embedding weight (Vulkan & Metal + SC) — lazy,
-    // built ONCE per session (shared across forked slots — see `SeamKv::sc_embt`) from the
-    // already-dequantized `token_embd`.
+    // Ensure the one-time SC soft-embedding weight (Vulkan & Metal + SC) — built ONCE per
+    // session (shared across forked slots — see `SeamKv::sc_embt`) from the already-dequantized
+    // `token_embd`, here on first use unless `prepare_denoise` already did.
     if plan_sc && sc_embt.is_none() {
-        let t_embt0 = std::time::Instant::now();
-        *sc_embt = Some(build_sc_embt(be, token_embd, ne, c.vocab)?);
-        tracing::info!(
-            "[diffusion denoise] built the SC soft-embedding weight ({:.0} MB) in {:.2}s",
-            (ne * c.vocab * 2) as f64 / 1e6,
-            t_embt0.elapsed().as_secs_f64()
-        );
+        *sc_embt = Some(build_sc_embt_logged(be, token_embd, ne, c.vocab)?);
     }
 
-    let dcache = denoise_cache.as_ref().expect("just ensured present above");
+    let dcache = denoise_cache
+        .as_ref()
+        .and_then(|c| c.plans[slot].as_ref())
+        .expect("just ensured present above");
 
     be.upload(
         dcache.hidden_buf.as_ref(),
@@ -439,6 +464,53 @@ fn prepare_sc_ping(
     Ok(())
 }
 
+/// [`build_sc_embt`], logging its size and build time.
+fn build_sc_embt_logged(
+    be: &dyn Backend,
+    token_embd: &[f32],
+    ne: usize,
+    vocab: usize,
+) -> AResult<std::sync::Arc<dyn Buffer>> {
+    let t0 = std::time::Instant::now();
+    let embt = build_sc_embt(be, token_embd, ne, vocab)?;
+    tracing::info!(
+        "[diffusion denoise] built the SC soft-embedding weight ({:.0} MB) in {:.2}s",
+        (ne * vocab * 2) as f64 / 1e6,
+        t0.elapsed().as_secs_f64()
+    );
+    Ok(embt)
+}
+
+/// Build, ahead of the first denoise step, the per-session state that step would otherwise build
+/// on first use: the model's host f32 `token_embd` table (every backend gathers canvas rows from
+/// it), and the self-conditioning weights of `be`'s SC path — the device soft-embedding weight
+/// (`SeamKv::sc_embt`) where SC runs in the graph, the host MLP weights
+/// (`SeamKv::self_cond_w`) where it runs on the host. What is already built is kept, so calling
+/// this twice, or after a denoise step, builds nothing; the step's own lazy builds stay as the
+/// fallback for callers that never prepare. Built from the same inputs by the same functions as
+/// the lazy path, so the output does not depend on whether it ran.
+pub(in crate::seam) fn prepare_denoise(
+    be: &dyn Backend,
+    c: &Config,
+    g: &Gguf,
+    token_embd: TokenEmbd<'_>,
+    kv: &mut crate::seam::SeamKv,
+) -> AResult<()> {
+    if !c.diffusion_gemma {
+        return Err(anyhow!("denoise prepare: diffusion-gemma models only"));
+    }
+    let token_embd = token_embd.get()?;
+    let mode = sc_mode(be, true);
+    if mode.plan_sc() {
+        if kv.sc_embt.is_none() {
+            kv.sc_embt = Some(build_sc_embt_logged(be, token_embd, c.n_embd, c.vocab)?);
+        }
+    } else if !mode.in_graph() && kv.self_cond_w.is_none() {
+        kv.self_cond_w = Some(std::sync::Arc::new(SelfCondWeights::load(g, token_embd)?));
+    }
+    Ok(())
+}
+
 /// The host side of one step's graph inputs.
 struct CanvasInputs<'a> {
     /// The dequantized embedding table the rows were gathered from.
@@ -490,33 +562,9 @@ fn canvas_inputs<'a>(cx: &mut DenoiseCtx<'a, '_, '_>, mode: ScMode) -> AResult<C
         }
         if !gpu_sc {
             // The host path (CPU only). Dequantize the self-cond MLP weights ONCE per session,
-            // not once per call: four `load_tensor_dequant`s every step are too slow.
+            // not once per call, unless `prepare_denoise` already did.
             if self_cond_w.is_none() {
-                let (pre_norm, _) = crate::load_tensor_dequant(g, "self_cond_pre_norm.weight")?;
-                let (gate_w, _) = crate::load_tensor_dequant(g, "self_cond_gate.weight")?; // [nff, ne]
-                let (up_w, _) = crate::load_tensor_dequant(g, "self_cond_up.weight")?; // [nff, ne]
-                let (down_w, _) = crate::load_tensor_dequant(g, "self_cond_down.weight")?; // [ne, nff]
-
-                // One-time f16 conversion of the embedding table (see `SelfCondWeights::emb16`).
-                let mut emb16 = vec![0u16; token_embd.len()];
-                {
-                    use rayon::prelude::*;
-                    emb16
-                        .par_chunks_mut(1 << 16)
-                        .zip(token_embd.par_chunks(1 << 16))
-                        .for_each(|(dst, src)| {
-                            for (d, &v) in dst.iter_mut().zip(src) {
-                                *d = half::f16::from_f32(v).to_bits();
-                            }
-                        });
-                }
-                *self_cond_w = Some(std::sync::Arc::new(SelfCondWeights {
-                    pre_norm,
-                    gate_w,
-                    up_w,
-                    down_w,
-                    emb16,
-                }));
+                *self_cond_w = Some(std::sync::Arc::new(SelfCondWeights::load(g, token_embd)?));
             }
             let scw = self_cond_w.as_ref().expect("just populated above");
             let sc_sig = diffusion_self_cond(scw, c, sc_logits, req.temp_inv, cc)?;
@@ -548,8 +596,8 @@ fn build_denoise_plan(
     cx: &DenoiseCtx<'_, '_, '_>,
     mode: ScMode,
     cc: usize,
-) -> AResult<DenoiseCache> {
-    let (plan_sc, use_ping, dyn_sc) = (mode.plan_sc(), mode.use_ping(), mode.dyn_sc());
+) -> AResult<DenoisePlan> {
+    let (use_ping, dyn_sc) = (mode.use_ping(), mode.dyn_sc());
     let DenoiseCtx {
         be,
         c,
@@ -600,11 +648,7 @@ fn build_denoise_plan(
                 .map_err(|e| anyhow!("{e}"))?,
         )
     };
-    Ok(DenoiseCache {
-        cc,
-        p,
-        sc: plan_sc,
-        route: build.route_ask,
+    Ok(DenoisePlan {
         plan,
         dh,
         hidden_buf,

@@ -52,41 +52,52 @@ impl RankedGap {
 }
 
 /// Informational `dg-e2e` measurement (step counts differ between tools, so not in the summary
-/// table or ranking).
+/// table or ranking). Each `infr` entry is `(end-to-end t/s, steps, setup_secs)`; llama.cpp has no
+/// separate setup figure to report.
 #[derive(Debug, Clone)]
 pub(super) struct DgE2eInfo {
     pub model: String,
     pub quant: String,
-    pub infr: Option<(f64, f64)>,
+    pub infr: Option<(f64, f64, f64)>,
     pub llama: Option<(f64, f64)>,
 }
 
 impl DgE2eInfo {
     pub(super) fn to_json(&self) -> Value {
-        let side = |v: Option<(f64, f64)>| match v {
+        let infr = match self.infr {
+            Some((ts, steps, setup)) => json!({
+                "status": "ok",
+                "t_s": ts,
+                "steps": steps,
+                "setup_secs": setup,
+            }),
+            None => json!({ "status": "not run" }),
+        };
+        let llama = match self.llama {
             Some((ts, steps)) => json!({ "status": "ok", "t_s": ts, "steps": steps }),
             None => json!({ "status": "not run" }),
         };
         json!({
             "shape": "dg-e2e",
             "informational": true,
-            "infr": side(self.infr),
-            "llama_cpp": side(self.llama),
+            "infr": infr,
+            "llama_cpp": llama,
             "ratio": Value::Null,
         })
     }
 
     pub(super) fn md_line(&self) -> String {
-        let fmt_st = |v: Option<(f64, f64)>| match v {
+        let infr = match self.infr {
+            Some((ts, st, setup)) => format!("{ts:.1} t/s @ {st:.0} steps (setup {setup:.2}s)"),
+            None => "-".into(),
+        };
+        let llama = match self.llama {
             Some((ts, st)) => format!("{ts:.1} t/s @ {st:.0} steps"),
             None => "-".into(),
         };
         format!(
-            "  dg-e2e (informational — step counts differ, not apples-to-apples): {} {}: infr {}   llama {}",
-            self.model,
-            self.quant,
-            fmt_st(self.infr),
-            fmt_st(self.llama),
+            "  dg-e2e (informational — step counts differ, not apples-to-apples): {} {}: infr {infr}   llama {llama}",
+            self.model, self.quant,
         )
     }
 }
@@ -234,7 +245,7 @@ pub(super) fn run_sweep_with<R: BenchRunner>(
             let e2e = DgE2eInfo {
                 model: name.clone(),
                 quant: quant.clone(),
-                infr: infr.ok().map(|r| (r.gen_ts, r.steps)),
+                infr: infr.ok().map(|r| (r.gen_ts, r.steps, r.setup_secs)),
                 llama: llama.map(|r| (r.e2e_ts, r.steps)),
             };
             dg_e2e_lines.push(e2e.md_line());

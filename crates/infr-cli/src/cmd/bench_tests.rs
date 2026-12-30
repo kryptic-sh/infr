@@ -621,10 +621,34 @@ fn dg_bench_run_reuses_session_across_multiple_reps() {
         .expect("dg_bench_run pp-only");
     assert_eq!(pp_res.gen_ts, 0.0);
     assert_eq!(pp_res.steps, 0.0);
+    assert_eq!(
+        pp_res.setup_secs, 0.0,
+        "-n 0 never denoises, so it has no denoise setup"
+    );
 
     let gen_res = dg_bench_run(gguf.path(), None, 4, 4, 2, 2, None, true, false, &cfg)
         .expect("dg_bench_run decode with depth");
     assert!(gen_res.gen_ts > 0.0);
     assert!(gen_res.parallel_ts > 0.0);
     assert!(gen_res.steps >= 1.0);
+
+    // A one-rep run times the same per-rep step count and also reports a measured setup: the
+    // setup is assigned once before the rep loop (`dg_bench_run`), and the rates are averages
+    // over reps either way. The "paid once per session" property itself is structural and its
+    // no-rebuild observable is covered by the `denoise_plan_builds` counter tests in infr-llama;
+    // a wall-clock comparison across rep counts would be both vacuous and flaky on this tiny
+    // model.
+    let one = dg_bench_run(gguf.path(), None, 4, 4, 2, 1, None, true, false, &cfg)
+        .expect("dg_bench_run decode, one rep");
+    assert!(one.gen_ts > 0.0 && one.parallel_ts > 0.0);
+    assert_eq!(
+        one.steps, gen_res.steps,
+        "step count is per rep, not per run"
+    );
+    assert!(
+        one.setup_secs > 0.0 && gen_res.setup_secs > 0.0,
+        "both runs report their measured setup (1 rep {}s, 2 reps {}s)",
+        one.setup_secs,
+        gen_res.setup_secs
+    );
 }

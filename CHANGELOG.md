@@ -113,6 +113,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **DiffusionGemma bench excludes one-time session setup** —
+  `DiffusionGemmaSession::prepare` builds the per-session state (host
+  `token_embd` table, `sc_embT` or host self-cond weights, denoise plans,
+  `sc_ping`, entropy-bound reducer plan) ahead of the first timed step;
+  `infr bench` calls it before the clock, prints `| setup X.XXs`, and
+  `DgBenchResult`, `--json` and `infr compare`'s `dg-e2e` output carry
+  `setup_secs`. `DenoiseCache` now keeps one plan per self-conditioning state so
+  plans are not rebuilt when SC toggles; generated output is unchanged (#224).
 - **Metal pooled intermediate buffers and direct-bound F32 outputs
   (DiffusionGemma S4c)** — F32 graph outputs that do not alias an input are now
   written straight into the caller's buffer (no 134 MiB destination allocation

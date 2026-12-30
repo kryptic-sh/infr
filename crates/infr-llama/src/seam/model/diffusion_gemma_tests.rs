@@ -284,3 +284,294 @@ fn session_reset_clears_kv_while_preserving_sc_embt_and_repeats_identically() {
     assert_eq!(cpu_run2.tokens, cpu_run1.tokens);
     assert_eq!(cpu_run2.steps, cpu_run1.steps);
 }
+
+/// `prepare` builds every one-time denoise allocation before any timed step — the SC
+/// soft-embedding weight, the ping pair and both SC plan shapes — so the first timed run compiles
+/// nothing and produces the same tokens as a session that never prepared.
+#[test]
+fn prepare_builds_the_one_time_denoise_state_and_the_timed_run_rebuilds_nothing() {
+    use crate::EngineConfig;
+    use crate::diffusion::{EbConfig, diffusion_generate};
+    use std::sync::Arc;
+
+    let tmp = synthetic_diffusion_gemma("dg-prepare-ping");
+    let ecfg = Arc::new(EngineConfig::default());
+    let model = SeamModel::load_with(tmp.path(), None, ecfg.clone()).expect("load synthetic DG");
+    let cfg = model.config();
+    let (canvas_len, vocab, max_ctx) = (cfg.canvas_length, cfg.vocab, 64);
+    let eb = EbConfig::from_config(cfg);
+    let prompt = [3u32, 1, 4, 1, 5];
+    let canvas = vec![0u32; canvas_len];
+
+    // `with_canvas_in_graph` gives the CPU session the in-graph SC path (the Vulkan/Metal
+    // shape), where `sc_embt` and two distinct SC plan shapes exist.
+    let be = CpuBackend::new_with(ecfg.clone()).with_canvas_in_graph(true);
+    let mut sess = DiffusionGemmaSession::new_cpu(be, max_ctx);
+    sess.prefill(&model, &prompt).expect("prefill");
+    {
+        let kv = sess.state.as_ref().expect("kv initialized");
+        assert!(kv.sc_embt.is_none(), "prefill must not build the SC weight");
+        assert!(
+            kv.denoise_cache.is_none(),
+            "prefill must not compile a denoise plan"
+        );
+        assert_eq!(kv.denoise_plan_builds, 0);
+    }
+
+    sess.prepare(&model, &canvas).expect("prepare");
+    {
+        let kv = sess.state.as_ref().expect("kv initialized");
+        assert!(
+            kv.sc_embt.is_some(),
+            "prepare builds the SC soft-embedding weight"
+        );
+        assert!(kv.sc_ping.is_some(), "prepare allocates the ping pair");
+        let plans = &kv.denoise_cache.as_ref().expect("plan cache built").plans;
+        assert!(
+            plans[0].is_some() && plans[1].is_some(),
+            "prepare compiles both the no-SC and SC plan shapes"
+        );
+        assert_eq!(kv.denoise_plan_builds, 2);
+        assert_eq!(kv.cached_len(), 0, "prepare resets the session's KV slots");
+        assert!(!kv.sc_ping_valid, "prepare clears sc_ping_valid");
+    }
+
+    let built_before = sess.state.as_ref().expect("kv").denoise_plan_builds;
+    let run = diffusion_generate(
+        &mut sess,
+        &model,
+        &prompt,
+        canvas_len,
+        vocab,
+        &[],
+        &eb,
+        canvas_len,
+        42,
+        max_ctx,
+        None,
+        None,
+        None,
+    )
+    .expect("timed run");
+    assert_eq!(
+        sess.state.as_ref().expect("kv").denoise_plan_builds,
+        built_before,
+        "the timed run must not compile a denoise plan"
+    );
+
+    // Same output from a session that never prepared.
+    let be2 = CpuBackend::new_with(ecfg).with_canvas_in_graph(true);
+    let mut plain = DiffusionGemmaSession::new_cpu(be2, max_ctx);
+    let want = diffusion_generate(
+        &mut plain,
+        &model,
+        &prompt,
+        canvas_len,
+        vocab,
+        &[],
+        &eb,
+        canvas_len,
+        42,
+        max_ctx,
+        None,
+        None,
+        None,
+    )
+    .expect("unprepared run");
+    assert_eq!(
+        run.tokens, want.tokens,
+        "prepare must not change the output"
+    );
+    assert_eq!(run.steps, want.steps, "prepare must not change the steps");
+}
+
+/// The host self-conditioning path (a plain CPU session) builds the dequantized self-cond MLP
+/// weights in `prepare` and caches its one denoise plan, so a timed run rebuilds nothing and
+/// matches the unprepared output. `prepare` before any prefill is an error.
+#[test]
+fn prepare_builds_the_host_self_conditioning_weights_and_plan() {
+    use crate::EngineConfig;
+    use crate::diffusion::{EbConfig, diffusion_generate};
+    use std::sync::Arc;
+
+    let tmp = synthetic_diffusion_gemma("dg-prepare-host");
+    let ecfg = Arc::new(EngineConfig::default());
+    let model = SeamModel::load_with(tmp.path(), None, ecfg.clone()).expect("load synthetic DG");
+    let cfg = model.config();
+    let (canvas_len, vocab, max_ctx) = (cfg.canvas_length, cfg.vocab, 64);
+    let eb = EbConfig::from_config(cfg);
+    let prompt = [3u32, 1, 4, 1, 5];
+    let canvas = vec![0u32; canvas_len];
+
+    let mut unprefilled = model.diffusion_gemma_cpu_session(max_ctx);
+    unprefilled
+        .prepare(&model, &canvas)
+        .expect_err("prepare before prefill");
+
+    let mut sess = model.diffusion_gemma_cpu_session(max_ctx);
+    sess.prefill(&model, &prompt).expect("prefill");
+    {
+        let kv = sess.state.as_ref().expect("kv initialized");
+        assert!(kv.self_cond_w.is_none(), "prefill builds no SC weights");
+        assert!(kv.sc_embt.is_none(), "host path builds no device weight");
+    }
+
+    sess.prepare(&model, &canvas).expect("prepare");
+    {
+        let kv = sess.state.as_ref().expect("kv initialized");
+        assert!(
+            kv.self_cond_w.is_some(),
+            "prepare dequantizes the host self-cond weights"
+        );
+        assert!(
+            kv.sc_embt.is_none(),
+            "host path still builds no device weight"
+        );
+        let plans = &kv.denoise_cache.as_ref().expect("plan cache built").plans;
+        assert!(
+            plans[0].is_some() && plans[1].is_none(),
+            "the host graph never varies with SC, so only the no-SC plan exists"
+        );
+        assert_eq!(kv.denoise_plan_builds, 1);
+        assert_eq!(kv.cached_len(), 0, "prepare resets the session's KV slots");
+    }
+
+    let built_before = sess.state.as_ref().expect("kv").denoise_plan_builds;
+    let run = diffusion_generate(
+        &mut sess,
+        &model,
+        &prompt,
+        canvas_len,
+        vocab,
+        &[],
+        &eb,
+        canvas_len,
+        42,
+        max_ctx,
+        None,
+        None,
+        None,
+    )
+    .expect("timed run");
+    assert_eq!(
+        sess.state.as_ref().expect("kv").denoise_plan_builds,
+        built_before,
+        "the timed run must not compile a denoise plan"
+    );
+
+    let mut plain = model.diffusion_gemma_cpu_session(max_ctx);
+    let want = diffusion_generate(
+        &mut plain,
+        &model,
+        &prompt,
+        canvas_len,
+        vocab,
+        &[],
+        &eb,
+        canvas_len,
+        42,
+        max_ctx,
+        None,
+        None,
+        None,
+    )
+    .expect("unprepared run");
+    assert_eq!(
+        run.tokens, want.tokens,
+        "prepare must not change the output"
+    );
+    assert_eq!(run.steps, want.steps, "prepare must not change the steps");
+}
+
+/// A CPU binding that forwards the entropy-bound sampler's inputs like Vulkan/Metal do, so a
+/// CPU session takes the device-reducer (`Op::EbSample`) path on the in-graph emulation.
+struct ReducingCpuBinding;
+
+impl Binding<CpuBackend> for ReducingCpuBinding {
+    fn enter(&self) -> Option<PlacementScope> {
+        None
+    }
+
+    fn bind<'a>(
+        &self,
+        be: &'a CpuBackend,
+        _model: &'a SeamModel,
+        _first_load: bool,
+        _max_ctx: usize,
+    ) -> Result<Box<BindWeight<'a>>> {
+        Ok(crate::seam::cpu_upload_bind(be))
+    }
+
+    fn after_prefill(&self, _be: &CpuBackend) {}
+
+    fn reducer<'u>(&self, sample_temp_inv: f32, u: Option<&'u [f32]>) -> (f32, Option<&'u [f32]>) {
+        (sample_temp_inv, u)
+    }
+}
+
+/// On a backend that reduces on device, `prepare` also compiles the entropy-bound reducer plan
+/// (`SeamKv::eb_plan`), and the timed run compiles no denoise plan afterwards.
+#[test]
+fn prepare_builds_the_reducer_plan_on_a_reducing_backend() {
+    use crate::EngineConfig;
+    use crate::diffusion::{EbConfig, diffusion_generate};
+    use std::sync::Arc;
+
+    let tmp = synthetic_diffusion_gemma("dg-prepare-reduce");
+    let ecfg = Arc::new(EngineConfig::default());
+    let model = SeamModel::load_with(tmp.path(), None, ecfg.clone()).expect("load synthetic DG");
+    let cfg = model.config();
+    let (canvas_len, vocab, max_ctx) = (cfg.canvas_length, cfg.vocab, 64);
+    let eb = EbConfig::from_config(cfg);
+    let prompt = [3u32, 1, 4, 1, 5];
+    let canvas = vec![0u32; canvas_len];
+
+    let be = CpuBackend::new_with(ecfg).with_canvas_in_graph(true);
+    let mut sess = DiffusionGemmaSession::new(be, Box::new(ReducingCpuBinding), max_ctx);
+    sess.prefill(&model, &prompt).expect("prefill");
+    {
+        let kv = sess.state.as_ref().expect("kv initialized");
+        assert!(kv.eb_plan.is_none(), "prefill builds no reducer plan");
+        assert!(kv.sc_embt.is_none(), "prefill builds no SC weight");
+    }
+
+    sess.prepare(&model, &canvas).expect("prepare");
+    {
+        let kv = sess.state.as_ref().expect("kv initialized");
+        assert!(kv.sc_embt.is_some());
+        assert!(kv.sc_ping.is_some());
+        assert!(
+            kv.eb_plan.is_some(),
+            "prepare compiles the device reducer plan"
+        );
+        assert_eq!(kv.denoise_plan_builds, 2);
+        assert_eq!(kv.cached_len(), 0, "prepare resets the session's KV slots");
+    }
+
+    let built_before = sess.state.as_ref().expect("kv").denoise_plan_builds;
+    let run = diffusion_generate(
+        &mut sess,
+        &model,
+        &prompt,
+        canvas_len,
+        vocab,
+        &[],
+        &eb,
+        canvas_len,
+        42,
+        max_ctx,
+        None,
+        None,
+        None,
+    )
+    .expect("timed run");
+    assert_eq!(
+        sess.state.as_ref().expect("kv").denoise_plan_builds,
+        built_before,
+        "the timed run must not compile a denoise plan"
+    );
+    assert!(
+        !run.tokens.is_empty(),
+        "the reducing path produces the block's tokens"
+    );
+}

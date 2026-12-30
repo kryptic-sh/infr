@@ -219,10 +219,15 @@ pub struct SeamKv {
     /// `p` only while nothing at or past `p + rows` has been written, and qwen35's recurrent state
     /// has consumed exactly this many tokens, so it matches `cached` only when the two are equal.
     pub(super) written_end: usize,
-    /// DiffusionGemma canvas-denoise plan + staging buffers, `None` for every non-diffusion-gemma
-    /// caller (never populated). Reset to `None` whenever the (cc, p) key changes (see
-    /// `DenoiseCache`).
+    /// DiffusionGemma canvas-denoise plans + staging buffers for the current `(cc, p, route)`
+    /// shape (`DenoiseCache`), `None` for every non-diffusion-gemma caller (never populated).
+    /// Replaced whenever that shape changes (a block boundary or a resized canvas); both
+    /// in-graph SC shapes stay cached inside it.
     pub(super) denoise_cache: Option<DenoiseCache>,
+    /// How many DiffusionGemma denoise graphs this slot has compiled, for tests to observe that
+    /// a prepared session builds none inside a timed run.
+    #[cfg(test)]
+    pub(super) denoise_plan_builds: usize,
     /// DiffusionGemma self-conditioning MLP weights, dequantized lazily on the first denoise call
     /// with self-conditioning ON. `Arc` so `fork()` shares it with forked conversation slots for
     /// free (a pure function of the model, not per-conversation state).
@@ -631,6 +636,8 @@ impl SeamKv {
             // buffer-derived, and `sc_embt` lives on the SAME shared backend/device as `self`), so
             // they DO carry over (cheap Arc clone, skips a redundant dequant/rebuild).
             denoise_cache: None,
+            #[cfg(test)]
+            denoise_plan_builds: 0,
             self_cond_w: self.self_cond_w.clone(),
             sc_embt: self.sc_embt.clone(),
             // `sc_ping`'s buffers are per-slot device state (bound in the forked slot's own

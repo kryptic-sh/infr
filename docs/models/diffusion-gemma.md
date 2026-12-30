@@ -10,10 +10,11 @@ and non-streaming, `reasoning_content` split on the
 generated tok/s, EB steps, in-step-parallel rate) and `infr compare` against the
 reference fork's `llama-diffusion-cli` (see "Comparing against the fork
 oracle"). The canvas-denoise graph is compiled once per shape and reused
-(`DenoiseCache` in `seam/sc.rs`), self-conditioning runs in-graph (`gpu_sc`),
-and `dg-step` beats the fork — the last recorded figure (1.15×, 1228 vs
-1059–1074 tok/s) is in `perf/devices/rx7900xtx-radv.md` at `881e8c5b^`; the
-current device page no longer carries one.
+(`DenoiseCache` in `seam/sc.rs`, keeping both in-graph SC shapes),
+self-conditioning runs in-graph (`gpu_sc`), and `dg-step` beats the fork — the
+last recorded figure (1.15×, 1228 vs 1059–1074 tok/s) is in
+`perf/devices/rx7900xtx-radv.md` at `881e8c5b^`; the current device page no
+longer carries one.
 
 Metal (Phase D) is built and its kernels are exercised by the macOS CI job's
 `infr-metal` parity suite, but no real DG model has run on an Apple GPU, and
@@ -251,6 +252,26 @@ first and clap consumes the model as its value.)
    `llama-diffusion-cli` oracle — see "Comparing against the fork oracle" below
    — since mainline `llama-bench` has no diffusion mode at all).
 
+## Benchmarking
+
+`infr bench` builds the session's one-time DiffusionGemma state before it starts
+the clock: after an untimed prefill at the timed prompt length,
+`DiffusionGemmaSession::prepare` builds everything the first denoise step would
+otherwise build lazily — the host f32 `token_embd` table, the self-conditioning
+weights (`sc_embT` on the in-graph path, the host self-cond MLP on CPU), both
+denoise plans where the graph varies with self-conditioning, the ping-pong
+logits pair on the in-graph SC backends and the entropy-bound reducer plan where
+the backend reduces on device — then resets the session's KV slots (`reset`).
+The lazy builds inside the denoise step stay as the fallback for
+`infr run`/`serve`, so generated output does not depend on whether the session
+was prepared.
+
+The preparation is timed separately and printed as `setup <secs>` beside pp/gen
+(`"setup_secs"` in `--json`, and in `infr compare`'s `dg-e2e` JSON and markdown
+line). `pp_ts`, `gen_ts` (end-to-end) and `parallel_ts` (in-step parallel) all
+exclude it, so `-r 1` does not understate gen tok/s by the one-time session
+setup. `-n 0` (pp only) denoises nothing and reports `setup 0.00s`.
+
 ## Comparing against the fork oracle
 
 `arch=diffusion-gemma` isn't merged into mainline llama.cpp, so `llama-bench`
@@ -289,14 +310,19 @@ free). The compare/sweep rows split accordingly:
   feeds the sweep's ranked "BIGGEST GAPS" summary.
 - `dg-e2e` — informational only: each side's own end-to-end tok/s with its own
   step count folded into the row text (e.g. `14.0t/s@48st` vs `46.8t/s@23st`),
-  so the step-count mismatch is visible rather than hidden.
+  so the step-count mismatch is visible rather than hidden. infr's side also
+  carries its one-time setup time (`setup <secs>`, `setup_secs` in JSON),
+  excluded from every throughput figure — see "Benchmarking".
 
-Example (Vulkan, `unsloth/diffusiongemma-26B-A4B-it-GGUF:Q4_K_M`):
+Example (Vulkan, `unsloth/diffusiongemma-26B-A4B-it-GGUF:Q4_K_M`; illustrative):
 
 ```
 diffusiongemma-26B-A4B-it-Q4_K_M.gguf dg-step    |       674 |      1077 |      0.63x
-diffusiongemma-26B-A4B-it-Q4_K_M.gguf dg-e2e     |   14.0t/s@48st |   46.8t/s@23st | informational (steps differ)
+diffusiongemma-26B-A4B-it-Q4_K_M.gguf dg-e2e     |   14.0t/s@48st (setup <secs>) |   46.8t/s@23st | informational (steps differ)
 ```
+
+The `setup <secs>` fragment on infr's `dg-e2e` side is the one-time setup time,
+excluded from the rate (see "Benchmarking").
 
 ## Metal implementation notes (Phase D)
 

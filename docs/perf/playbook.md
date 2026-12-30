@@ -163,7 +163,8 @@ Rules that exist because we got burned:
   pp512/tg128/tg64@d/mtp128. Only `dg-step` (in-step-parallel throughput) feeds
   the ranked "BIGGEST GAPS" summary — `dg-e2e` is informational because the two
   implementations' entropy-bound samplers run different step counts for the same
-  `-n`, so raw end-to-end tok/s isn't a fair ratio.
+  `-n`, so raw end-to-end tok/s isn't a fair ratio. infr's `dg-e2e` figure also
+  shows its one-time `setup` time, which is excluded from both rates.
 
 ## Archiving sweeps
 

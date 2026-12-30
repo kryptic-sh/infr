@@ -94,7 +94,7 @@ Each slice ships independently through coder + reviewer with parity tests.
   `EbPlan` match CPU reference logits/tokens on Metal, and real-hardware
   `INFR_PROF_STAGES=1` showing `sc` and `dl` drop to ~0 ms.
 
-### S3 — Native F16 `sc_embT` linear check & persistent bench session reuse
+### S3 — Native F16 `sc_embT` linear check & persistent bench session reuse _(implemented)_
 
 - **Code:**
   - Audit `crates/infr-metal/src/exec/linear.rs` for

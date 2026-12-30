@@ -500,3 +500,131 @@ fn multi_gpu_is_refused_for_diffusion_gemma_model() {
     assert!(err.contains("INFR_PIPELINE"), "{err}");
     assert!(err.contains("not compatible"), "{err}");
 }
+
+/// [`dg_bench_run`] reuses one persistent `DiffusionGemmaSession` across multiple reps for both
+/// prefill-only (`n_gen = 0`) and decode (`n_gen > 0`, `depth > 0`) runs.
+#[test]
+fn dg_bench_run_reuses_session_across_multiple_reps() {
+    use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
+
+    const NE: usize = 64;
+    const NFF: usize = 96;
+    const CANVAS: usize = 8;
+    const MAX_CTX: usize = 128;
+
+    // Include GPT-2 byte tokens for space ('Ġ') and printable ASCII (0x21..=0x7e) so
+    // `MTP_SENTENCE` encodes cleanly.
+    let mut tokens: Vec<String> = vec!["\u{0120}".to_string()];
+    tokens.extend((0x21u8..=0x7e).map(|b| (b as char).to_string()));
+    let vocab = tokens.len();
+
+    let k = |key: &str| format!("diffusion-gemma.{key}");
+    let u = |key: &str, v: usize| (k(key), Meta::U32(v as u32));
+    let meta = vec![
+        (
+            "general.architecture".to_string(),
+            Meta::Str("diffusion-gemma".into()),
+        ),
+        u("block_count", 1),
+        u("context_length", MAX_CTX),
+        u("embedding_length", NE),
+        u("feed_forward_length", NFF),
+        u("attention.head_count", 4),
+        u("attention.head_count_kv", 2),
+        u("attention.key_length", 32),
+        u("attention.value_length", 32),
+        u("attention.key_length_swa", 16),
+        u("attention.value_length_swa", 16),
+        u("rope.dimension_count", 32),
+        u("rope.dimension_count_swa", 16),
+        (k("rope.freq_base"), Meta::F32(1.0e6)),
+        (k("rope.freq_base_swa"), Meta::F32(1.0e4)),
+        (k("attention.layer_norm_rms_epsilon"), Meta::F32(1.0e-6)),
+        u("attention.sliding_window", 4),
+        (
+            k("attention.sliding_window_pattern"),
+            Meta::BoolArr(vec![true]),
+        ),
+        ("tokenizer.ggml.model".to_string(), Meta::Str("gpt2".into())),
+        ("tokenizer.ggml.tokens".to_string(), Meta::StrArr(tokens)),
+        (
+            "tokenizer.ggml.merges".to_string(),
+            Meta::StrArr(Vec::new()),
+        ),
+        ("tokenizer.ggml.eos_token_id".to_string(), Meta::U32(2)),
+        (
+            "diffusion.canvas_length".to_string(),
+            Meta::U32(CANVAS as u32),
+        ),
+        u("expert_count", 4),
+        u("expert_used_count", 2),
+        u("expert_feed_forward_length", 32),
+    ];
+    let t = |n: String, s: Vec<usize>, f: Fill| TensorSpec::new(n, s, f);
+    let embd = TensorSpec::new("v", vec![NE, vocab], Fill::Rand(0.5)).values();
+    let rope: Vec<f32> = (0..16).map(|p| if p < 8 { 1.0 } else { 1.0e30 }).collect();
+    let w = |name: &str| format!("blk.0.{name}.weight");
+    let mut tensors = vec![
+        t(
+            "token_embd.weight".into(),
+            vec![NE, vocab],
+            Fill::ExactF16(embd),
+        ),
+        t("output_norm.weight".into(), vec![NE], Fill::Gain),
+        t("rope_freqs.weight".into(), vec![16], Fill::Exact(rope)),
+        t("self_cond_pre_norm.weight".into(), vec![NE], Fill::Gain),
+        t(
+            "self_cond_gate.weight".into(),
+            vec![NE, NFF],
+            Fill::Rand(0.2),
+        ),
+        t("self_cond_up.weight".into(), vec![NE, NFF], Fill::Rand(0.2)),
+        t(
+            "self_cond_down.weight".into(),
+            vec![NFF, NE],
+            Fill::Rand(0.2),
+        ),
+    ];
+    for n in [
+        "attn_norm",
+        "ffn_norm",
+        "post_attention_norm",
+        "post_ffw_norm",
+        "post_ffw_norm_1",
+        "pre_ffw_norm_2",
+        "post_ffw_norm_2",
+    ] {
+        tensors.push(t(w(n), vec![NE], Fill::Gain));
+    }
+    tensors.extend([
+        t(w("attn_q"), vec![NE, 4 * 16], Fill::Rand(0.3)),
+        t(w("attn_k"), vec![NE, 2 * 16], Fill::Rand(0.3)),
+        t(w("attn_v"), vec![NE, 2 * 16], Fill::Rand(0.3)),
+        t(w("attn_q_norm"), vec![16], Fill::Gain),
+        t(w("attn_k_norm"), vec![16], Fill::Gain),
+        t(w("attn_output"), vec![4 * 16, NE], Fill::Rand(0.2)),
+        t(w("ffn_gate"), vec![NE, NFF], Fill::Rand(0.2)),
+        t(w("ffn_up"), vec![NE, NFF], Fill::Rand(0.2)),
+        t(w("ffn_down"), vec![NFF, NE], Fill::Rand(0.2)),
+        t(w("layer_output_scale"), vec![1], Fill::Exact(vec![0.5])),
+        t(w("ffn_gate_inp"), vec![NE, 4], Fill::Rand(0.3)),
+        t(w("ffn_gate_up_exps"), vec![NE, 64, 4], Fill::Rand(0.3)),
+        t(w("ffn_down_exps"), vec![32, NE, 4], Fill::Rand(0.3)),
+        t("blk.0.ffn_down_exps.scale".into(), vec![4], Fill::Gain),
+        t("blk.0.ffn_gate_inp.scale".into(), vec![NE], Fill::Gain),
+    ]);
+
+    let gguf = TempGguf::write("bench-dg-reuse", &SyntheticModel { meta, tensors });
+    let cfg = Arc::new(Config::default());
+
+    let pp_res = dg_bench_run(gguf.path(), None, 4, 0, 0, 2, None, true, false, &cfg)
+        .expect("dg_bench_run pp-only");
+    assert_eq!(pp_res.gen_ts, 0.0);
+    assert_eq!(pp_res.steps, 0.0);
+
+    let gen_res = dg_bench_run(gguf.path(), None, 4, 4, 2, 2, None, true, false, &cfg)
+        .expect("dg_bench_run decode with depth");
+    assert!(gen_res.gen_ts > 0.0);
+    assert!(gen_res.parallel_ts > 0.0);
+    assert!(gen_res.steps >= 1.0);
+}

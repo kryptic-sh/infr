@@ -218,6 +218,55 @@ fn a_float_linear_takes_no_tiled_kernel_its_switch_or_dtype_rules_out() {
     );
 }
 
+/// DiffusionGemma's `[M, vocab] x [vocab, n_embd]` F16 `sc_embT` projection (`in_f = 262144`)
+/// routes through Metal's native F16 kernels (`linear_f16_cmm` / `linear_f16_mrv` /
+/// `linear_f16_rt` / `linear_f16`) rather than falling back to the F32 dequant cache.
+#[test]
+fn sc_embt_f16_linear_routes_to_native_f16_kernels_not_f32_fallback() {
+    const VOCAB: usize = 262_144;
+    const NE: usize = 2816;
+    let mcfg = MetalCfg::default();
+    let select = |m: usize, out_f: usize, cfg: &MetalCfg, cmm_cap_ok: bool| {
+        let shapes = float_shapes::float_shapes(DType::F16, m, VOCAB, out_f, cfg);
+        float_shapes::select_float_linear(DType::F16, m, out_f, 0, &shapes, cfg, cmm_cap_ok)
+    };
+
+    for m in [8usize, 16, 64, 128] {
+        assert_eq!(
+            select(m, NE, &mcfg, true),
+            float_shapes::FloatLinearPath::Cmm,
+            "m={m}"
+        );
+    }
+    for m in [2usize, 4, 7] {
+        assert_eq!(
+            select(m, NE, &mcfg, true),
+            float_shapes::FloatLinearPath::Mrv("linear_f16_mrv"),
+            "m={m}"
+        );
+    }
+    assert_eq!(
+        select(12, 2800, &mcfg, true),
+        float_shapes::FloatLinearPath::Rt("linear_f16_rt")
+    );
+    assert_eq!(
+        select(1, NE, &mcfg, true),
+        float_shapes::FloatLinearPath::Native
+    );
+    assert_eq!(
+        select(
+            128,
+            NE,
+            &MetalCfg {
+                f16_native: false,
+                ..mcfg.clone()
+            },
+            true
+        ),
+        float_shapes::FloatLinearPath::FallbackF32
+    );
+}
+
 /// A code with no arm in the shader's `gated_act` yields NaN there, and two activations on one
 /// code would run one of them as the other.
 #[test]

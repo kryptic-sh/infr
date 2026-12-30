@@ -19,6 +19,88 @@ pub struct FloatShapes {
     pub(super) rt: Option<&'static str>,
 }
 
+/// Token-parallel multi-row GEMV (`*_mrv`) kernel for a native float weight dtype.
+pub fn float_mrv_kern(wdt: DType) -> Option<&'static str> {
+    Some(match wdt {
+        DType::F16 => "linear_f16_mrv",
+        DType::Bf16 => "linear_bf16_mrv",
+        DType::F32 => "linear_f32_mrv",
+        _ => return None,
+    })
+}
+
+/// The multi-row GEMV (`*_mrv`) band of the dense `Linear` m-ladder — the SHAPE half of the
+/// decision, in the shared [`infr_core::tier`] policy. `m = 2..=8` (one simdgroup per row pair and
+/// token, whose weight reads coalesce in the caches, where the cooperative tile is latency-bound on
+/// its serial k-loop) at any per-layer width, up to the lm_head ceiling: at
+/// `out_f >= 65536` mrv spawns `out_f/2 * m` simdgroups and loses to the cmm GEMM tile. `m == 1`
+/// keeps the exact-f32 GEMV (decode's precision contract). Which dtypes have an mrv kernel, and
+/// the `INFR_METAL_LMHEAD_MRV` hatch, stay at the `Op::Linear` arm.
+pub const MRV_BAND: infr_core::tier::MultiRowBand = infr_core::tier::MultiRowBand {
+    min_m: 2,
+    max_m: 8,
+    narrow_max_m: 8,
+    wide_out_f_max: usize::MAX,
+    out_f_max: 65535,
+};
+
+/// Which kernel route `linear_float` takes for a float `Linear` weight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FloatLinearPath {
+    /// Cooperative 32x64 MMA tile (`linear_{f16,bf16,f32}_cmm`) reading the native weight buffer.
+    Cmm,
+    /// Token-parallel multi-row GEMV (`linear_{f16,bf16,f32}_mrv`) reading the native weight buffer.
+    Mrv(&'static str),
+    /// Row-tiled kernel (`linear_{f16,bf16,f32}_rt`) reading the native weight buffer.
+    Rt(&'static str),
+    /// Plain native GEMV (`linear_{f16,bf16,f32}`) reading the native weight buffer.
+    Native,
+    /// Dequantize to F32 device cache (`weight_buf`) and run `linear_f32` (only when native read is off).
+    FallbackF32,
+}
+
+/// Choose the dispatch route for a float `Linear` op once `shapes` and the candidate `cmm`
+/// pipeline's 128-thread cap check (`cmm_cap_ok`) are known.
+pub fn select_float_linear(
+    wdt: DType,
+    m: usize,
+    out_f: usize,
+    w_off: u32,
+    shapes: &FloatShapes,
+    mcfg: &MetalCfg,
+    cmm_cap_ok: bool,
+) -> FloatLinearPath {
+    if (shapes.f16_cmm || shapes.bf16_cmm || shapes.f32_cmm) && cmm_cap_ok {
+        return FloatLinearPath::Cmm;
+    }
+    let any_native = shapes.f16_native || shapes.f32_native || shapes.bf16_native;
+    let band = infr_core::tier::MultiRowBand {
+        out_f_max: if mcfg.lmhead_mrv {
+            usize::MAX
+        } else {
+            MRV_BAND.out_f_max
+        },
+        ..MRV_BAND
+    };
+    let float_mrv = (w_off == 0
+        && any_native
+        && matches!(
+            infr_core::tier::linear_tier(m, out_f, &[band]),
+            infr_core::tier::LinearTier::MultiRow { .. }
+        ))
+    .then(|| float_mrv_kern(wdt))
+    .flatten();
+    if let Some(mrv_kern) = float_mrv {
+        FloatLinearPath::Mrv(mrv_kern)
+    } else if let Some(rt_kern) = shapes.rt {
+        FloatLinearPath::Rt(rt_kern)
+    } else if any_native {
+        FloatLinearPath::Native
+    } else {
+        FloatLinearPath::FallbackF32
+    }
+}
+
 pub fn float_shapes(
     wdt: DType,
     m: usize,

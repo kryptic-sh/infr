@@ -240,7 +240,7 @@ impl<B: Backend> DiffusionGemmaChat<B> {
             .hand_to(req.and_then(crate::sampling::RequestCtx::tenant))
             && let Some(sess) = &mut self.sess
         {
-            sess.reset_cache();
+            sess.reset();
         }
 
         let cfg = self.model.config();

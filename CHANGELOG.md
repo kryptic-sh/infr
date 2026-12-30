@@ -113,6 +113,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Persistent `DiffusionGemmaSession` reuse in `infr bench` and Metal F16
+  `sc_embT` verification (DiffusionGemma S3)** — exposed
+  `DiffusionGemmaSession::reset()` (clearing KV and ping validity while
+  preserving `sc_embt`, `denoise_cache`, `sc_ping`, and `eb_plan`) and updated
+  `infr bench` to reuse one session across repetitions on CPU, Vulkan, and Metal
+  (avoiding rebuilding the 1.48 GB soft-embedding weight per rep), plus
+  extracted `select_float_linear` and added cross-platform/Metal tests
+  confirming `sc_embT` hits native F16 kernels (#224).
 - **Metal GPU `dg_eb_sample` kernel and `ScMode::Ping` self-conditioning
   (DiffusionGemma S1–S2)** — added a 256-thread-per-row `dg_eb_sample` MSL
   compute kernel in `infr-metal` (mirroring Vulkan's 3-pass argmax / entropy /

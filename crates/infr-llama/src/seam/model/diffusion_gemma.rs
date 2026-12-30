@@ -206,9 +206,10 @@ impl DiffusionGemmaSession<infr_metal::MetalBackend> {
 
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<B: infr_core::backend::Backend> DiffusionGemmaSession<B> {
-    /// Forget the cached prompt, keeping the weights and buffers: the next prefill starts at
-    /// row 0.
-    pub(crate) fn reset_cache(&mut self) {
+    /// Forget the cached prompt and step-conditioning validity while keeping bound weights, KV
+    /// buffers, and the static self-conditioning soft-embedding weight (`sc_embt`): the next
+    /// prefill starts at row 0.
+    pub fn reset(&mut self) {
         if let Some(kv) = &mut self.state {
             kv.reset();
         }

@@ -1,6 +1,8 @@
 //! `run_op`'s arms for `Linear`.
 
-use super::float_shapes::{FloatShapes, float_shapes};
+use super::float_shapes::{
+    FloatLinearPath, FloatShapes, MRV_BAND, float_shapes, select_float_linear,
+};
 use super::*;
 
 pub(super) fn prefer_iq4nl_rt(kern: &str, m: usize) -> bool {
@@ -53,16 +55,6 @@ pub(super) fn quant_mrv_kern(base: &str) -> Option<(&'static str, usize)> {
         "linear_iq4xs" => ("linear_iq4xs_mrv", 1),
         "linear_mxfp4" => ("linear_mxfp4_mrv", 1),
         "linear_nvfp4" => ("linear_nvfp4_mrv", 1),
-        _ => return None,
-    })
-}
-
-/// Token-parallel multi-row GEMV (`*_mrv`) kernel for a native float weight dtype.
-pub(super) fn float_mrv_kern(wdt: DType) -> Option<&'static str> {
-    Some(match wdt {
-        DType::F16 => "linear_f16_mrv",
-        DType::Bf16 => "linear_bf16_mrv",
-        DType::F32 => "linear_f32_mrv",
         _ => return None,
     })
 }
@@ -130,22 +122,6 @@ pub(super) fn qui_linear_kerns(base: &str) -> Option<QuiLinearKerns> {
         _ => return None,
     })
 }
-
-/// The multi-row GEMV (`*_mrv`) band of the dense `Linear` m-ladder — the SHAPE half of the
-/// decision, in the shared [`infr_core::tier`] policy. `m = 2..=8` (one simdgroup per row pair and
-/// token, whose weight reads coalesce in the caches, where the cooperative tile is latency-bound on
-/// its serial k-loop) at any per-layer width, up to the lm_head ceiling: at
-/// `out_f >= 65536` mrv spawns `out_f/2 * m` simdgroups and loses to the cmm GEMM tile. `m == 1`
-/// keeps the exact-f32 GEMV (decode's precision contract). Which dtypes have an mrv kernel, and
-/// the `INFR_METAL_LMHEAD_MRV` hatch, stay at the `Op::Linear` arm — see the rationale written up
-/// there.
-pub(super) const MRV_BAND: infr_core::tier::MultiRowBand = infr_core::tier::MultiRowBand {
-    min_m: 2,
-    max_m: 8,
-    narrow_max_m: 8,
-    wide_out_f_max: usize::MAX,
-    out_f_max: 65535,
-};
 
 pub(super) fn counter_linear_label(enabled: bool, kern: &'static str) -> Option<&'static str> {
     enabled.then_some(kern)
@@ -980,6 +956,7 @@ impl MetalBackend {
         // below writes it, none returns before it.
         let bd = self.dev_dst(r, dst, m * out_f)?;
         let mcfg = self.metal();
+        let shapes = float_shapes(wdt, m, in_f, out_f, mcfg);
         let FloatShapes {
             f16_native,
             f32_native,
@@ -987,8 +964,8 @@ impl MetalBackend {
             f16_cmm,
             bf16_cmm,
             f32_cmm,
-            rt: native_rt,
-        } = float_shapes(wdt, m, in_f, out_f, mcfg);
+            ..
+        } = shapes;
         // Fetch each candidate cmm PSO ONCE; the cap read and the dispatch share it
         // (the three are mutually exclusive by `wdt`). `?` still only fires when the
         // shape pre-conditions hold, exactly as the old `&& get(..)?` chain did.
@@ -1026,126 +1003,117 @@ impl MetalBackend {
             DType::Bf16 if bf16_native => ("linear_bf16", 2u64),
             _ => ("linear_f32", 4u64),
         };
-        let band = infr_core::tier::MultiRowBand {
-            out_f_max: if mcfg.lmhead_mrv {
-                usize::MAX
-            } else {
-                MRV_BAND.out_f_max
-            },
-            ..MRV_BAND
-        };
-        let float_mrv = (w_off == 0
-            && (f16_native || f32_native || bf16_native)
-            && matches!(
-                infr_core::tier::linear_tier(m, out_f, &[band]),
-                infr_core::tier::LinearTier::MultiRow { .. }
-            ))
-        .then(|| float_mrv_kern(wdt))
-        .flatten();
-        if let Some((cmm_kern, cmm)) = native_cmm {
-            if let Some(label) = counter_linear_label(self.counter_set.is_some(), cmm_kern) {
-                r.cur_op = label;
+        match select_float_linear(wdt, m, out_f, w_off, &shapes, mcfg, native_cmm.is_some()) {
+            FloatLinearPath::Cmm => {
+                let (cmm_kern, cmm) = native_cmm.expect("FloatLinearPath::Cmm implies native_cmm");
+                if let Some(label) = counter_linear_label(self.counter_set.is_some(), cmm_kern) {
+                    r.cur_op = label;
+                }
+                let bw = metal_buf(bindings.get(weight).expect("metal backend: unbound Weight"));
+                let dummy = self.scratch_buf(1, 14)?;
+                let mut cp = p.clone();
+                cp.extend_from_slice(&0u32.to_ne_bytes());
+                self.encode_tg_off(
+                    r,
+                    &cmm,
+                    &[
+                        (bx.as_ref(), 0),
+                        (&bw.raw, w_off as u64 * elem_bytes),
+                        (dummy.as_ref(), 0),
+                        (dummy.as_ref(), 0),
+                        (bd.as_ref(), 0),
+                        (dummy.as_ref(), 0),
+                    ],
+                    1 << 4,
+                    &cp,
+                    m.div_ceil(32) * (out_f / 64) * 128,
+                    128,
+                );
             }
-            let bw = metal_buf(bindings.get(weight).expect("metal backend: unbound Weight"));
-            let dummy = self.scratch_buf(1, 14)?;
-            let mut cp = p.clone();
-            cp.extend_from_slice(&0u32.to_ne_bytes());
-            self.encode_tg_off(
-                r,
-                &cmm,
-                &[
-                    (bx.as_ref(), 0),
-                    (&bw.raw, w_off as u64 * elem_bytes),
-                    (dummy.as_ref(), 0),
-                    (dummy.as_ref(), 0),
-                    (bd.as_ref(), 0),
-                    (dummy.as_ref(), 0),
-                ],
-                1 << 4,
-                &cp,
-                m.div_ceil(32) * (out_f / 64) * 128,
-                128,
-            );
-        } else if let Some(mrv_kern) = float_mrv {
-            let bw = metal_buf(bindings.get(weight).expect("metal backend: unbound Weight"));
-            let pso = self.pipelines.get(mrv_kern)?;
-            if let Some(label) = counter_linear_label(self.counter_set.is_some(), mrv_kern) {
-                r.cur_op = label;
+            FloatLinearPath::Mrv(mrv_kern) => {
+                let bw = metal_buf(bindings.get(weight).expect("metal backend: unbound Weight"));
+                let pso = self.pipelines.get(mrv_kern)?;
+                if let Some(label) = counter_linear_label(self.counter_set.is_some(), mrv_kern) {
+                    r.cur_op = label;
+                }
+                self.encode_tg_off(
+                    r,
+                    &pso,
+                    &[(bx.as_ref(), 0), (&bw.raw, 0), (bd.as_ref(), 0)],
+                    1 << 2,
+                    p,
+                    m * out_f * 32,
+                    32,
+                );
             }
-            self.encode_tg_off(
-                r,
-                &pso,
-                &[(bx.as_ref(), 0), (&bw.raw, 0), (bd.as_ref(), 0)],
-                1 << 2,
-                p,
-                m * out_f * 32,
-                32,
-            );
-        } else if let Some(rt_kern) = native_rt {
-            let rt = self.pipelines.get(rt_kern)?;
-            if let Some(label) = counter_linear_label(self.counter_set.is_some(), rt_kern) {
-                r.cur_op = label;
+            FloatLinearPath::Rt(rt_kern) => {
+                let rt = self.pipelines.get(rt_kern)?;
+                if let Some(label) = counter_linear_label(self.counter_set.is_some(), rt_kern) {
+                    r.cur_op = label;
+                }
+                let bw = metal_buf(bindings.get(weight).expect("metal backend: unbound Weight"));
+                let dummy = self.scratch_buf(1, 14)?;
+                let mut rp = p.clone();
+                rp.extend_from_slice(&0u32.to_ne_bytes());
+                self.encode_tg_off(
+                    r,
+                    &rt,
+                    &[
+                        (bx.as_ref(), 0),
+                        (&bw.raw, w_off as u64 * elem_bytes),
+                        (dummy.as_ref(), 0),
+                        (dummy.as_ref(), 0),
+                        (bd.as_ref(), 0),
+                    ],
+                    1 << 4,
+                    &rp,
+                    m.div_ceil(8) * out_f * 32,
+                    32,
+                );
             }
-            let bw = metal_buf(bindings.get(weight).expect("metal backend: unbound Weight"));
-            let dummy = self.scratch_buf(1, 14)?;
-            let mut rp = p.clone();
-            rp.extend_from_slice(&0u32.to_ne_bytes());
-            self.encode_tg_off(
-                r,
-                &rt,
-                &[
-                    (bx.as_ref(), 0),
-                    (&bw.raw, w_off as u64 * elem_bytes),
-                    (dummy.as_ref(), 0),
-                    (dummy.as_ref(), 0),
-                    (bd.as_ref(), 0),
-                ],
-                1 << 4,
-                &rp,
-                m.div_ceil(8) * out_f * 32,
-                32,
-            );
-        } else if f16_native || f32_native || bf16_native {
-            // Read uploaded float weights directly. F16 also halves the stream; both
-            // avoid a host read and redundant f32 device-cache allocation.
-            let bw = metal_buf(bindings.get(weight).expect("metal backend: unbound Weight"));
-            let pso = self.pipelines.get(kern)?;
-            if let Some(label) = counter_linear_label(self.counter_set.is_some(), kern) {
-                r.cur_op = label;
+            FloatLinearPath::Native => {
+                // Read uploaded float weights directly. F16/BF16 also halve the stream; both
+                // avoid a host read and redundant f32 device-cache allocation.
+                let bw = metal_buf(bindings.get(weight).expect("metal backend: unbound Weight"));
+                let pso = self.pipelines.get(kern)?;
+                if let Some(label) = counter_linear_label(self.counter_set.is_some(), kern) {
+                    r.cur_op = label;
+                }
+                self.encode_tg_off(
+                    r,
+                    &pso,
+                    &[
+                        (bx.as_ref(), 0),
+                        (&bw.raw, w_off as u64 * elem_bytes),
+                        (bd.as_ref(), 0),
+                    ],
+                    1 << 2,
+                    p,
+                    m * out_f * 32,
+                    32,
+                );
             }
-            self.encode_tg_off(
-                r,
-                &pso,
-                &[
-                    (bx.as_ref(), 0),
-                    (&bw.raw, w_off as u64 * elem_bytes),
-                    (bd.as_ref(), 0),
-                ],
-                1 << 2,
-                p,
-                m * out_f * 32,
-                32,
-            );
-        } else {
-            // bf16 or a forced-control float weight: dequant-to-f32 device cache.
-            let bw = self.weight_buf(weight, CacheUse::LinearFallback, g, bindings)?;
-            let pso = self.pipelines.get(kern)?;
-            if let Some(label) = counter_linear_label(self.counter_set.is_some(), kern) {
-                r.cur_op = label;
+            FloatLinearPath::FallbackF32 => {
+                // Forced-control float weight (native read disabled): dequant-to-f32 device cache.
+                let bw = self.weight_buf(weight, CacheUse::LinearFallback, g, bindings)?;
+                let pso = self.pipelines.get(kern)?;
+                if let Some(label) = counter_linear_label(self.counter_set.is_some(), kern) {
+                    r.cur_op = label;
+                }
+                self.encode_tg_off(
+                    r,
+                    &pso,
+                    &[
+                        (bx.as_ref(), 0),
+                        (bw.as_ref(), w_off as u64 * elem_bytes),
+                        (bd.as_ref(), 0),
+                    ],
+                    1 << 2,
+                    p,
+                    m * out_f * 32,
+                    32,
+                );
             }
-            self.encode_tg_off(
-                r,
-                &pso,
-                &[
-                    (bx.as_ref(), 0),
-                    (bw.as_ref(), w_off as u64 * elem_bytes),
-                    (bd.as_ref(), 0),
-                ],
-                1 << 2,
-                p,
-                m * out_f * 32,
-                32,
-            );
         }
         r.loc[dst.0 as usize] = Loc::Device;
         Ok(())

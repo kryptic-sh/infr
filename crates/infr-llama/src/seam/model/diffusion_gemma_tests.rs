@@ -35,3 +35,252 @@ fn the_metal_binding_forwards_the_sampler_inputs() {
     assert_eq!(sample_temp_inv, 0.7);
     assert_eq!(forwarded, Some(&u[..]));
 }
+
+/// A minimal synthetic DiffusionGemma GGUF file on disk for [`DiffusionGemmaSession`] reuse tests.
+fn synthetic_diffusion_gemma(tag: &str) -> infr_testkit::gguf::TempGguf {
+    use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
+    const NE: usize = 64;
+    const NFF: usize = 96;
+    const VOCAB: usize = 40;
+    const CANVAS: usize = 8;
+    const MAX_CTX: usize = 64;
+
+    let k = |key: &str| format!("diffusion-gemma.{key}");
+    let u = |key: &str, v: usize| (k(key), Meta::U32(v as u32));
+    let meta = vec![
+        (
+            "general.architecture".to_string(),
+            Meta::Str("diffusion-gemma".into()),
+        ),
+        u("block_count", 2),
+        u("context_length", MAX_CTX),
+        u("embedding_length", NE),
+        u("feed_forward_length", NFF),
+        u("attention.head_count", 4),
+        u("attention.head_count_kv", 2),
+        u("attention.key_length", 32),
+        u("attention.value_length", 32),
+        u("attention.key_length_swa", 16),
+        u("attention.value_length_swa", 16),
+        u("rope.dimension_count", 32),
+        u("rope.dimension_count_swa", 16),
+        (k("rope.freq_base"), Meta::F32(1.0e6)),
+        (k("rope.freq_base_swa"), Meta::F32(1.0e4)),
+        (k("attention.layer_norm_rms_epsilon"), Meta::F32(1.0e-6)),
+        u("attention.sliding_window", 4),
+        (
+            k("attention.sliding_window_pattern"),
+            Meta::BoolArr(vec![true, true]),
+        ),
+        ("tokenizer.ggml.model".to_string(), Meta::Str("gpt2".into())),
+        (
+            "tokenizer.ggml.tokens".to_string(),
+            Meta::StrArr((0..VOCAB).map(|i| format!("t{i}")).collect()),
+        ),
+        (
+            "tokenizer.ggml.merges".to_string(),
+            Meta::StrArr(Vec::new()),
+        ),
+        ("tokenizer.ggml.eos_token_id".to_string(), Meta::U32(2)),
+        (
+            "diffusion.canvas_length".to_string(),
+            Meta::U32(CANVAS as u32),
+        ),
+        u("expert_count", 4),
+        u("expert_used_count", 2),
+        u("expert_feed_forward_length", 32),
+    ];
+    let t = |n: String, s: Vec<usize>, f: Fill| TensorSpec::new(n, s, f);
+    let embd = TensorSpec::new("v", vec![NE, VOCAB], Fill::Rand(0.5)).values();
+    let rope: Vec<f32> = (0..16).map(|p| if p < 8 { 1.0 } else { 1.0e30 }).collect();
+    let mut tensors = vec![
+        t(
+            "token_embd.weight".into(),
+            vec![NE, VOCAB],
+            Fill::ExactF16(embd),
+        ),
+        t("output_norm.weight".into(), vec![NE], Fill::Gain),
+        t("rope_freqs.weight".into(), vec![16], Fill::Exact(rope)),
+        t("self_cond_pre_norm.weight".into(), vec![NE], Fill::Gain),
+        t(
+            "self_cond_gate.weight".into(),
+            vec![NE, NFF],
+            Fill::Rand(0.2),
+        ),
+        t("self_cond_up.weight".into(), vec![NE, NFF], Fill::Rand(0.2)),
+        t(
+            "self_cond_down.weight".into(),
+            vec![NFF, NE],
+            Fill::Rand(0.2),
+        ),
+    ];
+    for l in 0..2 {
+        let w = |name: &str| format!("blk.{l}.{name}.weight");
+        for n in [
+            "attn_norm",
+            "ffn_norm",
+            "post_attention_norm",
+            "post_ffw_norm",
+            "post_ffw_norm_1",
+            "pre_ffw_norm_2",
+            "post_ffw_norm_2",
+        ] {
+            tensors.push(t(w(n), vec![NE], Fill::Gain));
+        }
+        tensors.extend([
+            t(w("attn_q"), vec![NE, 4 * 16], Fill::Rand(0.3)),
+            t(w("attn_k"), vec![NE, 2 * 16], Fill::Rand(0.3)),
+            t(w("attn_v"), vec![NE, 2 * 16], Fill::Rand(0.3)),
+            t(w("attn_q_norm"), vec![16], Fill::Gain),
+            t(w("attn_k_norm"), vec![16], Fill::Gain),
+            t(w("attn_output"), vec![4 * 16, NE], Fill::Rand(0.2)),
+            t(w("ffn_gate"), vec![NE, NFF], Fill::Rand(0.2)),
+            t(w("ffn_up"), vec![NE, NFF], Fill::Rand(0.2)),
+            t(w("ffn_down"), vec![NFF, NE], Fill::Rand(0.2)),
+            t(w("layer_output_scale"), vec![1], Fill::Exact(vec![0.5])),
+            t(w("ffn_gate_inp"), vec![NE, 4], Fill::Rand(0.3)),
+            t(w("ffn_gate_up_exps"), vec![NE, 64, 4], Fill::Rand(0.3)),
+            t(w("ffn_down_exps"), vec![32, NE, 4], Fill::Rand(0.3)),
+            t(format!("blk.{l}.ffn_down_exps.scale"), vec![4], Fill::Gain),
+            t(format!("blk.{l}.ffn_gate_inp.scale"), vec![NE], Fill::Gain),
+        ]);
+    }
+    TempGguf::write(tag, &SyntheticModel { meta, tensors })
+}
+
+/// [`DiffusionGemmaSession::reset`] clears KV positions and `sc_ping_valid` while preserving the
+/// static `sc_embt` soft-embedding weight and producing identical outputs across repeated runs.
+#[test]
+fn session_reset_clears_kv_while_preserving_sc_embt_and_repeats_identically() {
+    use crate::EngineConfig;
+    use crate::diffusion::{EbConfig, diffusion_generate};
+    use std::sync::Arc;
+
+    let tmp = synthetic_diffusion_gemma("dg-session-reset");
+    let ecfg = Arc::new(EngineConfig::default());
+    let model = SeamModel::load_with(tmp.path(), None, ecfg.clone()).expect("load synthetic DG");
+    let cfg = model.config();
+    let canvas_len = cfg.canvas_length;
+    let vocab = cfg.vocab;
+    let eb = EbConfig::from_config(cfg);
+    let max_ctx = 64;
+    let prompt = [3u32, 1, 4, 1, 5];
+
+    // Use a canvas-in-graph CPU backend so `denoise` builds and retains `sc_embt` and `sc_ping`.
+    let be = CpuBackend::new_with(ecfg).with_canvas_in_graph(true);
+    let mut sess = DiffusionGemmaSession::new_cpu(be, max_ctx);
+    let run1 = diffusion_generate(
+        &mut sess,
+        &model,
+        &prompt,
+        canvas_len,
+        vocab,
+        &[],
+        &eb,
+        canvas_len,
+        42,
+        max_ctx,
+        None,
+        None,
+        None,
+    )
+    .expect("first diffusion_generate");
+
+    let embt_before = {
+        let kv = sess.state.as_ref().expect("kv initialized");
+        assert!(kv.cached_len() > 0, "first run populated KV cache");
+        assert!(kv.written_end > 0, "first run advanced written_end");
+        assert!(kv.sc_ping_valid, "first run left sc_ping_valid set");
+        Arc::clone(kv.sc_embt.as_ref().expect("sc_embt built on first run"))
+    };
+
+    sess.reset();
+    {
+        let kv = sess.state.as_ref().expect("kv retained across reset");
+        assert_eq!(kv.cached_len(), 0, "reset must clear cached tokens");
+        assert_eq!(kv.written_end, 0, "reset must clear written_end");
+        assert!(!kv.sc_ping_valid, "reset must clear sc_ping_valid");
+        let embt_after = kv
+            .sc_embt
+            .as_ref()
+            .expect("reset must preserve sc_embt allocation");
+        assert!(
+            Arc::ptr_eq(&embt_before, embt_after),
+            "reset must keep the exact same sc_embt buffer without rebuilding"
+        );
+    }
+
+    let run2 = diffusion_generate(
+        &mut sess,
+        &model,
+        &prompt,
+        canvas_len,
+        vocab,
+        &[],
+        &eb,
+        canvas_len,
+        42,
+        max_ctx,
+        None,
+        None,
+        None,
+    )
+    .expect("second diffusion_generate after reset");
+
+    assert_eq!(run2.tokens, run1.tokens, "tokens must match after reset");
+    assert_eq!(run2.steps, run1.steps, "steps must match after reset");
+    assert_eq!(run2.blocks, run1.blocks, "blocks must match after reset");
+    let embt_after_run2 = sess
+        .state
+        .as_ref()
+        .and_then(|kv| kv.sc_embt.as_ref())
+        .expect("sc_embt still present after second run");
+    assert!(
+        Arc::ptr_eq(&embt_before, embt_after_run2),
+        "second run must reuse the preserved sc_embt buffer"
+    );
+
+    // Also exercise the public `diffusion_gemma_cpu_session` constructor across a prefix-prefill
+    // + reset cycle.
+    let mut cpu_sess = model.diffusion_gemma_cpu_session(max_ctx);
+    let cpu_run1 = diffusion_generate(
+        &mut cpu_sess,
+        &model,
+        &prompt,
+        canvas_len,
+        vocab,
+        &[],
+        &eb,
+        canvas_len,
+        42,
+        max_ctx,
+        None,
+        None,
+        None,
+    )
+    .expect("cpu run1");
+    assert!(cpu_sess.cached_len() > 0);
+    cpu_sess.reset();
+    assert_eq!(cpu_sess.cached_len(), 0);
+    cpu_sess
+        .prefill(&model, &prompt[..2])
+        .expect("depth prefill after reset");
+    let cpu_run2 = diffusion_generate(
+        &mut cpu_sess,
+        &model,
+        &prompt,
+        canvas_len,
+        vocab,
+        &[],
+        &eb,
+        canvas_len,
+        42,
+        max_ctx,
+        None,
+        None,
+        None,
+    )
+    .expect("cpu run2");
+    assert_eq!(cpu_run2.tokens, cpu_run1.tokens);
+    assert_eq!(cpu_run2.steps, cpu_run1.steps);
+}

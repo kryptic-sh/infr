@@ -1,8 +1,11 @@
 use super::attention_mla::{MLA_MAX_KEY_LEN, MLA_MAX_KV_LORA_RANK};
+use super::float_shapes::{
+    FloatLinearPath, MRV_BAND, float_mrv_kern, float_shapes, select_float_linear,
+};
 use super::kv_write::check_kv_write;
 use super::linear::{
-    MRV_BAND, SMM_MAX_M, SMM_MIN_M, SMM_OUT_F_MAX, counter_linear_label, float_mrv_kern,
-    prefer_iq4nl_rt, prefer_q5k_rt, prefer_quant_smm, quant_mrv_kern, qui_linear_kerns,
+    SMM_MAX_M, SMM_MIN_M, SMM_OUT_F_MAX, counter_linear_label, prefer_iq4nl_rt, prefer_q5k_rt,
+    prefer_quant_smm, quant_mrv_kern, qui_linear_kerns,
 };
 use super::norm_rope::{SoftmaxTier, prefer_rmsnorm_vec4, prefer_rmsnorm_wide, softmax_tier};
 use super::recurrent::{
@@ -604,6 +607,33 @@ fn counter_profiles_use_selected_linear_kernel_for_every_row_count() {
         Some("linear_q5k_cmm"),
     );
     assert_eq!(counter_linear_label(false, "linear_q5k_cmm"), None);
+}
+
+#[test]
+fn sc_embt_f16_linear_selects_native_f16_cmm_for_canvas_batches() {
+    const VOCAB: usize = 262_144;
+    const NE: usize = 2816;
+    let mcfg = MetalCfg::default();
+    for m in [8usize, 16, 64, 128] {
+        let shapes = float_shapes(DType::F16, m, VOCAB, NE, &mcfg);
+        assert!(shapes.f16_native, "m={m}");
+        assert!(shapes.f16_cmm, "m={m}");
+        assert_eq!(
+            select_float_linear(DType::F16, m, NE, 0, &shapes, &mcfg, true),
+            FloatLinearPath::Cmm,
+            "m={m}"
+        );
+    }
+    let m4 = float_shapes(DType::F16, 4, VOCAB, NE, &mcfg);
+    assert_eq!(
+        select_float_linear(DType::F16, 4, NE, 0, &m4, &mcfg, true),
+        FloatLinearPath::Mrv("linear_f16_mrv")
+    );
+    let m1 = float_shapes(DType::F16, 1, VOCAB, NE, &mcfg);
+    assert_eq!(
+        select_float_linear(DType::F16, 1, NE, 0, &m1, &mcfg, true),
+        FloatLinearPath::Native
+    );
 }
 
 /// The smallest graph `replay_shape` admits: a `QkNormRope` and a one-row f16 attention. Every

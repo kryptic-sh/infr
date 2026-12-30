@@ -163,88 +163,143 @@ pub fn dg_bench_run(
     let mut steps_v = Vec::with_capacity(reps.max(1));
     let mut parallel_v = Vec::with_capacity(reps.max(1));
     let (mut last_np, mut last_ng) = (0usize, 0usize);
-    let mut device: Option<infr_llama::BenchDevice> = None;
     // Untimed pipeline-warmup tokens: NOT a prefix of the timed sequence (reversed), so the
-    // timed prefill still re-prefills from scratch after the prefix-diff — the warmup only
-    // pre-compiles the lazily-built pipelines, exactly like the AR bench arms' untimed warmup
-    // (a cold DG prefill measured 26 t/s vs 1424 t/s warm — all one-time compile).
+    // warmup only pre-compiles the lazily-built prefill pipelines before the rep loop resets
+    // the session, matching the AR bench arms' untimed warmup (a cold DG prefill measured
+    // 26 t/s vs 1424 t/s warm — all one-time compile).
     let warm_ids: Vec<u32> = full_ids[..8.min(full_ids.len())]
         .iter()
         .rev()
         .copied()
         .collect();
 
-    for _ in 0..reps.max(1) {
-        macro_rules! one_rep {
-            ($sess:expr) => {{
-                let mut sess = $sess;
-                device.get_or_insert_with(|| sess.bench_device());
-                sess.prefill(&model, &warm_ids)?; // untimed pipeline warmup (see warm_ids)
-                if depth > 0 {
-                    sess.prefill(&model, &dummy(depth))?; // untimed depth warm
-                }
-                if n_gen == 0 {
-                    // pp-only: no canvas denoise, just the timed prefill (matches every other
-                    // arch's `-n 0` meaning).
-                    let t0 = std::time::Instant::now();
-                    sess.prefill(&model, &dummy(depth + p_eff))?;
-                    let secs = t0.elapsed().as_secs_f64();
-                    // A stopped run's rate is over work it cut, so none is reported.
-                    infr_core::shutdown::ensure_not_requested()?;
-                    pps.push(p_eff as f64 / secs.max(1e-9));
-                    last_np = p_eff;
-                } else {
-                    let result = diffusion_generate(
-                        &mut sess,
-                        &model,
-                        &dummy(depth + p_eff),
-                        canvas_len,
-                        vocab,
-                        &eos_ids,
-                        &eb,
-                        n_gen,
-                        seed,
-                        max_ctx,
-                        None,
-                        None,
-                        None, // benchmark: no request to abort
-                    )?;
-                    infr_core::shutdown::ensure_not_requested()?;
-                    pps.push(p_eff as f64 / result.stats.prompt_secs.max(1e-9));
-                    gens.push(result.stats.n_gen as f64 / result.stats.decode_secs.max(1e-9));
-                    parallel_v.push(
-                        (canvas_len * result.steps) as f64 / result.stats.decode_secs.max(1e-9),
-                    );
-                    steps_v.push(result.steps as f64);
-                    last_np = p_eff;
-                    last_ng = result.stats.n_gen;
-                }
-            }};
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the shared rep loop over one persistent DiffusionGemmaSession"
+    )]
+    fn run_dg_reps<B: infr_core::backend::Backend>(
+        sess: &mut infr_llama::seam::model::DiffusionGemmaSession<B>,
+        model: &infr_llama::SeamModel,
+        warm_ids: &[u32],
+        dummy: &dyn Fn(usize) -> Vec<u32>,
+        depth: usize,
+        p_eff: usize,
+        n_gen: usize,
+        canvas_len: usize,
+        vocab: usize,
+        eos_ids: &[u32],
+        eb: &EbConfig,
+        seed: u64,
+        max_ctx: usize,
+        reps: usize,
+        pps: &mut Vec<f64>,
+        gens: &mut Vec<f64>,
+        parallel_v: &mut Vec<f64>,
+        steps_v: &mut Vec<f64>,
+        last_np: &mut usize,
+        last_ng: &mut usize,
+    ) -> anyhow::Result<()> {
+        // Warm up prefill pipelines once on this session before resetting for the timed reps.
+        sess.prefill(model, warm_ids)?;
+        for _ in 0..reps.max(1) {
+            // Reset KV positions and `sc_ping_valid` between reps while keeping weights,
+            // buffers, and the 1.48 GB `sc_embt` soft-embedding weight resident across reps.
+            sess.reset();
+            if depth > 0 {
+                sess.prefill(model, &dummy(depth))?; // untimed depth warm
+            }
+            if n_gen == 0 {
+                // pp-only: no canvas denoise, just the timed prefill (matches every other
+                // arch's `-n 0` meaning).
+                let t0 = std::time::Instant::now();
+                sess.prefill(model, &dummy(depth + p_eff))?;
+                let secs = t0.elapsed().as_secs_f64();
+                // A stopped run's rate is over work it cut, so none is reported.
+                infr_core::shutdown::ensure_not_requested()?;
+                pps.push(p_eff as f64 / secs.max(1e-9));
+                *last_np = p_eff;
+            } else {
+                let result = diffusion_generate(
+                    sess,
+                    model,
+                    &dummy(depth + p_eff),
+                    canvas_len,
+                    vocab,
+                    eos_ids,
+                    eb,
+                    n_gen,
+                    seed,
+                    max_ctx,
+                    None,
+                    None,
+                    None, // benchmark: no request to abort
+                )?;
+                infr_core::shutdown::ensure_not_requested()?;
+                pps.push(p_eff as f64 / result.stats.prompt_secs.max(1e-9));
+                gens.push(result.stats.n_gen as f64 / result.stats.decode_secs.max(1e-9));
+                parallel_v
+                    .push((canvas_len * result.steps) as f64 / result.stats.decode_secs.max(1e-9));
+                steps_v.push(result.steps as f64);
+                *last_np = p_eff;
+                *last_ng = result.stats.n_gen;
+            }
         }
-        if cpu {
-            one_rep!(model.diffusion_gemma_cpu_session(max_ctx));
-        } else if metal {
-            // Metal DG session, macOS only — the non-macOS build still compiles this
-            // arm (errors clearly at runtime instead), matching every other INFR_METAL arm.
-            #[cfg(metal_backend)]
-            {
-                one_rep!(model.diffusion_gemma_metal_session(max_ctx)?);
-            }
-            #[cfg(not(metal_backend))]
-            {
-                return Err(metal_unavailable());
-            }
-        } else {
-            #[cfg(vulkan_backend)]
-            {
-                one_rep!(model.diffusion_gemma_vulkan_session(max_ctx)?);
-            }
-            #[cfg(not(vulkan_backend))]
-            {
-                return Err(vulkan_unavailable());
-            }
-        }
+        Ok(())
     }
+
+    macro_rules! run_on {
+        ($sess:expr) => {{
+            let mut sess = $sess;
+            let dev = sess.bench_device();
+            run_dg_reps(
+                &mut sess,
+                &model,
+                &warm_ids,
+                &dummy,
+                depth,
+                p_eff,
+                n_gen,
+                canvas_len,
+                vocab,
+                &eos_ids,
+                &eb,
+                seed,
+                max_ctx,
+                reps,
+                &mut pps,
+                &mut gens,
+                &mut parallel_v,
+                &mut steps_v,
+                &mut last_np,
+                &mut last_ng,
+            )?;
+            dev
+        }};
+    }
+
+    let device = if cpu {
+        run_on!(model.diffusion_gemma_cpu_session(max_ctx))
+    } else if metal {
+        // Metal DG session, macOS only — the non-macOS build still compiles this
+        // arm (errors clearly at runtime instead), matching every other INFR_METAL arm.
+        #[cfg(metal_backend)]
+        {
+            run_on!(model.diffusion_gemma_metal_session(max_ctx)?)
+        }
+        #[cfg(not(metal_backend))]
+        {
+            return Err(metal_unavailable());
+        }
+    } else {
+        #[cfg(vulkan_backend)]
+        {
+            run_on!(model.diffusion_gemma_vulkan_session(max_ctx)?)
+        }
+        #[cfg(not(vulkan_backend))]
+        {
+            return Err(vulkan_unavailable());
+        }
+    };
 
     watch.check()?;
     let avg = |v: &[f64]| v.iter().sum::<f64>() / v.len().max(1) as f64;
@@ -255,7 +310,7 @@ pub fn dg_bench_run(
         steps: avg(&steps_v),
         last_np,
         last_ng,
-        device: device.unwrap_or_else(infr_llama::BenchDevice::cpu),
+        device,
     })
 }
 

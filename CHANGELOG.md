@@ -113,6 +113,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Metal text-diffusion support and M0 synthetic parity tests** — added
+  `text_diffusion_logits_metal`, `MetalMaskedDiffusionSession`,
+  `TextDiffusionChat::new_metal`, and `infr` CLI Metal routing for
+  `dream`/`llada`/`llada-moe`, plus synthetic Metal-vs-CPU parity tests
+  asserting dispatched kernel names across all 15 zero-new-op M0 architectures.
 - **Tunable `mla.sg_width` and `mmv_decode.min_elems` Vulkan parameters** —
   promoted `mla.sg_width` from `fixed` (`32`) to a tunable subgroup-width pin
   (`{4, 8, 16, 32, 64}`, defaulting to `64` on wave64-only GCN, `subgroup_max`

@@ -1006,7 +1006,6 @@ attn_partial_mrows
   1 const P_SG=32
   1 const RB=4u
   1 const SC=512u
-  2 qual precise
   3 type f16vec4
 
 attn_partial_mrows_c256
@@ -1016,7 +1015,6 @@ attn_partial_mrows_c256_hd256
   1 const P_SG=32
   1 const RB=4u
   1 const SC=256u
-  2 qual precise
   3 type f16vec4
 
 attn_partial_mrows_c256_bda
@@ -1028,7 +1026,6 @@ attn_partial_mrows_c256_hd256_bda
   1 const RB=4u
   1 const SC=256u
   1 ctor float16_t
-  2 qual precise
   1 type f16vec4
   2 type float16_t
 
@@ -1041,7 +1038,6 @@ attn_partial_mrows_c256_hd256_bda_sg16
   1 const RB=4u
   1 const SC=256u
   1 ctor float16_t
-  2 qual precise
   1 type f16vec4
   2 type float16_t
 
@@ -1052,7 +1048,6 @@ attn_partial_mrows_c256_hd256_g2
   1 const P_SG=32
   1 const RB=4u
   1 const SC=256u
-  2 qual precise
   3 type f16vec4
 
 attn_partial_mrows_c256_g2_bda
@@ -1064,7 +1059,6 @@ attn_partial_mrows_c256_hd256_g2_bda
   1 const RB=4u
   1 const SC=256u
   1 ctor float16_t
-  2 qual precise
   1 type f16vec4
   2 type float16_t
 
@@ -1077,7 +1071,6 @@ attn_partial_mrows_c256_hd256_g2_bda_sg16
   1 const RB=4u
   1 const SC=256u
   1 ctor float16_t
-  2 qual precise
   1 type f16vec4
   2 type float16_t
 
@@ -1088,7 +1081,6 @@ attn_partial_mrows_c256_hd256_g2_sg16
   1 const P_SG=16
   1 const RB=4u
   1 const SC=256u
-  2 qual precise
   3 type f16vec4
 
 attn_partial_mrows_c256_g4
@@ -1098,7 +1090,6 @@ attn_partial_mrows_c256_hd256_g4
   1 const P_SG=32
   1 const RB=4u
   1 const SC=256u
-  2 qual precise
   3 type f16vec4
 
 attn_partial_mrows_c256_g4_bda
@@ -1110,7 +1101,6 @@ attn_partial_mrows_c256_hd256_g4_bda
   1 const RB=4u
   1 const SC=256u
   1 ctor float16_t
-  2 qual precise
   1 type f16vec4
   2 type float16_t
 
@@ -1123,7 +1113,6 @@ attn_partial_mrows_c256_hd256_g4_bda_sg16
   1 const RB=4u
   1 const SC=256u
   1 ctor float16_t
-  2 qual precise
   1 type f16vec4
   2 type float16_t
 
@@ -1134,7 +1123,6 @@ attn_partial_mrows_c256_hd256_g4_sg16
   1 const P_SG=16
   1 const RB=4u
   1 const SC=256u
-  2 qual precise
   3 type f16vec4
 
 attn_partial_mrows_c256_hd256_sg16
@@ -1144,7 +1132,6 @@ attn_partial_mrows_c256_sg16
   1 const P_SG=16
   1 const RB=4u
   1 const SC=256u
-  2 qual precise
   3 type f16vec4
 
 attn_pv

@@ -288,10 +288,11 @@ Controls `attn_partial_mrows_c256` for small-`m` deep-KV prefills:
   Windows, and `1024` on NVIDIA MX550.
 - **`attn_mrows.gqa_heads`:** `{1, 2, 4}`, default `1`; `radv-rdna3-mrows-gqa4`
   sets `4` on discrete AMD RDNA3 under RADV. Query heads of one KV group a
-  workgroup takes (`_g2`/`_g4`, bit-identical to `1`; masked re-sum
-  `mrows_resum_step` is `precise`). Measured slower on MX550 (`-9.7%` to
-  `-27.3%`) and Xe1 ANV (`-59.0%` to `-81.5%` on `pp2`/`pp4@d8192`/`d16384`,
-  2026-12-15) due to SIMD32 register spills.
+  workgroup takes (`_g2`/`_g4`, bit-identical to `1`; V accumulates with
+  explicit `fma` and selects `0.0` for masked keys' V on masked chunks).
+  Measured slower on MX550 (`-9.7%` to `-27.3%`) and Xe1 ANV (`-59.0%` to
+  `-81.5%` on `pp2`/`pp4@d8192`/`d16384`, 2026-12-15) due to SIMD32 register
+  spills.
 - **`attn_mrows.subgroup`:** `{16, 32}`, default `32`;
   `intel-xe-lp-anv-integrated-mrows-sg16` and `intel-xe1-discrete-attn-mrows`
   set `16` on integrated and discrete Intel Xe1 under ANV. Subgroup lanes pinned

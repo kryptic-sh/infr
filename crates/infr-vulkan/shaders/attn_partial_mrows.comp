@@ -112,19 +112,26 @@ shared vec4 vsh[VSH_WARPS * NS * HD4_MAX]; // per-(head, row) V partials of subg
 shared vec4 vsh[VSH_WARPS * NS * 32u];  // per-(head, row) subgroup-1..P_WARPS-1 V partials
 #endif
 
-// One step of the masked re-sum, `precise` so that every `GQA_G` build adds it in the order written
-// and matches the one-head build bit for bit; a compiler may otherwise reassociate or contract it
-// differently in each build. A function of its own because glslang marks every float operation
-// that reaches a `precise` value `NoContraction`, through the shared arrays (`sc`, so the scores
-// and the softmax) too, and stops at a function's parameters.
-vec4 mrows_resum_step(vec4 sum, float p, vec4 v) {
-    precise vec4 s = sum + p * v;
-    return s;
-}
-vec2 mrows_resum_step2(vec2 sum, float p, vec2 v) {
-    precise vec2 s = sum + p * v;
-    return s;
-}
+// Accumulate one V slice `vv` into `acc[k * stride + off]` for every (head, row) slot
+// k = hi * RB + i. Both paths use an explicit `fma` so every `GQA_G` build rounds each term
+// identically (matching the one-head build bit for bit without depending on compiler contraction)
+// and live/masked arms agree bit for bit wherever every V is finite. On any chunk that holds a
+// key masked for some row of the group, `MROWS_ACC_MASKED` selects 0.0 in place of that key's V
+// before `fma` so 0 * non-finite V never produces a NaN on any driver.
+#define MROWS_ACC_LIVE(T, acc, stride, off, p_idx, vv)                                         \
+    [[unroll]] for (uint k = 0u; k < NS; k++) {                                                \
+        acc[k * (stride) + (off)] =                                                            \
+            fma(T(sc[k * SC + (p_idx)]), (vv), acc[k * (stride) + (off)]);                     \
+    }
+#define MROWS_ACC_MASKED(T, acc, stride, off, p_idx, j, vv)                                    \
+    [[unroll]] for (uint i = 0u; i < RB; i++) {                                                \
+        T vi = (i < rb && (j) >= lo_r[i] && (j) < qpos1_r[i]) ? (vv) : T(0.0);                 \
+        [[unroll]] for (uint hi = 0u; hi < GQA_G; hi++) {                                      \
+            uint k = hi * RB + i;                                                              \
+            acc[k * (stride) + (off)] =                                                        \
+                fma(T(sc[k * SC + (p_idx)]), vi, acc[k * (stride) + (off)]);                   \
+        }                                                                                      \
+    }
 
 void main() {
     uint t = gl_LocalInvocationIndex;
@@ -335,6 +342,14 @@ void main() {
 
     // V: each lane owns its head-dim slice; at native P_SG == 64 (P_WARPS == 1), all 64 lanes walk
     // the full key range with no `vsh` handoff.
+    uint lo_last = (pc.window > 0u && end_last > pc.window) ? end_last - pc.window : 0u;
+    bool chunk_live = j0 >= lo_last && j1 <= end_first;
+    uint qpos1_r[RB];
+    uint lo_r[RB];
+    [[unroll]] for (uint i = 0u; i < RB; i++) {
+        qpos1_r[i] = pc.pos + row0 + i + 1u;
+        lo_r[i] = (pc.window > 0u && qpos1_r[i] > pc.window) ? qpos1_r[i] - pc.window : 0u;
+    }
     if (P_SG == 64u && P_WARPS == 1u) {
 #if HD_MAX == 128
         uint hd2 = hd >> 1u;
@@ -343,22 +358,15 @@ void main() {
         if (lane < hd2) {
             uint base2 = kvh * hd2 + lane;
             uint stride2 = pc.nkv * hd2;
-            for (uint j = j0; j < j1; j++) {
-                vec2 vv = attn_vvec2(j * stride2 + base2);
-                [[unroll]] for (uint k = 0u; k < NS; k++) {
-                    acc[k] += sc[k * SC + (j - j0)] * vv;
+            if (chunk_live) {
+                for (uint j = j0; j < j1; j++) {
+                    vec2 vv = attn_vvec2(j * stride2 + base2);
+                    MROWS_ACC_LIVE(vec2, acc, 1u, 0u, j - j0, vv)
                 }
-            }
-            for (uint k = 0u; k < NS; k++) {
-                if (any(equal(floatBitsToUint(acc[k]) & 0x7f800000u, uvec2(0x7f800000u)))) {
-                    uint qpos1 = pc.pos + row0 + (k % RB) + 1u;
-                    uint lo_i = (pc.window > 0u && qpos1 > pc.window) ? qpos1 - pc.window : 0u;
-                    acc[k] = vec2(0.0);
-                    for (uint j = j0; j < j1; j++) {
-                        bool live = j >= lo_i && j < qpos1;
-                        acc[k] = mrows_resum_step2(acc[k], sc[k * SC + (j - j0)],
-                                                   live ? attn_vvec2(j * stride2 + base2) : vec2(0.0));
-                    }
+            } else {
+                for (uint j = j0; j < j1; j++) {
+                    vec2 vv = attn_vvec2(j * stride2 + base2);
+                    MROWS_ACC_MASKED(vec2, acc, 1u, 0u, j - j0, j, vv)
                 }
             }
             [[unroll]] for (uint hi = 0u; hi < GQA_G; hi++) {
@@ -378,22 +386,15 @@ void main() {
         if (lane < hd4) {
             uint base = kvh * hd4 + lane;
             uint stride = pc.nkv * hd4;
-            for (uint j = j0; j < j1; j++) {
-                vec4 vv = VVEC4(j * stride + base);
-                [[unroll]] for (uint k = 0u; k < NS; k++) {
-                    acc[k] += sc[k * SC + (j - j0)] * vv;
+            if (chunk_live) {
+                for (uint j = j0; j < j1; j++) {
+                    vec4 vv = VVEC4(j * stride + base);
+                    MROWS_ACC_LIVE(vec4, acc, 1u, 0u, j - j0, vv)
                 }
-            }
-            for (uint k = 0u; k < NS; k++) {
-                if (any(equal(floatBitsToUint(acc[k]) & 0x7f800000u, uvec4(0x7f800000u)))) {
-                    uint qpos1 = pc.pos + row0 + (k % RB) + 1u;
-                    uint lo_i = (pc.window > 0u && qpos1 > pc.window) ? qpos1 - pc.window : 0u;
-                    acc[k] = vec4(0.0);
-                    for (uint j = j0; j < j1; j++) {
-                        bool live = j >= lo_i && j < qpos1;
-                        acc[k] = mrows_resum_step(acc[k], sc[k * SC + (j - j0)],
-                                                  live ? VVEC4(j * stride + base) : vec4(0.0));
-                    }
+            } else {
+                for (uint j = j0; j < j1; j++) {
+                    vec4 vv = VVEC4(j * stride + base);
+                    MROWS_ACC_MASKED(vec4, acc, 1u, 0u, j - j0, j, vv)
                 }
             }
             [[unroll]] for (uint hi = 0u; hi < GQA_G; hi++) {
@@ -415,32 +416,23 @@ void main() {
         vec4 acc[NS * HV];
         for (uint k = 0u; k < NS * HV; k++) { acc[k] = vec4(0.0); }
         uint stride = pc.nkv * hd4;
-        for (uint j = j0 + sg; j < j1; j += nsg) {
-            [[unroll]] for (uint v = 0u; v < HV; v++) {
-                uint d4 = lane + uint(SG) * v;
-                if (d4 < hd4) {
-                    vec4 vv = VVEC4(j * stride + kvh * hd4 + d4);
-                    [[unroll]] for (uint k = 0u; k < NS; k++) {
-                        acc[k * HV + v] += sc[k * SC + (j - j0)] * vv;
+        if (chunk_live) {
+            for (uint j = j0 + sg; j < j1; j += nsg) {
+                [[unroll]] for (uint v = 0u; v < HV; v++) {
+                    uint d4 = lane + uint(SG) * v;
+                    if (d4 < hd4) {
+                        vec4 vv = VVEC4(j * stride + kvh * hd4 + d4);
+                        MROWS_ACC_LIVE(vec4, acc, HV, v, j - j0, vv)
                     }
                 }
             }
-        }
-        // A (row, vec4) accumulator that is not finite is summed again with +0 in place of the V of the
-        // keys the row masks: 0 * non-finite V is NaN though the row never attends it.
-        for (uint k = 0u; k < NS; k++) {
-            [[unroll]] for (uint v = 0u; v < HV; v++) {
-                uint d4 = lane + uint(SG) * v;
-                if (d4 < hd4 && any(equal(floatBitsToUint(acc[k * HV + v]) & 0x7f800000u,
-                                          uvec4(0x7f800000u)))) {
-                    uint qpos1 = pc.pos + row0 + (k % RB) + 1u;
-                    uint lo_i = (pc.window > 0u && qpos1 > pc.window) ? qpos1 - pc.window : 0u;
-                    acc[k * HV + v] = vec4(0.0);
-                    for (uint j = j0 + sg; j < j1; j += nsg) {
-                        bool live = j >= lo_i && j < qpos1;
-                        acc[k * HV + v] = mrows_resum_step(
-                            acc[k * HV + v], sc[k * SC + (j - j0)],
-                            live ? VVEC4(j * stride + kvh * hd4 + d4) : vec4(0.0));
+        } else {
+            for (uint j = j0 + sg; j < j1; j += nsg) {
+                [[unroll]] for (uint v = 0u; v < HV; v++) {
+                    uint d4 = lane + uint(SG) * v;
+                    if (d4 < hd4) {
+                        vec4 vv = VVEC4(j * stride + kvh * hd4 + d4);
+                        MROWS_ACC_MASKED(vec4, acc, HV, v, j - j0, j, vv)
                     }
                 }
             }
@@ -483,28 +475,15 @@ void main() {
         if (lane < hd4) {
             uint base = kvh * hd4 + lane;
             uint stride = pc.nkv * hd4;
-            for (uint j = j0 + sg; j < j1; j += nsg) {
-                vec4 vv = VVEC4(j * stride + base);
-                [[unroll]] for (uint k = 0u; k < NS; k++) {
-                    acc[k] += sc[k * SC + (j - j0)] * vv;
+            if (chunk_live) {
+                for (uint j = j0 + sg; j < j1; j += nsg) {
+                    vec4 vv = VVEC4(j * stride + base);
+                    MROWS_ACC_LIVE(vec4, acc, 1u, 0u, j - j0, vv)
                 }
-            }
-            // A key one row of the group masks has p = 0 for that row, but 0·V is NaN where V is not
-            // finite, though the row never attends it. A finite sum read no non-finite V; a (head, row)
-            // whose sum is not finite is summed again with 0 in place of its masked keys' V, the whole
-            // vec4 at once. A component whose V is finite gets the same terms again (its acc starts at
-            // +0 and is never -0, so +0 in place of ±0 adds nothing different), but not necessarily the
-            // same bits: the compiler may fuse the first sum's multiply-adds, and not this one's.
-            for (uint k = 0u; k < NS; k++) {
-                if (any(equal(floatBitsToUint(acc[k]) & 0x7f800000u, uvec4(0x7f800000u)))) {
-                    uint qpos1 = pc.pos + row0 + (k % RB) + 1u;
-                    uint lo_i = (pc.window > 0u && qpos1 > pc.window) ? qpos1 - pc.window : 0u;
-                    acc[k] = vec4(0.0);
-                    for (uint j = j0 + sg; j < j1; j += nsg) {
-                        bool live = j >= lo_i && j < qpos1;
-                        acc[k] = mrows_resum_step(acc[k], sc[k * SC + (j - j0)],
-                                                  live ? VVEC4(j * stride + base) : vec4(0.0));
-                    }
+            } else {
+                for (uint j = j0 + sg; j < j1; j += nsg) {
+                    vec4 vv = VVEC4(j * stride + base);
+                    MROWS_ACC_MASKED(vec4, acc, 1u, 0u, j - j0, j, vv)
                 }
             }
         }

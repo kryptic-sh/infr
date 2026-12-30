@@ -33,12 +33,15 @@ The Vulkan int8 quantizers store a block's sum as an integer (the fix, tests
   `ffn_down`; llama.cpp's `0a8b29a6` reports `~1e5` at a Mistral Small 4 expert
   down projection, which the integer block sum already covers). Remaining on
   Vulkan:
-  - **S5 timing and default flip (`gemm.act_scale = row`):** benchmark RX 7900
-    XTX and RX 9060 XT (both drivers) on `Q4_K_M` 8B and a small model at
-    `pp512`, `pp2048`, 17–32 tokens, and `pp512` at 16k and 32k, plus an F16
-    model on RX 7900 XTX Windows (if short prompts lose speed, skip the pass
-    where input is an RMSNorm output). Once verified, flip `gemm.act_scale` to
-    `row` by default and remove `takes_coopmat_gemm` and the Vulkan part of this
-    item.
+  - **S5 timing and default flip (`gemm.act_scale = row`):** RX 7900 XTX RADV
+    ABBA is recorded in
+    [`kernel-tuning/gemm.md`](../kernel-tuning/gemm.md#gemmact_scale)
+    (`pp2048`/`pp512@d16384`/`d32768` within `0.5%`, `pp512` `-1.16%`/`-2.17%`,
+    `pp24` `-4.62%`/`-5.52%`). Remaining: benchmark RX 7900 XTX AMD Windows
+    (plus an F16 model there) and RX 9060 XT (both drivers) on `Q4_K_M` 8B and a
+    small model at `pp512`, `pp2048`, 17–32 tokens, and `pp512` at 16k and 32k
+    (if short prompts lose too much speed, skip the pass where input is an
+    RMSNorm output). Once verified, flip `gemm.act_scale` to `row` by default
+    and remove `takes_coopmat_gemm` and the Vulkan part of this item.
   - **Opt-in unscaled paths** (off by default): `gemm_warp.direct_a`,
     `gemm.cm8`, and `gemv.coopvec` remain unscaled.

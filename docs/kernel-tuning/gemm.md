@@ -289,6 +289,30 @@ global attention outputs (`16.0` / `22.1` on E2B, `16.0` / `21.9` on 12B).
 out projections (`15.2` is the maximum across all `2048×2048` ops). Every tested
 model's dense `Op::Linear` inputs stayed at least `3.7x` below `65504`.
 
+**RX 7900 XTX under RADV (`496e11caa`, 2026-12-30):** ABBA (`off`, `row`, `row`,
+`off`) on `Vulkan0` (Mesa RADV 26.3.3-arch1.1, Linux `7.3.11-arch1-2`,
+`infr bench -n 0 -r 3 --dev Vulkan0 --config /dev/null --json` under
+`gatr perf`, load `5.47` -> `1.26`):
+
+| Model, cell                  | `off` t/s          | `row` t/s          | Mean `off` | Mean `row` | `row` / `off` |  Delta |
+| ---------------------------- | ------------------ | ------------------ | ---------: | ---------: | ------------: | -----: |
+| Qwen3-8B-Q4_K_M pp24         | 1328.12, 1343.89   | 1273.91, 1274.60   |    1336.01 |    1274.26 |         0.954 | -4.62% |
+| Qwen3-8B-Q4_K_M pp512        | 4104.02, 4083.88   | 4050.52, 4042.70   |    4093.95 |    4046.61 |         0.988 | -1.16% |
+| Qwen3-8B-Q4_K_M pp2048       | 3912.22, 3908.25   | 3912.41, 3907.76   |    3910.24 |    3910.09 |         1.000 | -0.00% |
+| Qwen3-8B-Q4_K_M pp512@d16384 | 2015.31, 2006.71   | 2007.57, 1996.05   |    2011.01 |    2001.81 |         0.995 | -0.46% |
+| Qwen3-8B-Q4_K_M pp512@d32768 | 1287.81, 1281.03   | 1286.89, 1285.38   |    1284.42 |    1286.14 |         1.001 | +0.13% |
+| Qwen3-1.7B-Q4_K_M pp24       | 3033.70, 3043.77   | 2873.64, 2868.60   |    3038.74 |    2871.12 |         0.945 | -5.52% |
+| Qwen3-1.7B-Q4_K_M pp512      | 15607.99, 15587.71 | 15279.84, 15238.06 |   15597.85 |   15258.95 |         0.978 | -2.17% |
+| Qwen3-1.7B-Q4_K_M pp2048     | 16732.65, 16851.51 | 16698.01, 16751.85 |   16792.08 |   16724.93 |         0.996 | -0.40% |
+
+Long prefills and depth runs (`pp2048`, `pp512@d16384`, `pp512@d32768`) are flat
+within `0.5%`; `pp512` loses `-1.16%` on 8B and `-2.17%` on 1.7B, and the short
+`pp24` prompt (`BM=32` split-K, where `store_f16_row` and `splitk_reduce_srow`
+add per-row reduction overhead) loses `-4.62%` on 8B and `-5.52%` on 1.7B.
+`gemm.act_scale` remains `off` by default pending RX 9060 XT and AMD Windows
+timing and deciding whether to skip row-scaling on bounded RMSNorm inputs for
+short prompts.
+
 ### `gemm_proj.warp_min_m`
 
 - **Type / default:** `1..=usize::MAX`, default `768`.

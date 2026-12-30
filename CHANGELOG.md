@@ -1021,6 +1021,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **Vulkan `Recorder` drop cleanup** — implemented `Drop` for `Recorder` so
+  dropping an unfinished recording (for example after an op refusal or early
+  error return) drains rolled-over segments and destroys its timestamp query
+  pools (`seg_query_pool`, `query_pool`, watch stamps) and descriptor pools
+  instead of leaking them (`VUID-vkDestroyDevice-device-05137`), while keeping
+  poisoned-backend intentional leaks intact.
 - **Multi-GPU Vulkan KV cache format selection** — `kv_ladder_fmts` now
   recognizes multi-GPU Vulkan backend names (`vulkan-pipeline`,
   `vulkan-tensor-parallel`, `vulkan-expert-parallel`) so named KV cache formats

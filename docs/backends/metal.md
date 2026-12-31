@@ -140,7 +140,14 @@ O(kv_len) chain:
   696.4 against 698.1 t/s, `pp4@d16k` 95.8 against 95.7. Templated over
   compile-time head_dim (hd 64/128/256 instantiations — the fully-unrolled loops
   were worth +38% alone; hd=256 is gemma, whose absence was a 3× prefill
-  crater); NSG=8 benched slower.
+  crater); NSG=8 benched slower. At `hd=64`, `attnflash2_f16kv_hd64` runs
+  `attnflash2_f16kv_rego_t`, keeping its two O fragments per simdgroup resident
+  in registers across the KV loop, pairing QK^T score fragments so `sq` loads
+  once per pair, and splitting scores (`ss`) from f32 probabilities (`sp`) so
+  each KV step needs two threadgroup barriers instead of three (5.1 KiB shared
+  memory). Wider shapes (`hd=128`, `hd=256`, `C=128`) keep O staged in
+  threadgroup `so` because holding 4–8 O fragments live across QK^T and softmax
+  hits register-pressure/occupancy cliffs on M3 Pro.
 - **`attnflash_f16kv`** — the single-simdgroup flash kernel, kept for hd % 8 ==
   0 shapes outside the hd 64/128 instantiations: one simdgroup per (8-query
   tile, head), K^T/V 8×8 fragments direct from the f16 cache, scalar masked

@@ -56,6 +56,21 @@ work-bounded submit splitter instead of relying only on
   overhead while matching the f64 host reference to `<= 1.02e-6` of RMS on
   `Vulkan0` (`moe_batched_ffn_widths`).
 
+**Batched MoE activation quantize.** The int8 batched arm quantizes each input
+row to Q8 once (`quant_q8` over `rows` rows, into per-token code/scale/remainder
+buffers) and gathers those rows into the packed slot layout by `bucket_rows`
+through `gather_rows` — one copy each for the int8 codes, the f16 scales and the
+int16 code sums, and a fourth for the outlier remainders under the outlier
+quantizer (three copies plain, four with outliers) — instead of quantizing every
+`(row, expert)` assignment in one `quant_q8_gather` pass. A row's Q8 codes do
+not depend on which expert reads it, so the packed rows are bit-identical to the
+per-slot quantize. Measured on DiffusionGemma Q4_K_M (RX 7900 XTX RADV,
+`-p 0 -n 128 -r 1`, 2026-12-31, the 16-row tile row disabled; totals over the
+run's 48 timed steps, divided by 48 for the per-step figures): `quant_q8_gather`
+123.4 ms (2.57 ms/step) became `quant_q8` 18.9 ms + `gather_rows` 19.5 ms = 38.4
+ms (0.80 ms/step), gen128 26.2 -> 26.7 t/s, device total 4.91 -> 4.85 s. The
+paged batched arm (`paged_moe.rs`) still uses the fused `quant_q8_gather`.
+
 ## Cooperative-matrix batched expert GEMMs
 
 ### `moe.coopmat_experts`
@@ -134,9 +149,10 @@ hardware; parity tests
 
 ## Batched expert MMQ tile geometry
 
-`moe_mmq.bm32_max_avg_rows`, `moe_mmq.wide_bn_max_k`, and
-`moe_mmq.wide_bn_small_tile` control tile selection for batched MoE expert MMQ
-GEMMs (`native_gemm_mmq_*_xp*`):
+`moe_mmq.bm32_max_avg_rows`, `moe_mmq.bm16_max_avg_rows`,
+`moe_mmq.wide_bn_max_k`, and `moe_mmq.wide_bn_small_tile` control tile selection
+for batched MoE expert GEMMs (`native_gemm_mmq_*_xp*` and the int8 coopmat
+`native_gemm_i8cm_*_xp*`):
 
 ### `moe_mmq.bm32_max_avg_rows`
 
@@ -162,6 +178,32 @@ weights: it needs re-measuring
 - Down-stage against gate/up compute rate at production counts, profiled on a
   DiffusionGemma Q4_K_M run on `Vulkan0` (2026-07-06, `8e01cb1e`): about 8.1
   against 10.2 TFLOPS.
+
+### `moe_mmq.bm16_max_avg_rows`
+
+- **Type / default:** `0..=256`, default `0` (`16` on discrete AMD RDNA3 under
+  Mesa RADV via `radv-rdna3-moe-xp16`).
+
+Max average rows per active expert selecting the 16-row tile over the BM=32/64
+ones (`0` disables it). Only the batched MoE expert GEMMs that carry a 16-row
+build take it: the int8 coopmat `Q4_K`/`Q6_K` `EXPERT_GRID` GEMM
+(`native_gemm_i8cm_q4k_xp16` / `native_gemm_i8cm_q6k_xp16` — `TILE_BT=16`, one
+16-row coopmat fragment per subgroup; `BT=16, BW=128, BKS=4` was tried and lost,
+635.6 us against 564.7 us at `BW=64`), and no mmq build: the `Q5_0`/`Q8_0`
+`BM=16` down tile was measured on DiffusionGemma and regressed 19% / 16% (BM=16
+re-reads an expert's weights once per row tile, and at a mean of 16 rows about
+45% of experts hold 17–32).
+
+Measured with `radv-rdna3-moe-xp16` on RX 7900 XTX RADV (2026-12-31, ABBA
+ON/OFF/OFF/ON, `INFR_TUNE_DISABLE=radv-rdna3-moe-xp16`, DiffusionGemma Q4_K_M
+`-p 0 -n 128 -r 1`): `expert_gateup` 1500 dispatches over the run (the 48 timed
+steps plus the untimed prepare/prefill) 847.0/849.6 ms, 564.7/566.4 us each,
+against 910.3/911.7 ms, 606.8/607.8 us each, on the 32-token tile — 17.65
+against 18.97 ms per timed step (total / 48), -6.9%; gen128 27.2/27.1 against
+26.9/26.9 t/s, device total 4.78/4.80 against 4.83/4.84 s. At 16 rows per expert
+the tile only pays because its compute drops faster than the extra weight
+traffic costs; both expert GEMMs stage and compute serially, so the kernel time
+is close to memory + compute.
 
 ### `moe_mmq.wide_bn_max_k`
 

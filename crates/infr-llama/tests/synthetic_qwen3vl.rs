@@ -7,6 +7,8 @@
 //! - verifies tensor shape mismatch and EP backend refusals (`expert_parallel`), while CPU,
 //!   Vulkan, and Metal are allowed;
 //! - verifies Vulkan-vs-CPU prefill and multi-step decode logit parity on GPU;
+//! - verifies Metal-vs-CPU prefill and multi-step decode logit parity, with the kernels each
+//!   architecture must dispatch, when a Metal GPU is available;
 //! - verifies live `llama-debug` CPU logit parity when `llama-debug` is present on `PATH`,
 //!   `/usr/bin`, or `/usr/sbin` (skipping cleanly via `infr_testkit::note_skip` when absent).
 
@@ -380,7 +382,7 @@ fn qwen3vl_and_qwen3vlmoe_metal_matches_cpu() {
             qwen3vlmoe_q8_model(),
             true,
             true,
-            3.0e-2f32,
+            1.5e-2f32,
         ),
     ] {
         let tmp = TempGguf::write(tag, &model);
@@ -439,16 +441,42 @@ fn qwen3vl_and_qwen3vlmoe_metal_matches_cpu() {
                 mtl_f.kernels
             );
         }
+        if is_q8 {
+            assert!(
+                mtl_f.kernels.contains(&"linear_q8_0_cmm")
+                    && mtl_f.kernels.contains(&"row_scale_f16"),
+                "{tag}: expected Metal fused-QKV half-fragment kernels, got {:?}",
+                mtl_f.kernels
+            );
+        }
         let err = max_abs_diff(&cpu_f.logits, &mtl_f.logits);
+        let mag = cpu_f
+            .logits
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()))
+            .max(1.0);
+        let rel = err / mag;
         println!(
-            "{tag} prefill+{}-decode: max |logit diff| = {err:e}",
+            "{tag} prefill+{}-decode: max |logit diff| = {err:e} (max |logit| {mag:e}, rel {rel:e})",
             decode_tokens.len()
         );
-        assert!(
-            err < bound,
-            "{tag} prefill+{}-decode diverges on Metal: {err:e} (bound {bound:e})",
-            decode_tokens.len()
-        );
+        if is_q8 {
+            // Q8_0 attn weights pass Metal's fused-QKV gate (`combined_gu` + native dense dtype),
+            // so the prefill QKV GEMM runs `linear_q8_0_cmm`: the half-fragment tile stages its
+            // weights and row-scaled activations as f16 (`row_scale_f16`) while `CpuReference`
+            // stays pure f32. Bound relative to max|logit|, as the other quant Metal checks do.
+            assert!(
+                rel < bound,
+                "{tag} prefill+{}-decode rel diff on Metal: {rel:e} (abs {err:e}, bound {bound:e})",
+                decode_tokens.len()
+            );
+        } else {
+            assert!(
+                err < bound,
+                "{tag} prefill+{}-decode diverges on Metal: {err:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        }
     }
 }
 

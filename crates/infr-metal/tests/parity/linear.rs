@@ -1901,14 +1901,10 @@ fn linear_float_mrv_matches_reference() {
     let (m, in_f, out_f) = (4usize, 256usize, 95usize);
     let xs = rand_f32(m * in_f, 270);
     let wf = rand_f32(out_f * in_f, 271);
-    let f16_ref: Vec<f32> = wf
-        .iter()
-        .map(|&v| half::f16::from_f32(v).to_f32())
-        .collect();
-    let bf16_ref: Vec<f32> = wf
-        .iter()
-        .map(|&v| half::bf16::from_f32(v).to_f32())
-        .collect();
+    // The reference decodes the SAME weight bytes the kernel reads: `bf16_bytes` truncates to the
+    // top 16 bits, where `half::bf16::from_f32` rounds to nearest.
+    let f16_ref = infr_gguf::dequant::dequant_block(DType::F16, &f16_bytes(&wf)).unwrap();
+    let bf16_ref = infr_gguf::dequant::dequant_block(DType::Bf16, &bf16_bytes(&wf)).unwrap();
     let cases: &[(DType, &str, Vec<u8>, &[f32])] = &[
         (DType::F16, "linear_f16_mrv", f16_bytes(&wf), &f16_ref),
         (DType::Bf16, "linear_bf16_mrv", bf16_bytes(&wf), &bf16_ref),

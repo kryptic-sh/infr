@@ -275,7 +275,12 @@ fn moe_ffn_softmax_bias_device_parity() {
 /// stay f32; each expert's dequantized weights and every stage's activation row round to f16 —
 /// after the kernel's power-of-two row scale (`f16_row_rounded`), so a loud row is rounded at
 /// its own exponent instead of to infinity — with f32 accumulation, mirroring `MOE_CMM_KERNEL`
-/// and `gatedact_f32`.
+/// and `gatedact_f32`. `down_scale` is the per-expert scale the weighted down kernel folds into
+/// its scatter.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per part of the grouped MoE parity case"
+)]
 fn grouped_moe_reference(
     act: infr_core::graph::Activation,
     xs: &[f32],
@@ -283,6 +288,7 @@ fn grouped_moe_reference(
     gate_w: &[f32],
     up_w: &[f32],
     down_w: &[f32],
+    down_scale: Option<&[f32]>,
     (rows, ne, nff, n_expert, n_used): (usize, usize, usize, usize, usize),
 ) -> Vec<f32> {
     use infr_core::graph::Activation;
@@ -320,6 +326,7 @@ fn grouped_moe_reference(
                     let g = gate[i];
                     let gated = match act {
                         Activation::Silu => g / (1.0 + (-g).exp()),
+                        Activation::Gelu => infr_core::math::gelu_tanh(g),
                         Activation::ReluSquared => g.max(0.0) * g.max(0.0),
                         other => panic!("no reference here for {other:?}"),
                     };
@@ -327,7 +334,7 @@ fn grouped_moe_reference(
                 })
                 .collect();
             let a16 = f16_row_rounded(&act_row, 1, nff);
-            let w_e = (probs[e] / psum) / wsum;
+            let w_e = (probs[e] / psum) / wsum * down_scale.map_or(1.0, |scales| scales[e]);
             for o in 0..ne {
                 let y: f32 = (0..nff).map(|i| ds[o * nff + i] * a16[i]).sum();
                 reference[row * ne + o] += w_e * y;
@@ -414,6 +421,7 @@ fn moe_batched_rows_test(act: infr_core::graph::Activation) {
         &gw,
         &uw,
         &dw,
+        None,
         (rows, ne, nff, n_expert, n_used),
     );
     let mtl = run(
@@ -1143,6 +1151,7 @@ fn moe_ffn_large_activations_grouped_cmm_parity() {
         &gw,
         &uw,
         &dw,
+        None,
         (rows, ne, nff, n_expert, n_used),
     );
     let be = MetalBackend::new().expect("metal backend");
@@ -1263,21 +1272,50 @@ fn moe_ffn_fused_gate_up_down_scale_grouped_cmm_parity() {
             .into_iter()
             .map(|v| v * 0.05)
             .collect();
+        let router_w = rand_f32(n_expert * ne, seed as u64 + 1);
+        let gate_b = make_bank(gdt, n_expert * 2 * nff * ne, seed + 2);
+        let down_b = make_bank(ddt, n_expert * ne * nff, seed + 3);
         let bound = vec![
             (x, f32_bytes(&xs)),
-            (router, f32_bytes(&rand_f32(n_expert * ne, seed as u64 + 1))),
-            (gate_up, make_bank(gdt, n_expert * 2 * nff * ne, seed + 2)),
-            (down, make_bank(ddt, n_expert * ne * nff, seed + 3)),
+            (router, f32_bytes(&router_w)),
+            (gate_up, gate_b.clone()),
+            (down, down_b.clone()),
             (down_scale, f32_bytes(&ds_vals)),
         ];
-        assert_moe_device_parity(
-            &g,
-            &bound,
-            dst,
-            rows * ne,
-            5e-3,
-            &["row_scale_f16", "gatedact_f32", gate_kern, down_kern],
+        // The grouped `*_cmm_id` path rounds each stage's operands to f16 after the row scale
+        // (`row_scale_f16` + the half-fragment MMA tiles), so the expected values come from the
+        // f16-rounded reference, not the pure-f32 CPU backend.
+        use infr_gguf::dequant::dequant_block;
+        let gu = dequant_block(gdt, &gate_b).unwrap();
+        let mut gw = Vec::with_capacity(n_expert * nff * ne);
+        let mut uw = Vec::with_capacity(n_expert * nff * ne);
+        for e in 0..n_expert {
+            let base = e * 2 * nff * ne;
+            gw.extend_from_slice(&gu[base..base + nff * ne]);
+            uw.extend_from_slice(&gu[base + nff * ne..base + 2 * nff * ne]);
+        }
+        let dw = dequant_block(ddt, &down_b).unwrap();
+        let reference = grouped_moe_reference(
+            infr_core::graph::Activation::Gelu,
+            &xs,
+            &router_w,
+            &gw,
+            &uw,
+            &dw,
+            Some(&ds_vals[..]),
+            (rows, ne, nff, n_expert, n_used),
         );
+        let be = MetalBackend::new().expect("metal backend");
+        be.observe_dispatches(true);
+        let mtl = run(&be, &g, &bound, dst, rows * ne);
+        let names = be.dispatched_kernel_names();
+        for &k in &["row_scale_f16", "gatedact_f32", gate_kern, down_kern] {
+            assert!(
+                names.contains(&k),
+                "expected Metal kernel `{k}` to dispatch; saw {names:?}"
+            );
+        }
+        assert_close(&reference, &mtl, 5e-3, "moe device");
     }
 }
 

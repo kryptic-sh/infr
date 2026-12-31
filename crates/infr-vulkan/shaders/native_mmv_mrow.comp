@@ -1,6 +1,7 @@
 #version 460
 // Multi-row int8 dp4a GEMV: y[r] = x[r]·Wᵀ for r in 0..rows (1 <= rows <= the build's MRV, a
-// shared_limits.glsl tier) — `native_mmv.comp`'s integer-dot math on `native_gemv_mrow.comp`'s
+// shared_limits.glsl tier; any number in a -DROW_TILES build, MRV of them to a workgroup) —
+// `native_mmv.comp`'s integer-dot math on `native_gemv_mrow.comp`'s
 // weight-streamed-once multi-row shape. The m = 2..8 small-batch tier (spec-verify rows / a short
 // chat-turn suffix, e.g. the pp4-at-depth serve shape) previously rode the DEQUANT mrow kernel,
 // whose per-sub-block cost is dominated by the scalar byte-extract dequant-to-f32 + m·8 vec4 FMAs;
@@ -94,6 +95,20 @@ layout(binding = 4) buffer YB { float y_buf[]; };
 #define MRV MMV_MROW_ROWS
 #endif
 const uint MR = uint(MRV);
+// -DROW_TILES (the `_rt` builds, two-output layout only): one dispatch takes any number of rows.
+// Its grid is ceil(rows / MR) row tiles of ceil(out_f / 2) workgroups each, and a workgroup serves
+// the rows from `row0` on; a row's sum is the one the build without the define gives it. The other
+// builds take `pc.rows <= MR` rows from row 0.
+#ifdef ROW_TILES
+#if defined(OUTS4) || defined(USE_RES) || defined(FUSE_QUANT)
+#error "native_mmv_mrow (-DROW_TILES): two-output builds without a residual or a fused quant only"
+#endif
+#define NROWS nrows
+#define ROW(r) (row0 + (r))
+#else
+#define NROWS pc.rows
+#define ROW(r) (r)
+#endif
 #ifndef OUTS4
 // Only the 2-output (non-OUTS4) reduction uses this tree; the OUTS4 build reduces via part4, so
 // declaring `part` there just burned 512 B of LDS and cut occupancy on the small-in_f shape.
@@ -1276,8 +1291,17 @@ void main() {
     // Flat-index recovery for a possibly-2-D dispatch grid — see native_mmv.comp's main(). The
     // early return keeps a padding workgroup from decoding a weight row past the tensor and from
     // the final `y_buf[t*pc.out_f + o0]` write below, which is unconditional on o0.
+#ifdef ROW_TILES
+    uint tile = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    uint tile_wgs = (pc.out_f + 1u) / 2u; // workgroups of one row tile
+    uint row0 = (tile / tile_wgs) * MR;
+    if (row0 >= pc.rows) { return; }
+    uint nrows = min(MR, pc.rows - row0);
+    uint o0 = (tile % tile_wgs) * 2u;
+#else
     uint o0 = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * 2u;
     if (o0 >= pc.out_f) { return; }
+#endif
     w_addr = arena_base(pc.arena_lo, pc.arena_hi); // resident slot base byte address; NO slot multiply
     uint nsub = pc.in_f / 32u;
     uint in_fq = pc.in_f >> 4u;      // activation row stride in packed uvec4s
@@ -1299,16 +1323,16 @@ void main() {
         if (has1) { wdec(wb0 + pc.in_f + s * 32u, qp1, a1, b1); }
 #endif
         for (uint r = 0u; r < MR; r++) {
-            if (r < pc.rows) {
+            if (r < NROWS) {
 #ifdef FUSE_QUANT
                 int aw[8]; float da; float sa;
                 fuse_quant(r, s, aw, da, sa);
 #else
-                float da = float(dact[r * nsub + s]);
+                float da = float(dact[ROW(r) * nsub + s]);
 #ifndef ARM_NO_MIN
-                float sa = da * float(int(sact[r * nsub + s]));
+                float sa = da * float(int(sact[ROW(r) * nsub + s]));
 #endif
-                uint qb = r * in_fq + s * 2u;
+                uint qb = ROW(r) * in_fq + s * 2u;
                 uvec4 av0 = qa4[qb];
                 uvec4 av1 = qa4[qb + 1u];
                 int aw[8] = int[8](int(av0.x), int(av0.y), int(av0.z), int(av0.w),
@@ -1364,7 +1388,7 @@ void main() {
         }
     }
     for (uint r = 0u; r < MR; r++) {
-        if (r < pc.rows) {
+        if (r < NROWS) {
             float s0 = subgroupAdd(acc0[r]);
             float s1 = subgroupAdd(acc1[r]);
             if (subgroupElect()) {
@@ -1374,7 +1398,7 @@ void main() {
         }
     }
     barrier();
-    if (t < pc.rows) {
+    if (t < NROWS) {
         float t0 = 0.0;
         float t1 = 0.0;
         for (uint s = 0u; s < P_WARPS; s++) {
@@ -1385,8 +1409,8 @@ void main() {
         y_buf[t * pc.out_f + o0] = r_buf[t * pc.out_f + o0] + t0;
         if (has1) { y_buf[t * pc.out_f + o0 + 1u] = r_buf[t * pc.out_f + o0 + 1u] + t1; }
 #else
-        y_buf[t * pc.out_f + o0] = t0;
-        if (has1) { y_buf[t * pc.out_f + o0 + 1u] = t1; }
+        y_buf[ROW(t) * pc.out_f + o0] = t0;
+        if (has1) { y_buf[ROW(t) * pc.out_f + o0 + 1u] = t1; }
 #endif
     }
 }

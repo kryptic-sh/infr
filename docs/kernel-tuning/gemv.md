@@ -735,15 +735,17 @@ llama-bench -m <model>-Q4_K_M.gguf -dev Vulkan0 -ngl 999 -fa auto -p 0 -n 64 -d 
 
 Keeps an int8 prefill phase int8 on a `Linear` the tiled tier cannot take (such
 as Qwen3.5's `ssm_alpha` and `ssm_beta`, `out_f = 16`, not a multiple of 64).
-On, rows past `mmv_mrow.max_m` go through the int8 multi-row GEMV in chunks of
-`mmv_mrow.max_m` rows (the last chunk the remainder, whatever `mmv_mrow.min_m`
-says), after the same `quant_q8` activation pass; the chunks need each
-activation, scale and output offset to be a multiple of 256 bytes, and a shape
-that misses that keeps the per-row f32 GEMV. The fp32 K-quant tile's demotion
-(`gemm.kq_fma`) takes this route off together with the in-band int8 GEMV. On a
-cooperative-matrix device it swaps an f32 `Linear` for an int8 one inside a
-phase that stays f16-operand mixed, so it buys no consistency there and is
-unmeasured.
+On, rows past `mmv_mrow.max_m` go through the int8 multi-row GEMV after the same
+`quant_q8` activation pass. A Q8_0 weight takes one dispatch for all rows, the
+row-tile build `native_mmv_mrow_q8_0_m16_rt`, whose workgroups each serve 16 of
+them; the other formats go in chunks of `mmv_mrow.max_m` rows (the last chunk
+the remainder, whatever `mmv_mrow.min_m` says), one dispatch each. Either way a
+chunk's activation, scale and output offsets must be a multiple of 256 bytes,
+and a shape that misses that keeps the per-row f32 GEMV. The fp32 K-quant tile's
+demotion (`gemm.kq_fma`) takes this route off together with the in-band int8
+GEMV. On a cooperative-matrix device it swaps an f32 `Linear` for an int8 one
+inside a phase that stays f16-operand mixed, so it buys no consistency there and
+is unmeasured.
 
 Speed A/Bs are on the device pages
 [`perf/devices/xe1-anv.md`](../perf/devices/xe1-anv.md) and
@@ -772,11 +774,12 @@ MX550 `gpu-ub32` p2 reached `92.4%` of its `1.0000e-2` emulated bound (up from
 `28.9%`), likely due to GPU-order effects not tracked by emulation
 ([`int8-floor-lane-layouts`](../backlog/int8-floor-lane-layouts.md)); this is
 why the MX550 row is held
-([`mx550-untiled-int8-margin`](../backlog/mx550-untiled-int8-margin.md)). The
-ignored GPU tests `an_untiled_q8_linear_dispatches_the_int8_gemv_in_chunks` and
-`mmv_mrow_chunked_rows_match_host_reference_and_separate_calls` passed on both
-`Vulkan0` (Xe1) and `Vulkan1` (MX550) (worst abs diff: Xe1 m33 `7.388e-5` / m180
-`3.438e-4`, MX550 m33 `7.598e-5` / m180 `2.388e-4`).
+([`mx550-untiled-int8-margin`](../backlog/mx550-untiled-int8-margin.md)). All of
+this is from when Q8_0 went in chunks too. The chunks' dispatch test, and
+`mmv_mrow_chunked_rows_match_host_reference_and_separate_calls` as it was then,
+passed on both `Vulkan0` (Xe1) and `Vulkan1` (MX550) (worst abs diff: Xe1 m33
+`7.388e-5` / m180 `3.438e-4`, MX550 m33 `7.598e-5` / m180 `2.388e-4`). The
+row-tile build has run on the Arc A750 only.
 
 ## RMSNorm and int8 activation quantization (`rmsnorm.*`, `quant_q8.*`)
 

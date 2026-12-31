@@ -272,6 +272,13 @@ fn the_recorders_int8_gemv_orders_are_the_tables() {
                 }
             }
         }
+        // The one dispatch over all rows that `linear_mmv_mrow_chunked_at` records.
+        if let Some((stem, _)) = crate::kernels::native_mmv_mrow_row_tiles_spv(dtype) {
+            let order = mmv_mrow_order(dtype, 2).map(|(order, _)| order);
+            assert!(order.is_some(), "{stem}: no order declared");
+            assert_eq!(order, row_of(TABLE, stem).unwrap().order_of(stem), "{stem}");
+            declared.insert(stem);
+        }
     }
     let mut stated: Vec<&str> = TABLE
         .iter()

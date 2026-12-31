@@ -517,6 +517,7 @@ native_mmv_mrow_q6k_res
 native_mmv_mrow_q8_0
 native_mmv_mrow_q8_0_m16
 native_mmv_mrow_q8_0_m16_res
+native_mmv_mrow_q8_0_m16_rt
 native_mmv_mrow_q8_0_m4
 native_mmv_mrow_q8_0_m4_res
 native_mmv_mrow_q8_0_o4

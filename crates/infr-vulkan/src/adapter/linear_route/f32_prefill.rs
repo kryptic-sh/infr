@@ -112,8 +112,8 @@ pub(in crate::adapter) fn prefill_is_f32_only(t: NcTier<'_>, graph: &Graph) -> b
                 Some(MrowArm::F32) => return true,
                 None => {}
             }
-            // …and one past the bands the tiled tier cannot take runs the int8 multi-row GEMV in
-            // chunks (`untiled_int8_chunk`).
+            // …and one past the bands the tiled tier cannot take runs the int8 multi-row GEMV
+            // (`untiled_int8_chunk`).
             if untiled_int8_chunk(t, graph, dt, m, in_f, out_f).is_some() {
                 return false;
             }

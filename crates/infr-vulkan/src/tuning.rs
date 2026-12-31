@@ -875,7 +875,7 @@ pub(crate) struct Tuning {
     /// `mmv_mrow.m1_decode`: a one-row int8 GEMV takes its `-DMRV=1` build.
     pub mmv_m1_decode: bool,
     /// `mmv_mrow.untiled_int8`: a `Linear` past the multi-row bands that the tiled tier cannot
-    /// take runs the int8 multi-row GEMV in row chunks (the adapter's `untiled_int8_chunk`).
+    /// take runs the int8 multi-row GEMV past them (the adapter's `untiled_int8_chunk`).
     pub mmv_mrow_untiled_int8: bool,
     /// `mmv_decode.enabled`: the legacy m=1 int8 decode GEMV (`native_mmv_*.comp`:
     /// `linear_mmv_at`, and `linear_add_mmv`), ANDed with `kernels.vulkan.mmv` at its call sites.

@@ -512,6 +512,23 @@ pub fn native_mmv_mrow_m16_packed_meta_spv(
     }
 }
 
+/// The `-DROW_TILES` twin of [`native_mmv_mrow_m16_spv`]: the same rows summed the same way, any
+/// number of them in one dispatch, for a batch past the bands that no GEMM tile fits. `None` =
+/// no such build, and the rows go out in chunks (`Recorder::linear_mmv_mrow_chunked_at`).
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn native_mmv_mrow_row_tiles_spv(
+    dtype: infr_core::DType,
+) -> Option<(&'static str, &'static [u32])> {
+    static S: OnceLock<Vec<u32>> = OnceLock::new();
+    let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/native_mmv_mrow_q8_0_m16_rt.spv"));
+    (dtype == infr_core::DType::Q8_0).then(|| {
+        (
+            "native_mmv_mrow_q8_0_m16_rt",
+            S.get_or_init(|| spv_words(bytes)).as_slice(),
+        )
+    })
+}
+
 /// SPIR-V (kernel-cache name + words) for [`native_mmv_mrow_m16_kernel_name`]'s pick — the widest
 /// tier; the sole weight build, or its `-DUSE_RES` residual-epilogue twin when `res` is set.
 /// Production dispatches it via [`crate::recorder::Recorder::linear_mmv_mrow`].

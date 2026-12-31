@@ -427,3 +427,92 @@ fn expert_gemv_entries_refuse_each_short_binding() {
         },
     );
 }
+
+/// The row-tile int8 GEMV (`native_mmv_mrow.comp`'s `-DROW_TILES`) writes the same bits from a grid
+/// `dispatch_wide` split in two dimensions as from the flat one, every row of the output, and
+/// nothing past it: at whole row tiles and a short last one, and at an odd output count, whose last
+/// workgroup of each tile has one output.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn row_tiles_gemv_split_grid_matches_unsplit() {
+    use infr_core::DType;
+    const SPLIT_AT: u32 = 5;
+    const GUARD: usize = 64;
+    const IN_F: usize = 1024;
+    const NBLK: usize = IN_F / 32;
+    let be = be_with(|_| {});
+    if !be.caps().i8_dot {
+        infr_testkit::note_skip(&"the row-tile int8 GEMV: no int8 dot");
+        return;
+    }
+    let sentinel = f32::from_bits(0xDEAD_BEEF);
+    let up = |bytes: &[u8], usage| {
+        let b = be.alloc(bytes.len(), usage).unwrap();
+        be.upload(b.as_ref(), bytes).unwrap();
+        b
+    };
+    for (m, out_f) in [(48usize, 16usize), (33, 16), (45, 15)] {
+        // A Q8_0 block: an f16 scale, then 32 signed codes, none of them alike along a row.
+        let w: Vec<u8> = (0..out_f * NBLK)
+            .flat_map(|b| {
+                let d = half::f16::from_f32(0.01 + 0.0003 * (b % 41) as f32).to_le_bytes();
+                d.into_iter()
+                    .chain((0..32).map(move |j| ((b * 7 + j * 13) % 255) as u8))
+            })
+            .collect();
+        let w = up(&crate::linear::pad_to_u32_align(&w), BufferUsage::Weights);
+        let qa: Vec<u8> = (0..m * IN_F)
+            .map(|i| ((i * 31 + i / IN_F) % 251) as u8)
+            .collect();
+        let dact: Vec<u8> = (0..m * NBLK)
+            .flat_map(|i| half::f16::from_f32(0.02 + 0.0007 * (i % 53) as f32).to_le_bytes())
+            .collect();
+        let (qa, dact) = (
+            up(&qa, BufferUsage::Activations),
+            up(&dact, BufferUsage::Activations),
+        );
+        // Q8_0 has no minimum term, so the block sums do not enter.
+        let sact = up(&vec![0u8; m * NBLK * 2], BufferUsage::Activations);
+        let run = |split: Option<u32>| {
+            let y = up(
+                bytemuck::cast_slice(&vec![sentinel; m * out_f + GUARD]),
+                BufferUsage::Activations,
+            );
+            let (n_split, _) = record_counting_grids(&be, split, |rec| {
+                rec.linear_mmv_mrow_chunked_at(
+                    DType::Q8_0,
+                    w.device_addr().unwrap(),
+                    0,
+                    qa.as_ref(),
+                    dact.as_ref(),
+                    sact.as_ref(),
+                    y.as_ref(),
+                    m,
+                    16,
+                    IN_F,
+                    out_f,
+                );
+            });
+            assert_eq!(n_split, u32::from(split.is_some()), "m={m} out_f={out_f}");
+            let bits: Vec<u32> = download_f32(&be, y.as_ref(), m * out_f + GUARD)
+                .iter()
+                .map(|v| v.to_bits())
+                .collect();
+            let (body, guard) = bits.split_at(m * out_f);
+            assert!(
+                guard.iter().all(|&b| b == sentinel.to_bits()),
+                "m={m} out_f={out_f} split={split:?}: wrote past the output"
+            );
+            assert!(
+                body.iter()
+                    .all(|&b| b != sentinel.to_bits() && f32::from_bits(b).is_finite()),
+                "m={m} out_f={out_f} split={split:?}: an element was not written"
+            );
+            body.to_vec()
+        };
+        assert!(
+            run(None) == run(Some(SPLIT_AT)),
+            "m={m} out_f={out_f}: the split grid wrote different bits"
+        );
+    }
+}

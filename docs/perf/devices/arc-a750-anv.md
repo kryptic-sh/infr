@@ -8,18 +8,15 @@
 | Driver               | Mesa ANV 26.3.3 (`vulkan-intel 1:26.3.3-1`, `pacman -Q`; `INTEL_OPEN_SOURCE_MESA`, `driverVersion 0x6803003`, i915; `infr tune show --json`, cross-checked with `vulkaninfo`); Vulkan loader 1.4.370 (`vulkan-icd-loader 1.4.370.0-1`)                                                              |
 | OS                   | Arch Linux (rolling), kernel 7.0.14 (`uname -r`), i915, Linux container                                                                                                                                                                                                                             |
 | Owner                | the Arc A750 box                                                                                                                                                                                                                                                                                    |
-| Last full sweep      | 2026-12-26 partial: prefill `58d5205a` and `tg64` `8c92028a` (PR 194), each a commit on the contributor's fork, not in this repo; 4 `Q4_K_M` models; llama.cpp `5090ef2882aa8c665218b633b840ef48afd186c0` (CMake Release, `GGML_VULKAN=ON`, `GGML_NATIVE=ON`); see Runs                             |
+| Last full sweep      | 2026-12-31 partial: `pp512` and `tg64` at `4b6542248`, 4 `Q4_K_M` models; the other cells 2026-12-26 to 28 at commits on the contributor's fork; llama.cpp `5090ef2882aa8c665218b633b840ef48afd186c0` (CMake Release, `GGML_VULKAN=ON`, `GGML_NATIVE=ON`); see Runs                                 |
 
 ## Lagging (infr/llama < 1.0)
 
 | Model         | Quant  | Shape      | infr t/s | llama.cpp t/s | infr/llama | Run |
 | ------------- | ------ | ---------- | -------- | ------------- | ---------- | --- |
-| Qwen3-0.6B    | Q4_K_M | pp512@d0   | 5,580    | 7,768         | 0.718      | 1   |
-| Qwen3-0.6B    | Q4_K_M | pp2048@d0  | 5,414    | 6,002         | 0.902      | 1   |
-| Qwen3-0.6B    | Q4_K_M | pp512@d16k | 808      | 922           | 0.877      | 1   |
-| Qwen3-0.6B    | Q4_K_M | pp512@d32k | 372      | 492           | 0.756      | 1   |
 | Qwen3-0.6B    | Q4_K_M | pp64@d0    | 2,327    | 2,959         | 0.786      | 3   |
-| Qwen3-0.6B    | Q4_K_M | tg64@d32k  | 44.9     | 45.5          | 0.987      | 2   |
+| Qwen3-0.6B    | Q4_K_M | pp512@d0   | 6,250    | 7,347         | 0.851      | 6   |
+| Qwen3-0.6B    | Q4_K_M | pp2048@d0  | 5,414    | 6,002         | 0.902      | 1   |
 | Qwen3-0.6B    | Q4_0   | pp512@d0   | 6,430    | 9,056         | 0.710      | 4   |
 | Qwen3-0.6B    | Q4_0   | pp2048@d0  | 5,343    | 6,773         | 0.789      | 4   |
 | Qwen3-0.6B    | Q4_0   | pp512@d16k | 813      | 942           | 0.863      | 4   |
@@ -28,39 +25,44 @@
 | Qwen3-0.6B    | IQ4_XS | pp512@d16k | 797      | 890           | 0.896      | 5   |
 | Qwen3-0.6B    | IQ4_XS | pp512@d32k | 373      | 481           | 0.774      | 5   |
 | Qwen3-0.6B    | Q8_0   | pp512@d16k | 814      | 884           | 0.921      | 3   |
-| Qwen3-1.7B    | Q4_K_M | pp512@d0   | 2,474    | 3,675         | 0.673      | 1   |
-| Qwen3-1.7B    | Q4_K_M | pp2048@d0  | 2,425    | 3,265         | 0.743      | 1   |
-| Qwen3-1.7B    | Q4_K_M | pp512@d16k | 669      | 793           | 0.844      | 1   |
-| Qwen3-1.7B    | Q4_K_M | pp512@d32k | 356      | 457           | 0.779      | 1   |
 | Qwen3-1.7B    | Q4_K_M | pp64@d0    | 1,312    | 1,468         | 0.893      | 3   |
-| Qwen3-1.7B    | Q4_K_M | tg64@d0    | 132      | 145           | 0.912      | 2   |
-| Qwen3-1.7B    | Q4_K_M | tg64@d4k   | 103      | 112           | 0.924      | 2   |
-| Qwen3-1.7B    | Q4_K_M | tg64@d16k  | 62.3     | 66.3          | 0.940      | 2   |
-| Qwen3-1.7B    | Q4_K_M | tg64@d32k  | 39.1     | 43.5          | 0.899      | 2   |
-| Qwen3-8B      | Q4_K_M | tg64@d0    | 47.7     | 49.6          | 0.962      | 2   |
-| Qwen3-8B      | Q4_K_M | tg64@d4k   | 37.1     | 41.0          | 0.905      | 2   |
-| Qwen3-8B      | Q4_K_M | tg64@d16k  | 23.7     | 26.9          | 0.882      | 2   |
-| gemma-3-1b-it | Q4_K_M | pp512@d0   | 4,110    | 5,100         | 0.806      | 1   |
-| gemma-3-1b-it | Q4_K_M | pp512@d16k | 2,253    | 2,814         | 0.801      | 1   |
-| gemma-3-1b-it | Q4_K_M | pp512@d32k | 1,583    | 1,998         | 0.792      | 1   |
+| Qwen3-1.7B    | Q4_K_M | pp512@d0   | 2,676    | 3,561         | 0.751      | 6   |
+| Qwen3-1.7B    | Q4_K_M | pp2048@d0  | 2,425    | 3,265         | 0.743      | 1   |
+| Qwen3-1.7B    | Q4_K_M | tg64@d32k  | 41.3     | 43.4          | 0.950      | 6   |
+| Qwen3-8B      | Q4_K_M | pp512@d0   | 599      | 903           | 0.663      | 6   |
+| Qwen3-8B      | Q4_K_M | pp512@d16k | 291      | 378           | 0.771      | 6   |
+| Qwen3-8B      | Q4_K_M | tg64@d4k   | 40.2     | 41.0          | 0.980      | 6   |
+| Qwen3-8B      | Q4_K_M | tg64@d16k  | 24.6     | 27.0          | 0.911      | 6   |
+| gemma-3-1b-it | Q4_K_M | pp512@d0   | 4,526    | 5,134         | 0.882      | 6   |
 
 ## Winning (infr/llama >= 1.0)
 
-| Model         | Quant  | Shape     | infr t/s | llama.cpp t/s | infr/llama | Run |
-| ------------- | ------ | --------- | -------- | ------------- | ---------- | --- |
-| Qwen3-0.6B    | Q4_K_M | pp32@d0   | 1,149    | 905           | 1.270      | 3   |
-| Qwen3-0.6B    | Q4_K_M | tg64@d0   | 243      | 175           | 1.388      | 2   |
-| Qwen3-0.6B    | Q4_K_M | tg64@d4k  | 158      | 129           | 1.228      | 2   |
-| Qwen3-0.6B    | Q4_K_M | tg64@d16k | 79.5     | 71.1          | 1.118      | 2   |
-| Qwen3-0.6B    | Q8_0   | pp512@d0  | 6,808    | 6,135         | 1.110      | 3   |
-| Qwen3-0.6B    | Q8_0   | pp2048@d0 | 5,986    | 4,888         | 1.225      | 3   |
-| Qwen3-0.6B    | IQ4_XS | pp2048@d0 | 5,091    | 5,011         | 1.016      | 5   |
-| Qwen3-1.7B    | Q4_K_M | pp32@d0   | 663      | 583           | 1.139      | 3   |
-| gemma-3-1b-it | Q4_K_M | pp2048@d0 | 5,098    | 4,623         | 1.103      | 1   |
-| gemma-3-1b-it | Q4_K_M | tg64@d0   | 155      | 117           | 1.330      | 2   |
-| gemma-3-1b-it | Q4_K_M | tg64@d4k  | 131      | 114           | 1.147      | 2   |
-| gemma-3-1b-it | Q4_K_M | tg64@d16k | 112      | 107           | 1.041      | 2   |
-| gemma-3-1b-it | Q4_K_M | tg64@d32k | 106      | 96.9          | 1.089      | 2   |
+| Model         | Quant  | Shape      | infr t/s | llama.cpp t/s | infr/llama | Run |
+| ------------- | ------ | ---------- | -------- | ------------- | ---------- | --- |
+| Qwen3-0.6B    | Q4_K_M | pp32@d0    | 1,149    | 905           | 1.270      | 3   |
+| Qwen3-0.6B    | Q4_K_M | pp512@d16k | 1,035    | 922           | 1.123      | 6   |
+| Qwen3-0.6B    | Q4_K_M | pp512@d32k | 559      | 493           | 1.134      | 6   |
+| Qwen3-0.6B    | Q4_K_M | tg64@d0    | 263      | 175           | 1.502      | 6   |
+| Qwen3-0.6B    | Q4_K_M | tg64@d4k   | 169      | 128           | 1.318      | 6   |
+| Qwen3-0.6B    | Q4_K_M | tg64@d16k  | 83.4     | 71.1          | 1.174      | 6   |
+| Qwen3-0.6B    | Q4_K_M | tg64@d32k  | 46.6     | 45.5          | 1.024      | 6   |
+| Qwen3-0.6B    | IQ4_XS | pp2048@d0  | 5,091    | 5,011         | 1.016      | 5   |
+| Qwen3-0.6B    | Q8_0   | pp512@d0   | 6,808    | 6,135         | 1.110      | 3   |
+| Qwen3-0.6B    | Q8_0   | pp2048@d0  | 5,986    | 4,888         | 1.225      | 3   |
+| Qwen3-1.7B    | Q4_K_M | pp32@d0    | 663      | 583           | 1.139      | 3   |
+| Qwen3-1.7B    | Q4_K_M | pp512@d16k | 862      | 821           | 1.049      | 6   |
+| Qwen3-1.7B    | Q4_K_M | pp512@d32k | 504      | 460           | 1.095      | 6   |
+| Qwen3-1.7B    | Q4_K_M | tg64@d0    | 148      | 145           | 1.022      | 6   |
+| Qwen3-1.7B    | Q4_K_M | tg64@d4k   | 114      | 112           | 1.017      | 6   |
+| Qwen3-1.7B    | Q4_K_M | tg64@d16k  | 67.2     | 66.6          | 1.008      | 6   |
+| Qwen3-8B      | Q4_K_M | tg64@d0    | 51.3     | 49.7          | 1.033      | 6   |
+| gemma-3-1b-it | Q4_K_M | pp2048@d0  | 5,098    | 4,623         | 1.103      | 1   |
+| gemma-3-1b-it | Q4_K_M | pp512@d16k | 3,173    | 2,817         | 1.126      | 6   |
+| gemma-3-1b-it | Q4_K_M | pp512@d32k | 2,493    | 1,946         | 1.281      | 6   |
+| gemma-3-1b-it | Q4_K_M | tg64@d0    | 167      | 117           | 1.426      | 6   |
+| gemma-3-1b-it | Q4_K_M | tg64@d4k   | 140      | 114           | 1.227      | 6   |
+| gemma-3-1b-it | Q4_K_M | tg64@d16k  | 118      | 108           | 1.101      | 6   |
+| gemma-3-1b-it | Q4_K_M | tg64@d32k  | 111      | 96.9          | 1.151      | 6   |
 
 How to reproduce a sweep, and the methodology a comparison has to respect, is
 [`../results.md`](../results.md); the prefill-at-depth analysis is
@@ -69,8 +71,8 @@ analysis is [`../vulkan-decode.md`](../vulkan-decode.md).
 
 ### Runs
 
-- **Run 1 — 2026-12-26, Qwen3-0.6B, Qwen3-1.7B and gemma-3-1b-it `Q4_K_M`;
-  prefill with `gemm.dp4a_kq=false,gemm.mmq_wide=128x64,gemm.mmq_lo=true`.**
+- **Run 1 — 2026-12-26, Qwen3-0.6B, Qwen3-1.7B and gemma-3-1b-it `Q4_K_M`
+  `pp2048@d0` with `gemm.dp4a_kq=false,gemm.mmq_wide=128x64,gemm.mmq_lo=true`.**
   - infr: release build at `58d5205a`, a commit on the contributor's fork, not
     in this repo (`cargo build --release --locked -p infr-cli`, rustc 1.101.0,
     shaderc 2026.5), the default config, which selects the three shipped rows
@@ -102,17 +104,10 @@ analysis is [`../vulkan-decode.md`](../vulkan-decode.md).
     and
     `llama-bench -m <file>.gguf -dev Vulkan0 -ngl 999 -fa auto -p P -n N -d D -r R -o json`
     with `<file>.gguf` = `Qwen3-0.6B-Q4_K_M.gguf`, `Qwen3-1.7B-Q4_K_M.gguf` or
-    `gemma-3-1b-it-Q4_K_M.gguf`. The runs were at `-r 9` for `pp512@d0`, `-r 6`
-    for `pp2048@d0`, `-r 4` for `pp512@d16k` and `-r 3` for `pp512@d32k` (8, 5,
-    3 and 2 counted after the first is dropped); the `(P,D,R)` tuples were
-    `(512,0,9)`, `(2048,0,6)`, `(512,16384,4)` and `(512,32768,3)`. llama.cpp
-    ran before and after at the same `-r`. Both tools ran one repetition more
-    than counted and the first repetition of each run is dropped in the means.
-  - Repeated cell: Qwen3-1.7B `pp512@d16384` was measured twice because its
-    rounds disagreed by more than 3% (llama.cpp 3.09% and the one-code arm C (as
-    in that row) 3.17% even in the repeat); its infr/llama.cpp ratio is 0.837x
-    in the first measurement and 0.844x in the repeat, so its ratios carry that
-    uncertainty.
+    `gemma-3-1b-it-Q4_K_M.gguf`. The cell ran at `-r 6` (5 counted after the
+    first is dropped). llama.cpp ran before and after at the same `-r`. Both
+    tools ran one repetition more than counted and the first repetition of each
+    run is dropped in the means.
   - Ubatch: infr 1024 rows; llama-bench its 512-row default (neither tool's
     flags override it). Load: three `gatr perf` locks, one per model: Qwen3-0.6B
     2026-12-26 08:58:09–09:19:46 UTC; Qwen3-1.7B 2026-12-26 09:36:39–10:03:43
@@ -121,50 +116,6 @@ analysis is [`../vulkan-decode.md`](../vulkan-decode.md).
   - Ratios are quotients of the unrounded means of the kept repetitions; the
     table's t/s are rounded per the table layout (one decimal below 100, whole
     numbers at or above 100).
-  - infr's reps did not pause at depth, so the `pp512@d16k` and `pp512@d32k`
-    ratios compare a warm `infr` with a cold llama.cpp
-    ([depth cells](../benchmarking.md#depth-cells-start-from-an-idle-card)).
-  - Not run: `Qwen3-8B` `Q4_K_M`, `Qwen3-30B-A3B` `Q4_K_M`, `ERNIE-4.5-0.3B-PT`
-    `F16` and the `Ternary-Bonsai` models every required shape (time: the
-    partial baseline covered three models); `Qwen3-0.6B`, `Qwen3-1.7B` and
-    `gemma-3-1b-it` `Q4_K_M` every required shape not listed above
-    (`pp2`/`pp4`/`pp8`/`pp16` at d0 and depths, `pp8k`/`pp16k`/`pp32k@d0`,
-    `tg128@d0`, `tg256@dD`, `pg...`: time; 64k: context).
-- **Run 2 — 2026-12-26, `tg64` at d0, d4k, d16k and d32k with the short decode
-  pipeline (`attn_decode.short_pipeline = hd128`) for Qwen3-0.6B, Qwen3-1.7B and
-  Qwen3-8B `Q4_K_M`, and the default decode pipeline for gemma-3-1b-it
-  `Q4_K_M`.**
-  - infr: release build at `8c92028a`, a commit on the contributor's fork, not
-    in this repo (branch `measured/decode-short-pipeline`, pull request 194),
-    f16 KV, default llama-bench workload. Commands:
-    `INFR_DEV=Vulkan0 INFR_TUNE=attn_decode.short_pipeline=<off|hd128|all> infr bench unsloth/<model>-GGUF:Q4_K_M --dev Vulkan0 -p 0 -n 64 -d D -r R --json`,
-    arms in order off, short, short, off after a discarded warm-up of both arms;
-    `(D,R)` tuples were `(0,6)`, `(4096,6)`, `(16384,4)` and `(32768,4)` (5 and
-    3 counted after the first is dropped); llama.cpp ran
-    `llama-bench -m <model>.gguf -dev Vulkan0 -ngl 999 -fa auto -p 0 -n 64 -d D -r R -o json`.
-    The table uses the short arm at head dim 128 for Qwen3 and the off arm at
-    head dim 256 for gemma-3-1b-it (gemma-3's head dim 256 ignores `hd128`, so
-    its short arm was run as `all`).
-  - llama.cpp: release build `5090ef2882aa8c665218b633b840ef48afd186c0`, same
-    Release options as Run 1, flags
-    `-ngl 999 -dev Vulkan0 -fa auto -p 0 -n 64 -d D -r R -o json`, before and
-    after each cell at the same `-r`; first repetition dropped in the mean.
-  - Driver and device: Mesa ANV 26.3.3 (`INTEL_OPEN_SOURCE_MESA`,
-    `driverVersion 0x6803003`), i915, kernel 7.0.14, `Vulkan0` (Arc A750);
-    1-minute load 0.65 to 4.6 at the runs' starts.
-  - Models: the three models and files of Run 1; plus `unsloth/Qwen3-8B-GGUF`
-    revision `a6adef130ffb23ddaf1a62fec9dced968c9bc482`, `Qwen3-8B-Q4_K_M.gguf`,
-    sha256 `120307ba529eb2439d6c430d94104dabd578497bc7bfe7e322b5d9933b449bd4`.
-    At d16384 Qwen3-8B ran at a 128-row chunk.
-  - Ubatch: infr 1024 rows (Qwen3-8B d16384 at the 128-row chunk above);
-    llama-bench its 512-row default. Ratios are quotients of the unrounded means
-    of the kept repetitions; t/s are rounded per the table layout.
-  - infr's reps did not pause at depth, so the `tg64@d4k`, `tg64@d16k` and
-    `tg64@d32k` ratios compare a warm `infr` with a cold llama.cpp
-    ([depth cells](../benchmarking.md#depth-cells-start-from-an-idle-card)).
-  - Not run: `tg64@d32768` for Qwen3-8B (memory); `tg64@d8k` (time) and
-    `tg64@d64k` (context); head dim 256 on the short arm (it is slower and the
-    row leaves it off).
 
 - **Run 3 — 2026-12-27, the `Q8_0` cells on Qwen3-0.6B and the `Q4_K_M` `pp32`
   and `pp64` cells on Qwen3-0.6B and Qwen3-1.7B.** D is the rows (no
@@ -270,3 +221,74 @@ analysis is [`../vulkan-decode.md`](../vulkan-decode.md).
     [`kernel-tuning.md`](../../kernel-tuning.md).
   - Commands, ubatch and ratio rounding as Run 4. Not run: every other model and
     shape (time).
+
+- **Run 6 — 2026-12-31, `Q4_K_M` `pp512` and `tg64` from d0 to d32k on
+  Qwen3-0.6B, Qwen3-1.7B, Qwen3-8B and gemma-3-1b-it: both tools cold at
+  depth.**
+  - infr: release build of `4b6542248` (sha256
+    `3ba5162590cd62080ba617f9fd2238b4bbfec85693ae2b0f45948f8707577230`;
+    `cargo build --release --locked -p infr-cli`), default config, which selects
+    this card's rows, f16 KV, default llama-bench workload.
+  - llama.cpp: `5090ef2882aa8c665218b633b840ef48afd186c0`, `llama-bench` sha256
+    `4770eea3671a0e326b6b6e0079c0bc60279e772ae14174a7e3cf9f7ea7088d42`, CMake
+    Release, `GGML_VULKAN=ON`, `GGML_NATIVE=ON`.
+  - Commands:
+    `INFR_DEV=Vulkan0 infr bench <file>.gguf --dev Vulkan0 -p P -n N -d D -r R --json`,
+    with `--rep-pause-ms` at depth, and
+    `llama-bench -m <file>.gguf -ngl 999 -dev Vulkan0 -fa auto -p P -n N -d D -r R -o json --progress`;
+    `P,N` = `512,0` or `0,64`.
+  - Order: infr, llama.cpp, llama.cpp, infr at d0; llama.cpp, infr, infr,
+    llama.cpp at depth. A figure is the mean of its two rounds' means. A round
+    leaves out its first repetition, and at d0 its leading repetitions up to one
+    second of timed work.
+  - Repetitions: `-r 4` at depth; at d0 (`pp512`, `tg64`) 36 and 12 for
+    Qwen3-0.6B and gemma-3-1b-it, 30 and 10 for Qwen3-1.7B, 8 and 5 for
+    Qwen3-8B; the cells measured again `-r 9` at depth and `-r 101` at d0.
+  - Rep pauses: infr waits before each repetition at depth as long as
+    llama-bench's restore took in that cell's first round, 3.1 to 272.1 ms
+    ([depth cells](../benchmarking.md#depth-cells-start-from-an-idle-card)).
+  - Measured again: the nine cells where the halves of a llama.cpp round
+    differed by more than 2%; the table has the second measurement. Ratios
+    before and after: Qwen3-0.6B `pp512@d0` 0.861, now 0.851; Qwen3-0.6B
+    `pp512@d16k` 1.127, now 1.123; Qwen3-0.6B `pp512@d32k` 1.136, now 1.134;
+    Qwen3-1.7B `pp512@d0` 0.750, now 0.751; Qwen3-1.7B `pp512@d16k` 1.057, now
+    1.049; Qwen3-1.7B `tg64@d16k` 1.016, now 1.008; Qwen3-8B `tg64@d16k` 0.918,
+    now 0.911; gemma-3-1b-it `pp512@d0` 0.912, now 0.882; gemma-3-1b-it
+    `pp512@d32k` 1.257, now 1.281. Halves still over 2% in: Qwen3-0.6B
+    `pp512@d0` (llama.cpp 4.93%, llama.cpp 5.01%); Qwen3-0.6B `pp512@d16k`
+    (llama.cpp 2.41%); Qwen3-1.7B `pp512@d0` (llama.cpp 2.19%). Rounds of one
+    tool over 3% apart: Qwen3-0.6B `pp512@d0` (llama.cpp 7570.78/7122.62);
+    gemma-3-1b-it `pp512@d32k` (llama.cpp 1902.13/1990.81).
+  - Qwen3-0.6B, round means as infr against llama.cpp: `pp512@d0`
+    6254.69/6245.57 against 7570.78/7122.62; `pp512@d16k` 1035.85/1034.81
+    against 919.36/924.49; `pp512@d32k` 557.91/559.85 against 490.66/495.04;
+    `tg64@d0` 262.41/262.75 against 174.78/174.76; `tg64@d4k` 168.82/169.15
+    against 128.24/128.23; `tg64@d16k` 83.36/83.43 against 71.01/71.10;
+    `tg64@d32k` 46.75/46.41 against 45.57/45.42.
+  - Qwen3-1.7B, round means as infr against llama.cpp: `pp512@d0`
+    2685.66/2665.50 against 3571.99/3549.12; `pp512@d16k` 861.08/862.50 against
+    823.16/819.45; `pp512@d32k` 502.32/505.06 against 460.77/459.27; `tg64@d0`
+    148.36/148.33 against 145.16/145.15; `tg64@d4k` 113.91/113.82 against
+    112.09/111.92; `tg64@d16k` 67.21/67.12 against 66.59/66.64; `tg64@d32k`
+    41.16/41.39 against 43.37/43.50.
+  - Qwen3-8B, round means as infr against llama.cpp: `pp512@d0` 600.33/598.39
+    against 904.30/902.51; `pp512@d16k` 289.97/292.69 against 377.75/378.32;
+    `tg64@d0` 51.30/51.34 against 49.69/49.70; `tg64@d4k` 40.19/40.21 against
+    41.06/40.95; `tg64@d16k` 24.54/24.58 against 26.96/26.97.
+  - gemma-3-1b-it, round means as infr against llama.cpp: `pp512@d0`
+    4525.54/4526.28 against 5135.03/5133.58; `pp512@d16k` 3180.57/3165.22
+    against 2819.78/2815.14; `pp512@d32k` 2491.78/2494.41 against
+    1902.13/1990.81; `tg64@d0` 166.83/166.54 against 116.93/116.81; `tg64@d4k`
+    139.92/140.39 against 114.25/114.16; `tg64@d16k` 118.62/118.36 against
+    107.73/107.61; `tg64@d32k` 111.38/111.55 against 97.10/96.62.
+  - Driver and device: Mesa ANV 26.3.3 (`INTEL_OPEN_SOURCE_MESA`,
+    `vulkan-intel 1:26.3.3-1`), i915, kernel 7.0.14, `Vulkan0` (Arc A750).
+    Models: the files of Run 1; plus `unsloth/Qwen3-8B-GGUF` revision
+    `a6adef130ffb23ddaf1a62fec9dced968c9bc482`, `Qwen3-8B-Q4_K_M.gguf`, sha256
+    `120307ba529eb2439d6c430d94104dabd578497bc7bfe7e322b5d9933b449bd4`.
+  - Ubatch: infr 1024 rows, Qwen3-8B at d16k included (`infr bench` reports the
+    rows it used, and its KV cache stayed in VRAM there); llama-bench its
+    512-row default. Load: one `gatr perf` lock per model and measurement,
+    between 2026-12-31 21:16:32 and 22:36:59 UTC; 1-minute load 0.75 to 5.95.
+  - Not run: Qwen3-8B at d32k (memory); every other shape and quant of these
+    files, and every other model (time; 64k: context).

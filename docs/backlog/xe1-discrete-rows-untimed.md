@@ -11,12 +11,12 @@ from one card only, the Arc A750 (`0x56a1`). Another discrete Xe1 card, such as
 an A770, A580 or A380, has not run the accuracy gates or the timing cells.
 
 On the A750 itself, the timing covers `Q4_K_M` files (prefill for Qwen3-0.6B,
-Qwen3-1.7B and gemma-3-1b-it; `tg64` for those plus Qwen3-8B) and Qwen3-0.6B
-files for `Q4_0`, `IQ4_XS` and `Q8_0`. The 16 formats not exercised (`Q2_K`,
-`Q3_K`, `Q5_K`, `Q4_1`, `Q5_1`, `IQ4_NL`, `IQ2_S`, `IQ3_S`, `MXFP4`, `NVFP4`,
-`Q2_0`, `PQ2_0`, `Q1_0`, `PQ1_0`, `TQ1_0`, `PTQ1_0`), other models, and the
-shapes under `Not run` in `docs/perf/devices/arc-a750-anv.md` stay untimed
-there.
+Qwen3-1.7B and gemma-3-1b-it, `pp512` alone for Qwen3-8B, and `tg64` for all
+four) and Qwen3-0.6B files for `Q4_0`, `IQ4_XS` and `Q8_0`. The 16 formats not
+exercised (`Q2_K`, `Q3_K`, `Q5_K`, `Q4_1`, `Q5_1`, `IQ4_NL`, `IQ2_S`, `IQ3_S`,
+`MXFP4`, `NVFP4`, `Q2_0`, `PQ2_0`, `Q1_0`, `PQ1_0`, `TQ1_0`, `PTQ1_0`), other
+models, and the shapes under `Not run` in `docs/perf/devices/arc-a750-anv.md`
+stay untimed there.
 
 On another discrete Xe1 card, with a release `gpu_tolerance` binary and `infr`
 binary from the commit:
@@ -36,7 +36,8 @@ binary from the commit:
   `llama-bench -m <model>-Q4_K_M.gguf -dev Vulkan0 -ngl 999 -fa auto -p P -n 0 -d D -r R -o json`
   before and after; decode `-p 0 -n 64 -d D -r R` at `D,R` = `0,6`, `4096,6`,
   `16384,4`, `32768,4` at default tuning, with llama.cpp running `-p 0 -n 64`
-  beside. The full arms and order are in `docs/perf/devices/arc-a750-anv.md`.
+  beside. The full arms and order are in `docs/perf/devices/arc-a750-anv.md` at
+  `5c85b7d19`.
 
 The decode row `intel-xe1-discrete-one-row-decode` (`mmv_mrow.m1_decode`)
 matches the same cards and has the same gap. On another card, besides the gates

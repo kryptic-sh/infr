@@ -2011,7 +2011,8 @@ fn bm16_crossover_bench() {
 /// Dense q/k/v/o and FFN warp GEMMs at DiffusionGemma's 256-row canvas (`m = 256`): one row per
 /// profiled dense shape across the five output widths `N = 2048, 2816, 4096, 4224, 8192`, with the
 /// format and `k` each carries in the 26B Q4_K_M model (Q4_K/Q6_K k/v, Q4_K q and FFN gate/up,
-/// Q4_K o, Q5_0/Q8_0 dense FFN down). Two arms, through the recorder's tile pick:
+/// Q4_K o, Q5_0/Q8_0 dense FFN down), plus the LM head (Q6_K `k = 2816`, `N = 262144`). Two arms,
+/// through the recorder's tile pick:
 /// - `direct`: the `matmul_native_f16a` A_GLOBAL narrow tile (BM=64, BN=128), Q5_0 included;
 /// - `splitk`: the production split-K plan (`VulkanBackend::split_k_splits`) where it splits
 ///   (`splits > 1`), `matmul_native_splitk` over the same A_GLOBAL format.
@@ -2043,6 +2044,10 @@ fn dense_m256_projection_bench() {
         ("q4k_o_full", infr_core::DType::Q4K, 8192, 2816),
         ("q5_0_ffn_down", infr_core::DType::Q5_0, 2112, 2816),
         ("q8_0_ffn_down", infr_core::DType::Q8_0, 2112, 2816),
+        ("q6k_lm_head", infr_core::DType::Q6K, 2816, 262144),
+        ("q6k_lm_head_n24576", infr_core::DType::Q6K, 2816, 24576),
+        ("q6k_lm_head_k4096", infr_core::DType::Q6K, 4096, 262144),
+        ("q4k_lm_head", infr_core::DType::Q4K, 2816, 262144),
     ];
     for &(label, dtype, k, n) in shapes {
         let (belem, bbytes) = infr_gguf::block_layout(dtype);

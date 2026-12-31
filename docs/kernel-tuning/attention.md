@@ -110,7 +110,8 @@ parity test).
 
 ### `attn_flash.cm8`
 
-- **Type / default:** `bool`, default `false` on every device.
+- **Type / default:** `bool`, default `false`; on for discrete Intel Xe1 under
+  Mesa ANV (`intel-xe1-discrete-attn-flash-cm8`).
 
 Runs the prefill attention of head dims 128 and 256 on 8x8x16 f16 cooperative
 matrices (`attn_flash_cm8`), written for the XMX of Intel's DG2 cards, which has
@@ -128,6 +129,20 @@ largest value; and a non-finite V masked for only part of a tile makes those
 rows NaN, as in the other coopmat flash kernels. Its loops fold on multiples of
 32 keys (64 at head dim 256). On an Arc A750 (Mesa 26.3.3, `INTEL_DEBUG=cs`,
 2026-12-25) all six builds compile without register spills.
+
+On an Arc A770 (Mesa 26.2.4 ANV, Qwen3-1.7B `Q4_K_M`) `pp512` gains `+2.3%` at
+`d0`, `+17.9%` at `pp8192@d0`, `+63.4%` at `d16384` (`738.2 -> 1206.3 t/s`) and
+`+79.0%` at `d32768` (`421.9 -> 755.2 t/s`) in an ABBA, the same on
+`gemma-4-E4B-it` (`+1.1%` to `+2.1%`), and `pp16`–`pp64` at `d16384` gain
+`+21.7%` to `+26.4%` in a single A/B; an Arc A750 (Mesa 26.3.3 ANV, Qwen3-0.6B)
+gains `1.27x` at `d16384` and `1.46x` at `d32768`. Its output is not
+`attn_nc_fa`'s bit for bit: greedy text changes on gemma-3-1b (not on
+Qwen3-0.6B), and on the Arc A750 `gpu_deep_tolerance_gemma3` failed with it on
+at `c5cc15aec` and fails both ways at `49f3b1020`, the known miss at position
+8275 ([`backlog/a750-deep-context.md`](../backlog/a750-deep-context.md)).
+`gpu_seam_tolerance_gemma3` passed on both arms at `c5cc15aec` only through the
+test's order floor (one int8 decode row at KL `2.81e-2` over the `2.68e-2`
+limit), at `0.84` and `0.70` of its limits at `49f3b1020`.
 
 ### `attn_flash.gqa_fold`, `fold_max_splits`, `fold_kv_per_split`
 

@@ -8,8 +8,9 @@ use super::Backend;
 /// `VK_NV_cooperative_matrix2` shapes.
 pub const COOPMAT_TILE_16: (u32, u32, u32) = (16, 16, 16);
 /// The 8x8x16 (M,N,K) tile Intel Arc (Mesa ANV, XMX) enumerates for f16, built for by
-/// `native_gemm_warp`'s `_cm8` variants and `attn_flash_cm8` only (opt-in via the Vulkan tuning
-/// parameters `gemm.cm8` and `attn_flash.cm8`; see the Vulkan backend's shape selection).
+/// `native_gemm_warp`'s `_cm8` variants and `attn_flash_cm8` only (behind the Vulkan tuning
+/// parameters `gemm.cm8` and `attn_flash.cm8`, the latter on by default on discrete Intel Xe1;
+/// see the Vulkan backend's shape selection).
 pub const COOPMAT_TILE_8: (u32, u32, u32) = (8, 8, 16);
 
 /// How a backend takes an EXL3 weight: the dense weight the runner dequantizes it to at load, the

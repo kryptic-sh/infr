@@ -142,7 +142,7 @@ fn coopmat_shape_selection() {
     let both = [t8, t16];
     assert_eq!(select_coopmat_shape(both, false), Some(t16));
     assert_eq!(select_coopmat_shape(both, true), Some(t16));
-    // Intel Arc (ANV): 8x8x16 only — dark unless the opt-in asks for it.
+    // Intel Arc (ANV): 8x8x16 only — dark unless the parameter asks for it.
     let anv = [t8];
     assert_eq!(select_coopmat_shape(anv, false), None);
     assert_eq!(select_coopmat_shape(anv, true), Some(t8));

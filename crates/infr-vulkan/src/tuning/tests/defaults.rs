@@ -156,6 +156,8 @@ fn defaults_are_the_pre_table_rules() {
             },
             "{id}"
         );
+        // The same cards (`intel-xe1-discrete-attn-flash-cm8`).
+        assert_eq!(t.flash_cm8, xe1_anv_discrete, "{id}");
         // the recorder's flash tile pick; the row `radv-rdna4-flash-bm32` forces 32 rows there.
         let rdna4_radv = f.arch == "AmdRdna4" && f.driver.as_deref() == Some("MESA_RADV");
         assert_eq!(t.flash_force_bm32, rdna4_radv, "{id}");

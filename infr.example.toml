@@ -366,7 +366,8 @@ replay = true # false records no decode replay tape
 # "attn_flash.kv_bda" = false
 # Prefill attention of head dims 128 and 256 on 8x8x16 f16 cooperative matrices
 # (Intel Arc Alchemist's XMX, at a pinned subgroup of 8), where attn_nc_fa would
-# run. Default: false.
+# run. Default: false, except on discrete Intel Xe1 under Mesa ANV
+# (intel-xe1-discrete-attn-flash-cm8).
 # "attn_flash.cm8" = false
 # "attn_flash.stage" = false
 # "attn_flash.dequant" = false

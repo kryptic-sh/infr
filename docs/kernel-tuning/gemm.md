@@ -216,7 +216,10 @@ subgroup of 16 (Intel Arc / ANV XMX); no effect where 16x16x16 is available or
 no usable 8x8x16 tile exists (`infr tune show` and the startup log say why).
 Every other coopmat kernel but `attn_flash_cm8` (`attn_flash.cm8`) stays on its
 non-coopmat fallback on an 8x8x16 device. Cooperative matrix on Intel pre-Xe2 is
-a documented regression in llama.cpp, so it stays off everywhere.
+a documented regression in llama.cpp, so `gemm.cm8` stays off everywhere;
+`attn_flash.cm8`, measured faster there, is on for discrete Intel Xe1 under Mesa
+ANV (`intel-xe1-discrete-attn-flash-cm8`,
+[`kernel-tuning/attention.md`](attention.md)).
 
 **Capability trust rules (`caps::coopmat_trust`):**
 `crates/infr-vulkan/src/caps/coopmat.rs` filters the enumerated coopmat shape

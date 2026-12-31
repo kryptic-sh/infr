@@ -206,9 +206,9 @@ pub(super) fn probe_support(
     // tier here: f16 is a coopmat prerequisite, so `!f16` ⇒ NO coopmat too — preserve that
     // AND, it is not a bug. A cooperative matrix spans the whole subgroup, and every coopmat
     // kernel here is written for 32-lane (or 16-lane) subgroups rather than 64-lane waves.
-    // The tile is picked twice: without the 8x8x16 opt-ins for the tuning facts (only a
-    // 16x16x16 tile sets `matrix_units`, so an opt-in cannot move them), then with the
-    // resolved parameters below, which is the tile the device is created with.
+    // The tile is picked twice: without the 8x8x16 parameters set for the tuning facts (only a
+    // 16x16x16 tile sets `matrix_units`, so a parameter cannot move them), then with the resolved
+    // parameters below, which is the tile the device is created with.
     let f16c = vk::ComponentTypeKHR::FLOAT16;
     let trusted_f16: Vec<(u32, u32, u32)> = coopmat_configs
         .iter()

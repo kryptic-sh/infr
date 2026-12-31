@@ -121,9 +121,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- **Matrix-unit prefill attention for Intel Arc Alchemist, off by default
-  (`attn_flash.cm8`)** — prompt attention on the card's XMX units for 128- and
-  256-wide heads (#227).
+- **Matrix-unit prefill attention for Intel Arc Alchemist (`attn_flash.cm8`)** —
+  prompt attention on the card's XMX units for 128- and 256-wide heads, off by
+  default except on discrete Intel Xe1 (below) (#227).
 - **Experimental sparse self-conditioning for DiffusionGemma (`exp_sparse_sc`,
   off by default)** — `Op::ExpSparseSoft` and `exp_sparse_sc.comp` keep each
   row's top-K self-conditioning probabilities (`EXP_SPARSE_SC_K`) and gather
@@ -1120,6 +1120,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **`attn_flash.cm8` is on by default on discrete Intel Xe1 (Arc A750/A770,
+  `intel-xe1-discrete-attn-flash-cm8`)** — prefill attention of head dims 128
+  and 256 now runs on the cards' 8x8x16 f16 XMX units under Mesa ANV, every
+  other device keeping the generic default off (#227). On an Intel Arc A770 with
+  Mesa 26.2.4 ANV (`Qwen3-1.7B Q4_K_M`, ABBA) `pp512@d32768` rose 421.9 → 755.2
+  t/s (+79.0%) and `pp512@d16384` 738.2 → 1206.3 t/s (+63.4%), and on an Arc
+  A750 (Mesa 26.3.3 ANV, `Qwen3-0.6B Q4_K_M`) `pp512@d16384` is 1.27× and
+  `pp512@d32768` 1.46× faster; one `infr run` on `Qwen3-1.7B` stays
+  byte-identical. Its output is not `attn_nc_fa`'s bit for bit, and greedy text
+  changes on gemma-3-1b (`docs/kernel-tuning/attention.md`).
 - **Metal cooperative flash on wrapped sliding-window rings**
   (`attnflash2_f16kv_*`, including `attnflash2_f16kv_rego_t` and
   `attnflash2_c128_f16kv_hd128`): runs on launches with `rows * n_head >= 256`

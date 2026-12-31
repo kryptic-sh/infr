@@ -32,34 +32,79 @@ fn is_own(name: &str) -> bool {
     stem_ok && rest_ok
 }
 
-/// How often, and how long apart, an operation is tried again while what it looks at is being
-/// removed.
-pub(super) const REMOVAL_TRIES: u32 = 50;
+/// How long, and how long apart at first and at most, an operation is tried again while what it
+/// looks at is being removed.
+pub(super) const REMOVAL_WAIT: Duration = Duration::from_secs(5);
 pub(super) const REMOVAL_PAUSE: Duration = Duration::from_millis(10);
+pub(super) const REMOVAL_PAUSE_MAX: Duration = Duration::from_millis(200);
+
+/// What Windows answers for a file or directory another process still has open, a value its ABI
+/// fixes; std leaves it `ErrorKind::Uncategorized`.
+#[cfg(windows)]
+const SHARING_VIOLATION: i32 = 32;
 
 /// Whether `e` can mean that another process is removing what was looked at. Windows answers
-/// "access denied" for a file or directory until its removal is through, and for good where
-/// access is really denied: so it is tried again only [`REMOVAL_TRIES`] times. macOS answers
-/// "invalid argument" from a `mkdir` racing the removal of its parent, an error its man page does
-/// not list, so it is tried again the same bounded number of times.
+/// "access denied", or "sharing violation" while another process still has the file or directory
+/// open, until its removal is through, and "access denied" for good where access is really
+/// denied: so it is tried again for as long as [`REMOVAL_WAIT`] lasts. macOS answers "invalid
+/// argument" from a `mkdir` racing the removal of its parent, an error its man page does not
+/// list, so it is tried again the same way.
 pub fn being_removed(e: &io::Error) -> bool {
     e.kind() == ErrorKind::NotFound
-        || (cfg!(windows) && e.kind() == ErrorKind::PermissionDenied)
+        || (cfg!(windows) && windows_being_removed(e))
         || (cfg!(target_os = "macos") && e.kind() == ErrorKind::InvalidInput)
+}
+
+/// Whether `e` is one of the answers Windows gives while what was looked at is being removed.
+#[cfg(windows)]
+fn windows_being_removed(e: &io::Error) -> bool {
+    e.kind() == ErrorKind::PermissionDenied || e.raw_os_error() == Some(SHARING_VIOLATION)
+}
+
+/// No answer of this target's is a Windows one.
+#[cfg(not(windows))]
+fn windows_being_removed(_: &io::Error) -> bool {
+    false
+}
+
+/// An operation's tries while what it looks at is being removed: the pause between them doubles
+/// from [`REMOVAL_PAUSE`] up to [`REMOVAL_PAUSE_MAX`], and none is made once waiting has come to
+/// [`REMOVAL_WAIT`].
+pub(super) struct RemovalRetry {
+    pause: Duration,
+    waited: Duration,
+}
+
+impl RemovalRetry {
+    pub(super) fn new() -> Self {
+        Self {
+            pause: REMOVAL_PAUSE,
+            waited: Duration::ZERO,
+        }
+    }
+
+    /// Whether `e` is a removal race with waiting left: sleeps the next pause before answering,
+    /// so an error that is not one is answered at once.
+    pub(super) fn again(&mut self, e: &io::Error) -> bool {
+        if !being_removed(e) || self.waited >= REMOVAL_WAIT {
+            return false;
+        }
+        self.waited += self.pause;
+        std::thread::sleep(self.pause);
+        self.pause = (self.pause * 2).min(REMOVAL_PAUSE_MAX);
+        true
+    }
 }
 
 // Another process may be saving or removing another case of the same store, so whatever is
 // gone by the time it is looked at is done with.
 fn unless_gone<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Result<Option<T>> {
-    let mut tries = 0;
+    let mut retry = RemovalRetry::new();
     loop {
         match operation() {
             Ok(value) => return Ok(Some(value)),
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(e) if being_removed(&e) && tries < REMOVAL_TRIES => {
-                tries += 1;
-                std::thread::sleep(REMOVAL_PAUSE);
-            }
+            Err(e) if retry.again(&e) => {}
             Err(e) => return Err(e),
         }
     }

@@ -746,6 +746,18 @@ fn the_kinds_a_removal_race_answers_with_are_retried() {
     }
 }
 
+/// Windows answers a removal race with `ERROR_SHARING_VIOLATION` while another process still has
+/// the file or directory open, a raw code that std reports as `Uncategorized`: it is the raw code
+/// that marks the race there, and elsewhere that code is no race at all.
+#[test]
+fn a_raw_sharing_violation_is_a_removal_race_on_windows() {
+    assert_eq!(
+        being_removed(&std::io::Error::from_raw_os_error(32)),
+        cfg!(windows),
+        "raw error 32"
+    );
+}
+
 /// A store whose run or case directory is a link out of it, to a directory that holds a file
 /// under a name the store would remove: nothing there is touched.
 #[cfg(unix)]

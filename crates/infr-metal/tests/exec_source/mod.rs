@@ -3,6 +3,17 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+/// `path` relative to `src`, with `/` separators on every OS, so tests can name a file as
+/// `exec/sparse_sc.rs` whatever `Path::display` gives on Windows.
+fn src_relative(path: &Path, src: &Path) -> String {
+    path.strip_prefix(src)
+        .expect("a path under src")
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// `src/exec.rs` and then every module in `src/exec/`, test files (`_tests` stems) left out, each
 /// with its path under `src/`. Read from disk, so a new module is scraped with no list to keep.
 pub fn exec_files() -> &'static [(String, String)] {
@@ -23,8 +34,7 @@ pub fn exec_files() -> &'static [(String, String)] {
             .chain(modules)
             .map(|path| {
                 let text = std::fs::read_to_string(&path).expect("read the executor's source");
-                let name = path.strip_prefix(&src).expect("a path under src");
-                (name.display().to_string(), text)
+                (src_relative(&path, &src), text)
             })
             .collect()
     })
@@ -68,8 +78,7 @@ pub fn all_src_files() -> &'static [(String, String)] {
                 // Inline unit test modules sit at the bottom of a file and may hold synthetic
                 // kernel names for framing tests (e.g. `pcache_blob.rs`).
                 let prod = strip_inline_test_mod(&raw);
-                let name = path.strip_prefix(&src).expect("a path under src");
-                (name.display().to_string(), prod)
+                (src_relative(&path, &src), prod)
             })
             .collect()
     })

@@ -1,9 +1,9 @@
 #![cfg(not(target_os = "macos"))]
 //! Host-reference parity for the LEGACY 32-block int8 dp4a GEMV arms — Q5_0, Q4_1, Q5_1, IQ4_NL
 //! (`native_mmv_mrow.comp`'s `FMT_Q5_0`/`FMT_Q4_1`/… `wdec`s). Q8_0 and Q4_0 are held to their
-//! bound by `kernel_precision`'s `int8_mmv` cases, at both block parities. The one Q8_0 test here,
-//! `mmv_mrow_chunked_rows_match_host_reference_and_separate_calls`, covers the chunked row ranges
-//! of `Recorder::linear_mmv_mrow_chunked_at`, not the weight decode.
+//! bound by `kernel_precision`'s `int8_mmv` cases, at both block parities. Q8_0 is here only in
+//! `mmv_mrow_chunked_rows_match_host_reference_and_separate_calls`, which covers the row ranges of
+//! `Recorder::linear_mmv_mrow_chunked_at`, not the weight decode.
 //!
 //! Same technique as `mmv_mw_parity`'s Q2_K/Q3_K/Q5_K host references, and for the same reason: the
 //! shader unpacks these blocks WORD-parallel (aligned/funnel-shifted u32 loads, nibble masks, SWAR
@@ -92,6 +92,11 @@ fn wcode(dt: DType, w: &[u8], gelem: usize) -> ([i32; 32], f32, f32) {
                 let b = w[bd + 8 + j];
                 q[j] = ((b & 0xF) as u32 | (((qh >> j) & 1) << 4)) as i32;
                 q[16 + j] = ((b >> 4) as u32 | (((qh >> (16 + j)) & 1) << 4)) as i32;
+            }
+        }
+        DType::Q8_0 => {
+            for (q, &b) in q.iter_mut().zip(&w[bd + 2..]) {
+                *q = i32::from(b as i8);
             }
         }
         _ => unreachable!(),
@@ -248,18 +253,30 @@ fn mmv_mrow_legacy_formats_match_host_reference() {
     println!("legacy 32-block int8 mrow == from-scratch host reference (worst {worst:.2e})");
 }
 
-/// A Q8_0 `Linear` of more rows than the kernel's band takes the int8 multi-row GEMV in chunks
-/// (`Recorder::linear_mmv_mrow_chunked_at`, the route `mmv_mrow.untiled_int8` turns on), each chunk
-/// reading its own rows of the one quantized activation and writing its own rows of `y`. One
-/// recording must (a) match the host reference within the bound above and (b) match, bit for bit,
-/// separate calls on each chunk's own buffers: a wrong row offset on any of `qa`, `dact`, `sact`
-/// or `y` reads or writes the wrong rows. It drives the recorder directly, so it runs on the
-/// device `INFR_DEV` picks whatever `mmv_mrow.untiled_int8` says.
+/// A `Linear` of more rows than the kernel's band (`Recorder::linear_mmv_mrow_chunked_at`, the route
+/// `mmv_mrow.untiled_int8` turns on) takes the row-tile build in one dispatch for Q8_0 and one
+/// dispatch per chunk of rows for every other format, Q4_1 here. Each tile or chunk reads its own
+/// rows of the one quantized activation and writes its own rows of `y`. One recording must (a) match
+/// the host reference within the bound above and (b) match, bit for bit, a separate call on each
+/// tile's own buffers: a wrong row offset on any of `qa`, `dact`, `sact` or `y` reads or writes the
+/// wrong rows. Only a format with a min term reads `sact`, hence Q4_1 for the chunks. The row-tile
+/// build's last separate call is filled up to `chunk` rows, because a shorter one takes a build that
+/// sums its lanes in another order; a chunk's is not, as the chunk itself takes that build. It
+/// drives the recorder directly, so it runs on the device `INFR_DEV` picks whatever
+/// `mmv_mrow.untiled_int8` says.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn mmv_mrow_chunked_rows_match_host_reference_and_separate_calls() {
     let be = VulkanBackend::new().unwrap();
-    let (dt, in_f, out_f, chunk) = (DType::Q8_0, 1024usize, 16usize, 16usize);
+    for dt in [DType::Q8_0, DType::Q4_1] {
+        chunked_rows_match(&be, dt);
+    }
+    println!("chunked int8 mrow == host reference == separate per-chunk calls");
+}
+
+fn chunked_rows_match(be: &VulkanBackend, dt: DType) {
+    let (in_f, out_f, chunk) = (1024usize, 16usize, 16usize);
+    let row_tiles = dt == DType::Q8_0;
     let nblk = in_f / 32;
     let read = |b: &dyn infr_core::backend::Buffer, n: usize| -> Vec<u8> {
         let mut out = vec![0u8; n];
@@ -309,31 +326,34 @@ fn mmv_mrow_chunked_rows_match_host_reference_and_separate_calls() {
         let got: Vec<f32> =
             bytemuck::cast_slice::<u8, f32>(&read(y.as_ref(), m * out_f * 4)).to_vec();
 
-        // (a) The host reference over the GPU's own quantized activations: a Q8_0 block is an f16
-        // scale then 32 signed codes.
-        let f16s = |b: &[u8]| -> Vec<f64> {
-            b.as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| f16v(c[0], c[1]) as f64)
-                .collect()
-        };
-        // Q8_0 has no min term, so the activation sums (`sact`) do not enter.
-        let da_h = f16s(&dact_b);
+        // (a) The host reference over the GPU's own quantized activations.
+        let da_h: Vec<f64> = dact_b
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| f16v(c[0], c[1]) as f64)
+            .collect();
+        let sa_h: Vec<f64> = sact_b
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(&da_h)
+            .map(|(c, &d)| d * f64::from(i16::from_le_bytes(*c)))
+            .collect();
         let mut worst_abs = 0f64;
         let mut sumsq = 0f64;
         for r in 0..m {
             for o in 0..out_f {
                 let mut acc = 0f64;
                 for s in 0..nblk {
-                    let bd = (o * nblk + s) * blk_bytes(dt);
-                    let d = f16v(src[bd], src[bd + 1]) as f64;
-                    let dp: i64 = (0..32)
-                        .map(|j| {
-                            src[bd + 2 + j] as i8 as i64 * qa_b[r * in_f + s * 32 + j] as i8 as i64
-                        })
+                    let (q, d, mn) = wcode(dt, &src, o * in_f + s * 32);
+                    let dp: i64 = q
+                        .iter()
+                        .zip(&qa_b[r * in_f + s * 32..])
+                        .map(|(&q, &a)| q as i64 * a as i8 as i64)
                         .sum();
-                    acc += d * da_h[r * nblk + s] * dp as f64;
+                    acc +=
+                        d as f64 * da_h[r * nblk + s] * dp as f64 + mn as f64 * sa_h[r * nblk + s];
                 }
                 worst_abs =
                     infr_testkit::nan_max64(worst_abs, (got[r * out_f + o] as f64 - acc).abs());
@@ -341,27 +361,37 @@ fn mmv_mrow_chunked_rows_match_host_reference_and_separate_calls() {
             }
         }
         let rms = (sumsq / (m * out_f) as f64).sqrt();
-        assert!(rms > 0.0, "m = {m}: the reference is all zeros");
-        println!("  chunked m{m}: worst |Δ| {worst_abs:.3e} / out-RMS {rms:.3e}");
+        assert!(rms > 0.0, "{dt:?} m = {m}: the reference is all zeros");
+        println!("  chunked {dt:?} m{m}: worst |Δ| {worst_abs:.3e} / out-RMS {rms:.3e}");
         assert!(
             worst_abs / rms < 2e-3,
-            "m = {m}: chunked int8 mrow diverges from the host reference ({:.2e} of the output RMS)",
+            "{dt:?} m = {m}: chunked int8 mrow diverges from the host reference ({:.2e} of the \
+             output RMS)",
             worst_abs / rms
         );
 
-        // (b) Separate calls, each on its own chunk-sized buffers holding that chunk's rows.
+        // (b) Separate calls, each on its own buffers holding that tile's rows, and behind the
+        // last row tile's the batch's first ones.
+        let filled = |bytes: &[u8], row0: usize, rows: usize, row_bytes: usize| -> Vec<u8> {
+            let mut out = bytes[row0 * row_bytes..(row0 + rows) * row_bytes].to_vec();
+            if row_tiles {
+                out.extend_from_slice(&bytes[..(chunk - rows) * row_bytes]);
+            }
+            out
+        };
         for row0 in (0..m).step_by(chunk) {
             let rows = chunk.min(m - row0);
+            let call_rows = if row_tiles { chunk } else { rows };
             let up = |bytes: &[u8]| {
                 let b = be.alloc(bytes.len(), BufferUsage::Activations).unwrap();
                 be.upload(b.as_ref(), bytes).unwrap();
                 b
             };
-            let qa_c = up(&qa_b[row0 * in_f..(row0 + rows) * in_f]);
-            let dact_c = up(&dact_b[row0 * nblk * 2..(row0 + rows) * nblk * 2]);
-            let sact_c = up(&sact_b[row0 * nblk * 2..(row0 + rows) * nblk * 2]);
+            let qa_c = up(&filled(&qa_b, row0, rows, in_f));
+            let dact_c = up(&filled(&dact_b, row0, rows, nblk * 2));
+            let sact_c = up(&filled(&sact_b, row0, rows, nblk * 2));
             let y_c = be
-                .alloc(rows * out_f * 4, BufferUsage::Activations)
+                .alloc(call_rows * out_f * 4, BufferUsage::Activations)
                 .unwrap();
             let rec = be.recorder().unwrap();
             rec.linear_mmv_mrow_at(
@@ -373,7 +403,7 @@ fn mmv_mrow_chunked_rows_match_host_reference_and_separate_calls() {
                 sact_c.as_ref(),
                 None,
                 y_c.as_ref(),
-                rows,
+                call_rows,
                 in_f,
                 out_f,
             );
@@ -383,11 +413,10 @@ fn mmv_mrow_chunked_rows_match_host_reference_and_separate_calls() {
             assert_eq!(
                 have,
                 &want[..],
-                "m = {m}: chunk at row {row0} ({rows} rows) differs from a separate call"
+                "{dt:?} m = {m}: chunk at row {row0} ({rows} rows) differs from a separate call"
             );
         }
     }
-    println!("chunked int8 mrow == host reference == separate per-chunk calls");
 }
 
 /// From-scratch host decode of a 32-element sub-block of `Q2_0` (18-byte, 64-element block) or

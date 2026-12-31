@@ -1,6 +1,7 @@
 //! The GEMV choosers and the int8 decode and multi-row tiers: which rows, widths and dtypes take
 //! them.
 
+use super::quant_blocks::q4k;
 use super::quant_blocks::q8_0;
 use super::*;
 
@@ -1011,44 +1012,52 @@ fn mmv_q4k_packed_meta_default_and_overrides() {
     }
 }
 
-/// Lowers a Q8_0 `Linear` of 16 outputs (Qwen3.5's `ssm_alpha`) at 34 and 33 rows and reads
-/// back the dispatches the recorder was asked for: with `mmv_mrow.untiled_int8` on, the int8
-/// multi-row GEMV runs once per chunk of `mmv_mrow.max_m` rows (two full chunks and a tail
-/// of two and of one row), each with the grid and the build `mmv_mrow_variant` gives its row
-/// count; with it off, no such dispatch is recorded. The route is the `Linear`'s own lowering,
-/// so a predicate that returns no chunk fails here, not only in `untiled_int8_chunk`'s tests.
-#[test]
-#[ignore = "requires a Vulkan GPU with an accelerated int8 dot"]
-fn an_untiled_q8_linear_dispatches_the_int8_gemv_in_chunks() {
-    let (dt, in_f, out_f) = (DType::Q8_0, 1024usize, 16usize);
+/// A recorded dispatch: its kernel and its grid.
+type Dispatch = (&'static str, [u32; 3]);
+
+/// Lowers a `Linear` of weight `dt` with 16 outputs (Qwen3.5's `ssm_alpha`) at each of `rows`, with
+/// `mmv_mrow.untiled_int8` as given and `pins` on top, and returns the backend with the int8
+/// multi-row GEMV dispatches the recorder was asked for, one list per row count. `None` skips. The
+/// route is the `Linear`'s own lowering, so a predicate that returns no chunk shows here, not only
+/// in `untiled_int8_chunk`'s tests.
+fn untiled_linear_dispatches(
+    dt: DType,
+    untiled_int8: bool,
+    pins: &[(&str, &str)],
+    rows: &[usize],
+) -> Option<(VulkanBackend, Vec<Vec<Dispatch>>)> {
+    let (in_f, out_f) = (UNTILED_IN_F, UNTILED_OUT_F);
     let w: Vec<f32> = (0..in_f * out_f)
         .map(|i| ((i as f32 * 0.37).sin()) * 0.5)
         .collect();
-    let wq = q8_0(&w);
-    let x: Vec<f32> = (0..34 * in_f).map(|i| (i as f32 * 0.013).cos()).collect();
-    for untiled_int8 in [true, false] {
-        let mut cfg = crate::test_config();
-        cfg.kernels.vulkan.tune.pin("mmv_mrow.min_elems", "0");
-        cfg.kernels.vulkan.tune.pin("mmv_mrow.min_m", "2");
-        // The fp32 K-quant tile's demotion would otherwise take the route off, and the chunk
-        // and build names below assume the m16 band's height.
-        cfg.kernels.vulkan.tune.pin("gemm.kq_fma", "false");
-        cfg.kernels.vulkan.tune.pin("mmv_mrow.max_m", "16");
-        cfg.kernels.vulkan.tune.pin(
-            "mmv_mrow.untiled_int8",
-            if untiled_int8 { "true" } else { "false" },
-        );
-        let Some(be_) =
-            infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
-        else {
-            return;
-        };
-        if !be_.caps().i8_dot {
-            infr_testkit::note_skip(&"device lacks accelerated int8 dot");
-            return;
-        }
-        let o4 = crate::recorder::MmvO4::of(be_.tuning());
-        for (m, tail) in [(34usize, 2usize), (33, 1)] {
+    let wq = match dt {
+        DType::Q8_0 => q8_0(&w),
+        DType::Q4K => q4k(&w),
+        other => panic!("no weights for {other:?}"),
+    };
+    let mut cfg = crate::test_config();
+    let tune = &mut cfg.kernels.vulkan.tune;
+    tune.pin("mmv_mrow.min_elems", "0");
+    tune.pin("mmv_mrow.min_m", "2");
+    // The fp32 K-quant tile's demotion would otherwise take the route off, and the callers' chunk
+    // and build names assume the m16 band's height.
+    tune.pin("gemm.kq_fma", "false");
+    tune.pin("mmv_mrow.max_m", "16");
+    tune.pin(
+        "mmv_mrow.untiled_int8",
+        if untiled_int8 { "true" } else { "false" },
+    );
+    for &(key, value) in pins {
+        tune.pin(key, value);
+    }
+    let be_ = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))?;
+    if !be_.caps().i8_dot {
+        infr_testkit::note_skip(&"device lacks accelerated int8 dot");
+        return None;
+    }
+    let lists = rows
+        .iter()
+        .map(|&m| {
             let mut g = Graph::new();
             let xi = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
             let wi = g.weight(TensorDesc::new(vec![out_f, in_f], dt));
@@ -1062,9 +1071,9 @@ fn an_untiled_q8_linear_dispatches_the_int8_gemv_in_chunks() {
                 out_f: out_f as u32,
                 w_off: 0,
             });
+            let x: Vec<f32> = (0..m * in_f).map(|i| (i as f32 * 0.013).cos()).collect();
             let xb = be_.alloc(m * in_f * 4, BufferUsage::Activations).unwrap();
-            be_.upload(xb.as_ref(), bytemuck::cast_slice(&x[..m * in_f]))
-                .unwrap();
+            be_.upload(xb.as_ref(), bytemuck::cast_slice(&x)).unwrap();
             let wb = be_.alloc(wq.len(), BufferUsage::Weights).unwrap();
             be_.upload(wb.as_ref(), &wq).unwrap();
             let yb = be_.alloc(m * out_f * 4, BufferUsage::Activations).unwrap();
@@ -1073,37 +1082,69 @@ fn an_untiled_q8_linear_dispatches_the_int8_gemv_in_chunks() {
             bind.bind(xi, xb.as_ref());
             bind.bind(wi, wb.as_ref());
             bind.bind(yi, yb.as_ref());
-            let (res, grids) =
+            let (res, mut grids) =
                 crate::recorder::capture_test_grids(|| be_.execute(plan.as_ref(), &bind));
             res.unwrap();
-            let got: Vec<_> = grids
-                .iter()
-                .filter(|(name, _)| name.starts_with("native_mmv_mrow"))
-                .collect();
+            grids.retain(|(name, _)| name.starts_with("native_mmv_mrow"));
+            grids
+        })
+        .collect();
+    Some((be_, lists))
+}
+
+const UNTILED_IN_F: usize = 1024;
+const UNTILED_OUT_F: usize = 16;
+
+/// With `mmv_mrow.untiled_int8` on, a Q8_0 `Linear` of 34 or 33 rows runs the row-tile build of the
+/// int8 multi-row GEMV once, over a grid of two full 16-row tiles and a short one; with it off, no
+/// such dispatch is recorded.
+#[test]
+#[ignore = "requires a Vulkan GPU with an accelerated int8 dot"]
+fn an_untiled_q8_linear_dispatches_the_int8_gemv_once() {
+    for untiled_int8 in [true, false] {
+        let Some((_, lists)) = untiled_linear_dispatches(DType::Q8_0, untiled_int8, &[], &[34, 33])
+        else {
+            return;
+        };
+        // Three tiles of 16 outputs, two to a workgroup.
+        let want = [("native_mmv_mrow_q8_0_m16_rt", [3 * 8, 1, 1])];
+        for got in lists {
+            assert_eq!(got, &want[..usize::from(untiled_int8)]);
+        }
+    }
+}
+
+/// With `mmv_mrow.untiled_int8` on, a `Linear` of a format without a row-tile build runs the int8
+/// multi-row GEMV once per chunk of `mmv_mrow.max_m` rows (two full chunks and a tail of two or of
+/// one row), each with the grid and the build `mmv_mrow_variant` gives its row count; with it off,
+/// no such dispatch is recorded.
+#[test]
+#[ignore = "requires a Vulkan GPU with an accelerated int8 dot"]
+fn an_untiled_linear_without_a_row_tile_build_runs_in_chunks() {
+    let dt = DType::Q4K;
+    let tails = [2usize, 1];
+    for untiled_int8 in [true, false] {
+        let Some((be_, lists)) =
+            untiled_linear_dispatches(dt, untiled_int8, &[], &tails.map(|t| 32 + t))
+        else {
+            return;
+        };
+        let o4 = crate::recorder::MmvO4::of(be_.tuning());
+        for (got, tail) in lists.into_iter().zip(tails) {
             if !untiled_int8 {
-                assert!(got.is_empty(), "m = {m}: {got:?} with the route off");
+                assert!(got.is_empty(), "tail {tail}: {got:?} with the route off");
                 continue;
             }
-            let want: Vec<(&str, [u32; 3])> = [16, 16, tail]
-                .into_iter()
-                .map(|rows| {
-                    let (name, _, outs) =
-                        crate::recorder::mmv_mrow_variant(dt, rows, in_f, false, o4)
-                            .expect("an int8 build for every chunk's row count");
-                    (name, [(out_f as u32).div_ceil(outs), 1, 1])
-                })
-                .collect();
-            assert_eq!(
-                got.iter().map(|&&(n, g)| (n, g)).collect::<Vec<_>>(),
-                want,
-                "m = {m}: chunk dispatches"
-            );
+            let want = [16, 16, tail].map(|rows| {
+                let (name, _, outs) =
+                    crate::recorder::mmv_mrow_variant(dt, rows, UNTILED_IN_F, false, o4)
+                        .expect("an int8 build for every chunk's row count");
+                (name, [(UNTILED_OUT_F as u32).div_ceil(outs), 1, 1])
+            });
+            assert_eq!(got, want, "tail {tail}: chunk dispatches");
             // The full chunks are the m16 build, the tail is not.
-            assert!(
-                want[0].0.ends_with("m16") && want[1].0 == want[0].0,
-                "{want:?}"
-            );
-            assert!(!want[2].0.ends_with("m16"), "{want:?}");
+            assert!(want[0].0.contains("_m16"), "{want:?}");
+            assert!(!want[2].0.contains("_m16"), "{want:?}");
         }
     }
 }

@@ -88,9 +88,11 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// [`Self::linear_mmv_mrow_at`] over `m` quantized rows in chunks of `chunk` rows (the last one
-    /// the remainder), for a batch longer than the m16 band's rows (`MROW_BANDS`): each chunk's
-    /// result is the one a call on just its rows gives.
+    /// [`Self::linear_mmv_mrow_at`] over `m` quantized rows, for a batch longer than the m16 band's
+    /// rows (`MROW_BANDS`). A format with a row-tile build
+    /// (`kernels::native_mmv_mrow_row_tiles_spv`) takes one dispatch, each row summed as
+    /// the 16-row build sums it. The others go in chunks of `chunk` rows (the last one the
+    /// remainder): each chunk's result is the one a call on just its rows gives.
     ///
     /// The chunks write disjoint row ranges of `y` and read disjoint ranges of `qa`, `dact` and
     /// `sact`, so all but the first run as members of a disjoint batch ([`Self::suppress_sync`]):
@@ -119,6 +121,34 @@ impl<'a> Recorder<'a> {
             "the chunks' first dispatch must run unsuppressed to order after its producers, and \
              turning suppression off afterwards would end a caller's batch early"
         );
+        if let Some((name, spv)) = crate::kernels::native_mmv_mrow_row_tiles_spv(dtype) {
+            if !self.native_k_fits("linear_mmv_mrow_chunked_at", in_f) {
+                return;
+            }
+            self.label_gemv("mmvr_row_tiles", m, in_f, out_f);
+            self.be.note_linear_tier(crate::LinearTierEvent::MrowInt8);
+            let k = self.be.kernel_params(name, spv, 5, 24, self.wg64_params());
+            let mut push = [0u8; 24];
+            push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
+            push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
+            push[8..12].copy_from_slice(&(out_f as u32).to_ne_bytes());
+            push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
+            push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+            push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+            let bufs = [
+                Self::vkb(qa),
+                Self::vkb(qa),
+                Self::vkb(dact),
+                Self::vkb(sact),
+                Self::vkb(y),
+            ];
+            self.math_in(om::int8(Q8_PLAIN), |reading| {
+                mmv_mrow_declared(reading, dtype, 2)
+            });
+            let groups = m.div_ceil(MMV_MROW_M16_ROWS) * out_f.div_ceil(2);
+            self.dispatch_wide(k, &bufs, 1, &push, groups as u32);
+            return;
+        }
         for (i, (row0, rows)) in row_chunks(m, chunk).enumerate() {
             if i == 1 {
                 self.suppress_sync(true);

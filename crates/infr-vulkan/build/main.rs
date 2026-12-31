@@ -264,7 +264,7 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
                     .filter_map(|(family, (src, dst, defines))| {
                         if defines
                             .iter()
-                            .any(|d| d == "-DUSE_RES" || d == "-DFUSE_QUANT")
+                            .any(|d| d == "-DUSE_RES" || d == "-DFUSE_QUANT" || d == "-DROW_TILES")
                             || defines.iter().any(|d| d.contains("MMV_MROW_M4_ROWS"))
                         {
                             return None;

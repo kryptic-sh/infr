@@ -511,7 +511,7 @@ fn mrow_route(
         return Ok(true);
     }
     // Past the bands, on a shape the tiled tier cannot take: the same int8 kernel and activation
-    // prepass over the rows in chunks (`untiled_int8_chunk`), not the per-row f32 GEMV, so a phase
+    // prepass over all the rows (`untiled_int8_chunk`), not the per-row f32 GEMV, so a phase
     // without a cooperative matrix tier does not mix data types.
     if let Some(chunk) = untiled_int8_chunk(mrow_tier, graph, dt, m, in_f, out_f) {
         let (q8, _) = quant_q8_pooled(

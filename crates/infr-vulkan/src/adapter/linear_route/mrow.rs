@@ -100,7 +100,7 @@ pub(in crate::adapter) fn moe_verify_keep_float(
         && m <= MROW_BANDS[MROW16_BAND].max_m
 }
 
-/// The row count of each int8 multi-row GEMV dispatch that serves a `dt` `Linear` of `m` rows the
+/// The chunk of rows in which the int8 multi-row GEMV serves a `dt` `Linear` of `m` rows the
 /// tiled tier cannot take and the multi-row bands stop short of (`m` past the band maximum), or
 /// `None` to leave it on the per-row f32 dequant GEMV. Only `out_f % 64 != 0` can take it:
 /// [`mrow_arm_from`] already requires `in_f % 32 == 0`. Taken only where `mmv_mrow.untiled_int8`
@@ -110,7 +110,9 @@ pub(in crate::adapter) fn moe_verify_keep_float(
 /// `Linear` of the phase can still run an f32 kernel. A coopmat phase stays f16-operand mixed
 /// whatever this returns, which is why the parameter is on only for the device classes measured.
 ///
-/// The rows go in chunks of the returned count, the last one the remainder. The remainder takes
+/// The rows go in one dispatch per chunk of the returned count, the last one the remainder; a format
+/// with a row-tile build takes them all in one dispatch of 16-row tiles instead, whatever the count,
+/// but has to pass the same test (`Recorder::linear_mmv_mrow_chunked_at`). The remainder takes
 /// the int8 arm whatever `mmv_mrow.min_m` says: that floor is for the rows a band is worth
 /// choosing for, and a tail of a longer batch is not that choice. A one-row tail is judged as the
 /// two-row band, whose builds serve one row too (the bands start at two rows). Each chunk's

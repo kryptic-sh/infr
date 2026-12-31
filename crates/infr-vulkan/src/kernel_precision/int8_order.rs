@@ -76,9 +76,14 @@ struct Build {
     all_widths: bool,
     packed_meta: bool,
     m1_decode: bool,
+    /// Takes any number of rows in one dispatch (`Recorder::linear_mmv_mrow_chunked_at`).
+    row_tiles: bool,
     /// The row counts that pick it.
     rows: BTreeSet<usize>,
 }
+
+/// The cases' row counts for a row-tile build: a last tile of one row, and one of half its rows.
+const ROW_TILE_ROWS: [usize; 2] = [17, 40];
 
 /// Every build the recorder can pick for [`FORMATS`] that it declares an order for, by stem.
 fn builds() -> BTreeMap<&'static str, Build> {
@@ -105,11 +110,24 @@ fn builds() -> BTreeMap<&'static str, Build> {
                         all_widths,
                         packed_meta,
                         m1_decode,
+                        row_tiles: false,
                         rows: BTreeSet::new(),
                     })
                     .rows
                     .insert(rows);
             }
+        }
+        if let Some((stem, _)) = crate::kernels::native_mmv_mrow_row_tiles_spv(dtype) {
+            let build = Build {
+                dtype,
+                res: false,
+                all_widths: false,
+                packed_meta: false,
+                m1_decode: false,
+                row_tiles: true,
+                rows: BTreeSet::from(ROW_TILE_ROWS),
+            };
+            assert!(out.insert(stem, build).is_none(), "{stem} is also a band");
         }
     }
     out
@@ -610,6 +628,13 @@ fn run_build(stem: &'static str, b: &Build) -> Result<Result<Ran, String>, Strin
                 record(&be, |rec| {
                     let [qa, dact, sact, _] = bufs.each_ref().map(|q| q.as_ref());
                     rec.quant_q8(bx.as_ref(), qa, dact, sact, rows, k);
+                    if b.row_tiles {
+                        let y = y.as_ref();
+                        rec.linear_mmv_mrow_chunked_at(
+                            b.dtype, addr, 0, qa, dact, sact, y, rows, 16, k, OUTS,
+                        );
+                        return Ok(());
+                    }
                     rec.linear_mmv_mrow_at(
                         b.dtype,
                         addr,

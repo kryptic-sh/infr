@@ -135,6 +135,30 @@ pub fn check_quant_linear_parity_impl(
         half_ops,
         Config::default(),
         None,
+        None,
+    );
+}
+
+/// As [`check_quant_linear_parity_impl`], asserting `expect_kern` was dispatched and
+/// `forbid_kern` was not.
+pub fn check_quant_linear_parity_kernel(
+    dtype: DType,
+    wbytes: Vec<u8>,
+    shape: (usize, usize, usize),
+    tol: f32,
+    half_ops: bool,
+    expect_kern: &'static str,
+    forbid_kern: &'static str,
+) {
+    check_quant_linear_parity_cfg(
+        dtype,
+        wbytes,
+        shape,
+        tol,
+        half_ops,
+        Config::default(),
+        Some(expect_kern),
+        Some(forbid_kern),
     );
 }
 
@@ -149,7 +173,16 @@ pub fn check_quant_linear_parity_no_smm(
 ) {
     let mut cfg = Config::default();
     cfg.kernels.metal.smm = false;
-    check_quant_linear_parity_cfg(dtype, wbytes, (m, in_f, out_f), tol, half_ops, cfg, None);
+    check_quant_linear_parity_cfg(
+        dtype,
+        wbytes,
+        (m, in_f, out_f),
+        tol,
+        half_ops,
+        cfg,
+        None,
+        None,
+    );
 }
 
 /// As [`check_quant_linear_parity_no_smm`], and assert `expect_kern` was the kernel dispatched:
@@ -178,9 +211,14 @@ pub fn check_quant_linear_parity_no_smm_kernel(
         half_ops,
         cfg,
         Some(expect_kern),
+        None,
     );
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per part of the parity case"
+)]
 fn check_quant_linear_parity_cfg(
     dtype: DType,
     wbytes: Vec<u8>,
@@ -189,6 +227,7 @@ fn check_quant_linear_parity_cfg(
     half_ops: bool,
     cfg: Config,
     expect_kern: Option<&'static str>,
+    forbid_kern: Option<&'static str>,
 ) {
     use infr_gguf::dequant::dequant_block;
     let mut xs = rand_f32(m * in_f, 24);
@@ -217,12 +256,19 @@ fn check_quant_linear_parity_cfg(
     });
     let bound = vec![(x, f32_bytes(&xs)), (w, wbytes)];
     let be = MetalBackend::new_with(Arc::new(cfg)).expect("metal backend");
-    if expect_kern.is_some() {
+    if expect_kern.is_some() || forbid_kern.is_some() {
         be.observe_dispatches(true);
     }
     let mtl = run(&be, &g, &bound, dst, m * out_f);
     if let Some(kern) = expect_kern {
         be.assert_kernel_dispatched(kern);
+    }
+    if let Some(kern) = forbid_kern {
+        let names = be.dispatched_kernel_names();
+        assert!(
+            !names.contains(&kern),
+            "{kern} was unexpectedly dispatched; dispatched: {names:?}"
+        );
     }
     for (i, (r, mm)) in reference.iter().zip(mtl.iter()).enumerate() {
         let err = (r - mm).abs() / r.abs().max(1.0);
@@ -245,6 +291,52 @@ pub fn check_linear_woff(
     slices: &[usize],
     half_ops: bool,
     tol: f32,
+) {
+    check_linear_woff_impl(dtype, wbytes, m, in_f, slices, half_ops, tol, None, None);
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per part of the w_off parity case"
+)]
+fn check_linear_woff_kernel(
+    dtype: DType,
+    wbytes: Vec<u8>,
+    m: usize,
+    in_f: usize,
+    slices: &[usize],
+    half_ops: bool,
+    tol: f32,
+    expect_kern: &'static str,
+    forbid_kern: &'static str,
+) {
+    check_linear_woff_impl(
+        dtype,
+        wbytes,
+        m,
+        in_f,
+        slices,
+        half_ops,
+        tol,
+        Some(expect_kern),
+        Some(forbid_kern),
+    );
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per part of the w_off parity case"
+)]
+fn check_linear_woff_impl(
+    dtype: DType,
+    wbytes: Vec<u8>,
+    m: usize,
+    in_f: usize,
+    slices: &[usize],
+    half_ops: bool,
+    tol: f32,
+    expect_kern: Option<&'static str>,
+    forbid_kern: Option<&'static str>,
 ) {
     use infr_gguf::dequant::dequant_block;
     let rows_total: usize = slices.iter().sum();
@@ -274,7 +366,20 @@ pub fn check_linear_woff(
             w_off: (row0 * in_f) as u32,
         });
         let bound = vec![(x, f32_bytes(&xs)), (w, wbytes.clone())];
+        if expect_kern.is_some() || forbid_kern.is_some() {
+            be.observe_dispatches(true);
+        }
         let mtl = run(&be, &g, &bound, dst, m * out_f);
+        if let Some(kern) = expect_kern {
+            be.assert_kernel_dispatched(kern);
+        }
+        if let Some(kern) = forbid_kern {
+            let names = be.dispatched_kernel_names();
+            assert!(
+                !names.contains(&kern),
+                "{kern} was unexpectedly dispatched for slice@{row0}; dispatched: {names:?}"
+            );
+        }
         for (i, (r, mm)) in reference.iter().zip(mtl.iter()).enumerate() {
             let err = (r - mm).abs() / r.abs().max(1.0);
             assert!(
@@ -435,15 +540,23 @@ fn linear_woff_f16_cmm() {
 fn linear_woff_q8_0_coop_gemm() {
     let (in_f, slices) = (256usize, [128usize, 64, 64]);
     let wf = rand_f32(256 * in_f, 36);
-    check_linear_woff(
-        DType::Q8_0,
-        quantize_q8_0(&wf),
-        40,
-        in_f,
-        &slices,
-        true,
-        1e-3,
-    );
+    let wb = quantize_q8_0(&wf);
+    for (m, expect, forbid) in [
+        (72usize, "linear_q8_0_cmm", "linear_q8_0_cmm_ks"),
+        (40usize, "linear_q8_0_cmm_ks", "linear_q8_0_cmm"),
+    ] {
+        check_linear_woff_kernel(
+            DType::Q8_0,
+            wb.clone(),
+            m,
+            in_f,
+            &slices,
+            true,
+            1e-3,
+            expect,
+            forbid,
+        );
+    }
 }
 
 #[test]
@@ -465,30 +578,46 @@ fn linear_woff_q4k_gemv() {
 #[ignore = "requires a Metal GPU"]
 fn linear_woff_q4k_coop_gemm() {
     let (in_f, slices) = (256usize, [128usize, 64, 64]);
-    check_linear_woff(
-        DType::Q4K,
-        synth_q4k(256 * in_f, 38),
-        40,
-        in_f,
-        &slices,
-        true,
-        1e-3,
-    );
+    let wb = synth_q4k(256 * in_f, 38);
+    for (m, expect, forbid) in [
+        (72usize, "linear_q4k_cmm", "linear_q4k_cmm_ks"),
+        (40usize, "linear_q4k_cmm_ks", "linear_q4k_cmm"),
+    ] {
+        check_linear_woff_kernel(
+            DType::Q4K,
+            wb.clone(),
+            m,
+            in_f,
+            &slices,
+            true,
+            1e-3,
+            expect,
+            forbid,
+        );
+    }
 }
 
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn linear_woff_q5k_coop_gemm() {
     let (in_f, slices) = (256usize, [128usize, 64, 64]);
-    check_linear_woff(
-        DType::Q5K,
-        synth_q5k(256 * in_f, 124),
-        40,
-        in_f,
-        &slices,
-        true,
-        1e-3,
-    );
+    let wb = synth_q5k(256 * in_f, 124);
+    for (m, expect, forbid) in [
+        (72usize, "linear_q5k_cmm", "linear_q5k_cmm_ks"),
+        (40usize, "linear_q5k_cmm_ks", "linear_q5k_cmm"),
+    ] {
+        check_linear_woff_kernel(
+            DType::Q5K,
+            wb.clone(),
+            m,
+            in_f,
+            &slices,
+            true,
+            1e-3,
+            expect,
+            forbid,
+        );
+    }
 }
 
 #[test]
@@ -745,16 +874,22 @@ fn linear_q5_0_gemm_matches_dequant_reference() {
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn linear_q5_0_coop_gemm_matches_dequant_reference() {
-    let (m, in_f, out_f) = (40usize, 256usize, 128usize);
-    check_quant_linear_parity_impl(
-        DType::Q5_0,
-        synth_q5_0(out_f * in_f, 100),
-        m,
-        in_f,
-        out_f,
-        1e-3,
-        true,
-    );
+    let (in_f, out_f) = (256usize, 128usize);
+    let wb = synth_q5_0(out_f * in_f, 100);
+    for (m, expect, forbid) in [
+        (72usize, "linear_q5_0_cmm", "linear_q5_0_cmm_ks"),
+        (40usize, "linear_q5_0_cmm_ks", "linear_q5_0_cmm"),
+    ] {
+        check_quant_linear_parity_kernel(
+            DType::Q5_0,
+            wb.clone(),
+            (m, in_f, out_f),
+            1e-3,
+            true,
+            expect,
+            forbid,
+        );
+    }
 }
 
 #[test]
@@ -783,9 +918,23 @@ fn linear_q4_0_gemm_matches_dequant_reference() {
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn linear_q4_0_coop_gemm_matches_dequant_reference() {
-    let (m, in_f, out_f) = (40usize, 256usize, 128usize);
+    let (in_f, out_f) = (256usize, 128usize);
     let wf = rand_f32(out_f * in_f, 104);
-    check_quant_linear_parity_impl(DType::Q4_0, quantize_q4_0(&wf), m, in_f, out_f, 1e-3, true);
+    let wb = quantize_q4_0(&wf);
+    for (m, expect, forbid) in [
+        (72usize, "linear_q4_0_cmm", "linear_q4_0_cmm_ks"),
+        (40usize, "linear_q4_0_cmm_ks", "linear_q4_0_cmm"),
+    ] {
+        check_quant_linear_parity_kernel(
+            DType::Q4_0,
+            wb.clone(),
+            (m, in_f, out_f),
+            1e-3,
+            true,
+            expect,
+            forbid,
+        );
+    }
 }
 
 #[test]
@@ -825,16 +974,22 @@ fn linear_q4_1_gemm_matches_dequant_reference() {
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn linear_q4_1_coop_gemm_matches_dequant_reference() {
-    let (m, in_f, out_f) = (40usize, 256usize, 128usize);
-    check_quant_linear_parity_impl(
-        DType::Q4_1,
-        synth_q4_1(out_f * in_f, 112),
-        m,
-        in_f,
-        out_f,
-        1e-3,
-        true,
-    );
+    let (in_f, out_f) = (256usize, 128usize);
+    let wb = synth_q4_1(out_f * in_f, 112);
+    for (m, expect, forbid) in [
+        (72usize, "linear_q4_1_cmm", "linear_q4_1_cmm_ks"),
+        (40usize, "linear_q4_1_cmm_ks", "linear_q4_1_cmm"),
+    ] {
+        check_quant_linear_parity_kernel(
+            DType::Q4_1,
+            wb.clone(),
+            (m, in_f, out_f),
+            1e-3,
+            true,
+            expect,
+            forbid,
+        );
+    }
 }
 
 #[test]
@@ -872,16 +1027,22 @@ fn linear_q5_1_gemm_matches_dequant_reference() {
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn linear_q5_1_coop_gemm_matches_dequant_reference() {
-    let (m, in_f, out_f) = (40usize, 256usize, 128usize);
-    check_quant_linear_parity_impl(
-        DType::Q5_1,
-        synth_q5_1(out_f * in_f, 116),
-        m,
-        in_f,
-        out_f,
-        1e-3,
-        true,
-    );
+    let (in_f, out_f) = (256usize, 128usize);
+    let wb = synth_q5_1(out_f * in_f, 116);
+    for (m, expect, forbid) in [
+        (72usize, "linear_q5_1_cmm", "linear_q5_1_cmm_ks"),
+        (40usize, "linear_q5_1_cmm_ks", "linear_q5_1_cmm"),
+    ] {
+        check_quant_linear_parity_kernel(
+            DType::Q5_1,
+            wb.clone(),
+            (m, in_f, out_f),
+            1e-3,
+            true,
+            expect,
+            forbid,
+        );
+    }
 }
 
 #[test]
@@ -920,16 +1081,22 @@ fn linear_mxfp4_gemm_matches_dequant_reference() {
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn linear_mxfp4_coop_gemm_matches_dequant_reference() {
-    let (m, in_f, out_f) = (40usize, 256usize, 128usize);
-    check_quant_linear_parity_impl(
-        DType::Mxfp4,
-        synth_mxfp4(out_f * in_f, 132),
-        m,
-        in_f,
-        out_f,
-        1e-3,
-        true,
-    );
+    let (in_f, out_f) = (256usize, 128usize);
+    let wb = synth_mxfp4(out_f * in_f, 132);
+    for (m, expect, forbid) in [
+        (72usize, "linear_mxfp4_cmm", "linear_mxfp4_cmm_ks"),
+        (40usize, "linear_mxfp4_cmm_ks", "linear_mxfp4_cmm"),
+    ] {
+        check_quant_linear_parity_kernel(
+            DType::Mxfp4,
+            wb.clone(),
+            (m, in_f, out_f),
+            1e-3,
+            true,
+            expect,
+            forbid,
+        );
+    }
 }
 
 #[test]
@@ -967,16 +1134,22 @@ fn linear_nvfp4_gemm_matches_dequant_reference() {
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn linear_nvfp4_coop_gemm_matches_dequant_reference() {
-    let (m, in_f, out_f) = (40usize, 256usize, 128usize);
-    check_quant_linear_parity_impl(
-        DType::Nvfp4,
-        synth_nvfp4(out_f * in_f, 136),
-        m,
-        in_f,
-        out_f,
-        1e-3,
-        true,
-    );
+    let (in_f, out_f) = (256usize, 128usize);
+    let wb = synth_nvfp4(out_f * in_f, 136);
+    for (m, expect, forbid) in [
+        (72usize, "linear_nvfp4_cmm", "linear_nvfp4_cmm_ks"),
+        (40usize, "linear_nvfp4_cmm_ks", "linear_nvfp4_cmm"),
+    ] {
+        check_quant_linear_parity_kernel(
+            DType::Nvfp4,
+            wb.clone(),
+            (m, in_f, out_f),
+            1e-3,
+            true,
+            expect,
+            forbid,
+        );
+    }
 }
 
 #[test]
@@ -1021,16 +1194,22 @@ fn linear_q2_0_gemm_matches_dequant_reference() {
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn linear_q2_0_coop_gemm_matches_dequant_reference() {
-    let (m, in_f, out_f) = (40usize, 320usize, 128usize);
-    check_quant_linear_parity_impl(
-        DType::Q2_0,
-        synth_q2_0_codec(64, out_f * in_f, 142),
-        m,
-        in_f,
-        out_f,
-        1e-3,
-        true,
-    );
+    let (in_f, out_f) = (320usize, 128usize);
+    let wb = synth_q2_0_codec(64, out_f * in_f, 142);
+    for (m, expect, forbid) in [
+        (72usize, "linear_q2_0_cmm", "linear_q2_0_cmm_ks"),
+        (40usize, "linear_q2_0_cmm_ks", "linear_q2_0_cmm"),
+    ] {
+        check_quant_linear_parity_kernel(
+            DType::Q2_0,
+            wb.clone(),
+            (m, in_f, out_f),
+            1e-3,
+            true,
+            expect,
+            forbid,
+        );
+    }
 }
 
 #[test]
@@ -1079,16 +1258,22 @@ fn linear_pq2_0_gemm_matches_dequant_reference() {
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn linear_pq2_0_coop_gemm_matches_dequant_reference() {
-    let (m, in_f, out_f) = (40usize, 384usize, 128usize);
-    check_quant_linear_parity_impl(
-        DType::Pq2_0,
-        synth_q2_0_codec(128, out_f * in_f, 152),
-        m,
-        in_f,
-        out_f,
-        1e-3,
-        true,
-    );
+    let (in_f, out_f) = (384usize, 128usize);
+    let wb = synth_q2_0_codec(128, out_f * in_f, 152);
+    for (m, expect, forbid) in [
+        (72usize, "linear_pq2_0_cmm", "linear_pq2_0_cmm_ks"),
+        (40usize, "linear_pq2_0_cmm_ks", "linear_pq2_0_cmm"),
+    ] {
+        check_quant_linear_parity_kernel(
+            DType::Pq2_0,
+            wb.clone(),
+            (m, in_f, out_f),
+            1e-3,
+            true,
+            expect,
+            forbid,
+        );
+    }
 }
 
 #[test]
@@ -1130,16 +1315,22 @@ fn linear_tq2_0_gemm_matches_dequant_reference() {
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn linear_tq2_0_coop_gemm_matches_dequant_reference() {
-    let (m, in_f, out_f) = (40usize, 512usize, 128usize);
-    check_quant_linear_parity_impl(
-        DType::Tq2_0,
-        synth_tq2_0(out_f * in_f, 146),
-        m,
-        in_f,
-        out_f,
-        1e-3,
-        true,
-    );
+    let (in_f, out_f) = (512usize, 128usize);
+    let wb = synth_tq2_0(out_f * in_f, 146);
+    for (m, expect, forbid) in [
+        (72usize, "linear_tq2_0_cmm", "linear_tq2_0_cmm_ks"),
+        (40usize, "linear_tq2_0_cmm_ks", "linear_tq2_0_cmm"),
+    ] {
+        check_quant_linear_parity_kernel(
+            DType::Tq2_0,
+            wb.clone(),
+            (m, in_f, out_f),
+            1e-3,
+            true,
+            expect,
+            forbid,
+        );
+    }
 }
 
 #[test]
@@ -1184,16 +1375,22 @@ fn linear_tq1_0_gemm_matches_dequant_reference() {
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn linear_tq1_0_coop_gemm_matches_dequant_reference() {
-    let (m, in_f, out_f) = (40usize, 512usize, 128usize);
-    check_quant_linear_parity_impl(
-        DType::Tq1_0,
-        synth_tq1_0_codec(256, out_f * in_f, 150),
-        m,
-        in_f,
-        out_f,
-        1e-3,
-        true,
-    );
+    let (in_f, out_f) = (512usize, 128usize);
+    let wb = synth_tq1_0_codec(256, out_f * in_f, 150);
+    for (m, expect, forbid) in [
+        (72usize, "linear_tq1_0_cmm", "linear_tq1_0_cmm_ks"),
+        (40usize, "linear_tq1_0_cmm_ks", "linear_tq1_0_cmm"),
+    ] {
+        check_quant_linear_parity_kernel(
+            DType::Tq1_0,
+            wb.clone(),
+            (m, in_f, out_f),
+            1e-3,
+            true,
+            expect,
+            forbid,
+        );
+    }
 }
 
 #[test]
@@ -1242,16 +1439,22 @@ fn linear_ptq1_0_gemm_matches_dequant_reference() {
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn linear_ptq1_0_coop_gemm_matches_dequant_reference() {
-    let (m, in_f, out_f) = (40usize, 640usize, 128usize);
-    check_quant_linear_parity_impl(
-        DType::Ptq1_0,
-        synth_tq1_0_codec(128, out_f * in_f, 162),
-        m,
-        in_f,
-        out_f,
-        1e-3,
-        true,
-    );
+    let (in_f, out_f) = (640usize, 128usize);
+    let wb = synth_tq1_0_codec(128, out_f * in_f, 162);
+    for (m, expect, forbid) in [
+        (72usize, "linear_ptq1_0_cmm", "linear_ptq1_0_cmm_ks"),
+        (40usize, "linear_ptq1_0_cmm_ks", "linear_ptq1_0_cmm"),
+    ] {
+        check_quant_linear_parity_kernel(
+            DType::Ptq1_0,
+            wb.clone(),
+            (m, in_f, out_f),
+            1e-3,
+            true,
+            expect,
+            forbid,
+        );
+    }
 }
 
 #[test]
@@ -1300,16 +1503,22 @@ fn linear_q1_0_gemm_matches_dequant_reference() {
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn linear_q1_0_coop_gemm_matches_dequant_reference() {
-    let (m, in_f, out_f) = (40usize, 640usize, 128usize);
-    check_quant_linear_parity_impl(
-        DType::Q1_0,
-        synth_q1_0_codec(128, out_f * in_f, 172),
-        m,
-        in_f,
-        out_f,
-        1e-3,
-        true,
-    );
+    let (in_f, out_f) = (640usize, 128usize);
+    let wb = synth_q1_0_codec(128, out_f * in_f, 172);
+    for (m, expect, forbid) in [
+        (72usize, "linear_q1_0_cmm", "linear_q1_0_cmm_ks"),
+        (40usize, "linear_q1_0_cmm_ks", "linear_q1_0_cmm"),
+    ] {
+        check_quant_linear_parity_kernel(
+            DType::Q1_0,
+            wb.clone(),
+            (m, in_f, out_f),
+            1e-3,
+            true,
+            expect,
+            forbid,
+        );
+    }
 }
 
 #[test]
@@ -1355,16 +1564,22 @@ fn linear_pq1_0_gemm_matches_dequant_reference() {
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn linear_pq1_0_coop_gemm_matches_dequant_reference() {
-    let (m, in_f, out_f) = (40usize, 576usize, 128usize);
-    check_quant_linear_parity_impl(
-        DType::Pq1_0,
-        synth_q1_0_codec(64, out_f * in_f, 182),
-        m,
-        in_f,
-        out_f,
-        1e-3,
-        true,
-    );
+    let (in_f, out_f) = (576usize, 128usize);
+    let wb = synth_q1_0_codec(64, out_f * in_f, 182);
+    for (m, expect, forbid) in [
+        (72usize, "linear_pq1_0_cmm", "linear_pq1_0_cmm_ks"),
+        (40usize, "linear_pq1_0_cmm_ks", "linear_pq1_0_cmm"),
+    ] {
+        check_quant_linear_parity_kernel(
+            DType::Pq1_0,
+            wb.clone(),
+            (m, in_f, out_f),
+            1e-3,
+            true,
+            expect,
+            forbid,
+        );
+    }
 }
 
 #[test]
@@ -1526,36 +1741,49 @@ fn linear_q4k_gemm_matches_dequant_reference() {
     );
 }
 
-// out_f % 64 == 0 routes to the cooperative-tile GEMM (`linear_*_cmm`); m=40 covers one full
-// 32-row tile plus a partial one. Same f16-operand reference as the other GEMM tests.
+// out_f % 64 == 0 routes m=72 to single-pass `linear_*_cmm` (two full 32-row tiles + 8-row
+// partial) and m=40 to split-K `linear_*_cmm_ks` (one full 32-row tile + 8-row partial).
+// Same f16-operand reference as the other GEMM tests.
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn linear_q4k_coop_gemm_matches_dequant_reference() {
-    let (m, in_f, out_f) = (40usize, 256usize, 128usize);
-    check_quant_linear_parity_impl(
-        DType::Q4K,
-        synth_q4k(out_f * in_f, 32),
-        m,
-        in_f,
-        out_f,
-        1e-3,
-        true,
-    );
+    let (in_f, out_f) = (256usize, 128usize);
+    let wb = synth_q4k(out_f * in_f, 32);
+    for (m, expect, forbid) in [
+        (72usize, "linear_q4k_cmm", "linear_q4k_cmm_ks"),
+        (40usize, "linear_q4k_cmm_ks", "linear_q4k_cmm"),
+    ] {
+        check_quant_linear_parity_kernel(
+            DType::Q4K,
+            wb.clone(),
+            (m, in_f, out_f),
+            1e-3,
+            true,
+            expect,
+            forbid,
+        );
+    }
 }
 
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn linear_q6k_coop_gemm_matches_dequant_reference() {
-    let (m, in_f, out_f) = (40usize, 256usize, 128usize);
-    check_quant_linear_parity_impl(
-        DType::Q6K,
-        synth_q6k(out_f * in_f, 33),
-        m,
-        in_f,
-        out_f,
-        1e-3,
-        true,
-    );
+    let (in_f, out_f) = (256usize, 128usize);
+    let wb = synth_q6k(out_f * in_f, 33);
+    for (m, expect, forbid) in [
+        (72usize, "linear_q6k_cmm", "linear_q6k_cmm_ks"),
+        (40usize, "linear_q6k_cmm_ks", "linear_q6k_cmm"),
+    ] {
+        check_quant_linear_parity_kernel(
+            DType::Q6K,
+            wb.clone(),
+            (m, in_f, out_f),
+            1e-3,
+            true,
+            expect,
+            forbid,
+        );
+    }
 }
 
 #[test]
@@ -1691,8 +1919,9 @@ fn check_large_activation_gemm_parity_cfg(
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn linear_large_activations_cmm_parity() {
-    // m=40 covers one full 32-row tile plus an 8-row partial tile on `linear_q4k_cmm`.
-    let (m, in_f, out_f) = (40usize, 256usize, 128usize);
+    // m=72 stays above the m <= 64 split-K band and covers two full 32-row tiles plus an 8-row
+    // partial tile on `linear_q4k_cmm`.
+    let (m, in_f, out_f) = (72usize, 256usize, 128usize);
     check_large_activation_gemm_parity(
         DType::Q4K,
         synth_q4k(out_f * in_f, 241),
@@ -1719,6 +1948,18 @@ fn linear_large_activations_cmm_ks_parity() {
         5e-3,
         &["row_scale_f16", "linear_q4k_cmm_ks", "cmm_ks_reduce"],
         cfg,
+    );
+    // m=40 with default config exercises both a full 32-row tile (`rt + 32 <= p.m`) and an 8-row
+    // partial tile on `linear_q4k_cmm_ks` + `cmm_ks_reduce`.
+    let (m, in_f, out_f) = (40usize, 512usize, 128usize);
+    check_large_activation_gemm_parity(
+        DType::Q4K,
+        synth_q4k(out_f * in_f, 243),
+        m,
+        in_f,
+        out_f,
+        5e-3,
+        &["row_scale_f16", "linear_q4k_cmm_ks", "cmm_ks_reduce"],
     );
 }
 

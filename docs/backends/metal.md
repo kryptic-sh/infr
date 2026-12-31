@@ -83,14 +83,15 @@ single-generation lifetime:
 Per-format `DEC16_*` macros decode the 16-element block with global index `bi`
 into `wk[16]`; the following kernel shapes instantiate each format:
 
-| shape                             | route                                                                                 | precision                                |
-| --------------------------------- | ------------------------------------------------------------------------------------- | ---------------------------------------- |
-| `linear_*` GEMV                   | m == 1 (decode)                                                                       | exact f32 (bit-for-bit dequant, f32 dot) |
-| `linear_*_ks` k-split GEMV        | m == 1, row groups ≤ 4096 AND k deep enough to feed 4 simdgroups twice                | exact f32, reassociated                  |
-| `linear_*_smm_rt1` / `_smm_rt2`   | 4 ≤ m ≤ 16 (rt1: 4–8, rt2: 9–16), in_f % 64 == 0, out_f ≤ 65535 (`kernels.metal.smm`) | exact f32 (register-tiled 8x8 MMA)       |
-| `linear_*_rt` row-tiled           | 1 < m < 16, or out_f % 16 ≠ 0 (when SMM is off or inapplicable, and 4-row exceptions) | exact f32                                |
-| `linear_*_cmm` cooperative GEMM   | m > 16 (or m ≥ 2 when SMM is off/inapplicable, incl. `lm_head`) && out_f % 64 == 0    | f16 operands, f32 accumulate             |
-| `linear_*_hmm` per-simdgroup GEMM | m > 16 (or m ≥ 16 when SMM is off/inapplicable) && out_f % 16 == 0 (fallback)         | f16 operands, f32 accumulate             |
+| shape                             | route                                                                                   | precision                                |
+| --------------------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------- |
+| `linear_*` GEMV                   | m == 1 (decode)                                                                         | exact f32 (bit-for-bit dequant, f32 dot) |
+| `linear_*_ks` k-split GEMV        | m == 1, row groups ≤ 4096 AND k deep enough to feed 4 simdgroups twice                  | exact f32, reassociated                  |
+| `linear_*_smm_rt1` / `_smm_rt2`   | 4 ≤ m ≤ 16 (rt1: 4–8, rt2: 9–16), in_f % 64 == 0, out_f ≤ 65535 (`kernels.metal.smm`)   | exact f32 (register-tiled 8x8 MMA)       |
+| `linear_*_rt` row-tiled           | 1 < m < 16, or out_f % 16 ≠ 0 (when SMM is off or inapplicable, and 4-row exceptions)   | exact f32                                |
+| `linear_*_cmm_ks` split-K GEMM    | 17 ≤ m ≤ 64 (or m ≥ 2 if SMM/`_mrv` skip it), out_f % 64 == 0, in_f ≥ 256, underfilled  | f16 operands, f32 accumulate, f32 reduce |
+| `linear_*_cmm` cooperative GEMM   | m > 64 (or m ≥ 2 if SMM/`_mrv` skip it & `quant_cmm_ksplit` is `None`), out_f % 64 == 0 | f16 operands, f32 accumulate             |
+| `linear_*_hmm` per-simdgroup GEMM | m > 16 (or m ≥ 16 when SMM is off/inapplicable) && out_f % 16 == 0 (fallback)           | f16 operands, f32 accumulate             |
 
 The cooperative GEMM is the mul_mm shape (ported from llama.cpp and adapted to
 the DEC16 decoders): a 64-output × 32-token tile per 128-thread threadgroup,

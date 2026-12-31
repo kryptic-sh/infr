@@ -1171,6 +1171,14 @@ fn replay_gpu_decode_ops_observe_dynamic_inputs() {
         infr_testkit::not_exercised(TEST, &why);
         return;
     }
+    let split_fits = crate::policy::decode_split_splits(true, 1, 1, HD, 0).is_some()
+        && be.kernel_fits("attnvec_dyn_split_f16kv_hd256", 256).is_ok()
+        && be.kernel_fits("attnvec_split_reduce_f32", 32).is_ok();
+    let attn_kernels: &[&str] = if split_fits {
+        &["attnvec_dyn_split_f16kv_hd256", "attnvec_split_reduce_f32"]
+    } else {
+        &[kernel]
+    };
     let (g, t) = replayable_decode_graph(HD);
     let DecodeTensors {
         rope_x,
@@ -1247,7 +1255,9 @@ fn replay_gpu_decode_ops_observe_dynamic_inputs() {
     );
     be.observe_dispatches(true);
     be.execute(plan.as_ref(), &bindings).unwrap();
-    be.assert_kernel_dispatched(kernel);
+    for &k in attn_kernels {
+        be.assert_kernel_dispatched(k);
+    }
     let first_tape = {
         let replay = be.replay.lock().unwrap();
         let tape = replay.as_ref().expect("first execute must record a tape");
@@ -1273,7 +1283,9 @@ fn replay_gpu_decode_ops_observe_dynamic_inputs() {
     // dynamic attention kernel has to come back through `encode_tape`.
     be.observe_dispatches(true);
     be.execute(plan.as_ref(), &bindings).unwrap();
-    be.assert_kernel_replayed(kernel);
+    for &k in attn_kernels {
+        be.assert_kernel_replayed(k);
+    }
     be.observe_dispatches(false);
 
     let second_tape = {

@@ -1,5 +1,5 @@
-//! Synthetic-GGUF CPU & Vulkan parity, tensor-shape validation, and backend refusal tests for
-//! VLM / OCR text decoder backbones: `qwen2vl`, `paddleocr`, and `deepseek2-ocr`.
+//! Synthetic-GGUF CPU & Vulkan parity, tensor-shape validation, and expert-parallel refusal tests
+//! for VLM / OCR text decoder backbones: `qwen2vl`, `paddleocr`, and `deepseek2-ocr`.
 
 #[path = "support/llama_fixture.rs"]
 mod llama_fixture;
@@ -387,7 +387,7 @@ fn deepseek2_ocr_cpu_logits_match_llama_debug() {
 }
 
 #[test]
-fn vlm_ocr_bad_tensor_shapes_and_metal_ep_backends_are_refused() {
+fn vlm_ocr_bad_tensor_shapes_are_refused_and_backends_allow_metal_and_refuse_ep() {
     for (tag, mut model, bad_name) in [
         (
             "qwen2vl-bad-shape",

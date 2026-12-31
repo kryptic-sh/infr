@@ -1,5 +1,5 @@
-//! Synthetic-GGUF CPU and Vulkan parity, tensor-shape validation, and Metal/EP refusal tests for
-//! modern speech / TTS transformer backbones: `moshi` and `pockettts`.
+//! Synthetic-GGUF CPU and Vulkan parity, tensor-shape validation, and expert-parallel refusal
+//! tests for modern speech / TTS transformer backbones: `moshi` and `pockettts`.
 
 #[path = "support/llama_fixture.rs"]
 mod llama_fixture;
@@ -336,7 +336,7 @@ fn pockettts_cpu_logits_match_llama_debug() {
 }
 
 #[test]
-fn moshi_and_pockettts_bad_tensor_shapes_and_metal_ep_backends_are_refused() {
+fn moshi_and_pockettts_bad_tensor_shapes_are_refused_and_backends_allow_metal_and_refuse_ep() {
     for (tag, mut model, bad_name) in [
         (
             "moshi-bad-output",

@@ -739,27 +739,16 @@ fn synthetic_glm5_next_cpu_rows_give_the_same_bits_in_any_chunks() {
 }
 
 #[test]
-fn synthetic_glm5_next_refuses_metal_and_ep_backends() {
+fn synthetic_glm5_next_allows_metal_and_refuses_ep_backends() {
     let model = glm5_next_model(false, DType::F32, true, Some(KDA_GATE_LOWER_BOUND), false);
     let tmp = TempGguf::write("glm5-next-refusals", &model);
     let seam = load(&tmp, ORACLE_KV).expect("load");
-    let metal_err = seam
-        .forced_logits(
-            infr_llama::seam::ForcedOn::Metal,
-            |_| {},
-            SHORT_PROMPT,
-            0,
-            infr_llama::seam::PrefillHead::All,
-            None,
-            |_, _| 0,
-        )
-        .expect_err("Metal must refuse glm5-next")
-        .to_string();
-    assert!(
-        metal_err.contains("not yet implemented")
-            || metal_err.contains("the Metal backend is not available in this build"),
-        "{metal_err}"
-    );
+    for be in ["cpu", "vulkan", "metal"] {
+        assert!(
+            infr_llama::seam::refuse_unimplemented_arch_on(seam.config(), be).is_ok(),
+            "glm5-next should allow {be}"
+        );
+    }
     #[cfg(vulkan_backend)]
     {
         let ep_err = seam

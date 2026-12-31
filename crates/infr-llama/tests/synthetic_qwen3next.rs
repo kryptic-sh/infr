@@ -459,7 +459,7 @@ fn synthetic_qwen3next_planted_changes_move_logits() {
 }
 
 #[test]
-fn synthetic_qwen3next_skips_inline_mtp_ties_output_and_refuses_metal_and_ep() {
+fn synthetic_qwen3next_skips_inline_mtp_ties_output_and_allows_metal_and_refuses_ep() {
     let base_model = qwen3next_model(DType::F32, true);
     let base = cpu_logits("q3n-mtp-base", &base_model, LONG_PROMPT);
 

@@ -4,7 +4,7 @@
 //! `cohere2`, `dense_first = true` + RoPE-on-dense-prefix on `cohere2moe`), `logit_scale`
 //! multiplication on output logits, dense leading blocks + routed MoE + `0.5 * (moe + shexp)`
 //! shared-expert averaging, skipped trailing NextN blocks, chunked prefill bit-identity, and
-//! explicit refusals on non-CPU backends.
+//! refusal on expert parallelism.
 //!
 //! ```text
 //! cargo test -p infr-llama --test synthetic_cohere2 --locked
@@ -612,7 +612,7 @@ fn read_oracle_fixture(rel_path: &str) -> (Vec<u32>, Vec<f32>) {
 }
 
 #[test]
-fn synthetic_cohere2_and_cohere2moe_parse_and_refuse_metal_and_ep() {
+fn synthetic_cohere2_and_cohere2moe_parse_and_allow_metal_and_refuse_ep() {
     let c2_tmp = TempGguf::write("cohere2-refuse", &cohere2_model(Cohere2Opts::default()));
     let c2 = load_with_kv(&c2_tmp, ORACLE_KV).expect("cohere2 loads");
     let c = c2.config();

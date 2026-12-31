@@ -648,27 +648,16 @@ fn synthetic_hy_v4_flash_cpu_rows_give_the_same_bits_in_any_chunks() {
 }
 
 #[test]
-fn synthetic_hy_v4_flash_refuses_metal_and_ep_backends() {
+fn synthetic_hy_v4_flash_allows_metal_and_refuses_ep_backends() {
     let model = hy_v4_flash_model(true, false, true);
     let tmp = TempGguf::write("hyv4flash-refuse", &model);
     let loaded = load(&tmp, ORACLE_KV).expect("cpu load");
-    let metal_err = loaded
-        .forced_logits(
-            infr_llama::seam::ForcedOn::Metal,
-            |_| {},
-            SHORT_PROMPT,
-            0,
-            infr_llama::seam::PrefillHead::All,
-            None,
-            |_, _| 0,
-        )
-        .expect_err("Metal must refuse hy_v4_flash")
-        .to_string();
-    assert!(
-        metal_err.contains("not yet implemented")
-            || metal_err.contains("the Metal backend is not available in this build"),
-        "{metal_err}"
-    );
+    for be in ["cpu", "vulkan", "metal"] {
+        assert!(
+            infr_llama::seam::refuse_unimplemented_arch_on(loaded.config(), be).is_ok(),
+            "hy_v4_flash should allow {be}"
+        );
+    }
     #[cfg(vulkan_backend)]
     {
         let ep_err = loaded

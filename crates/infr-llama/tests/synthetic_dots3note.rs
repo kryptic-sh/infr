@@ -5,7 +5,7 @@
 //! DSA lightning indexer on `!is_swa` layers (`attention.indexer.types`), leading dense SiLU
 //! blocks + routed MoE (`exp_probs_b.bias`, `expert_gating_func`, `expert_weights_norm`/`scale`) +
 //! ungated shared expert, optional tied `output.weight`, skipped trailing NextN/MTP blocks,
-//! chunked prefill bit-identity, and explicit refusals on non-CPU backends.
+//! chunked prefill bit-identity, and refusal on expert parallelism.
 //!
 //! ```text
 //! cargo test -p infr-llama --test synthetic_dots3note --locked
@@ -687,7 +687,7 @@ fn synthetic_dots3note_cpu_rows_give_the_same_bits_in_any_chunks() {
 }
 
 #[test]
-fn synthetic_dots3note_refuses_metal_and_ep() {
+fn synthetic_dots3note_allows_metal_and_refuses_ep() {
     let model = dots3note_model(Dots3Opts::default());
     let tmp = TempGguf::write("dots3-refusals", &model);
 

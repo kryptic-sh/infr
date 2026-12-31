@@ -3,7 +3,7 @@
 //! optional QKV biases (`dots1`), leading dense SiLU blocks + routed MoE (`exp_probs_b.bias`,
 //! multi-function gating, `expert_weights_norm`, `expert_weights_scale`) summed with an ungated
 //! shared SwiGLU expert, skipped trailing NextN blocks (`bailingmoe2`), chunked prefill
-//! bit-identity, and explicit refusals on non-CPU backends.
+//! bit-identity, and refusal on expert parallelism.
 //!
 //! ```text
 //! cargo test -p infr-llama --test synthetic_bailingmoe2_dots1 --locked
@@ -616,7 +616,7 @@ fn read_oracle_fixture(rel_path: &str) -> (Vec<u32>, Vec<f32>) {
 }
 
 #[test]
-fn synthetic_bailingmoe2_and_dots1_parse_and_refuse_metal_and_ep() {
+fn synthetic_bailingmoe2_and_dots1_parse_and_allow_metal_and_refuse_ep() {
     let bm_tmp = TempGguf::write(
         "bailingmoe2-refuse",
         &bailingmoe2_model(BailingOpts::default()),

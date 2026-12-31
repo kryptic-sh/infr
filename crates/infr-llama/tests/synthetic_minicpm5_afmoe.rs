@@ -3,7 +3,7 @@
 //! embedding scale + SWA/NoPE + pre-RoPE QK-norm + sandwich norms (`afmoe`), leading dense SiLU
 //! blocks + routed MoE (`exp_probs_b.bias`, multi-function gating, `expert_weights_norm`,
 //! `expert_weights_scale`) summed with an ungated shared SwiGLU expert, chunked prefill
-//! bit-identity, and explicit refusals on non-CPU backends.
+//! bit-identity, and refusal on expert parallelism.
 //!
 //! ```text
 //! cargo test -p infr-llama --test synthetic_minicpm5_afmoe --locked
@@ -595,7 +595,7 @@ fn with_constant(model: &SyntheticModel, name: &str, v: f32) -> SyntheticModel {
 }
 
 #[test]
-fn synthetic_minicpm5_moe_and_afmoe_parse_and_refuse_metal_and_ep() {
+fn synthetic_minicpm5_moe_and_afmoe_parse_and_allow_metal_and_refuse_ep() {
     let mc_tmp = TempGguf::write(
         "minicpm5-refuse",
         &minicpm5_moe_model(Minicpm5Opts::default()),

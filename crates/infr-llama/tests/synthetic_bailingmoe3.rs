@@ -6,7 +6,7 @@
 //! optional `rope.dimension_sections` M-RoPE, dense lead + routed MoE (`exp_probs_b.bias`,
 //! multi-function gating, `expert_weights_norm`, `expert_weights_scale`) + ungated shared expert,
 //! optional tied `output.weight`, skipped trailing NextN blocks, chunked prefill bit-identity, and
-//! explicit refusals on non-CPU backends.
+//! refusal on expert parallelism.
 //!
 //! ```text
 //! cargo test -p infr-llama --test synthetic_bailingmoe3 --locked
@@ -669,28 +669,17 @@ fn synthetic_bailingmoe3_cpu_rows_give_the_same_bits_in_any_chunks() {
 }
 
 #[test]
-fn synthetic_bailingmoe3_refuses_metal_and_ep() {
+fn synthetic_bailingmoe3_allows_metal_and_refuses_ep() {
     let model = bailingmoe3_model(Bailing3Opts::default());
     let tmp = TempGguf::write("bm3-refusals", &model);
 
     let seam = load(&tmp, ORACLE_KV).expect("CPU load");
-    let metal_err = seam
-        .forced_logits(
-            infr_llama::seam::ForcedOn::Metal,
-            |_| {},
-            SHORT_PROMPT,
-            0,
-            infr_llama::seam::PrefillHead::All,
-            None,
-            |_, _| 0,
-        )
-        .expect_err("Metal must refuse bailingmoe3")
-        .to_string();
-    assert!(
-        metal_err.contains("arch=bailingmoe3 on the metal backend is not yet implemented")
-            || metal_err.contains("the Metal backend is not available in this build"),
-        "{metal_err}"
-    );
+    for be in ["cpu", "vulkan", "metal"] {
+        assert!(
+            infr_llama::seam::refuse_unimplemented_arch_on(seam.config(), be).is_ok(),
+            "bailingmoe3 should allow {be}"
+        );
+    }
 
     #[cfg(vulkan_backend)]
     {

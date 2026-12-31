@@ -2,7 +2,7 @@
 //! (`Op::ShortConv`) interleaved with GQA attention layers carrying pre-RoPE QK-norm and NEOX
 //! RoPE, `token_embd_norm.weight` as the final RMSNorm, optional uniform SWA on `lfm2` at global
 //! `rope_theta`, dense leading layers + routed MoE (`exp_probs_b.bias`, `expert_gating_func`) on
-//! `lfm2moe`, Vulkan parity against the CPU, and explicit refusals on Metal (`lfm2moe`) and EP.
+//! `lfm2moe`, Vulkan parity against the CPU, and refusal on expert parallelism.
 //!
 //! ```text
 //! cargo test -p infr-llama --test synthetic_lfm2 --locked
@@ -427,7 +427,7 @@ fn read_oracle_fixture(rel_path: &str) -> (Vec<u32>, Vec<f32>) {
 }
 
 #[test]
-fn synthetic_lfm2_and_lfm2moe_parse_and_refuse_metal_and_ep_backends() {
+fn synthetic_lfm2_and_lfm2moe_parse_and_allow_metal_and_refuse_ep_backends() {
     let lfm2_swa = TempGguf::write("lfm2-swa-refuse", &lfm2_model(NE, true, true, false));
     let lfm2 = load_with_kv(&lfm2_swa, ORACLE_KV).expect("lfm2 loads");
     let c = lfm2.config();

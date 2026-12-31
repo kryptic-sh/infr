@@ -241,6 +241,10 @@ const ACCESSORS: &[Accessor] = &[
     // SPIR-V for the DiffusionGemma entropy-bound sampler reduction: per-canvas-row
     // argmax/entropy/CDF-sample over `[rows, vocab]` logits — see `shaders/dg_eb_sample.comp`.
     profiled("dg_eb_sample"),
+    // SPIR-V for the DiffusionGemma canvas step (Backend::canvas_step): the entropy-bound
+    // acceptance over f64, the renoise choice, the canvas update and the stop test — see
+    // `shaders/dg_canvas_step.comp`.
+    profiled("dg_canvas_step"),
     // SPIR-V for the experimental sparse self-conditioning soft-embedding (Op::ExpSparseSoft):
     // per-row top-K probabilities and weighted embedding-row gather — see
     // `shaders/exp_sparse_sc.comp`.

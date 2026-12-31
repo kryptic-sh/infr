@@ -3,11 +3,65 @@
 //! [`SeamModel::diffusion_gemma_cpu_session`]).
 
 use super::SeamModel;
+use crate::diffusion::{
+    DeviceBlock, DeviceBlockResult, Rng, StepView, draw_step, step_temp_inv,
+};
 use crate::seam::{
-    BindWeight, DenoiseOutcome, DenoiseReq, ForwardJob, PlacementScope, ScLogits, SeamKv,
+    BindWeight, DenoiseOutcome, DenoiseReq, DeviceStepReq, ForwardJob, PlacementScope, ScLogits,
+    SeamKv,
 };
 use anyhow::{Result, anyhow};
+use infr_core::eb_step::{StepOutcome, StepParams};
 use infr_cpu::CpuBackend;
+
+/// One device step read back from the session's slot: its argmax canvas (empty when the caller
+/// did not ask for it) and [`infr_core::eb_step::StepOutcome`]'s answer.
+struct CanvasStepRead {
+    argmax: Vec<u32>,
+    outcome: StepOutcome,
+}
+
+/// Hand one device step's answer to the block's renderer hook and, with
+/// `INFR_PROF_DIFFUSION_TRACE`, to the per-step trace — the host loop's two consumers of a step's
+/// outcome, fed from the state the kernel wrote.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the two consumers' fields of one step, passed straight through"
+)]
+fn report_step(
+    read: &CanvasStepRead,
+    on_step: &mut Option<&mut dyn FnMut(StepView)>,
+    eb_trace: bool,
+    block: usize,
+    max_steps: usize,
+    step: usize,
+    temp_inv: f32,
+    rows: usize,
+    committed_before: usize,
+) {
+    if let Some(cb) = on_step.as_deref_mut() {
+        cb(StepView {
+            block,
+            step,
+            max_steps,
+            canvas: &read.argmax,
+            accepted: &read.outcome.accepted,
+            committed_before,
+        });
+    }
+    if eb_trace {
+        tracing::debug!(
+            "[eb_trace] block={block} step={step} temp_inv={temp_inv:.6} mean_entropy={:.6} \
+             accepted={}/{} held={} stable={} confident={}",
+            read.outcome.mean_entropy,
+            read.outcome.n_accepted,
+            rows,
+            read.outcome.state.held,
+            read.outcome.stable,
+            read.outcome.confident,
+        );
+    }
+}
 
 /// What differs between the backends of a [`DiffusionGemmaSession`]: how weights bind, the
 /// placement scope a call runs in, what a finished prefill reports, and whether the entropy-bound
@@ -145,6 +199,10 @@ pub struct DiffusionGemmaSession<B> {
     state: Option<SeamKv>,
     max_ctx: usize,
     binding: Box<dyn Binding<B>>,
+    /// Test-only: run the entropy-bound step loop on the host whatever the device can do — the
+    /// reference arm of the device-loop comparison (`diffusion_gemma_tests.rs`).
+    #[cfg(test)]
+    host_step_loop: bool,
 }
 
 impl<B> DiffusionGemmaSession<B> {
@@ -154,7 +212,16 @@ impl<B> DiffusionGemmaSession<B> {
             state: None,
             max_ctx,
             binding,
+            #[cfg(test)]
+            host_step_loop: false,
         }
+    }
+
+    /// Test-only: force the host step loop on this session.
+    #[cfg(test)]
+    pub(crate) fn with_host_step_loop(mut self) -> Self {
+        self.host_step_loop = true;
+        self
     }
 }
 
@@ -269,6 +336,319 @@ impl<B: infr_core::backend::Backend> DiffusionGemmaSession<B> {
         Ok(())
     }
 
+    /// Run one block's entropy-bound denoise loop with the acceptance, the canvas update and the
+    /// stop test on the device ([`DeviceBlock`]): each step is this session's denoise forward
+    /// with the folded sampler plus the backend's canvas-step kernel ([`Backend::canvas_step`]),
+    /// the canvas living in the session's two id slots — the host reads only the step's small
+    /// state words, never its argmax/entropy/sampled triple, and enqueues step `s + 1` before it
+    /// reads step `s`'s stop flag. On a stop the speculative step is discarded: its draws are
+    /// undone from the snapshotted generator ([`Rng::restore`]) and the ping slot and sampler
+    /// statistics its forward moved are put back.
+    ///
+    /// `Ok(None)` where this session does not run the loop on its device: a backend whose
+    /// canvas-step kernel does not take the canvas (Metal: no f64), a session whose sampler
+    /// reduces on the host (the CPU's), or a denoise plan that does not gather its canvas rows on
+    /// the device (`crate::seam::runner::device_step_loop`).
+    pub(crate) fn denoise_block_on_device(
+        &mut self,
+        model: &SeamModel,
+        block: DeviceBlock<'_>,
+    ) -> Result<Option<DeviceBlockResult>> {
+        let DeviceBlock {
+            canvas_len: c,
+            vocab,
+            eb,
+            rng_state,
+            block: block_idx,
+            committed_before,
+            mut on_step,
+            aborted,
+        } = block;
+        let reduces_on_device = self.binding.reducer(1.0, Some(&[][..])).1.is_some();
+        #[cfg(test)]
+        if self.host_step_loop {
+            return Ok(None);
+        }
+        if !reduces_on_device
+            || !crate::seam::runner::device_step_loop(
+                &self.be,
+                &model.cfg,
+                &model.ecfg,
+                &model.gguf,
+                c,
+            )
+        {
+            return Ok(None);
+        }
+        let s = eb.max_steps.max(1);
+        let eb_trace = model.engine_cfg().prof.diffusion_trace;
+        let params = StepParams {
+            rows: c,
+            bound: eb.entropy_bound,
+            confidence_threshold: eb.confidence_threshold,
+            stability_threshold: eb.stability_threshold,
+        };
+        // The block's initial random canvas (`diffusion.cpp:471-474`) and every step's draws come
+        // off the same generator the host loop draws them from, in its order.
+        let mut rng = Rng::new(rng_state);
+        let initial_canvas: Vec<u32> = (0..c).map(|_| rng.next_token(vocab)).collect();
+        if aborted() {
+            return Ok(Some(DeviceBlockResult {
+                canvas: vec![0u32; c],
+                steps: 0,
+                aborted: true,
+            }));
+        }
+        let mut u = vec![0f32; c];
+        let mut renoise = vec![0u32; c];
+        draw_step(&mut rng, vocab, &mut u, &mut renoise);
+        // `cur_step` walks the schedule's `s` down to `1`; `temp_inv` is this step's sampler
+        // temperature divisor, and the next step's self-conditioning divisor.
+        let mut cur_step = s;
+        let mut temp_inv = step_temp_inv(eb, cur_step, s);
+        self.denoise_device_step(
+            model,
+            &initial_canvas,
+            false, // step 0 is never self-conditioned (`diffusion.cpp:559`)
+            1.0,
+            temp_inv,
+            &u,
+            &renoise,
+            0,
+            params,
+        )?;
+        let hook = on_step.is_some();
+        let mut step = 0usize;
+        let mut aborted_block = false;
+        let argmax_canvas;
+        loop {
+            if cur_step == 1 {
+                // The executed step is the last the schedule allows.
+                let read = self.read_canvas_step(step, hook, true)?;
+                report_step(
+                    &read,
+                    &mut on_step,
+                    eb_trace,
+                    block_idx,
+                    s,
+                    step,
+                    temp_inv,
+                    c,
+                    committed_before,
+                );
+                argmax_canvas = read.argmax;
+                break;
+            }
+            if aborted() {
+                // A stop between steps (the host loop polls before drawing the next step): the
+                // block keeps the canvas it has and is not committed.
+                aborted_block = true;
+                argmax_canvas = self.read_canvas_step(step, false, true)?.argmax;
+                break;
+            }
+            // Draw the next step's randomness, then enqueue the step BEFORE reading this one's
+            // stop flag: a stop discards the speculative step, its draws included.
+            let snapshot = rng.state();
+            let mut next_u = vec![0f32; c];
+            let mut next_renoise = vec![0u32; c];
+            draw_step(&mut rng, vocab, &mut next_u, &mut next_renoise);
+            let next_cur_step = cur_step - 1;
+            let next_temp_inv = step_temp_inv(eb, next_cur_step, s);
+            let saved = self.device_step_bookkeeping();
+            self.denoise_device_step(
+                model,
+                &initial_canvas,
+                true,
+                temp_inv,
+                next_temp_inv,
+                &next_u,
+                &next_renoise,
+                step + 1,
+                params,
+            )?;
+            let read = self.read_canvas_step(step, hook, hook)?;
+            let stop = read.outcome.stop;
+            report_step(
+                &read,
+                &mut on_step,
+                eb_trace,
+                block_idx,
+                s,
+                step,
+                temp_inv,
+                c,
+                committed_before,
+            );
+            if stop {
+                // Discard the speculative step: its draws from the generator, and the ping slot
+                // and sampler statistics its forward moved (its logits sit in a slot this block
+                // never reads again, and the KV rows it wrote are overwritten by the next block's
+                // prefill of the committed canvas).
+                rng.restore(snapshot);
+                self.restore_device_step_bookkeeping(saved);
+                argmax_canvas = self.read_canvas_step(step, false, true)?.argmax;
+                break;
+            }
+            step += 1;
+            cur_step = next_cur_step;
+            temp_inv = next_temp_inv;
+        }
+        Ok(Some(DeviceBlockResult {
+            canvas: argmax_canvas,
+            steps: step + 1,
+            aborted: aborted_block,
+        }))
+    }
+
+    /// One step of the device step loop: the denoise forward with the folded sampler plus the
+    /// backend's canvas-step kernel, reading the canvas ids from the session's slot `step % 2` and
+    /// writing the next canvas into the other.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per input of a step: its schedule temperatures, its draws and its slot"
+    )]
+    fn denoise_device_step(
+        &mut self,
+        model: &SeamModel,
+        canvas: &[u32],
+        sc_on: bool,
+        temp_inv: f32,
+        sample_temp_inv: f32,
+        u: &[f32],
+        renoise: &[u32],
+        step: usize,
+        params: StepParams,
+    ) -> Result<()> {
+        let mut out_logits = Vec::new();
+        let mut reduced = None;
+        let _scope = self.binding.enter();
+        let bind = self
+            .binding
+            .bind(&self.be, model, self.state.is_none(), self.max_ctx)?;
+        crate::seam::generate_dense_backend(
+            &self.be,
+            &*bind,
+            &model.gguf,
+            &model.cfg,
+            &model.ecfg,
+            model.embd(),
+            model.per_layer_embd.as_ref(),
+            &[],
+            0,
+            |_| {},
+            &mut self.state,
+            self.max_ctx,
+            ForwardJob {
+                denoise_req: Some(DenoiseReq {
+                    canvas_tokens: canvas,
+                    sc_logits: if sc_on {
+                        // On the ping path the previous step's raw logits are already
+                        // device-resident: the slice is a placeholder, never read.
+                        ScLogits::Kept(&[])
+                    } else {
+                        ScLogits::Off
+                    },
+                    temp_inv,
+                    out_logits: &mut out_logits,
+                    u: Some(u),
+                    sample_temp_inv,
+                    reduced: &mut reduced,
+                    device: Some(DeviceStepReq {
+                        step,
+                        renoise,
+                        params,
+                    }),
+                }),
+                ..Default::default()
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Read a device step's answer back: its `[STATE_WORDS]` state words, and (where the caller
+    /// needs them) its accepted mask and its argmax canvas.
+    fn read_canvas_step(
+        &self,
+        step: usize,
+        want_accepted: bool,
+        want_argmax: bool,
+    ) -> Result<CanvasStepRead> {
+        let rows = self.device_step_rows();
+        let kv = self.state.as_ref().expect("a device step ran on this session");
+        let ebuf = kv
+            .eb_bufs
+            .as_ref()
+            .expect("a device step allocated the reducer buffers");
+        let slot = step % 2;
+        let mut words = [0f32; infr_core::eb_step::STATE_WORDS];
+        self.be
+            .download(
+                ebuf.state[slot].as_ref(),
+                bytemuck::cast_slice_mut(&mut words),
+            )
+            .map_err(|e| anyhow!("{e}"))?;
+        let mut accepted: Vec<f32> = Vec::new();
+        if want_accepted {
+            accepted.resize(rows, 0.0);
+            self.be
+                .download(
+                    ebuf.accepted[slot].as_ref(),
+                    bytemuck::cast_slice_mut(&mut accepted),
+                )
+                .map_err(|e| anyhow!("{e}"))?;
+        }
+        let mut argmax = Vec::new();
+        if want_argmax {
+            argmax.resize(rows, 0);
+            self.be
+                .download(
+                    ebuf.argmax[slot].as_ref(),
+                    bytemuck::cast_slice_mut(&mut argmax),
+                )
+                .map_err(|e| anyhow!("{e}"))?;
+        }
+        Ok(CanvasStepRead {
+            argmax,
+            outcome: infr_core::eb_step::outcome_from(&accepted, &words),
+        })
+    }
+
+    /// The canvas rows of the reducer buffers a device step wrote.
+    fn device_step_rows(&self) -> usize {
+        self.state
+            .as_ref()
+            .and_then(|kv| kv.eb_bufs.as_ref())
+            .map(|b| b.rows)
+            .expect("a device step allocated the reducer buffers")
+    }
+
+    /// What a speculative device step moves that a discarded one puts back: the ping slot the next
+    /// step reads, whether it holds valid logits, and the sampler statistics' temperature.
+    fn device_step_bookkeeping(&self) -> (usize, bool, Option<f32>) {
+        let kv = self
+            .state
+            .as_ref()
+            .expect("a device step ran on this session");
+        (
+            kv.sc_ping_write,
+            kv.sc_ping_valid,
+            kv.eb_bufs.as_ref().and_then(|b| b.stats_temp_inv),
+        )
+    }
+
+    /// Put back what [`Self::device_step_bookkeeping`] saved.
+    fn restore_device_step_bookkeeping(&mut self, saved: (usize, bool, Option<f32>)) {
+        let kv = self
+            .state
+            .as_mut()
+            .expect("a device step ran on this session");
+        kv.sc_ping_write = saved.0;
+        kv.sc_ping_valid = saved.1;
+        if let Some(ebuf) = kv.eb_bufs.as_mut() {
+            ebuf.stats_temp_inv = saved.2;
+        }
+    }
+
     /// The prompt tokens the cache holds.
     #[cfg(test)]
     pub(crate) fn cached_len(&self) -> usize {
@@ -369,6 +749,7 @@ impl<B: infr_core::backend::Backend> DiffusionGemmaSession<B> {
                     u,
                     sample_temp_inv,
                     reduced: &mut reduced,
+                    device: None,
                 }),
                 ..Default::default()
             },

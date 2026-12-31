@@ -294,6 +294,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Metal's benches have no segmented runner](metal-bench-runner.md)
 - [Metal: command-buffer errors and waits are untested](metal-command-buffer-errors.md)
 - [Metal's DiffusionGemma session start still builds `sc_embT` and gathers the canvas on the host](metal-device-session-start.md)
+- [Metal's DiffusionGemma canvas step stays on the host](metal-device-step-loop.md)
 - [DiffusionGemma has never run on an Apple GPU](metal-diffusion-gemma-unvalidated.md)
 - [Metal's pipeline archive saves leave folders in the GPU archiver cache](metal-gpuarchiver-folders.md)
 - [Q4_1, Q5_0 and Q5_1 KV caches take the f16 prepass on Metal](metal-kv-quant-prepass.md)

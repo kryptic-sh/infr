@@ -1,4 +1,5 @@
 use super::*;
+use infr_core::backend::Backend;
 
 /// The CPU binding drops the entropy-bound sampler's inputs: forwarding `u` would add an upload
 /// and the reducer's readback buffers to every denoise step for nothing.
@@ -662,4 +663,191 @@ fn the_sparse_self_conditioning_knob_builds_the_row_major_table_and_runs() {
         !host_run.tokens.is_empty(),
         "the sparse host run produced the block's tokens"
     );
+}
+
+/// One arm of the step-loop comparison: a whole run at a fixed seed, with every step's view the
+/// loop reported to its renderer hook.
+struct LoopRun {
+    tokens: Vec<u32>,
+    steps: usize,
+    blocks: usize,
+    /// `(block, step, argmax canvas, accepted mask)` per step.
+    views: Vec<(usize, usize, Vec<u32>, Vec<bool>)>,
+}
+
+/// Run `diffusion_generate` over the synthetic model with `eb`, recording every step's view.
+fn run_step_loop(
+    session: &mut impl crate::diffusion::DiffusionSession,
+    model: &SeamModel,
+    prompt: &[u32],
+    eb: &crate::diffusion::EbConfig,
+    n_predict: usize,
+    seed: u64,
+    max_ctx: usize,
+) -> LoopRun {
+    let cfg = model.config();
+    let mut views = Vec::new();
+    let mut on_step = |v: crate::diffusion::StepView<'_>| {
+        views.push((v.block, v.step, v.canvas.to_vec(), v.accepted.to_vec()));
+    };
+    let res = crate::diffusion::diffusion_generate(
+        session,
+        model,
+        prompt,
+        cfg.canvas_length,
+        cfg.vocab,
+        &[],
+        eb,
+        n_predict,
+        seed,
+        max_ctx,
+        Some(&mut on_step),
+        None,
+        None,
+    )
+    .expect("diffusion_generate");
+    LoopRun {
+        tokens: res.tokens,
+        steps: res.steps,
+        blocks: res.blocks,
+        views,
+    }
+}
+
+/// The device step loop (`Backend::canvas_step`) answers as the host loop does, step for step:
+/// both arms run the same model and seed over two blocks, and every step's argmax canvas and
+/// accepted mask, the committed tokens and the step count match — including the second block's,
+/// which the generator only draws right if the speculative step a stop discarded put its draws
+/// back. The schedule that stops at step 0 has a speculative step enqueued when the stop is read;
+/// the one that runs out its steps never stops early.
+#[test]
+fn the_device_step_loop_matches_the_host_loop_step_for_step() {
+    use crate::EngineConfig;
+    use crate::diffusion::EbConfig;
+    use std::sync::Arc;
+
+    let tmp = synthetic_diffusion_gemma("dg-device-step-loop");
+    let ecfg = Arc::new(EngineConfig::default());
+    let model = SeamModel::load_with(tmp.path(), None, ecfg.clone()).expect("load synthetic DG");
+    let cfg = model.config();
+    let (canvas_len, max_ctx) = (cfg.canvas_length, 64usize);
+    let prompt = [3u32, 1, 4, 1, 5];
+    let schedules = [
+        // Never stops: four steps, every one after the first enqueued speculatively.
+        EbConfig {
+            max_steps: 4,
+            t_max: 1.0,
+            t_min: 0.1,
+            entropy_bound: 10.0,
+            confidence_threshold: 1.0,
+            stability_threshold: 1000,
+        },
+        // Stops at step 0 (a threshold of 0 and a confidence any entropy is under), with step 1
+        // already enqueued: its draws, logits slot and statistics must be put back.
+        EbConfig {
+            max_steps: 6,
+            t_max: 1.0,
+            t_min: 0.1,
+            entropy_bound: 10.0,
+            confidence_threshold: 1.0e9,
+            stability_threshold: 0,
+        },
+    ];
+    for eb in schedules {
+        let n_predict = 2 * canvas_len;
+        // The emulated Vulkan shape (in-graph SC, the device session start, a binding that
+        // reduces on device) with the CPU's canvas step as the kernel: the device loop's gate
+        // holds, and its kernel is the reference the host loop runs.
+        let arm = |host_loop: bool| {
+            let be = CpuBackend::new_with(ecfg.clone())
+                .with_canvas_in_graph(true)
+                .with_embed_transpose(true);
+            let sess = DiffusionGemmaSession::new(be, Box::new(ReducingCpuBinding), max_ctx);
+            let mut sess = if host_loop {
+                sess.with_host_step_loop()
+            } else {
+                sess
+            };
+            let run = run_step_loop(&mut sess, &model, &prompt, &eb, n_predict, 42, max_ctx);
+            (run, sess)
+        };
+        let (device, device_sess) = arm(false);
+        let (host, host_sess) = arm(true);
+        assert!(
+            device.views.len() >= 2,
+            "the device arm reported {} steps",
+            device.views.len()
+        );
+        assert_eq!(device.views, host.views, "the per-step views differ");
+        assert_eq!(device.tokens, host.tokens, "the committed tokens differ");
+        assert_eq!(device.steps, host.steps, "the step counts differ");
+        assert_eq!(device.blocks, host.blocks, "the block counts differ");
+
+        // The device arm ran the kernel (the host arm never touches the state slot, which is
+        // allocated zeroed) and its last step's state is the one the stop decision came from.
+        let words = |sess: &DiffusionGemmaSession<CpuBackend>| -> Vec<f32> {
+            let kv = sess.state.as_ref().expect("kv");
+            let ebuf = kv.eb_bufs.as_ref().expect("reducer buffers");
+            let mut out = Vec::new();
+            for slot in [0usize, 1] {
+                let mut w = [0f32; infr_core::eb_step::STATE_WORDS];
+                sess.be
+                    .download(ebuf.state[slot].as_ref(), bytemuck::cast_slice_mut(&mut w))
+                    .expect("download state");
+                out.extend_from_slice(&w);
+            }
+            out
+        };
+        let (dev_words, host_words) = (words(&device_sess), words(&host_sess));
+        assert!(
+            host_words.iter().all(|&w| w == 0.0),
+            "the host loop must not write the device step's state slots"
+        );
+        assert!(
+            dev_words.iter().any(|&w| w != 0.0),
+            "the device loop must have run its kernel"
+        );
+    }
+}
+
+/// The card's canvas step kernel is the reference's: the same two arms as the CPU test above, on
+/// Vulkan, with the GPU loop on one session and the host loop on another over the same model.
+#[cfg(vulkan_backend)]
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn the_vulkan_device_step_loop_matches_the_host_loop_step_for_step() {
+    use crate::diffusion::EbConfig;
+
+    let tmp = synthetic_diffusion_gemma("dg-vulkan-device-step-loop");
+    let model = SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(crate::EngineConfig::default()))
+        .expect("load synthetic DG");
+    let cfg = model.config();
+    let (canvas_len, max_ctx) = (cfg.canvas_length, 64usize);
+    let prompt = [3u32, 1, 4, 1, 5];
+    let eb = EbConfig {
+        max_steps: 4,
+        t_max: 1.0,
+        t_min: 0.1,
+        entropy_bound: 10.0,
+        confidence_threshold: 1.0,
+        stability_threshold: 1000,
+    };
+    let Ok(mut device) = model.diffusion_gemma_vulkan_session(max_ctx) else {
+        infr_testkit::note_skip(&"no Vulkan device");
+        return;
+    };
+    assert!(
+        device.be.device_canvas_step(canvas_len),
+        "the card runs the canvas step"
+    );
+    let mut host = model
+        .diffusion_gemma_vulkan_session(max_ctx)
+        .expect("vulkan session")
+        .with_host_step_loop();
+    let n_predict = 2 * canvas_len;
+    let dev_run = run_step_loop(&mut device, &model, &prompt, &eb, n_predict, 42, max_ctx);
+    let host_run = run_step_loop(&mut host, &model, &prompt, &eb, n_predict, 42, max_ctx);
+    assert_eq!(dev_run.views, host_run.views, "the per-step views differ");
+    assert_eq!(dev_run.tokens, host_run.tokens, "the committed tokens differ");
+    assert_eq!(dev_run.steps, host_run.steps, "the step counts differ");
 }

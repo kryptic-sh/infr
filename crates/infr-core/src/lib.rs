@@ -10,6 +10,8 @@ pub mod budget;
 /// The layered `INFR_*` replacement: a typed, explicitly-passed [`config::Config`].
 pub mod config;
 pub mod decode_spec;
+/// DiffusionGemma's entropy-bound canvas step: the acceptance, the canvas update and the stop.
+pub mod eb_step;
 pub mod emulate;
 pub mod error;
 pub mod exec;

@@ -334,6 +334,7 @@ pub(super) fn canvas_step_with(
             u: None,
             sample_temp_inv: 1.0,
             reduced: &mut reduced,
+            device: None,
         }),
         route,
         ..Default::default()
@@ -674,6 +675,7 @@ fn reduced_canvas_step(
                 u: Some(u),
                 sample_temp_inv,
                 reduced: &mut reduced,
+                device: None,
             }),
             ..Default::default()
         },

@@ -1,0 +1,143 @@
+#version 460
+// One entropy-bound canvas step (DiffusionGemma; `Backend::canvas_step`): the acceptance, the
+// renoise choice, the canvas update and the stop test, one workgroup of 256 threads, thread `t`
+// owning canvas row `t`. The arithmetic is `infr_core::eb_step`'s reference, exactly:
+//
+//   * the entropy order is Rust's `total_cmp` order with ties by ascending position — the f32 bit
+//     pattern mapped to an ascending u32 key below, sorted in shared memory by a bitonic sort on
+//     the `(key, position)` pair (a stable sort's order);
+//   * the cumulative bound sums in f64, adding each position's entropy as a double in that order
+//     and comparing `(cum + e) - e <= bound` — the host's own operation sequence, not `cum <= bound`
+//     (the two differ by an ulp) — and stops at the first rejection;
+//   * the mean entropy sums in f32 in index order and divides by `rows`, as the host does;
+//   * `stable` is the whole argmax canvas equal to the previous step's (only once a previous step
+//     exists in this block), `held` counts consecutive stable steps, and the block stops when
+//     `held >= stability` and the mean entropy is below the confidence threshold.
+//
+// f64 is what the bound needs: Vulkan devices without `shaderFloat64` keep the host step
+// (`Backend::device_canvas_step`).
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC {
+    uint rows;       // canvas rows, 1..=256
+    uint stability;  // consecutive stable steps the stop needs
+    float bound;     // the entropy bound
+    float confidence; // the mean-entropy confidence threshold
+} pc;
+
+layout(binding = 0) readonly buffer Entropy { float entropy[]; };
+layout(binding = 1) readonly buffer Argmax { uint argmax[]; };
+layout(binding = 2) readonly buffer Sampled { uint sampled[]; };
+layout(binding = 3) readonly buffer Renoise { uint renoise[]; };
+layout(binding = 4) readonly buffer PrevArgmax { uint prev_argmax[]; };
+layout(binding = 5) readonly buffer StateIn { float state_in[]; };
+layout(binding = 6) writeonly buffer StateOut { float state_out[]; };
+layout(binding = 7) writeonly buffer CanvasOut { int canvas_out[]; };
+layout(binding = 8) writeonly buffer Accepted { float accepted[]; };
+
+const uint N = 256u;
+// The state word slots (`infr_core::eb_step::STATE_*`).
+const uint STATE_HELD = 0u;
+const uint STATE_HAVE_PREV = 1u;
+const uint STATE_MEAN_ENTROPY = 2u;
+const uint STATE_STOP = 3u;
+const uint STATE_STABLE = 4u;
+const uint STATE_CONFIDENT = 5u;
+const uint STATE_ACCEPTED = 6u;
+
+shared uint skey[N];
+shared uint spos[N];
+shared uint saccepted[N];
+
+// Ascending order of the `(key, position)` pair.
+bool before(uint ka, uint pa, uint kb, uint pb) {
+    return ka < kb || (ka == kb && pa < pb);
+}
+
+void main() {
+    uint t = gl_LocalInvocationID.x;
+    uint rows = pc.rows;
+    // Padding sorts last: +inf's key is 0xFF800000, below 0xFFFFFFFF, so no real position's key
+    // can come after a padding slot.
+    uint key = 0xFFFFFFFFu;
+    if (t < rows) {
+        uint bits = floatBitsToUint(entropy[t]);
+        // total_cmp's order as an unsigned key: negative values (sign bit set) are flipped whole,
+        // positive ones have the sign bit set, which puts -NaN < -inf < … < +inf < +NaN ascending.
+        key = (bits & 0x80000000u) != 0u ? ~bits : (bits | 0x80000000u);
+    }
+    skey[t] = key;
+    spos[t] = t;
+    barrier();
+
+    // Bitonic sort over the 256 slots, ascending at the last stage (`t & 256` is 0 for every t).
+    for (uint size = 2u; size <= N; size <<= 1) {
+        for (uint stride = size >> 1; stride > 0u; stride >>= 1) {
+            uint partner = t ^ stride;
+            if (partner > t) {
+                bool asc = (t & size) == 0u;
+                bool swap = asc ? before(skey[partner], spos[partner], skey[t], spos[t])
+                                : before(skey[t], spos[t], skey[partner], spos[partner]);
+                if (swap) {
+                    uint tk = skey[t]; skey[t] = skey[partner]; skey[partner] = tk;
+                    uint tp = spos[t]; spos[t] = spos[partner]; spos[partner] = tp;
+                }
+            }
+            barrier();
+        }
+    }
+
+    if (t < rows) { saccepted[t] = 0u; }
+    barrier();
+
+    if (t == 0u) {
+        // The sequential bound scan, in sorted order, in f64 — the host's own operations.
+        double cum = double(0.0);
+        double bound = double(pc.bound);
+        uint n_accepted = 0u;
+        for (uint s = 0u; s < rows; s++) {
+            uint pos = spos[s];
+            double e = double(entropy[pos]);
+            cum = cum + e;
+            if ((cum - e) <= bound) {
+                saccepted[pos] = 1u;
+                n_accepted++;
+            } else {
+                break;
+            }
+        }
+        // The mean entropy: f32, index order, divided by the row count.
+        float sum = 0.0;
+        for (uint p = 0u; p < rows; p++) {
+            sum += entropy[p];
+        }
+        float mean = sum / float(rows);
+        bool confident = mean < pc.confidence;
+        bool stable = state_in[STATE_HAVE_PREV] != 0.0;
+        if (stable) {
+            for (uint p = 0u; p < rows; p++) {
+                if (prev_argmax[p] != argmax[p]) {
+                    stable = false;
+                    break;
+                }
+            }
+        }
+        uint held = stable ? uint(state_in[STATE_HELD]) + 1u : 0u;
+        bool stop = held >= pc.stability && confident;
+        state_out[STATE_HELD] = float(held);
+        state_out[STATE_HAVE_PREV] = 1.0;
+        state_out[STATE_MEAN_ENTROPY] = mean;
+        state_out[STATE_STOP] = stop ? 1.0 : 0.0;
+        state_out[STATE_STABLE] = stable ? 1.0 : 0.0;
+        state_out[STATE_CONFIDENT] = confident ? 1.0 : 0.0;
+        state_out[STATE_ACCEPTED] = float(n_accepted);
+        state_out[STATE_ACCEPTED + 1u] = 0.0;
+    }
+    barrier();
+
+    if (t < rows) {
+        bool accepted_here = saccepted[t] != 0u;
+        canvas_out[t] = accepted_here ? int(sampled[t]) : int(renoise[t]);
+        accepted[t] = accepted_here ? 1.0 : 0.0;
+    }
+}

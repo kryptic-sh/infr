@@ -92,6 +92,9 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
     // A call with host draws reduces on the device inside the denoise graph itself, so the
     // plan shape includes the folded `Op::EbSample`; CPU callers pass `u: None`.
     let reducer = cx.req.u.is_some();
+    // One step of the device-resident step loop: the acceptance runs in the backend's kernel
+    // right after the forward and nothing but the small state is read back.
+    let device = cx.req.device;
     // The DiffusionGemma session start on the device: the in-graph SC path on a backend that
     // holds `token_embd` on the device (`gpu_embed`) and can transpose it there
     // (`Backend::embed_transpose`). The denoise graph then gathers the canvas rows from the
@@ -271,7 +274,47 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
 
     let step_bufs = upload_step_inputs(be, &dcache.dh)?;
     let mut db = Bindings::new();
-    if let Some(hidden_buf) = &dcache.hidden_buf {
+    if let Some(dev) = device {
+        // The device step loop: the canvas ids are the session's own, written by the previous
+        // step's kernel into the slot this step reads (step 0 uploads the block's initial canvas
+        // and the state a block starts from). The loop reads its canvas from the resident table,
+        // so it needs the device session start.
+        let ebuf = eb_bufs
+            .as_ref()
+            .expect("a device step runs the reducer whose buffers these are");
+        if dev.step == 0 {
+            let ids: Vec<i32> = canvas.iter().map(|&t| t as i32).collect();
+            be.upload(ebuf.canvas[0].as_ref(), bytemuck::cast_slice(&ids))
+                .map_err(|e| anyhow!("{e}"))?;
+            // No consecutive stable steps and no previous step to compare with, yet.
+            be.upload(
+                ebuf.state[1].as_ref(),
+                bytemuck::cast_slice(&infr_core::eb_step::StepState::default().words()),
+            )
+            .map_err(|e| anyhow!("{e}"))?;
+        }
+        if dev.renoise.len() != cc {
+            return Err(anyhow!(
+                "denoise: renoise length {} != {cc} (canvas rows)",
+                dev.renoise.len()
+            ));
+        }
+        let renoise: Vec<i32> = dev.renoise.iter().map(|&t| t as i32).collect();
+        be.upload(ebuf.renoise.as_ref(), bytemuck::cast_slice(&renoise))
+            .map_err(|e| anyhow!("{e}"))?;
+        db.bind(
+            dcache
+                .dh
+                .tok_ids
+                .ok_or_else(|| {
+                    anyhow!(
+                        "denoise: a device canvas step's plan must gather the canvas rows on the \
+                         device (the device session start); this plan reads host-gathered rows"
+                    )
+                })?,
+            ebuf.canvas[dev.step % 2].as_ref(),
+        );
+    } else if let Some(hidden_buf) = &dcache.hidden_buf {
         // The host-gather path: `hidden` holds the embedded canvas rows.
         be.upload(hidden_buf.as_ref(), bytemuck::cast_slice(&hidden_host))
             .map_err(|e| anyhow!("{e}"))?;
@@ -400,7 +443,9 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
     if let Some(eb) = eb {
         let ebuf = eb_bufs.as_ref().expect("ensured present above");
         db.bind(eb.draws, ebuf.draws.as_ref());
-        db.bind(eb.argmax, ebuf.argmax.as_ref());
+        // The host path reads argmax from slot 0; a device step writes the slot it owns, so the
+        // next step's kernel can still read the previous one's.
+        db.bind(eb.argmax, ebuf.argmax[device.map_or(0, |d| d.step % 2)].as_ref());
         db.bind(eb.entropy, ebuf.entropy.as_ref());
         db.bind(eb.sampled, ebuf.sampled.as_ref());
         if let (Some(handle), Some(buf)) = (eb.max, ebuf.max.as_ref()) {
@@ -414,6 +459,32 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
     *written_end = (*written_end).max(p + cc);
     be.execute(dcache.plan.as_ref(), &db)?;
     let exec_secs = t_exec0.elapsed().as_secs_f64();
+    if let Some(dev) = device {
+        // The step's acceptance, the renoise choice, the canvas update and the stop test, in the
+        // backend's kernel: the forward just wrote this step's argmax/entropy/sampled, and the
+        // kernel reads them with the previous step's argmax (the other slot) and this step's
+        // renoise, and writes the next canvas into the slot this step read its own from.
+        let ebuf = eb_bufs
+            .as_ref()
+            .expect("a device step runs the reducer whose buffers these are");
+        let slot = dev.step % 2;
+        let prev = 1 - slot;
+        be.canvas_step(
+            &infr_core::eb_step::CanvasStepBufs {
+                entropy: ebuf.entropy.as_ref(),
+                argmax: ebuf.argmax[slot].as_ref(),
+                sampled: ebuf.sampled.as_ref(),
+                renoise: ebuf.renoise.as_ref(),
+                prev_argmax: ebuf.argmax[prev].as_ref(),
+                state_in: ebuf.state[prev].as_ref(),
+                state_out: ebuf.state[slot].as_ref(),
+                canvas_out: ebuf.canvas[prev].as_ref(),
+                accepted: ebuf.accepted[slot].as_ref(),
+            },
+            &dev.params,
+        )
+        .map_err(|e| anyhow!("{e}"))?;
+    }
     // The statistics belong to the logits this step just wrote into the ping slot. A step that
     // wrote no statistics (no reducer, or a backend whose sampler has no `max`/`Z` outputs) leaves
     // the slot's logits newer than any statistics, so forget them: the next fused
@@ -449,11 +520,14 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
     let t_dl0 = std::time::Instant::now();
     // The folded `Op::EbSample` already reduced THIS step's freshly written logits in the forward
     // submit; only the small `[cc]` outputs leave the device — see `EbReduced`'s doc. `req.u` is
-    // `None` for CPU and for GPU callers that opt out.
-    let reduced_now = if let Some(_eb) = eb {
+    // `None` for CPU and for GPU callers that opt out. A device step downloads nothing: its
+    // acceptance ran in `Backend::canvas_step` and its state is read from the session's buffers.
+    let reduced_now = if device.is_some() {
+        None
+    } else if let Some(_eb) = eb {
         let ebuf = eb_bufs.as_ref().expect("ensured present above");
         let mut argmax = vec![0u32; cc];
-        be.download(ebuf.argmax.as_ref(), bytemuck::cast_slice_mut(&mut argmax))
+        be.download(ebuf.argmax[0].as_ref(), bytemuck::cast_slice_mut(&mut argmax))
             .map_err(|e| anyhow!("{e}"))?;
         let mut entropy = vec![0f32; cc];
         be.download(
@@ -475,7 +549,7 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
     } else {
         None
     };
-    if reduced_now.is_none() {
+    if reduced_now.is_none() && device.is_none() {
         req.out_logits.resize(cc * c.vocab, 0.0);
         be.download(logits_out_buf, bytemuck::cast_slice_mut(req.out_logits))
             .map_err(|e| anyhow!("{e}"))?;
@@ -748,4 +822,42 @@ fn build_denoise_plan(
         logits_buf,
         dropped_buf,
     })
+}
+
+/// Whether DiffusionGemma's entropy-bound step loop runs on the device
+/// ([`crate::diffusion::DeviceBlock`]): everything the loop needs without a host round trip is
+/// true at once —
+///
+/// - the denoise plan gathers the canvas rows from the resident `token_embd` table (the device
+///   session start — the loop's canvas never crosses the bus: the step kernel writes the next one
+///   into the buffer the next step's `Op::EmbedGather` reads), so the in-graph SC path, the dense
+///   (not sparse) SC and a device-resident table whose dtype the backend can transpose are all
+///   required;
+/// - the backend's canvas-step kernel takes a `rows`-row canvas
+///   ([`Backend::device_canvas_step`]), which is where the f64 entropy bound lives.
+///
+/// The caller also checks that its session hands the step's draws to the reducer: a session that
+/// reduces on the host (the CPU's) has no `Op::EbSample` outputs for the kernel to read.
+pub(in crate::seam) fn device_step_loop(
+    be: &dyn Backend,
+    c: &Config,
+    ec: &EngineConfig,
+    g: &Gguf,
+    rows: usize,
+) -> bool {
+    let in_graph_sc = super::denoise_sc::sc_mode(be, true).in_graph();
+    let sparse_sc = ec.kernels.exp_sparse_sc;
+    let gpu_embed = super::setup::gpu_embed_active(c, ec, g, be.capabilities().embed_gather);
+    // The resident table's dtype is what `Backend::embed_transpose` is asked about.
+    use infr_core::WeightSource as _;
+    let table = g
+        .tensors()
+        .iter()
+        .find(|t| t.name == "token_embd.weight")
+        .map(|t| t.dtype);
+    be.device_canvas_step(rows)
+        && in_graph_sc
+        && !sparse_sc
+        && gpu_embed
+        && table.is_some_and(|dtype| be.embed_transpose(dtype, c.n_embd, c.vocab))
 }

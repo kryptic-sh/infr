@@ -87,6 +87,7 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("dequant_kv_f16", C5a),
     ("dequant_q8_f16", C5a),
     ("dequant_turbo_f16", C5a),
+    ("dg_canvas_step", C5b),
     ("dg_eb_sample", C1),
     ("e2b_gate", C5b),
     ("e2b_gate_debug", C5b),

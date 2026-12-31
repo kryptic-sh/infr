@@ -23,6 +23,7 @@ use anyhow::{Result as AResult, anyhow};
 use build::BuildCx;
 use decode::{Drive, drive};
 pub(super) use denoise::canvas_in_graph;
+pub(super) use denoise::device_step_loop;
 pub(super) use denoise::prepare_denoise;
 use denoise::{DenoiseCtx, denoise_forward};
 pub(super) use drafter::scatter_d2t_logits;

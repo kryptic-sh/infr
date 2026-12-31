@@ -276,6 +276,9 @@ pub(super) const GATHER: &[Entry] = &[
     // DiffusionGemma (docs/models/diffusion-gemma.md): fused per-row entropy-bound
     // sampler reduction — argmax/entropy/CDF-sample over [rows, vocab] logits on-GPU.
     ("dg_eb_sample", "dg_eb_sample", &[]),
+    // DiffusionGemma's canvas step (Backend::canvas_step): the entropy-bound acceptance, the
+    // renoise choice, the canvas update and the stop test over one 256-row workgroup.
+    ("dg_canvas_step", "dg_canvas_step", &[]),
     // Experimental sparse self-conditioning soft-embedding (Op::ExpSparseSoft, the
     // kernels.exp_sparse_sc knob): row top-K probabilities + weighted embedding-row gather.
     ("exp_sparse_sc", "exp_sparse_sc", &[]),

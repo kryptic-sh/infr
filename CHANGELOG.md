@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_core::precision::Precision::Attention` and
+  `infr_cpu::emulation::AttnEmu` gained `kv_tile_aligned: bool`**, and
+  **`infr_core::precision::Round` gained `F16Exp15`** (a value scaled by 2^15,
+  rounded to f16 and scaled back) (#227).
 - **`infr_llama::seam::GreedyTail` gained `pub chain_declined: u64`** — the
   steps a generation ran alone because no chain fitted yet (#225).
 - **`infr_vulkan::RecordedCmd::replay` and `replay_n` return the replay's host
@@ -117,6 +121,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Matrix-unit prefill attention for Intel Arc Alchemist, off by default
+  (`attn_flash.cm8`)** — prompt attention on the card's XMX units for 128- and
+  256-wide heads (#227).
 - **Experimental sparse self-conditioning for DiffusionGemma (`exp_sparse_sc`,
   off by default)** — `Op::ExpSparseSoft` and `exp_sparse_sc.comp` keep each
   row's top-K self-conditioning probabilities (`EXP_SPARSE_SC_K`) and gather

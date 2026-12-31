@@ -441,6 +441,7 @@ fn every_boolean_variable_reads_one_grammar() {
         "kernels.vulkan.force_wave64",
         "kernels.vulkan.delta_strided",
         "kernels.metal.lmhead_mrv",
+        "kernels.exp_sparse_sc",
         "spec.mtp",
         "spec.ngram",
         "spec.debug",

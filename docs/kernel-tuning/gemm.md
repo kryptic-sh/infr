@@ -680,3 +680,22 @@ Qwen3-0.6B both ways; no row sets it because `gemm.kq_fma` has no row there
   compute unit `gemm.kq_fma`'s split-K aims at (power of two capped by kernel,
   each slice whole blocks of the weight format; one slice when the grid already
   reaches the aim, and always at `0`).
+
+The DiffusionGemma 26B `Q4_K_M` `sc_embT` shape (`m=256`, `k=262144`, `n=2816`,
+the `lin_vocab_in` op; RADV RDNA3 takes the non-coopmat FMA-wide tile because
+`radv-rdna3-float-coopmat-off` turns float coopmat off) is flat in
+`split_k_per_cu`: in the earlier baseline runs (4.76–4.78 s over 58,895
+dispatches; a fresh `eeb294dba` profile, which includes the bench's untimed
+`prepare` steps and a prefill, is 4.92 s over 62,017 dispatches), the 1, 2, 4
+and 8-slice arms (`gemm_kq_fma.split_k_per_cu` = 0, 1, 2, 4) measured 4.76,
+4.81, 4.73 and 4.77 s device time over the same 48-step run (47 with
+self-conditioning on; the SC softmax + GEMM pair 21.9–22.8 ms/step), because the
+tile reads the weight per BM=128 row tile and the f32 activations per BN column
+tile and split-K changes neither total. `wide_fill_per_cu = 0` takes the BN=128
+tile there in those earlier runs (`lin_vocab_in` `946.9` -> `838.4 ms`, `20.1`
+-> `17.8 ms` per SC call, device total `4.77` -> `4.66 s`; 4-round ABBA gen128
+`20.85` -> `21.13 t/s`, in-step `1999.9` -> `2029.4 t/s`, setup-included rate
+convention), but it regresses small-m F16/F32 prefill (`LFM3-1.7B-F16` `pp64`
+`2557` -> `2439 t/s`, `gemma-4-E2B-it-Q4_K_M` `pp128` `8578` -> `8338 t/s`), so
+no row sets it; a shape rule in the tile choice is left for
+[the BN=128 FMA-wide shape rule](../backlog/dg-sc-embt-wide-tile-shape-rule.md).

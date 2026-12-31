@@ -60,23 +60,28 @@ is a separate bench change on #224, landing independently of S1–S10: the bench
 calls a session `prepare` before the clock (building the one-time host
 `token_embd` table, the self-conditioning weights and the denoise plans, plus an
 untimed prefill to the timed prompt length) and reports setup on its own line.
-Re-measure gen128 and in-step parallel once it lands.
+It landed as `eeb294dba`; re-measured 2026-12-31 on that commit (same machine,
+`gatr perf`, `-r 1`): steady step `exec` 95 ms + `dl` 6 ms = 101 ms, gen128 26.2
+t/s (ops run) and 26.6 t/s (stage run), in-step parallel 2514.6 and 2554.8 t/s,
+setup 1.39 s and 1.40 s reported separately, whole-run device total 4.92 s over
+62,017 dispatches (the profile now includes the bench's untimed `prepare` steps
+and prefill; the 58,895-dispatch numbers above are the S0 profile without them).
 
 ### Top ops (per-op device time, per step = total ÷ 48)
 
-| Op (kernel, shape)                                                        | ms/step | Share | Roofline floor on the 7900 XTX                                             | × off |
-| ------------------------------------------------------------------------- | ------- | ----- | -------------------------------------------------------------------------- | ----- |
-| `lin_vocab_in` — `sc_embT` F16 `[256×262144]·[262144→2816]`, split-K ×2   | 20.4    | 20.5% | 378 GFLOP → 3.1 ms at 123 TFLOPS f16 (1.74 GB → 1.8 ms); llama.cpp 14.1 ms | 6.6×  |
-| `expert_gateup` `i8cm_q4k_xp32` 2816→1408 (704×2), 128 experts, 30 layers | 18.5    | 18.6% | 285 MB/layer → 8.9 ms/step at 960 GB/s                                     | 2.1×  |
-| `expert_down` `mmq_q5_0`/`mmq_q8_0` `xp32` 704→2816                       | 10.9    | 10.9% | 174–269 MB/layer → ~6.9 ms/step                                            | 1.6×  |
-| Dense projections (`native_gemm_warp_*`, `m=256`; q/k/v/o, FFN)           | 18.2    | 18.3% | 0.8 TFLOP/step → 6.5 ms (f16 and int8 WMMA both ~123 T/s)                  | 2.8×  |
-| `native_gemm_warp_q6k_n128_ag` — LM head `m256 2816→262144`               | 7.6     | 7.6%  | 378 GFLOP → 3.1 ms f16 (605 MB weight + 268 MB out → 0.9 ms)               | 2.5×  |
-| `dg_eb_sample` (separate submit, 3 passes over `[256, 262144]`)           | 5.6     | 5.6%  | one 268 MB read → 0.28 ms                                                  | 20×   |
-| `attn_nc_fa_bidir_hd256` (25) + `_hd512` (5), kv 264                      | 5.4     | 5.4%  | ~39 GFLOP/step (28 hd256 + 11 hd512), K/V L2-resident → 0.3 ms             | >5×   |
-| `quant_q8_gather` (MoE activations, per row × expert)                     | 2.5     | 2.5%  | 2048 × 2816 bytes out → ~10 µs/layer                                       | ~8×   |
-| `softmax_dyn` (SC softmax, `[256, 262144]`)                               | 1.8     | 1.8%  | 268 MB read + 268 MB write → 0.56 ms                                       | 3.2×  |
-| `lin_f32_streamed` router `m256 2816→128`                                 | 1.3     | 1.3%  | 92 MFLOP, 1.4 MB → ~5 µs/layer                                             | ~8×   |
-| `rmsnorm` (187/step), `softcap`, `store_f16`, `gelu_mul_fused_q8`         | 3.1     | 3.1%  | elementwise, fusable                                                       | —     |
+| Op (kernel, shape)                                                                                                                   | ms/step | Share | Roofline floor on the 7900 XTX                                             | × off |
+| ------------------------------------------------------------------------------------------------------------------------------------ | ------- | ----- | -------------------------------------------------------------------------- | ----- |
+| `lin_vocab_in` — `sc_embT` F16 `[256×262144]·[262144→2816]`; RADV route: FMA-wide F16, split-K ×8 (the plan's coopmat ×2 is off, S3) | 20.4    | 20.5% | 378 GFLOP → 3.1 ms at 123 TFLOPS f16 (1.74 GB → 1.8 ms); llama.cpp 14.1 ms | 6.6×  |
+| `expert_gateup` `i8cm_q4k_xp32` 2816→1408 (704×2), 128 experts, 30 layers                                                            | 18.5    | 18.6% | 285 MB/layer → 8.9 ms/step at 960 GB/s                                     | 2.1×  |
+| `expert_down` `mmq_q5_0`/`mmq_q8_0` `xp32` 704→2816                                                                                  | 10.9    | 10.9% | 174–269 MB/layer → ~6.9 ms/step                                            | 1.6×  |
+| Dense projections (`native_gemm_warp_*`, `m=256`; q/k/v/o, FFN)                                                                      | 18.2    | 18.3% | 0.8 TFLOP/step → 6.5 ms (f16 and int8 WMMA both ~123 T/s)                  | 2.8×  |
+| `native_gemm_warp_q6k_n128_ag` — LM head `m256 2816→262144`                                                                          | 7.6     | 7.6%  | 378 GFLOP → 3.1 ms f16 (605 MB weight + 268 MB out → 0.9 ms)               | 2.5×  |
+| `dg_eb_sample` (separate submit, 3 passes over `[256, 262144]`)                                                                      | 5.6     | 5.6%  | one 268 MB read → 0.28 ms                                                  | 20×   |
+| `attn_nc_fa_bidir_hd256` (25) + `_hd512` (5), kv 264                                                                                 | 5.4     | 5.4%  | ~39 GFLOP/step (28 hd256 + 11 hd512), K/V L2-resident → 0.3 ms             | >5×   |
+| `quant_q8_gather` (MoE activations, per row × expert)                                                                                | 2.5     | 2.5%  | 2048 × 2816 bytes out → ~10 µs/layer                                       | ~8×   |
+| `softmax_dyn` (SC softmax, `[256, 262144]`)                                                                                          | 1.8     | 1.8%  | 268 MB read + 268 MB write → 0.56 ms                                       | 3.2×  |
+| `lin_f32_streamed` router `m256 2816→128`                                                                                            | 1.3     | 1.3%  | 92 MFLOP, 1.4 MB → ~5 µs/layer                                             | ~8×   |
+| `rmsnorm` (187/step), `softcap`, `store_f16`, `gelu_mul_fused_q8`                                                                    | 3.1     | 3.1%  | elementwise, fusable                                                       | —     |
 
 Whole-step floor: the step streams essentially every weight (256 rows × top-8
 touch all 128 experts in every layer), ~16.8 GB, plus the 1.48 GB `sc_embT` and
@@ -114,7 +119,8 @@ canvas update.
 ## Slices (build order)
 
 Expected gains are per steady step (104 ms) unless stated. Together S1–S9 target
-~52 ms/step (~4,900 t/s steady in-step parallel, ~2.0×).
+~66 ms/step (~3,900 t/s steady in-step parallel, ~1.6×); S3 closed at no gain
+(measured, see S3).
 
 ### S1 — Session start on the GPU: `sc_embT` and the canvas embedding
 
@@ -164,39 +170,98 @@ Expected gains are per steady step (104 ms) unless stated. Together S1–S9 targ
 
 ### S3 — `sc_embT` split-K tuning and an underflow-safe operand
 
-- **Code:** `lin_vocab_in` (`in_f ≥ 65536`, F16 weight) already runs split-K:
-  `float_linear` asks `split_k_splits` and records `matmul_native_splitk` with
-  `native_gemm_warp_f16_sk`, then `splitk_reduce`. On RADV `split_k_plan` sees
-  `narrow_grid = 4 × 22 = 88` workgroups against the fixed window of 128
-  (`split_k.scale_by_cu` is off there), so it splits 2 ways: 176 workgroups at K
-  = 131072 each. Tune that count on RADV — raise `split_k.fixed_grid` /
-  `split_k.max_splits`, or turn `split_k.scale_by_cu` on for RADV after
-  measuring it, as the AMD-proprietary row does
-  (`split_k_scaling_is_limited_to_the_measured_driver` pins today's window). The
-  operand is the second lever: the shader casts the f32 activations straight to
-  f16 into `As[]`, and probabilities near 1/vocab land in f16 subnormals or zero
-  — an existing precision question, not new to this slice. `gemm.act_scale`
-  (default off) only scales rows down past 65504 and does not help underflow,
-  and RDNA3 WMMA takes f16/bf16/int8 inputs, so Metal's S4d f32 staging (it uses
-  `simdgroup_float8x8`) does not port. Measure a per-row power-of-two upscale
-  before the f16 cast, or a bf16 build.
-- **Expected gain:** 20.4 → ~4–5 ms: ~15 ms/step, the largest single item
-  (llama.cpp's 14.1 ms for this GEMM is the reference; the f16 floor is 3.1 ms).
-- **Risk:** low-medium. Changing the split count changes the f32 accumulation
-  order; an underflow-safe operand changes the values the GEMM sees, so it must
-  stay inside the DG tolerance bounds.
-- **Verified by:** a deep-K parity test (`in_f = 262144`, softmax-like rows),
-  the DG tolerance tests, and an adapter test asserting
-  `VulkanBackend::split_k_splits(256, 262144, 2816)` (or `split_k_plan`) beside
+- **Status:** measured and closed 2026-12-31 on the RX 7900 XTX (RADV 26.3.3,
+  `eeb294dba`): no tuning or operand change landed. The split count is flat on
+  the route RADV actually takes, and that route keeps the activations in f32, so
+  there is no underflow to fix there. What is left is the wide-tile follow-up
+  below.
+- **What the route is:** `radv-rdna3-float-coopmat-off` sets
+  `gemm.float_coopmat = false` on RDNA3 under RADV, so `float_linear` skips the
+  coopmat split-K warptile the plan assumed (`native_gemm_warp_f16_sk`, 2
+  splits) and `nc_gemm_choice` picks `NcGemm::FmaWide`:
+  `native_gemm_fma_wide_f16_t64` (BM=128, BN=64, BK=32), 8 k-slices from
+  `gemm_kq_fma.split_k_per_cu = 8` (88 tile workgroups × 8 k-slices = 704
+  workgroups), with activations staged as **f32** (`shared vec4 As` in
+  `native_gemm_fma.comp`; the f16 weight is unpacked to f32). Turning
+  `gemm.float_coopmat = true` takes the GEMM to ~36 ms/step at 2 splits (~54 ms
+  at 1 split): device total 4.77 → 5.34 s, gen128 19.6 → 18.7 t/s, so that row
+  is right. The 4.77 s baseline, the sweep, the coopmat-on and the follow-up
+  totals are the earlier runs' S0-profile numbers (S0: 4.76–4.78 s over 58,895
+  dispatches), and their t/s rates use the S0 setup-included convention. A fresh
+  profile on this tree (S0 re-measure, `eeb294dba`, setup excluded but the
+  untimed `prepare` steps in the profile) gives device total 4.92 s over 62,017
+  dispatches and `lin_vocab_in` 952.0 ms over 48 profile dispatches: the 47
+  timed SC steps (step 0 has self-conditioning off) at 19.8 ms each plus the
+  bench's untimed `prepare` SC step at 21.1 ms; gen128 26.2 t/s, in-step
+  parallel 2514.6 t/s, setup 1.39 s.
+- **Split-count sweep (FMA-wide route, `gemm_kq_fma.split_k_per_cu` = 0, 1, 2,
+  4, 8, giving 1, 2, 4, 8 and 8 slices; earlier S0-profile runs, the 4.77 s
+  baseline above):** the 1, 2, 4 and 8-slice arms gave whole-run device totals
+  of 4.76, 4.81, 4.73 and 4.77/4.78 s (all ±1% of the 4.77 s baseline; the SC
+  softmax + GEMM pair stayed 21.9–22.8 ms/step). The sweep is flat because the
+  FMA-wide tile reads the weight once per BM=128 row tile (2×) and the f32
+  activations once per BN column tile (44 at BN=64), and split-K divides k
+  without changing either total. The coopmat window (`split_k.*`, 2 splits for
+  this shape) was also swept through 4, 6 and 8 splits on other coopmat shapes:
+  they change other dense GEMMs' routes (and the 2816×2048 shape regresses at
+  8), not this one, so the window stays at 2.
+- **Underflow-safe operand:** not a risk on this route: the probabilities stay
+  f32 into `As` and the weight is already f16, so no activation cast to f16
+  happens. Only the coopmat builds cast A to f16 (`native_gemm_warp.comp`
+  `CMTYPE float16_t`), and that route is the slower one on this driver; a
+  per-row power-of-two upscale would add dispatches to the FMA route for no
+  precision gain. Metal's S4d f32 staging has no underflow question either.
+- **Left open
+  ([the BN=128 FMA-wide shape rule](../backlog/dg-sc-embt-wide-tile-shape-rule.md)):**
+  the BN=128 wide tile on the same FMA route
+  (`gemm_kq_fma.wide_fill_per_cu = 0`) cut `lin_vocab_in` from 946.9 to 838.4 ms
+  (20.1 → 17.8 ms per SC call, device total 4.77 → 4.66 s in the earlier
+  S0-profile runs), because it halves the f32 A re-read; four-round ABBA means
+  were 21.13 vs 20.85 t/s at gen128 and 2029.4 vs 1999.9 t/s in-step parallel,
+  ahead in 3 of 4 rounds (the same S0 setup-included rate convention). It is not
+  landable as a device row: the same setting regresses the small-m F16/F32
+  prefill the adjacent `radv-rdna3-fma-wide-min-m` row covers (LFM3-1.7B-F16
+  pp64 2557 → 2439 t/s, −4.6%; gemma-4-E2B pp128 8578 → 8338 t/s, −2.8%;
+  ERNIE-4.5-0.3B-F16 pp64 8224 → 7684 t/s at a wide spread). The follow-up is a
+  shape rule in `fma_wide_plan` (for example preferring BN=128 when `m` spans
+  more than one BM=128 tile, where A traffic dominates), measured across DG and
+  those small-m models.
+- **Verified by (run 2026-12-31 on the RX 7900 XTX, RADV 26.3.3, `eeb294dba`
+  plus this test/doc change):** the adapter test
+  `diffusion_gemma_sc_embt_routes_to_the_fma_wide_tile_on_radv` beside
   `split_k_scaling_is_limited_to_the_measured_driver` in
-  `adapter/adapter_tests/gemm_choice.rs`. The profile cannot show the count:
+  `adapter/adapter_tests/gemm_choice.rs` passes
+  (`cargo nextest run -p infr-vulkan --locked -E 'test(diffusion_gemma_sc_embt)'`:
+  1 passed; the full non-ignored `infr-vulkan` run: 995 passed) and pins the
+  fixture's unmodified plan `(BN=64, 8 slices)`, `gemm.float_coopmat = false`,
+  `nc_gemm_choice` → `NcGemm::FmaWide { bn: 64, splits: 8 }`, the coopmat plan's
+  2 splits, the 1/2/4/8-slice mapping and the BN=128 tile.
+  `gpu_seam_tolerance_synthetic_diffusion_gemma` and
+  `synthetic_diffusion_gemma_emulated_gate_and_refcache_query` pass on Vulkan0
+  (`cargo nextest run -p infr-llama --release --test gpu_tolerance --locked --run-ignored all`,
+  `INFR_DEV=Vulkan0`, `INFR_TOL_REFCACHE=on`). The real 26B case
+  `gpu_seam_tolerance_diffusion_gemma` does not pass on this card at
+  `eeb294dba`: it failed its computed-bounds checks on `gpu` Int8 prompts 0–2
+  and `gpu-float` prompts 0–1 — `mixed Linear data types` in every prefill and
+  denoise (F16-operand dense warp kernels beside Int8/b32 MoE kernels; in
+  `gpu-float`, F32 `native_gemm_fma_wide_f16_t64`/`native_idm_*` beside
+  F16-operand kernels), `gpu` prompt 1 denoise `kl_max 3.7485e-1` over
+  `2.1106e-1`, prompt 2 prefill a top-1 disagreement at position 172 (1.602 nats
+  over the 1.50-nat margin), and routing misses over the `3.906e-3` / `1.953e-3`
+  near ties — and was then stopped by the gate's 20-minute watchdog at 3524 s
+  (2324 s of CPU-reference compute excused) while computing `gpu-float` prompt
+  2's emulated references. This slice changes no kernel or routing, so that is
+  the pre-existing RADV state; it is recorded in
+  [`diffusion-tolerance-case`](../backlog/diffusion-tolerance-case.md), where
+  the gate is not green on this card. The profile cannot show the split count:
   `lin_vocab_in`'s pending `label_next` wins over the shape label, and neither
-  `kernel:m{m}:{k}x{n}` nor `splitk_reduce:m{m}:{k}x{n}` encodes the split
-  count, so `INFR_PROF_OP_SHAPES` is only for timing and dispatch presence.
+  `kernel:m{m}:{k}x{n}` nor `splitk_reduce:m{m}:{k}x{n}` encodes the count, so
+  the sweep used the whole-run device total, the SC softmax+GEMM pair and
+  gen128.
 - **Portability:** Metal already has this path (`linear_f16_cmm_ks`, S4d) and
-  splits 8 ways for this shape (`f16_cmm_ksplit`, `MIN_K = 32768`, max 8)
-  against RADV's 2 today; the split-count tuning is Vulkan-side, the
-  underflow-safe operand applies to both.
+  splits 8 ways for this shape (`f16_cmm_ksplit`, `MIN_K = 32768`, max 8); its
+  f32 staging has no underflow question. The FMA-wide tile is Vulkan's
+  non-coopmat tier only.
 
 ### S4 — Fused self-conditioning softmax and LM-head softcap
 
@@ -318,9 +383,10 @@ Expected gains are per steady step (104 ms) unless stated. Together S1–S9 targ
 
 ## Ranked by expected gain
 
+S3 closed at no gain (measured, see S3), so it is not listed.
+
 | Slice | Gain per step                       |
 | ----- | ----------------------------------- |
-| S3    | ~15 ms                              |
 | S5    | ~12 ms                              |
 | S6    | ~9 ms                               |
 | S2    | ~8 ms                               |

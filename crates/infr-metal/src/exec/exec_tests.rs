@@ -300,6 +300,22 @@ fn dg_eb_sample_msl_entrypoint_present() {
     let src = include_str!("../../shaders/elementwise_norms.metal");
     assert!(src.contains("kernel void dg_eb_sample("));
     assert!(src.contains("simd_is_first()"));
+    // The executor binds logits, draws, argmax, entropy, sampled and the two row statistics in
+    // that order before the param block, and the kernel writes both statistics on every launch.
+    for slot in [
+        "device const float* logits     [[buffer(0)]]",
+        "device const float* draws      [[buffer(1)]]",
+        "device uint*        argmax_id  [[buffer(2)]]",
+        "device float*       entropy    [[buffer(3)]]",
+        "device uint*        sampled_id [[buffer(4)]]",
+        "device float*       max_z      [[buffer(5)]]",
+        "device float*       z_sum      [[buffer(6)]]",
+        "constant EbSampleParams& p     [[buffer(7)]]",
+    ] {
+        assert!(src.contains(slot), "dg_eb_sample lost its `{slot}` slot");
+    }
+    assert!(src.contains("max_z[row] = m;"));
+    assert!(src.contains("z_sum[row] = tot_e;"));
 }
 
 #[test]
@@ -2245,19 +2261,18 @@ fn interleaved_direct_bound_graph_preserves_pooled_internal_buffers() {
     assert_eq!(first_buf.contents(), second_buf.contents());
 }
 
-/// The Metal shader writes only argmax/entropy/sampled, so an `Op::EbSample` asking for the
-/// optional `dst_max`/`dst_z` outputs is refused rather than silently leaving them unwritten.
+/// `dg_eb_sample` writes the optional row `max` and `Z` statistics (`dst_max`/`dst_z`): the
+/// `infr_core::sampling::eb_sample_row_stats` definition `m = max_v logits[v] * temp_inv` and
+/// `Z = sum_v exp(z - m)`, to a compiled graph that declares them.
 #[test]
 #[ignore = "requires a Metal GPU"]
-fn eb_sample_refuses_the_stats_outputs() {
+fn eb_sample_writes_the_row_max_and_z_statistics() {
     let be = MetalBackend::new().expect("Metal backend");
     let mut g = Graph::new();
     let f32d = |n| TensorDesc::new(vec![n], DType::F32);
     let x = g.input(f32d(4));
     let draws = g.input(f32d(2));
-    let [argmax, entropy, sampled] = [(); 3].map(|()| g.output(f32d(1)));
-    let max = g.output(f32d(1));
-    let z = g.output(f32d(1));
+    let [argmax, entropy, sampled, max, z] = [(); 5].map(|()| g.output(f32d(1)));
     g.push(Op::EbSample {
         x,
         draws,
@@ -2269,6 +2284,8 @@ fn eb_sample_refuses_the_stats_outputs() {
         rows: 1,
         n: 4,
     });
+    let logits = [0.0f32, 1.0, 2.0, 3.0];
+    let temp_inv = 1.0f32;
     let alloc = |data: &[f32]| {
         let buf = be
             .alloc(data.len() * 4, BufferUsage::Activations)
@@ -2277,8 +2294,8 @@ fn eb_sample_refuses_the_stats_outputs() {
             .expect("upload");
         buf
     };
-    let xb = alloc(&[0.0, 1.0, 2.0, 3.0]);
-    let db = alloc(&[0.5, 1.0]);
+    let xb = alloc(&logits);
+    let db = alloc(&[0.5, temp_inv]);
     let outs = [argmax, entropy, sampled, max, z].map(|id| (id, alloc(&[0.0])));
     let mut binds = Bindings::new();
     binds.bind(x, xb.as_ref());
@@ -2287,11 +2304,28 @@ fn eb_sample_refuses_the_stats_outputs() {
         binds.bind(*id, buf.as_ref());
     }
     let plan = be.compile(&g).expect("compile");
-    let err = be
-        .execute(plan.as_ref(), &binds)
-        .expect_err("Metal must refuse the stats outputs");
+    be.execute(plan.as_ref(), &binds).expect("execute");
+    be.sync().expect("sync");
+    let read = |buf: &dyn Buffer| -> f32 {
+        let mut w = [0f32; 1];
+        be.download(buf, bytemuck::cast_slice_mut(&mut w))
+            .expect("download");
+        w[0]
+    };
+    let mut scratch = vec![0f32; logits.len()];
+    let (_, want_max, want_z) =
+        infr_core::sampling::eb_sample_row_stats(&logits, temp_inv, &mut scratch);
+    let got_max = read(outs[3].1.as_ref());
+    assert_eq!(got_max, 3.0, "row max is the largest scaled logit");
+    assert_eq!(
+        got_max.to_bits(),
+        want_max.to_bits(),
+        "row max against eb_sample_row_stats"
+    );
+    let got_z = read(outs[4].1.as_ref());
+    let rel = (got_z - want_z).abs() / want_z.abs().max(1.0);
     assert!(
-        err.to_string().contains("dst_max/dst_z are not written"),
-        "unexpected error: {err}"
+        rel <= 1e-4,
+        "row Z {got_z}, want {want_z} (rel {rel}) against eb_sample_row_stats"
     );
 }

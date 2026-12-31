@@ -1057,15 +1057,23 @@ kernel void sample_f32_stage2_dyn(device const float* values    [[buffer(0)]],
 // DiffusionGemma entropy-bound sampler reduction (`Op::EbSample`), mirroring
 // `infr-vulkan/shaders/dg_eb_sample.comp`: one 256-thread (8-simdgroup) threadgroup per canvas
 // row runs three passes over that row's `dim` logits on device so only `[rows]`-sized argmax,
-// entropy, and sampled-id outputs read back instead of `[rows, dim]` logits.
+// entropy, sampled-id and row `max`/`Z` outputs read back instead of `[rows, dim]` logits.
 // `draws` holds `u[0..rows]` followed by `temp_inv` at `draws[rows]`.
+//
+// `max_z[row]` is the row max `m = max_v logits[row, v] * temp_inv` and `z_sum[row]` is
+// `Z = sum_v exp(z - m)`, the statistics `infr_core::sampling::eb_sample_row_stats` defines for
+// `Op::EbSample`'s optional outputs. `m` is bit-identical to the host's; `Z` is the same
+// threadgroup tree reduction `exp(z - m)` sum that the entropy already uses, so it agrees with the
+// host's serial index-order f32 sum to a rounding error, not bit for bit.
 struct EbSampleParams { uint rows; uint dim; };
 kernel void dg_eb_sample(device const float* logits     [[buffer(0)]],
                          device const float* draws      [[buffer(1)]],
                          device uint*        argmax_id  [[buffer(2)]],
                          device float*       entropy    [[buffer(3)]],
                          device uint*        sampled_id [[buffer(4)]],
-                         constant EbSampleParams& p     [[buffer(5)]],
+                         device float*       max_z      [[buffer(5)]],
+                         device float*       z_sum      [[buffer(6)]],
+                         constant EbSampleParams& p     [[buffer(7)]],
                          uint t   [[thread_position_in_threadgroup]],
                          uint row [[threadgroup_position_in_grid]],
                          uint sg  [[simdgroup_index_in_threadgroup]]) {
@@ -1136,6 +1144,8 @@ kernel void dg_eb_sample(device const float* logits     [[buffer(0)]],
     if (t == 0u) {
         sh_zsum = tot_e;
         entropy[row] = log(tot_e) - tot_ez / tot_e;
+        max_z[row] = m;
+        z_sum[row] = tot_e;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     float zs = sh_zsum;

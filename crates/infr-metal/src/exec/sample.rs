@@ -6,6 +6,13 @@ const ARGMAX_SPLIT_CHUNK: usize = 4096;
 
 const SAMPLE_SPLIT_CHUNK: usize = 4096;
 
+/// Scratch pool tags for `dg_eb_sample`'s row `max` and `Z` outputs when the graph declares
+/// neither (`MetalBackend::scratch_buf` keys one pooled buffer per tag; neither tag is shared with
+/// another caller).
+const EB_MAX_SCRATCH: u8 = 14;
+
+const EB_Z_SCRATCH: u8 = 15;
+
 pub(super) fn argmax_split_groups(n: usize) -> Option<usize> {
     (n > 8192).then(|| n.div_ceil(ARGMAX_SPLIT_CHUNK))
 }
@@ -158,6 +165,8 @@ impl MetalBackend {
 
     /// `Op::EbSample`: dispatches `dg_eb_sample` on the GPU when the pipeline supports 256 threads
     /// per threadgroup, keeping the host row-function fallback only when that cap does not fit.
+    /// Both paths write the optional `dst_max`/`dst_z` row `max` and `Z` statistics
+    /// ([`infr_core::sampling::eb_sample_row_stats`]) where the graph declares them.
     pub(super) fn eb_sample(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
         let RunCtx { g, r, .. } = cx;
         infr_core::graph::check_eb_sample(g, op)
@@ -176,11 +185,6 @@ impl MetalBackend {
         else {
             unreachable!("`run_op` sends only `Op::EbSample` here");
         };
-        if dst_max.is_some() || dst_z.is_some() {
-            return Err(Error::Unsupported(
-                "metal Op::EbSample: dst_max/dst_z are not written by the Metal shader".into(),
-            ));
-        }
         let (rows_usize, n_usize) = (rows as usize, n as usize);
         let pso = self.pipelines.get("dg_eb_sample").ok();
         let cap = pso
@@ -192,6 +196,16 @@ impl MetalBackend {
             let ba = self.dev_dst(r, dst_argmax, rows_usize)?;
             let be = self.dev_dst(r, dst_entropy, rows_usize)?;
             let bs = self.dev_dst(r, dst_sampled, rows_usize)?;
+            // The kernel writes `max_z`/`z_sum` on every launch, so a graph that declares neither
+            // output binds scratch the launch overwrites and nothing reads.
+            let bm = match dst_max {
+                Some(id) => self.dev_dst(r, id, rows_usize)?,
+                None => self.scratch_buf(rows_usize, EB_MAX_SCRATCH)?,
+            };
+            let bz = match dst_z {
+                Some(id) => self.dev_dst(r, id, rows_usize)?,
+                None => self.scratch_buf(rows_usize, EB_Z_SCRATCH)?,
+            };
             let mut p = Vec::with_capacity(8);
             p.extend_from_slice(&rows.to_ne_bytes());
             p.extend_from_slice(&n.to_ne_bytes());
@@ -204,15 +218,20 @@ impl MetalBackend {
                     ba.as_ref(),
                     be.as_ref(),
                     bs.as_ref(),
+                    bm.as_ref(),
+                    bz.as_ref(),
                 ],
-                (1 << 2) | (1 << 3) | (1 << 4),
+                (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6),
                 &p,
                 rows_usize * 256,
                 256,
             );
-            r.loc[dst_argmax.0 as usize] = Loc::Device;
-            r.loc[dst_entropy.0 as usize] = Loc::Device;
-            r.loc[dst_sampled.0 as usize] = Loc::Device;
+            for id in [dst_argmax, dst_entropy, dst_sampled]
+                .into_iter()
+                .chain([dst_max, dst_z].into_iter().flatten())
+            {
+                r.loc[id.0 as usize] = Loc::Device;
+            }
             return Ok(());
         }
         self.ensure_host(r, g, x)?;
@@ -227,6 +246,18 @@ impl MetalBackend {
                 infr_core::sampling::eb_sample_row(logits, temp_inv, draws[row], &mut scratch)
             })
             .collect();
+        let stats = (dst_max.is_some() || dst_z.is_some()).then(|| {
+            let mut maxs = Vec::with_capacity(rows_usize);
+            let mut zs = Vec::with_capacity(rows_usize);
+            for row in 0..rows_usize {
+                let logits = &logits[row * n_usize..(row + 1) * n_usize];
+                let (_, m, z_sum) =
+                    infr_core::sampling::eb_sample_row_stats(logits, temp_inv, &mut scratch);
+                maxs.push(m);
+                zs.push(z_sum);
+            }
+            (maxs, zs)
+        });
         for (dst, values) in [
             (
                 dst_argmax,
@@ -240,6 +271,14 @@ impl MetalBackend {
         ] {
             r.vals[dst.0 as usize] = values;
             r.loc[dst.0 as usize] = Loc::Host;
+        }
+        if let Some((maxs, zs)) = stats {
+            for (dst, values) in [(dst_max, maxs), (dst_z, zs)] {
+                if let Some(dst) = dst {
+                    r.vals[dst.0 as usize] = values;
+                    r.loc[dst.0 as usize] = Loc::Host;
+                }
+            }
         }
         Ok(())
     }

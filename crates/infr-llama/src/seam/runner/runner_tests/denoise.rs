@@ -766,8 +766,8 @@ fn the_denoise_step_reduces_in_its_own_submit() {
     }
 }
 
-/// A backend that reports no `dst_max`/`dst_z` support (Metal's shape) still folds the sampler op
-/// into the denoise graph and returns the same reduced triple, declaring neither stats output.
+/// A backend that reports no `dst_max`/`dst_z` support still folds the sampler op into the
+/// denoise graph and returns the same reduced triple, declaring neither stats output.
 #[test]
 fn a_backend_without_sampler_stats_gets_no_stats_outputs() {
     let u: Vec<f32> = (0..CANVAS as u32)
@@ -810,6 +810,86 @@ fn a_backend_without_sampler_stats_gets_no_stats_outputs() {
         stats,
         (None, None),
         "the folded sampler declares no stats outputs"
+    );
+}
+
+/// Metal's shape since its `dg_eb_sample` writes the row `max`/`Z` statistics: a backend whose
+/// `Op::EbSample` answers `eb_sample_stats()` true but that does not fuse the self-conditioning
+/// softmax into its `sc_embT` GEMM (`Backend::sc_softmax_linear` stays `false`). The denoise plan
+/// declares the statistics outputs and keeps the split `Op::Softmax` + `Op::Linear` — never
+/// `Op::SoftmaxLinear`, which Metal refuses at compile time — so the statistics are written for
+/// the plan that declares them and nothing on Metal consumes them yet.
+#[test]
+fn a_stats_backend_without_the_fused_softmax_keeps_the_split_plan() {
+    let (g, cfg) = open_synthetic("denoise-stats-split-sc", &diffusion_gguf());
+    // The wrapped CPU's `eb_sample_stats()` (true) under Metal's name; `sc_softmax_linear` is the
+    // trait default `false`, which is what `MetalBackend` answers.
+    let mut slot = Slot::new_named(&g, &cfg, "metal", None);
+    let canvas: Vec<u32> = (0..CANVAS as u32).map(|i| i * 3 % VOCAB as u32).collect();
+    let previous = previous_logits();
+    let u: Vec<f32> = (0..CANVAS as u32)
+        .map(|i| (i as f32 + 0.5) / CANVAS as f32)
+        .collect();
+    let mut logits = Vec::new();
+    let mut reduced = None;
+    slot.forward(
+        &[],
+        0,
+        ForwardJob {
+            denoise_req: Some(DenoiseReq {
+                canvas_tokens: &canvas,
+                sc_logits: ScLogits::Kept(&previous),
+                temp_inv: TEMP_INV,
+                out_logits: &mut logits,
+                u: Some(&u),
+                sample_temp_inv: 1.3,
+                reduced: &mut reduced,
+            }),
+            ..Default::default()
+        },
+    )
+    .expect("self-conditioned reduced step");
+    assert!(
+        !slot
+            .be
+            .graphs
+            .lock()
+            .unwrap()
+            .iter()
+            .flat_map(|g| g.ops.iter())
+            .any(|op| matches!(op, infr_core::graph::Op::SoftmaxLinear { .. })),
+        "Metal refuses Op::SoftmaxLinear, so no plan may hold one"
+    );
+    let graphs = slot.be.graphs.lock().unwrap();
+    assert!(
+        graphs.iter().any(|g| g.ops.iter().any(
+            |op| matches!(op, infr_core::graph::Op::Softmax { dim, .. } if *dim == VOCAB as u32)
+        )),
+        "the self-conditioning softmax stays its own Op::Softmax"
+    );
+    let stats = graphs
+        .iter()
+        .rev()
+        .flat_map(|g| g.ops.iter())
+        .find_map(|op| match op {
+            infr_core::graph::Op::EbSample { dst_max, dst_z, .. } => Some((*dst_max, *dst_z)),
+            _ => None,
+        })
+        .expect("the denoise graph folds Op::EbSample");
+    assert!(
+        stats.0.is_some() && stats.1.is_some(),
+        "a stats backend's folded sampler declares the max/Z outputs, got {stats:?}"
+    );
+    let bufs = slot
+        .state
+        .as_ref()
+        .expect("kv")
+        .eb_bufs
+        .as_ref()
+        .expect("reducer buffers");
+    assert!(
+        bufs.max.is_some() && bufs.z.is_some(),
+        "the statistics buffers are allocated to receive the outputs"
     );
 }
 

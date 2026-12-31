@@ -452,10 +452,15 @@ impl Backend for MetalBackend {
         "metal"
     }
 
-    /// The Metal `dg_eb_sample` shader writes only argmax/entropy/sampled; the executor refuses
-    /// the optional `dst_max`/`dst_z` outputs rather than leaving them unwritten.
+    /// The Metal `dg_eb_sample` shader writes the optional `dst_max`/`dst_z` row statistics too
+    /// (`max_v logits[v] * temp_inv` and `Z = sum_v exp(z - max)`, the
+    /// [`infr_core::sampling::eb_sample_row_stats`] definition), and the executor's host fallback
+    /// runs the same function. The runner still keeps the split `Op::Softmax` + `Op::Linear` for
+    /// self-conditioning: Metal does not fuse them (`Backend::sc_softmax_linear` stays `false`), so
+    /// the statistics are written for whichever graph declares them and consumed by
+    /// `Op::SoftmaxLinear` on a backend that does.
     fn eb_sample_stats(&self) -> bool {
-        false
+        true
     }
 
     fn weight_progress(

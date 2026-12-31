@@ -288,3 +288,175 @@ replayed_kernels! {
     attnvec_dyn_f16kv_hd128_replays_in_the_second_pass: "attnvec_dyn_f16kv_hd128", DType::F16, 128, LIVE_IN_THE_SECOND_PASS;
     attnvec_dyn_q8kv_hd64_replays_in_the_second_pass: "attnvec_dyn_q8kv_hd64", DType::Q8_0, 64, LIVE_IN_THE_SECOND_PASS;
 }
+
+/// Record the split-KV `hd = 256` decode tape at `pos = 0` (where 7 of the 8 splits are empty) and
+/// replay it across block boundaries (`pos = 0, 31, 32, 300`), verifying both the split and reduce
+/// kernels dispatch on record, replay on later steps, and match the CPU reference within `1.5e-4`.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attnvec_dyn_split_f16kv_hd256_replays_at_the_live_position() {
+    let be = MetalBackend::new().expect("metal backend");
+    let split_kern = "attnvec_dyn_split_f16kv_hd256";
+    let reduce_kern = "attnvec_split_reduce_f32";
+    if let Err(why) = be.kernel_fits(split_kern, 256) {
+        infr_testkit::not_exercised(
+            "attnvec_dyn_split_f16kv_hd256_replays_at_the_live_position",
+            &why,
+        );
+        return;
+    }
+    if let Err(why) = be.kernel_fits(reduce_kern, 32) {
+        infr_testkit::not_exercised(
+            "attnvec_dyn_split_f16kv_hd256_replays_at_the_live_position",
+            &why,
+        );
+        return;
+    }
+    let hd = 256usize;
+    let nh = 4usize;
+    let nkv = 1usize;
+    let max_pos = 300usize;
+    let cap_rows = 320usize;
+    let len = cap_rows * nkv * hd;
+    let rope_x = rand_f32(hd, 1101);
+    let rope_w = vec![1.0f32; hd];
+    let q: Vec<f32> = rand_f32(nh * hd, 1102).iter().map(|x| 3.0 * x).collect();
+    let k = rand_f32(len, 1103);
+    let v = rand_f32(len, 1104);
+    let k_bytes = f16_bytes(&k);
+    let v_bytes = f16_bytes(&v);
+
+    let build = |pos: usize| {
+        let mut g = Graph::new();
+        let rx = g.input(TensorDesc::new(vec![1, 1, hd], DType::F32));
+        let rw = g.weight(TensorDesc::new(vec![hd], DType::F32));
+        let positions = g.input(TensorDesc::new(vec![1], DType::I32));
+        let roped = g.internal(TensorDesc::new(vec![1, 1, hd], DType::F32));
+        g.push(Op::QkNormRope {
+            x: rx,
+            weight: rw,
+            positions,
+            dst: roped,
+            rows: 1,
+            n_head: 1,
+            head_dim: hd as u32,
+            rope_dim: hd as u32,
+            theta: 1e4,
+            eps: 1e-6,
+            freq_factors: None,
+            x_stride: 0,
+            x_off: 0,
+            x_head_stride: 0,
+        });
+        let qt = g.input(TensorDesc::new(vec![1, nh, hd], DType::F32));
+        let kc = g.input(TensorDesc::new(vec![cap_rows, nkv, hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![cap_rows, nkv, hd], DType::F16));
+        let dst = g.output(TensorDesc::new(vec![1, nh, hd], DType::F32));
+        g.push(Op::Attention {
+            q: qt,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: 1,
+            kv_len: pos as u32 + 1,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask: AttnMask::Causal,
+            pos: pos as u32,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        (g, rx, rw, positions, qt, kc, vc, dst)
+    };
+
+    let (g, rx, rw, positions, qt, kc, vc, dst) = build(0);
+    let mb_rx = be.alloc(hd * 4, BufferUsage::Activations).unwrap();
+    let mb_rw = be.alloc(hd * 4, BufferUsage::Activations).unwrap();
+    let mb_p = be.alloc(4, BufferUsage::Activations).unwrap();
+    let mb_q = be.alloc(nh * hd * 4, BufferUsage::Activations).unwrap();
+    let mb_k = be.alloc(k_bytes.len(), BufferUsage::Activations).unwrap();
+    let mb_v = be.alloc(v_bytes.len(), BufferUsage::Activations).unwrap();
+    let mb_out = be.alloc(nh * hd * 4, BufferUsage::Activations).unwrap();
+    be.upload(mb_rx.as_ref(), &f32_bytes(&rope_x)).unwrap();
+    be.upload(mb_rw.as_ref(), &f32_bytes(&rope_w)).unwrap();
+    be.upload(mb_q.as_ref(), &f32_bytes(&q)).unwrap();
+    be.upload(mb_k.as_ref(), &k_bytes).unwrap();
+    be.upload(mb_v.as_ref(), &v_bytes).unwrap();
+    let mut binds = Bindings::new();
+    binds.bind(rx, mb_rx.as_ref());
+    binds.bind(rw, mb_rw.as_ref());
+    binds.bind(positions, mb_p.as_ref());
+    binds.bind(qt, mb_q.as_ref());
+    binds.bind(kc, mb_k.as_ref());
+    binds.bind(vc, mb_v.as_ref());
+    binds.bind(dst, mb_out.as_ref());
+
+    let plan = be.compile(&g).unwrap();
+    let cpu = CpuBackend::new();
+    let tol = 1e-5f32;
+    let mut worst = 0.0f32;
+    let mut first_fail: Option<String> = None;
+    be.observe_dispatches(true);
+    for (idx, pos) in [0usize, 0, 31, 32, max_pos].into_iter().enumerate() {
+        be.upload(mb_p.as_ref(), &i32_bytes(&[pos as i32])).unwrap();
+        be.execute(plan.as_ref(), &binds).unwrap();
+        be.sync().unwrap();
+        if idx == 0 {
+            be.assert_kernel_dispatched(split_kern);
+            be.assert_kernel_dispatched(reduce_kern);
+        } else {
+            be.assert_kernel_replayed(split_kern);
+            be.assert_kernel_replayed(reduce_kern);
+        }
+        let mut bytes = vec![0u8; nh * hd * 4];
+        be.download(mb_out.as_ref(), &mut bytes).unwrap();
+        let got = bytemuck::cast_slice::<u8, f32>(&bytes).to_vec();
+        let (cg, crx, crw, cp, cqt, ckc, cvc, cdst) = build(pos);
+        let cbound = vec![
+            (crx, f32_bytes(&rope_x)),
+            (crw, f32_bytes(&rope_w)),
+            (cp, i32_bytes(&[pos as i32])),
+            (cqt, f32_bytes(&q)),
+            (ckc, k_bytes.clone()),
+            (cvc, v_bytes.clone()),
+        ];
+        let want = run(&cpu, &cg, &cbound, cdst, nh * hd);
+        let mut case_worst = 0.0f32;
+        let mut nonfinite: Option<(usize, f32)> = None;
+        let mut worst_elem = (0usize, 0.0f32, 0.0f32);
+        for (i, (&w, &m)) in want.iter().zip(&got).enumerate() {
+            if !m.is_finite() {
+                if nonfinite.is_none() {
+                    nonfinite = Some((i, m));
+                }
+                continue;
+            }
+            let err = (w - m).abs() / w.abs().max(1.0);
+            if err > case_worst {
+                case_worst = err;
+                worst_elem = (i, w, m);
+            }
+        }
+        worst = worst.max(case_worst);
+        if let Some((i, m)) = nonfinite {
+            if first_fail.is_none() {
+                first_fail = Some(format!(
+                    "split-kv hd256 replay idx={idx} pos={pos} elem {i} is non-finite ({m})"
+                ));
+            }
+        } else if case_worst > tol && first_fail.is_none() {
+            let (i, w, m) = worst_elem;
+            first_fail = Some(format!(
+                "split-kv hd256 replay idx={idx} pos={pos} worst elem {i}: cpu={w} metal={m} rel_err={case_worst:.6e} > {tol:.1e}"
+            ));
+        }
+    }
+    be.observe_dispatches(false);
+    eprintln!("attnvec_dyn_split_f16kv_hd256_replays max_err={worst:.6e}");
+    if let Some(msg) = first_fail {
+        panic!("{msg}");
+    }
+}

@@ -32,9 +32,11 @@ turned out not to be this: it is the AMD Windows driver's `tanh`.
 - **Not exposed:** the per-row split-K decode and small-batch kernels walk only
   each row's live keys: `attn_partial.comp` clamps the chunk to
   `[max(base, lo), qpos1)` and `attn_decode.comp` loops over `[j0, j1)` inside
-  `[lo, kv_len)`. Metal's `attnvec_body`, `attnvec_q_body`, `attnflash_f16kv`,
-  `attnflash2_f16kv_t`, `attnflash2_f16kv_rego_t`, and `attnflash2_q8kv_t` skip
-  `pw == 0` on edge/diagonal blocks and decode blocks
-  (`crates/infr-metal/tests/parity/attention.rs`). The CPU attention
+  `[lo, kv_len)`. Metal's `attnvec_body`, `attnvec_split_body`,
+  `attnvec_q_body`, `attnflash_f16kv`, `attnflash2_f16kv_t`,
+  `attnflash2_f16kv_rego_t`, and `attnflash2_q8kv_t` skip `pw == 0` on
+  edge/diagonal blocks and decode blocks
+  (`crates/infr-metal/tests/parity/attention.rs`,
+  `crates/infr-metal/tests/parity/attention_decode_split.rs`). The CPU attention
   (`crates/infr-cpu/src/exec/attention.rs`, `attend`) scores and sums only
   `[lo, abs]` per query row.

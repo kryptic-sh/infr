@@ -1280,3 +1280,27 @@ mod buffer_owner {
         assert!(why.contains("another MetalBackend"), "{why}");
     }
 }
+
+#[test]
+fn decode_split_admits_only_undersubscribed_hd256_long_window_f16_decode() {
+    assert_eq!(decode_split_splits(true, 1, 1, 256, 0), Some(32));
+    assert_eq!(decode_split_splits(true, 1, 2, 256, 0), Some(16));
+    assert_eq!(decode_split_splits(true, 1, 4, 256, 0), Some(8));
+    assert_eq!(decode_split_splits(true, 1, 4, 256, 2048), Some(8));
+    assert_eq!(decode_split_splits(true, 1, 8, 256, 0), Some(4));
+    assert_eq!(decode_split_splits(true, 1, 8, 256, 4096), Some(4));
+
+    assert_eq!(decode_split_splits(false, 1, 4, 256, 0), None);
+    for rows in [0, 2, 4] {
+        assert_eq!(decode_split_splits(true, rows, 4, 256, 0), None);
+    }
+    for nh in [0, 9, 16, 32] {
+        assert_eq!(decode_split_splits(true, 1, nh, 256, 0), None);
+    }
+    for hd in [64, 128, 512] {
+        assert_eq!(decode_split_splits(true, 1, 4, hd, 0), None);
+    }
+    for window in [1, 50, 512, 2047] {
+        assert_eq!(decode_split_splits(true, 1, 4, 256, window), None);
+    }
+}

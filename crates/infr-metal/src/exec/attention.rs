@@ -48,31 +48,31 @@ impl AttnBidirParams {
 
 /// What the steps of the `Op::Attention` arm share: the shape as this execution reads it (the
 /// live position already applied) and the buffers every path binds.
-struct AttnCall<'a> {
-    rows: usize,
-    kv_len: usize,
-    nh: usize,
-    nkv: usize,
-    hd: usize,
-    scale: f32,
-    window: u32,
-    pos: u32,
-    cap_rows: u32,
+pub(super) struct AttnCall<'a> {
+    pub(super) rows: usize,
+    pub(super) kv_len: usize,
+    pub(super) nh: usize,
+    pub(super) nkv: usize,
+    pub(super) hd: usize,
+    pub(super) scale: f32,
+    pub(super) window: u32,
+    pub(super) pos: u32,
+    pub(super) cap_rows: u32,
     /// `(mask_type, mask_param)` for bidirectional masks routed to `ATTNSPLIT_CANVAS_KERNEL`;
     /// `None` for causal / causal sliding-window masks.
-    bidir_mask: Option<(u32, u32)>,
-    k_cache: TensorId,
-    v_cache: TensorId,
-    dst: TensorId,
-    kbuf: &'a crate::MetalBuffer,
-    vbuf: &'a crate::MetalBuffer,
-    bq: Arc<MtlBuffer>,
-    bd: Arc<MtlBuffer>,
+    pub(super) bidir_mask: Option<(u32, u32)>,
+    pub(super) k_cache: TensorId,
+    pub(super) v_cache: TensorId,
+    pub(super) dst: TensorId,
+    pub(super) kbuf: &'a crate::MetalBuffer,
+    pub(super) vbuf: &'a crate::MetalBuffer,
+    pub(super) bq: Arc<MtlBuffer>,
+    pub(super) bd: Arc<MtlBuffer>,
 }
 
 impl AttnCall<'_> {
     /// 1:1 layout with `struct AttnParams` in `shaders/attention.metal`.
-    fn params_bytes(&self) -> [u8; 36] {
+    pub(super) fn params_bytes(&self) -> [u8; 36] {
         let mut out = [0u8; 36];
         let words = [
             self.rows as u32,
@@ -575,6 +575,16 @@ impl MetalBackend {
         // every kv_len from 1 up. The usual shape routing below would bake this
         // token's kv_len into the kernel CHOICE, which is exactly what a replayed
         // tape can't have.
+        if self.try_attention_decode_split(
+            r,
+            a,
+            g.desc(k_cache).dtype == DType::F16,
+            &kbuf.raw,
+            &vbuf.raw,
+            Some(&posbuf),
+        )? {
+            return Ok(());
+        }
         let kern = dyn_attnvec_kern(g.desc(k_cache).dtype, hd);
         let nsg = attnvec_nsg(hd);
         let pso = self.pipelines.get(kern)?;
@@ -1113,6 +1123,9 @@ impl MetalBackend {
             (K::Split32, false) => "attnsplit32_f32",
             (K::Plain, false) => "attention_f32",
         };
+        if vec && self.try_attention_decode_split(r, a, f16, k_raw, v_raw, None)? {
+            return Ok(());
+        }
         let pso = self.pipelines.get(kern)?;
         let p = a.params_bytes();
         if flash {

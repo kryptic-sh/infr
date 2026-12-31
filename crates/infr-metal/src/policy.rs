@@ -217,6 +217,41 @@ pub fn select_attention<E>(
     Ok(AttnKernel::Plain)
 }
 
+/// Shortest sliding window admitted by the multi-threadgroup `hd = 256` decode split-KV kernels
+/// (`attnvec_split_f16kv_hd256` / `attnvec_dyn_split_f16kv_hd256`). Shorter windows stay on the
+/// single-threadgroup `attnvec` kernel, whose cache slice is small enough that launching extra
+/// split threadgroups plus the reduction pass costs more than it saves.
+pub const DECODE_SPLIT_MIN_WINDOW: usize = 2048;
+
+/// Target threadgroup count (`n_head * n_splits`) for the `hd = 256` decode split-KV kernels.
+pub const DECODE_SPLIT_TARGET_TGS: usize = 32;
+
+/// Number of KV splits for a decode launch routed to `attnvec_split_f16kv_hd256` /
+/// `attnvec_dyn_split_f16kv_hd256`, or `None` when the launch stays on the single-threadgroup
+/// vector kernel.
+///
+/// Only under-subscribed single-row `f16` `head_dim = 256` launches (`1 <= n_head <= 8`) with
+/// full causal context (`window == 0`) or a long sliding window (`window >= 2048`) split.
+/// Returns `n_splits` in `2..=32` (at least 2 splits so the reduction kernel always pays for an
+/// actual split).
+pub fn decode_split_splits(
+    f16: bool,
+    rows: usize,
+    n_head: usize,
+    head_dim: usize,
+    window: usize,
+) -> Option<usize> {
+    if !f16
+        || rows != 1
+        || head_dim != 256
+        || !(1..=8).contains(&n_head)
+        || (window > 0 && window < DECODE_SPLIT_MIN_WINDOW)
+    {
+        return None;
+    }
+    Some((DECODE_SPLIT_TARGET_TGS / n_head).clamp(2, 32))
+}
+
 /// Minimum `kv_len` for the 4-query-row tiled bidirectional `hd > 256` kernel
 /// (`attention_canvas_hd512_q4_f16kv`). Below this length, the f16 K/V cache is already
 /// L2-resident (~138 KiB at `kv_len = 135`, `n_kv = 1`, `hd = 512`), so the 8-way split kernel

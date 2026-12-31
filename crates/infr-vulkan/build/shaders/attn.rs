@@ -1544,6 +1544,20 @@ pub(super) const NC_FA: &[Entry] = &[
         "attn_nc_fa_bidir_hd512",
         &["-DHD_MAX=512", "-DBIDIR"],
     ),
+    // Tiled bidirectional builds for the Canvas mask (host: `kernels::attn_nc_fa_bidir_tiled`):
+    // the base bidirectional tile's head-dim ceiling widened to share one staged K/V stream over
+    // 64 canvas rows (hd<=256) or 32 (hd>256), both without `Q_ONCE`. Output bit-identical to
+    // the base bidirectional build on Canvas.
+    (
+        "attn_nc_fa",
+        "attn_nc_fa_bidir_hd256_r64",
+        &["-DHD_MAX=256", "-DBIDIR", "-DROWS64"],
+    ),
+    (
+        "attn_nc_fa",
+        "attn_nc_fa_bidir_hd512_r32",
+        &["-DHD_MAX=512", "-DBIDIR", "-DROWS32"],
+    ),
     ("attn_nc_fa", "attn_nc_fa_hd128_sinks", &["-DSINKS"]),
     (
         "attn_nc_fa",

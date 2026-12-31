@@ -486,6 +486,37 @@ pub(super) const PARAMS: &[Param] = &[
     },
     Param {
         family: "attn_nc_fa",
+        name: "canvas_tile",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "a Canvas-mask bidirectional non-coopmat flash prefill (attn_nc_fa) launch takes the \
+              wider row tile (the _r64 build over head dim 129..=256, the _r32 build over \
+              257..=512), so one staged K/V stream serves twice the canvas rows: requires a \
+              whole tiled tile's rows, attn_nc_fa.canvas_min_kv+ keys and a device whose shared \
+              memory holds the tile, and the output is bit-identical to the base tile; every \
+              other bidirectional mask keeps the base tile",
+        rule: "false (a row turns it on where it is measured faster)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.attn_nc_fa_canvas_tile),
+        set: |t, _, v| t.attn_nc_fa_canvas_tile = v.flag(),
+    },
+    Param {
+        family: "attn_nc_fa",
+        name: "canvas_min_kv",
+        kind: Kind::Host,
+        ty: uint(0, USIZE),
+        axis: Axis::None,
+        doc: "fewest cached keys at which a Canvas-mask bidirectional non-coopmat flash prefill \
+              (attn_nc_fa) launch takes the wider row tile (attn_nc_fa.canvas_tile); below it \
+              the launch keeps the base tile",
+        rule: "1024",
+        default: |_, _| Value::Uint(1024),
+        get: |t, _| Value::Uint(t.attn_nc_fa_canvas_min_kv as u64),
+        set: |t, _, v| t.attn_nc_fa_canvas_min_kv = v.usize(),
+    },
+    Param {
+        family: "attn_nc_fa",
         name: "min_head_rows",
         kind: Kind::Host,
         ty: uint(0, USIZE),

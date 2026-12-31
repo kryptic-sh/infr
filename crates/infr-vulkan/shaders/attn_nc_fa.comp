@@ -11,7 +11,8 @@
 //  • NO subgroup ops anywhere — reductions go through shared memory, and no layout depends on
 //    gl_SubgroupSize (Arc enumerates 8-32; ANV may pick any).
 //  • SMALL row tile: BM=32 (16 for the hd=512 build) × BN=64 kv block, 256 threads; the GQA
-//    builds can take BM=64 (`-DROWS64`, `attn_nc_fa.rows`), which needs more than 32 KB.
+//    builds can take BM=64 (`-DROWS64`, `attn_nc_fa.rows`), and a bidirectional build can take
+//    the wider Canvas tile (BM=64 at hd≤256, BM=32 at hd=512), which needs more than 32 KB.
 //  • Shared within the 32 KB every Vulkan device guarantees (`maxComputeSharedMemorySize`), except
 //    the gated ROWS64 builds (above): K and V are staged as the f16 bits they arrive as (a uvec2
 //    per 4 dims, so the module needs no f16 capability) and widened to f32 where they are read
@@ -69,6 +70,15 @@
 // are per element and do not depend on how many rows a thread holds. Shared memory is above the
 // 32 KB every device guarantees: the host (`kernels::attn_nc_fa_rows`) takes this build only where
 // `maxComputeSharedMemorySize` covers it.
+//
+// Tiled bidirectional builds (`-DBIDIR -DROWS64` at hd≤256, `-DBIDIR -DROWS32` at hd>256, no
+// `Q_ONCE`): the Canvas mask gives every row the same `[lo, kv_len)` range, so a tile of 64 (or
+// 32, at the hd=512 ceiling) canvas rows shares one staged K/V stream and halves the key loads a
+// row amortizes. Each row's arithmetic is unchanged and Canvas blocks fold where the base tile's
+// do (mask_type 0 has no per-row range), so the output is bit-identical to the base tile. Other
+// bidirectional masks (per-row ranges) would fold at different blocks, and the host keeps them on
+// the base tile. The Canvas launch gates these builds on kv_len (`attn_nc_fa.canvas_min_kv`) and
+// the device's shared memory (`kernels::attn_nc_fa_bidir_tiled`).
 // Q/K/V f16, O f32. hd%4 (vec4 loads), hd ≤ HD_MAX. q/dst rows NOT required padded: q rows ≥
 // q_len stage as zeros and dst pad rows are never written (no Internal-buffer requirement).
 // KV dtype scope: f16 only — at prefill rows>1 the adapter already dequants q8/block-quant KV
@@ -104,10 +114,18 @@
 #if HD_K_MAX > 256
 #error ROWS64 is not built for hd>256
 #endif
-#ifndef GQA_G
-#error ROWS64 needs GQA_G: a one-head 64-row tile spans two window bases
+#if !defined(GQA_G) && !defined(BIDIR)
+#error ROWS64 needs GQA_G or BIDIR: a one-head 64-row causal tile spans two window bases
 #endif
 #define BM 64u
+#elif defined(ROWS32)
+#if HD_K_MAX <= 256
+#error ROWS32 is built only for hd>256
+#endif
+#if !defined(GQA_G) && !defined(BIDIR)
+#error ROWS32 needs GQA_G or BIDIR
+#endif
+#define BM 32u
 #else
 #define BM BM_ONE
 #endif
@@ -129,9 +147,10 @@ const uint THREADS = 256u;
 const uint KC = 32u;            // dims per QK chunk
 const uint VC = 64u;            // dims per PV chunk
 const uint QP4 = KC / 4u + 1u;  // uvec2 pitch (4 dims) of a K chunk row (+1 spreads banks)
-#if (HD_K_MAX == 128 || HD_K_MAX == 512) && !defined(UNEQUAL_KV)
+#if (HD_K_MAX == 128 || HD_K_MAX == 512) && !defined(UNEQUAL_KV) && !defined(ROWS32)
 // The tile's whole Q fits next to the f16 K/V buffer within the shared memory budget of this
-// build; the hd=256 and unequal 576/512 builds would exceed 32 KiB, so they keep the per-block chunk.
+// build; the hd=256 and unequal 576/512 builds would exceed 32 KiB, and so would the tiled
+// hd=512 (`ROWS32`) build once Q is staged whole, so they keep the per-block chunk.
 #define Q_ONCE
 #endif
 #ifdef Q_ONCE

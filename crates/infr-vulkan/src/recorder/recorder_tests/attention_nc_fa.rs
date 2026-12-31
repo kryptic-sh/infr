@@ -1177,3 +1177,297 @@ fn attention_prefill_nc_fa_bench() {
         );
     }
 }
+
+/// One canvas-mask (`AttnMask::Canvas`) bidirectional `attn_nc_fa` launch: `(rows, kv_len, nh,
+/// nkv, hd)`; the query rows are the canvas rows at the end of the context.
+type CanvasShape = (usize, usize, usize, usize, usize);
+
+/// Uploads `q`/`k`/`v` f16 for one [`CanvasShape`], records one bidirectional `attn_nc_fa`
+/// dispatch on `be` under `mask_type`/`mask_param`, and returns the f32 output.
+fn nc_fa_bidir_dispatch(
+    be: &VulkanBackend,
+    (rows, kv_len, nh, nkv, hd): CanvasShape,
+    mask_type: u32,
+    mask_param: u32,
+) -> Vec<f32> {
+    let synth = |n: usize, salt: usize| -> Vec<f32> {
+        (0..n)
+            .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
+            .collect()
+    };
+    let (q, k, v) = (
+        r16(&synth(rows * nh * hd, 1)),
+        r16(&synth(kv_len * nkv * hd, 2)),
+        r16(&synth(kv_len * nkv * hd, 3)),
+    );
+    let (bq, bk, bv) = (upf16(be, &q), upf16(be, &k), upf16(be, &v));
+    let out = be
+        .alloc(rows * nh * hd * 4, BufferUsage::Readback)
+        .unwrap();
+    let rec = be.recorder().unwrap();
+    rec.attention_prefill_nc_fa_bidir_impl(
+        bq.as_ref(),
+        bk.as_ref(),
+        bv.as_ref(),
+        out.as_ref(),
+        rows,
+        kv_len,
+        nh,
+        nkv,
+        hd,
+        kv_len - rows,
+        mask_type,
+        mask_param,
+        1.0,
+        kv_len * nkv * hd,
+    );
+    rec.finish().unwrap();
+    let mut bytes = vec![0u8; rows * nh * hd * 4];
+    be.download(out.as_ref(), &mut bytes).unwrap();
+    bytemuck::cast_slice(&bytes).to_vec()
+}
+
+/// A backend whose tuning forces `attn_nc_fa.canvas_tile` to `tile` and
+/// `attn_nc_fa.canvas_min_kv` to `min_kv`.
+fn nc_fa_bidir_backend(tile: bool, min_kv: &str) -> VulkanBackend {
+    let cfg = infr_testkit::gpu_env::env_config_with_tune(&[
+        (
+            "attn_nc_fa.canvas_tile",
+            if tile { "true" } else { "false" },
+        ),
+        ("attn_nc_fa.canvas_min_kv", min_kv),
+    ]);
+    let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
+    assert_eq!(be.tuning().attn_nc_fa_canvas_tile, tile);
+    assert_eq!(be.tuning().attn_nc_fa_canvas_min_kv, min_kv.parse().unwrap());
+    be
+}
+
+/// The tiled Canvas bidirectional `attn_nc_fa` builds (`_r64` over hd 256, `_r32` over hd 512)
+/// share one staged K/V stream over the tile's rows without changing any row's sums, so on one
+/// device and one input they agree with the base tiles bit for bit, over canvas shapes with
+/// partial tiles, `lo` offsets and shallow-to-deep kv lengths. It also checks which builds each
+/// backend ran, and that a non-Canvas bidirectional mask keeps the base build with the tile on.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn attention_prefill_nc_fa_bidir_tiled_is_bit_identical() {
+    let base = nc_fa_bidir_backend(false, "0");
+    let tiled = nc_fa_bidir_backend(true, "0");
+    const SHAPES: &[CanvasShape] = &[
+        (256, 264, 16, 8, 256),
+        (256, 520, 16, 8, 256),
+        (256, 1024, 16, 8, 256),
+        (128, 520, 8, 4, 256),
+        (64, 264, 8, 2, 256),
+        (100, 300, 8, 2, 256),
+        (96, 400, 8, 2, 256),
+        (256, 264, 16, 2, 512),
+        (256, 520, 16, 2, 512),
+        (256, 1024, 16, 2, 512),
+        (64, 264, 16, 2, 512),
+        (100, 300, 8, 2, 512),
+    ];
+    for &shape in SHAPES {
+        let (rows, kv_len, ..) = shape;
+        for lo in [0, (kv_len - rows) / 2] {
+            let want = nc_fa_bidir_dispatch(&base, shape, 0, lo as u32);
+            let got = nc_fa_bidir_dispatch(&tiled, shape, 0, lo as u32);
+            let mismatch = got
+                .iter()
+                .zip(&want)
+                .position(|(a, b)| a.to_bits() != b.to_bits());
+            let ndiff = got
+                .iter()
+                .zip(&want)
+                .filter(|(a, b)| a.to_bits() != b.to_bits())
+                .count();
+            assert_eq!(
+                mismatch, None,
+                "attn_nc_fa_bidir {shape:?} lo {lo}: the tiled build differs from the base at \
+                 element {mismatch:?} ({ndiff} of {} differ)",
+                got.len()
+            );
+        }
+    }
+    let built = nc_fa_built(&tiled);
+    for name in ["attn_nc_fa_bidir_hd256_r64", "attn_nc_fa_bidir_hd512_r32"] {
+        assert!(
+            built.contains(&name),
+            "tiled backend: {name} never ran: {built:?}"
+        );
+    }
+    let base_built = nc_fa_built(&base);
+    assert!(
+        base_built
+            .iter()
+            .all(|n| !n.ends_with("_r64") && !n.ends_with("_r32")),
+        "the base backend ran a tiled build: {base_built:?}"
+    );
+    // Every non-Canvas bidirectional mask keeps the base build with the tile switch on.
+    for (shape, base_name) in [
+        ((256, 520, 16, 8, 256), "attn_nc_fa_bidir_hd256"),
+        ((256, 520, 16, 2, 512), "attn_nc_fa_bidir_hd512"),
+    ] {
+        let fresh = nc_fa_bidir_backend(true, "0");
+        for (mask_type, mask_param) in [(1u32, 16u32), (2, 8.0f32.to_bits()), (3, 16)] {
+            nc_fa_bidir_dispatch(&fresh, shape, mask_type, mask_param);
+        }
+        assert_eq!(
+            nc_fa_built(&fresh),
+            [base_name],
+            "{shape:?}: a non-Canvas bidirectional mask took a tiled build"
+        );
+    }
+}
+
+/// Which build and grid a bidirectional `attn_nc_fa` launch dispatches: the Canvas tile switch
+/// and `attn_nc_fa.canvas_min_kv` pick the tiled `_r64`/`_r32` builds twice the rows a
+/// workgroup, halving the workgroups, while a shallower kv length, a partial tile, a non-Canvas
+/// mask and hd 128 keep the base build. Read from the dispatches the recorder issued.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn attention_prefill_nc_fa_bidir_tile_takes_the_canvas_gate() {
+    let be = nc_fa_bidir_backend(true, "512");
+    let dispatched = |shape: CanvasShape, mask_type: u32, mask_param: u32| {
+        let (_, grids) = crate::recorder::capture_test_grids(|| {
+            nc_fa_bidir_dispatch(&be, shape, mask_type, mask_param)
+        });
+        grids
+    };
+    // hd=256: base 32-row tiles = ceil(256/32)*16 = 128 workgroups; tiled 64-row = 4*16 = 64.
+    assert_eq!(
+        dispatched((256, 264, 16, 8, 256), 0, 0),
+        [("attn_nc_fa_bidir_hd256", [128, 1, 1])]
+    );
+    assert_eq!(
+        dispatched((256, 520, 16, 8, 256), 0, 0),
+        [("attn_nc_fa_bidir_hd256_r64", [64, 1, 1])]
+    );
+    // hd=512: base 16-row tiles = ceil(256/16)*16 = 256 workgroups; tiled 32-row = 8*16 = 128.
+    assert_eq!(
+        dispatched((256, 264, 16, 2, 512), 0, 0),
+        [("attn_nc_fa_bidir_hd512", [256, 1, 1])]
+    );
+    assert_eq!(
+        dispatched((256, 520, 16, 2, 512), 0, 0),
+        [("attn_nc_fa_bidir_hd512_r32", [128, 1, 1])]
+    );
+    // A non-Canvas mask, fewer rows than a tiled tile, and a head dim with no tiled build keep
+    // the base tile even at depth.
+    assert_eq!(
+        dispatched((256, 520, 16, 8, 256), 1, 16),
+        [("attn_nc_fa_bidir_hd256", [128, 1, 1])]
+    );
+    assert_eq!(
+        dispatched((32, 520, 8, 2, 256), 0, 0),
+        [("attn_nc_fa_bidir_hd256", [8, 1, 1])]
+    );
+    assert_eq!(
+        dispatched((256, 1024, 8, 4, 128), 0, 0),
+        [("attn_nc_fa_bidir_hd128", [64, 1, 1])]
+    );
+}
+
+/// One `attn_nc_fa_bidir` microbenchmark cell: `(label, rows, kv_len, nh, nkv, hd, lo)`; the
+/// canvas rows sit at the end of the context (`pos = kv_len - rows`) under the Canvas mask
+/// over `[lo, kv_len)`.
+type NcFaBidirBenchCell = (&'static str, usize, usize, usize, usize, usize, usize);
+
+/// The bidirectional microbenchmark's cells: the DiffusionGemma canvas shapes (256 canvas rows,
+/// 16 query heads; the sliding-window layers hd=256 over 8 KV heads, the global layers hd=512
+/// over 2) at a shallow prompt (`P = 8`), a grown context and the deep global span, plus a
+/// sliding-window layer at depth (window 1024, prompt 3840).
+const NC_FA_BIDIR_BENCH_CELLS: &[NcFaBidirBenchCell] = &[
+    ("dg-swa hd256 kv264", 256, 264, 16, 8, 256, 0),
+    ("dg-swa hd256 kv520", 256, 520, 16, 8, 256, 0),
+    ("dg-swa hd256 kv1024", 256, 1024, 16, 8, 256, 0),
+    ("dg-swa hd256 kv4096 lo2817", 256, 4096, 16, 8, 256, 2817),
+    ("dg-global hd512 kv264", 256, 264, 16, 2, 512, 0),
+    ("dg-global hd512 kv520", 256, 520, 16, 2, 512, 0),
+    ("dg-global hd512 kv1024", 256, 1024, 16, 2, 512, 0),
+    ("dg-global hd512 kv4096", 256, 4096, 16, 2, 512, 0),
+];
+
+/// Times `attention_prefill_nc_fa_bidir_impl` on [`NC_FA_BIDIR_BENCH_CELLS`] and prints, per
+/// cell, the median wall time of one dispatch in its own submit (after a warm-up dispatch) and
+/// the rate over the live keys `[lo, kv_len)`. The wall time covers creating the recorder,
+/// recording, submitting and waiting on the fence as well as the kernel. The work bound is off
+/// (`submit.budget_ms = 0`) so each dispatch runs whole; other tuning comes from the
+/// environment (`INFR_TUNE`), which is how two builds are compared. A measurement, not a
+/// check: it asserts nothing.
+#[test]
+#[ignore = "requires a Vulkan GPU; a microbenchmark"]
+fn attention_prefill_nc_fa_bidir_bench() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
+    let cfg = infr_testkit::gpu_env::env_config_with_tune(&[("submit.budget_ms", "0")]);
+    let be = VulkanBackend::new_with(std::sync::Arc::new(cfg)).unwrap();
+    println!(
+        "attn_nc_fa_bidir bench on {} ({} CU), canvas_tile={} canvas_min_kv={}",
+        be.caps().name,
+        be.caps().compute_units,
+        be.tuning().attn_nc_fa_canvas_tile,
+        be.tuning().attn_nc_fa_canvas_min_kv,
+    );
+    println!(
+        "ms: wall time of record + submit + fence wait for one dispatch (host overhead included); \
+         rate: 4 * rows * live_keys * hd * nh FLOPs; median of the timed runs"
+    );
+    for &(label, rows, kv_len, nh, nkv, hd, lo) in NC_FA_BIDIR_BENCH_CELLS {
+        let synth = |n: usize, salt: usize| -> Vec<f32> {
+            (0..n)
+                .map(|i| (((i * 13 + salt) % 29) as f32 - 14.0) * 0.05)
+                .collect()
+        };
+        let bits = |v: &[f32]| -> Vec<u16> {
+            v.iter()
+                .map(|&x| half::f16::from_f32(x).to_bits())
+                .collect()
+        };
+        let up = |v: &[u16], usage| {
+            let b = be.alloc(v.len() * 2, usage).unwrap();
+            be.upload(b.as_ref(), bytemuck::cast_slice(v)).unwrap();
+            b
+        };
+        let bq = up(&bits(&synth(rows * nh * hd, 1)), BufferUsage::Activations);
+        let bk = up(&bits(&synth(kv_len * nkv * hd, 2)), BufferUsage::KvCache);
+        let bv = up(&bits(&synth(kv_len * nkv * hd, 3)), BufferUsage::KvCache);
+        let out = be
+            .alloc(rows * nh * hd * 4, BufferUsage::Activations)
+            .unwrap();
+        let once = || {
+            let rec = be.recorder().unwrap();
+            let t0 = std::time::Instant::now();
+            rec.attention_prefill_nc_fa_bidir_impl(
+                bq.as_ref(),
+                bk.as_ref(),
+                bv.as_ref(),
+                out.as_ref(),
+                rows,
+                kv_len,
+                nh,
+                nkv,
+                hd,
+                kv_len - rows,
+                0,
+                lo as u32,
+                0.0,
+                kv_len * nkv * hd,
+            );
+            rec.finish().unwrap();
+            t0.elapsed().as_secs_f64() * 1e3
+        };
+        once();
+        let mut ms: Vec<f64> = (0..5).map(|_| once()).collect();
+        ms.sort_by(f64::total_cmp);
+        let med = ms[2];
+        let live = kv_len - lo;
+        let gflop = 4.0 * (rows * live * hd * nh) as f64 / 1e9;
+        let rate = gflop / (med / 1e3);
+        println!(
+            "{label:<28} rows {rows:>4} kv {kv_len:>5} lo {lo:>5}: {med:>9.2} ms  \
+             {rate:>7.1} GFLOP/s  (runs {ms:.2?})"
+        );
+    }
+}

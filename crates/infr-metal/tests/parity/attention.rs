@@ -332,6 +332,292 @@ fn attention_flash2_hd256_matches_reference() {
     assert_parity(&g, &bound, dst, rows * nh * hd, 5e-3);
 }
 
+// Partial final query tile (rows = 13: one full 8-row tile + one 5-row partial tile) across all
+// three cooperative flash head dims, including sliding-window, past-causal tail rows inside the
+// loaded 8-key fragment, and 8-row causal/window diagonal masked non-finite V on the
+// register-resident `attnflash2_f16kv_hd64` path.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_flash2_partial_tile_register_acc_parity() {
+    let (rows, kv_len, nh, nkv, pos) = (13usize, 200usize, 16usize, 4usize, 187usize);
+    let mtl = MetalBackend::new().expect("metal backend");
+    let cpu = CpuBackend::new();
+    // Tight bounds (~8x the f16-operand error here) so dropping even one live key fails.
+    for (idx, (hd, kernel, mask, tol)) in [
+        (
+            64usize,
+            "attnflash2_f16kv_hd64",
+            AttnMask::Causal,
+            1.5e-4f32,
+        ),
+        (
+            64usize,
+            "attnflash2_f16kv_hd64",
+            AttnMask::SlidingWindow(96),
+            1.5e-4f32,
+        ),
+        (
+            128usize,
+            "attnflash2_f16kv_hd128",
+            AttnMask::Causal,
+            1e-4f32,
+        ),
+        (
+            256usize,
+            "attnflash2_f16kv_hd256",
+            AttnMask::Causal,
+            1e-4f32,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+        let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        g.push(Op::Attention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask,
+            pos: pos as u32,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        let seed = 410 + idx as u64 * 10;
+        let bound = vec![
+            (q, f32_bytes(&rand_f32(rows * nh * hd, seed))),
+            (kc, f16_bytes(&rand_f32(kv_len * nkv * hd, seed + 1))),
+            (vc, f16_bytes(&rand_f32(kv_len * nkv * hd, seed + 2))),
+        ];
+        let out_n = rows * nh * hd;
+        mtl.observe_dispatches(true);
+        let got = run(&mtl, &g, &bound, dst, out_n);
+        mtl.assert_kernel_dispatched(kernel);
+        mtl.observe_dispatches(false);
+        let want = run(&cpu, &g, &bound, dst, out_n);
+        assert_close(
+            &want,
+            &got,
+            tol,
+            &format!("hd={hd} mask={mask:?} ({kernel})"),
+        );
+    }
+
+    // Verify masked non-finite V rows cannot contaminate live rows on the hd=64 register path.
+    // Using rows = 11, pos = 187 sets hi_max = 198 inside block ic = 192, so Q*K^T actually loads
+    // the masked tail keys 198..200 in the same 8-key fragment as the partial tile's live keys.
+    let (hd, tail_rows, cache_rows) = (64usize, 11usize, 200usize);
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![tail_rows, nh, hd], DType::F32));
+    let kc = g.input(TensorDesc::new(vec![cache_rows, nkv, hd], DType::F16));
+    let vc = g.input(TensorDesc::new(vec![cache_rows, nkv, hd], DType::F16));
+    let dst = g.output(TensorDesc::new(vec![tail_rows, nh, hd], DType::F32));
+    g.push(Op::Attention {
+        q,
+        k_cache: kc,
+        v_cache: vc,
+        dst,
+        rows: tail_rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale: 1.0 / (hd as f32).sqrt(),
+        mask: AttnMask::SlidingWindow(96),
+        pos: pos as u32,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    let q_bytes = f32_bytes(&rand_f32(tail_rows * nh * hd, 450));
+    let k_bytes = f16_bytes(&rand_f32(cache_rows * nkv * hd, 451));
+    let v_base = rand_f32(cache_rows * nkv * hd, 452);
+    let dead: Vec<usize> = (64..92).chain(198..200).collect();
+    let make_v = |plant: f32| {
+        let mut v = v_base.clone();
+        for &row in &dead {
+            let start = row * nkv * hd;
+            v[start..start + nkv * hd].fill(plant);
+        }
+        f16_bytes(&v)
+    };
+    let tail_out_n = tail_rows * nh * hd;
+    for plant in [f32::INFINITY, f32::NAN] {
+        let bound = vec![
+            (q, q_bytes.clone()),
+            (kc, k_bytes.clone()),
+            (vc, make_v(plant)),
+        ];
+        mtl.observe_dispatches(true);
+        let got = run(&mtl, &g, &bound, dst, tail_out_n);
+        mtl.assert_kernel_dispatched("attnflash2_f16kv_hd64");
+        mtl.observe_dispatches(false);
+        assert!(
+            got.iter().all(|x| x.is_finite()),
+            "hd=64 partial tile planted {plant}: non-finite output"
+        );
+        let want = run(&cpu, &g, &bound, dst, tail_out_n);
+        assert_close(
+            &want,
+            &got,
+            1.5e-4,
+            &format!("hd=64 nonfinite plant={plant}"),
+        );
+    }
+    let a = run(
+        &mtl,
+        &g,
+        &[
+            (q, q_bytes.clone()),
+            (kc, k_bytes.clone()),
+            (vc, make_v(0.5)),
+        ],
+        dst,
+        tail_out_n,
+    );
+    let b = run(
+        &mtl,
+        &g,
+        &[(q, q_bytes), (kc, k_bytes), (vc, make_v(-0.25))],
+        dst,
+        tail_out_n,
+    );
+    for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+        assert!(x.is_finite() && y.is_finite(), "elem {i} non-finite");
+        assert_eq!(x.to_bits(), y.to_bits(), "elem {i} moved on dead V change");
+    }
+
+    // 8-row diagonal non-finite V isolation on hd=64: each planted key is live for exactly one
+    // row in tile 1 and masked for the other seven rows in that same tile.
+    let diag_cases = [
+        (
+            "hd=64 causal diagonal (key 199 live only for row 15)",
+            AttnMask::Causal,
+            199usize,
+            0usize..15,
+            15usize,
+            460u64,
+        ),
+        (
+            "hd=64 window diagonal (key 129 live only for row 8)",
+            AttnMask::SlidingWindow(64),
+            129usize,
+            9usize..16,
+            8usize,
+            470u64,
+        ),
+    ];
+    for (what, mask, planted_key, clean_rows, live_row, seed) in diag_cases {
+        let (d_rows, d_kv_len, d_pos, d_cache_rows) = (16usize, 200usize, 184usize, 208usize);
+        let mut dg = Graph::new();
+        let dq = dg.input(TensorDesc::new(vec![d_rows, nh, hd], DType::F32));
+        let dkc = dg.input(TensorDesc::new(vec![d_cache_rows, nkv, hd], DType::F16));
+        let dvc = dg.input(TensorDesc::new(vec![d_cache_rows, nkv, hd], DType::F16));
+        let ddst = dg.output(TensorDesc::new(vec![d_rows, nh, hd], DType::F32));
+        dg.push(Op::Attention {
+            q: dq,
+            k_cache: dkc,
+            v_cache: dvc,
+            dst: ddst,
+            rows: d_rows as u32,
+            kv_len: d_kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask,
+            pos: d_pos as u32,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        let dq_bytes = f32_bytes(&rand_f32(d_rows * nh * hd, seed));
+        let dk_bytes = f16_bytes(&rand_f32(d_cache_rows * nkv * hd, seed + 1));
+        let dv_base = rand_f32(d_cache_rows * nkv * hd, seed + 2);
+        let make_dv = |plant: f32| {
+            let mut v = dv_base.clone();
+            let start = planted_key * nkv * hd;
+            v[start..start + nkv * hd].fill(plant);
+            f16_bytes(&v)
+        };
+        let d_out_n = d_rows * nh * hd;
+        let row_elems = nh * hd;
+        for plant in [f32::INFINITY, f32::NAN] {
+            let bound = vec![
+                (dq, dq_bytes.clone()),
+                (dkc, dk_bytes.clone()),
+                (dvc, make_dv(plant)),
+            ];
+            mtl.observe_dispatches(true);
+            let got = run(&mtl, &dg, &bound, ddst, d_out_n);
+            mtl.assert_kernel_dispatched("attnflash2_f16kv_hd64");
+            mtl.observe_dispatches(false);
+            let want = run(&cpu, &dg, &bound, ddst, d_out_n);
+            for r in clean_rows.clone() {
+                let lo = r * row_elems;
+                let hi = lo + row_elems;
+                assert!(
+                    got[lo..hi].iter().all(|x| x.is_finite()),
+                    "{what}: planted {plant}, clean row {r} became non-finite"
+                );
+                assert_close(
+                    &want[lo..hi],
+                    &got[lo..hi],
+                    1.5e-4,
+                    &format!("{what} r={r}"),
+                );
+            }
+            let l_lo = live_row * row_elems;
+            let l_hi = l_lo + row_elems;
+            assert!(
+                got[l_lo..l_hi].iter().any(|x| !x.is_finite()),
+                "{what}: planted {plant}, live row {live_row} stayed finite"
+            );
+        }
+        let a = run(
+            &mtl,
+            &dg,
+            &[
+                (dq, dq_bytes.clone()),
+                (dkc, dk_bytes.clone()),
+                (dvc, make_dv(0.5)),
+            ],
+            ddst,
+            d_out_n,
+        );
+        let b = run(
+            &mtl,
+            &dg,
+            &[(dq, dq_bytes), (dkc, dk_bytes), (dvc, make_dv(-0.25))],
+            ddst,
+            d_out_n,
+        );
+        for r in clean_rows {
+            let lo = r * row_elems;
+            let hi = lo + row_elems;
+            for (i, (x, y)) in a[lo..hi].iter().zip(&b[lo..hi]).enumerate() {
+                assert!(x.is_finite() && y.is_finite(), "{what} r={r} elem {i}");
+                assert_eq!(
+                    x.to_bits(),
+                    y.to_bits(),
+                    "{what} r={r} elem {i} moved on masked V change"
+                );
+            }
+        }
+    }
+}
+
 // hd=256 decode (gemma): the NSG=16 vector flash instantiation, sliding window active (gemma's
 // local layers decode with window clipping — the shape the sweep found on the split fallback).
 #[test]

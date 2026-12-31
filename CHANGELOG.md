@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_llama::seam::GreedyTail` gained `pub chain_declined: u64`** — the
+  steps a generation ran alone because no chain fitted yet (#225).
+- **`infr_vulkan::RecordedCmd::replay` and `replay_n` return the replay's host
+  time** (`Result<Duration>`) instead of `Result<()>` (#225).
 - **Removed `kernels.vulkan.gemm_warp` (`INFR_GEMM_WARP`),
   `kernels.vulkan.mmq_fallback` (`INFR_MMQ_FALLBACK`), `kernels.vulkan.f32_mrow`
   (`INFR_F32_MROW`), and `kernels.vulkan.f32_v4` (`INFR_F32_V4`)** — replaced by
@@ -1100,6 +1104,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Faster `head_dim = 64` Metal flash attention (`attnflash2_f16kv_hd64`)** —
+  keeps both `O` fragments in registers, pairs `Q·Kᵀ` loads, and uses separate
+  score/probability scratch buffers for a two-barrier loop (+5.5–5.6%
+  `pp512@d16k`, +7.0% `pp512@d32k` on Apple M3 Pro) (#228).
 - **One-read `dg_eb_sample` folded into the denoise step (DiffusionGemma S2)** —
   `Op::EbSample` now runs inside the denoise graph (one submit and one small
   readback per step, sampler buffers allocated once per session) and gained
@@ -1345,6 +1353,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A slow prompt no longer slows the reply after it on discrete GPUs** — a
+  prefill that kept the GPU busy for over a second made every later decode step
+  run in several submits and ended chained decode for the rest of the process.
+  Decode is now split only when its own steps are that slow, and a chain holds
+  only as many steps as fit in half a second; integrated GPUs, slow discrete
+  ones and a set `submit.initial_dispatches` work as before. `infr bench`
+  reports the timed phase's cap (decode's for a decode-only run) (#225).
 - **Vulkan multi-GPU (`[multi]`) TP/EP all-reduce caching, Gemma-4 MoE EP grid
   sizing, and `dma-buf` P2P import** — cached `Arc<AllReduce>` across plans on
   `TensorParallelBackend` and `ExpertParallelBackend` (latching host-bounce on

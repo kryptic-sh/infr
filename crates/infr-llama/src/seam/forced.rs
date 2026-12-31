@@ -144,6 +144,10 @@ pub struct GraphShape {
     /// (Vulkan and Metal), which the CPU computes on the host unless told otherwise
     /// ([`infr_cpu::CpuBackend::with_canvas_in_graph`]).
     pub canvas_in_graph: bool,
+    /// Whether the graph-shape knob `kernels.exp_sparse_sc` was on: the in-graph
+    /// self-conditioning then holds `Op::ExpSparseSoft` instead of the dense softmax +
+    /// `sc_embT` GEMM, so an emulated reference has to build that graph too.
+    pub sparse_sc: bool,
     /// The prefill chunk height; `None` leaves the backend's own.
     pub ubatch: Option<usize>,
 }
@@ -156,26 +160,25 @@ impl GraphShape {
             combined_gu: caps.combined_gu,
             gated_rmsnorm: caps.gated_rmsnorm && ec.kernels.gated_rmsnorm,
             canvas_in_graph: runner::canvas_in_graph(be),
+            sparse_sc: ec.kernels.exp_sparse_sc,
             ubatch: Some(ubatch_rows(ec)),
         }
     }
 
     /// An emulated reference of a run of this shape, and the configuration to run it under (`ec`
-    /// at the run's prefill chunk height).
+    /// at the run's prefill chunk height, with the graph-shape knobs pinned to this shape).
     pub(crate) fn emulated_reference(
         self,
         ec: &std::sync::Arc<EngineConfig>,
         emulation: std::sync::Arc<infr_cpu::emulation::Emulation>,
     ) -> (std::sync::Arc<EngineConfig>, CpuBackend) {
-        let ec = match self.ubatch {
-            Some(rows) => {
-                let mut pinned = (**ec).clone();
-                pinned.device.ubatch = Some(rows);
-                pinned.device.ubatch_specified = true;
-                std::sync::Arc::new(pinned)
-            }
-            None => ec.clone(),
-        };
+        let mut pinned = (**ec).clone();
+        if let Some(rows) = self.ubatch {
+            pinned.device.ubatch = Some(rows);
+            pinned.device.ubatch_specified = true;
+        }
+        pinned.kernels.exp_sparse_sc = self.sparse_sc;
+        let ec = std::sync::Arc::new(pinned);
         let be = CpuBackend::reference_emulating(
             ec.clone(),
             emulation,

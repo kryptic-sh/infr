@@ -112,6 +112,22 @@ previous step's logits from the ping pair as Vulkan does. It emulates what the
 report files of the step, the projections and the attention; the softmax, the
 norms and the activation functions run in f32.
 
+The self-conditioning soft-embed has an experimental sparse path behind
+`kernels.exp_sparse_sc` (`INFR_EXP_SPARSE_SC`, off by default): the in-graph
+`Op::ExpSparseSoft` keeps each canvas row's top-`EXP_SPARSE_SC_K` (64)
+probabilities under the full-row softmax, gathers those embedding rows from a
+row-major f16 copy of `token_embd` and sums `p_k · E_k`, replacing the dense
+full-vocab softmax and `sc_embT` GEMM; the host CPU path's `diffusion_self_cond`
+takes the same sparse branch. It is not what the reference computes: a row's
+dropped probability mass times the largest embedding-row L2 norm bounds its
+sparse soft-embed error, and the runner logs `dropped_max` and `bound` every
+step the knob is on. The knob applies on every backend: Vulkan runs the
+`exp_sparse_sc` shader, the CPU runs the reference arithmetic, and Metal runs
+the host fallback (which decodes the f16 table to a cached f32 copy, ~2.9 GB for
+the 26B model, so the working-set guard trips on a Mac). The measurements and
+the bound are in
+[`plan/diffusion-gemma-beyond-vulkan.md`](../plan/diffusion-gemma-beyond-vulkan.md).
+
 **One ulp can flip a rounding in that reference.** The emulated canvas step
 follows the card to f32 rounding until a difference of one ulp flips a coarser
 rounding, f16 or int8, and as each step conditions on its own logits the gap

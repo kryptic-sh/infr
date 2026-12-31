@@ -63,6 +63,11 @@ pub(super) struct BuildArgs {
     pub(super) eb_sample: bool,
     // Also write the sampler's per-row `max z` and `Z` (`DecodeHandles::eb.max/z`).
     pub(super) eb_stats: bool,
+    // EXPERIMENTAL (`kernels.exp_sparse_sc`, off by default): build the in-graph
+    // self-conditioning with `Op::ExpSparseSoft` (row top-K probabilities + weighted embedding
+    // gather, writing the row dropped mass to `DecodeHandles::sc_dropped`) instead of the dense
+    // `Op::Softmax` + `sc_embT` GEMM. Only meaningful with `gpu_sc == Some(true)`.
+    pub(super) sparse_sc: bool,
 }
 
 /// What every build of one call reads: the model, the session's formats and sizes, and the
@@ -242,6 +247,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         copy_logits_to_host,
         eb_sample,
         eb_stats,
+        sparse_sc,
         ref layer_taps,
         ref shared_kv_tap,
         ..
@@ -437,6 +443,9 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         }),
     };
     let eps = c.rms_eps;
+    // The sparse SC plan's per-row dropped probability mass: an `Op::ExpSparseSoft` output the
+    // denoise call site reads back to report the error bound.
+    let sc_dropped = (gpu_sc == Some(true) && sparse_sc).then(|| g.output(f32d(batch)));
     let pro = PrologueCtx {
         c,
         batch,
@@ -465,7 +474,9 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         mp_w,
         pn_w,
         gpu_sc,
+        sparse_sc,
         sc_logits_in,
+        sc_dropped,
         self_cond: &self_cond,
         temp_inv_id,
         router_ones,
@@ -653,6 +664,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
             hy_v4_flash_engram_valid_in,
             sc_logits: sc_logits_in,
             sc_embt: self_cond.embt,
+            sc_dropped,
             temp_inv: temp_inv_id,
             logits,
             logits_host,

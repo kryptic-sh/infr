@@ -52,6 +52,7 @@ pub fn encode(f: &ForcedLogits) -> Result<Vec<u8>> {
     out.push(f.shape.combined_gu.into());
     out.push(f.shape.gated_rmsnorm.into());
     out.push(f.shape.canvas_in_graph.into());
+    out.push(f.shape.sparse_sc.into());
     match f.shape.ubatch {
         None => out.push(0),
         Some(rows) => {
@@ -119,6 +120,11 @@ pub fn decode(b: &[u8]) -> Result<ForcedLogits> {
         1 => true,
         t => bail!("canvas_in_graph byte {t}"),
     };
+    let sparse_sc = match r.take(1)?[0] {
+        0 => false,
+        1 => true,
+        t => bail!("sparse_sc byte {t}"),
+    };
     let ubatch = match r.take(1)?[0] {
         0 => None,
         1 => Some(r.usize()?),
@@ -164,6 +170,7 @@ pub fn decode(b: &[u8]) -> Result<ForcedLogits> {
             combined_gu,
             gated_rmsnorm,
             canvas_in_graph,
+            sparse_sc,
             ubatch,
         },
     })

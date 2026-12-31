@@ -776,6 +776,7 @@ fn build_model_graph_for_kv(
         shared_kv_tap: Vec::new(),
         eb_sample: false,
         eb_stats: false,
+        sparse_sc: false,
     };
     build_graph(&bx, args)
 }

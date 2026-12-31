@@ -37,6 +37,8 @@ pub mod progress;
 pub mod sampling;
 pub mod shutdown;
 pub mod simd;
+/// The experimental sparse self-conditioning arithmetic (`kernels.exp_sparse_sc`).
+pub mod sparse_sc;
 pub mod tensor;
 pub mod tier;
 

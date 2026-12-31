@@ -443,6 +443,7 @@ pub fn static_walk_live_positions(
             | Op::ArgmaxProb { .. }
             | Op::Sample { .. }
             | Op::EbSample { .. }
+            | Op::ExpSparseSoft { .. }
             | Op::EmbedGather { .. }
             | Op::GatherI32 { .. }
             | Op::Copy { .. }

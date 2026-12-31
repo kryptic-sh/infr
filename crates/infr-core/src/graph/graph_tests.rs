@@ -624,6 +624,23 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             v.extend(dst_z);
             v
         }
+        Op::ExpSparseSoft {
+            x,
+            table,
+            dst,
+            dst_dropped,
+            scale: _,
+            scale_buf,
+            rows: _,
+            vocab: _,
+            ne: _,
+            k: _,
+        } => {
+            let mut v = vec![x, table, dst];
+            v.extend(scale_buf);
+            v.extend(dst_dropped);
+            v
+        }
         Op::EmbedGather {
             ids,
             table,
@@ -1387,6 +1404,18 @@ fn every_op() -> Vec<Op> {
             rows: 0,
             n: 0,
         },
+        Op::ExpSparseSoft {
+            x: t(),
+            table: t(),
+            dst: t(),
+            dst_dropped: Some(t()),
+            scale: 1.0,
+            scale_buf: Some(t()),
+            rows: 0,
+            vocab: 0,
+            ne: 0,
+            k: 0,
+        },
         Op::EmbedGather {
             ids: t(),
             table: t(),
@@ -2120,6 +2149,80 @@ fn a_bad_eb_sample_geometry_is_refused() {
         (op(computed, out, None, None, 3, 8), "must be a graph input"),
     ] {
         let err = check_eb_sample(&g, &bad).expect_err(want);
+        assert!(err.contains(want), "{want:?} missing from: {err}");
+    }
+}
+
+/// `check_exp_sparse_soft` takes a good geometry and refuses each bad one by name: bad shapes or
+/// dtypes, an odd f16 table, a `k` outside `1..=min(vocab, EXP_SPARSE_SC_K)`.
+#[test]
+fn a_bad_exp_sparse_soft_geometry_is_refused() {
+    let mut g = Graph::new();
+    let f32d = |n| TensorDesc::new(vec![n], DType::F32);
+    let x = g.input(f32d(2 * 16));
+    let table = g.weight(TensorDesc::new(vec![16 * 8], DType::F16));
+    let odd_table = g.weight(TensorDesc::new(vec![16 * 9], DType::F16));
+    let f32_table = g.weight(f32d(16 * 8));
+    let dst = g.output(f32d(2 * 8));
+    let short_dst = g.output(f32d(2 * 7));
+    let dropped = g.output(f32d(2));
+    let short_dropped = g.output(f32d(1));
+    let scale_buf = g.input(f32d(1));
+    let scale_wrong = g.input(TensorDesc::new(vec![1], DType::F16));
+    let op = |table, dst, dst_dropped, scale_buf, rows, vocab, ne, k| Op::ExpSparseSoft {
+        x,
+        table,
+        dst,
+        dst_dropped: Some(dst_dropped),
+        scale: 1.0,
+        scale_buf: Some(scale_buf),
+        rows,
+        vocab,
+        ne,
+        k,
+    };
+    assert_eq!(
+        check_exp_sparse_soft(&g, &op(table, dst, dropped, scale_buf, 2, 16, 8, 4)),
+        Ok(())
+    );
+    for (bad, want) in [
+        (op(table, dst, dropped, scale_buf, 0, 16, 8, 4), "is empty"),
+        (op(table, dst, dropped, scale_buf, 2, 0, 8, 4), "is empty"),
+        (op(table, dst, dropped, scale_buf, 2, 16, 0, 4), "is empty"),
+        (
+            op(table, dst, dropped, scale_buf, 2, 16, 8, 0),
+            "k 0 is not in 1..=min(16, 64)",
+        ),
+        (
+            op(table, dst, dropped, scale_buf, 2, 16, 8, 17),
+            "k 17 is not in 1..=min(16, 64)",
+        ),
+        (
+            op(odd_table, dst, dropped, scale_buf, 1, 15, 9, 4),
+            "is odd",
+        ),
+        (
+            op(table, dst, dropped, scale_buf, 3, 16, 8, 4),
+            "x holds 32 elements",
+        ),
+        (
+            op(f32_table, dst, dropped, scale_buf, 2, 16, 8, 4),
+            "table must be F16",
+        ),
+        (
+            op(table, short_dst, dropped, scale_buf, 2, 16, 8, 4),
+            "dst holds 14 elements",
+        ),
+        (
+            op(table, dst, short_dropped, scale_buf, 2, 16, 8, 4),
+            "dst_dropped holds 1 elements",
+        ),
+        (
+            op(table, dst, dropped, scale_wrong, 2, 16, 8, 4),
+            "scale_buf must be F32",
+        ),
+    ] {
+        let err = check_exp_sparse_soft(&g, &bad).expect_err(want);
         assert!(err.contains(want), "{want:?} missing from: {err}");
     }
 }

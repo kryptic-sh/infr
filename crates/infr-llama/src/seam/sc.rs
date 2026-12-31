@@ -4,6 +4,7 @@ use super::runner::DecodeHandles;
 use crate::Config;
 use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Buffer, BufferUsage, Plan};
+use infr_core::sparse_sc::exp_sparse_sc_row;
 use infr_gguf::Gguf;
 
 /// The compiled denoise graphs of ONE `(cc, p, route)` shape — one per self-conditioning shape
@@ -14,7 +15,7 @@ use infr_gguf::Gguf;
 /// of rebuilding the one it replaced. A plain CPU run (host SC: the graph never varies with SC)
 /// builds only the no-SC plan.
 ///
-/// Keyed by `(cc, p, route, reducer)` — `cc` (canvas length) is the model's fixed
+/// Keyed by `(cc, p, route, reducer, sparse)` — `cc` (canvas length) is the model's fixed
 /// `canvas_length` within a session and `p` (prompt length) only changes when a block commits
 /// and the next block's prefill grows the prefix, so within one block every step hits this
 /// cache: only the canvas hidden/positions (and the reducer's draws) get re-uploaded into the
@@ -28,6 +29,10 @@ pub(super) struct DenoiseCache {
     /// Whether the plans fold in `Op::EbSample` (`req.u.is_some()` when they were built): a part
     /// of the key, since it adds an input, the sampler op and its outputs.
     pub(super) reducer: bool,
+    /// Whether the plans came from the experimental sparse self-conditioning knob
+    /// (`kernels.exp_sparse_sc`): a part of the key, since the SC plan holds `Op::ExpSparseSoft`
+    /// (and its dropped-mass output) instead of the dense softmax + `sc_embT` GEMM.
+    pub(super) sparse: bool,
     /// Indexed by whether the plan holds the in-graph SC subgraph (`ScMode::plan_sc`): `[0]` the
     /// no-SC plan, `[1]` the SC plan.
     pub(super) plans: [Option<DenoisePlan>; 2],
@@ -45,6 +50,10 @@ pub(super) struct DenoisePlan {
     /// the denoise call site. `Some` on a plain CPU run, which keeps the per-plan-owned output
     /// buffer.
     pub(super) logits_buf: Option<Box<dyn Buffer>>,
+    /// The sparse self-conditioning's per-step dropped probability mass (`Op::ExpSparseSoft`'s
+    /// `dst_dropped`), read back to report the error bound each step. `Some` only on an in-graph
+    /// SC plan built with `kernels.exp_sparse_sc` on.
+    pub(super) dropped_buf: Option<Box<dyn Buffer>>,
 }
 
 /// The entropy-bound sampler's per-session buffers: the per-step `draws` upload, the `[rows]`
@@ -115,6 +124,66 @@ pub(super) struct SelfCondWeights {
     /// precision as the reference, whose `sc_embT` is f16 (its CPU matmul then also converts
     /// through f16). Built once per session.
     pub(super) emb16: Vec<u16>,
+    /// The largest L2 norm of any `emb16` row (f16-rounded values): the multiplier that turns a
+    /// row's dropped probability mass into the sparse SC error bound.
+    pub(super) row_norm_max: f32,
+}
+
+/// The largest L2 norm of any `[vocab, ne]` f16 row of `emb16`, summed in f64 — the bound's
+/// embedding-row norm, measured on the f16 values the gather reads.
+fn f16_rows_max_l2(emb16: &[u16], ne: usize) -> f32 {
+    use rayon::prelude::*;
+    emb16
+        .par_chunks(ne)
+        .map(|row| {
+            row.iter()
+                .map(|&b| {
+                    let v = f64::from(half::f16::from_bits(b).to_f32());
+                    v * v
+                })
+                .sum::<f64>()
+                .sqrt()
+        })
+        .reduce(|| 0.0, f64::max) as f32
+}
+
+/// The sparse self-conditioning's gather table (`kernels.exp_sparse_sc`): row-major f16
+/// `[vocab, ne]` (`token_embd` cast, no transpose — what `Op::ExpSparseSoft` indexes) and the
+/// largest L2 norm of its rows, the multiplier turning a step's dropped mass into the error
+/// bound. Built once per session in place of [`SelfCondWeights::emb16`]'s device twin
+/// (`sc_embt`).
+pub(super) struct ScSparseEmb {
+    pub(super) buf: std::sync::Arc<dyn Buffer>,
+    pub(super) row_norm_max: f32,
+}
+
+/// Build [`ScSparseEmb`] once per session from the host `token_embd` table.
+pub(super) fn build_sc_sparse_emb(
+    be: &dyn Backend,
+    token_embd: &[f32],
+    ne: usize,
+    vocab: usize,
+) -> AResult<ScSparseEmb> {
+    use half::f16;
+    use rayon::prelude::*;
+    let mut dst = vec![0u16; vocab * ne];
+    dst.par_chunks_mut(1 << 16)
+        .zip(token_embd.par_chunks(1 << 16))
+        .for_each(|(out, src)| {
+            for (o, &v) in out.iter_mut().zip(src) {
+                *o = f16::from_f32(v).to_bits();
+            }
+        });
+    let row_norm_max = f16_rows_max_l2(&dst, ne);
+    let buf = be
+        .alloc(dst.len() * 2, BufferUsage::Weights)
+        .map_err(|e| anyhow!("{e}"))?;
+    be.upload(buf.as_ref(), bytemuck::cast_slice(&dst))
+        .map_err(|e| anyhow!("{e}"))?;
+    Ok(ScSparseEmb {
+        buf: std::sync::Arc::from(buf),
+        row_norm_max,
+    })
 }
 
 impl SelfCondWeights {
@@ -140,12 +209,16 @@ impl SelfCondWeights {
                     }
                 });
         }
+        // `pre_norm` is the `[ne]` self-cond pre-norm weight: the embedding row width.
+        let ne = pre_norm.len();
+        let row_norm_max = f16_rows_max_l2(&emb16, ne);
         Ok(Self {
             pre_norm,
             gate_w,
             up_w,
             down_w,
             emb16,
+            row_norm_max,
         })
     }
 }
@@ -194,7 +267,12 @@ pub(super) fn ensure_sc_ping(
 /// same in-graph path (see `ScMode` in `runner/denoise.rs`: Metal's Softmax/Linear ops already
 /// cover this shape and dtype).
 ///
-/// `scw` is the ONE-TIME dequant of the self-cond tensors (see `SeamKv::self_cond_w`).
+/// `scw` is the ONE-TIME dequant of the self-cond tensors (see `SeamKv::self_cond_w`). With
+/// `sparse_k = Some(k)` the experimental sparse path (`kernels.exp_sparse_sc`) keeps only each
+/// row's `k` largest probabilities and sums those `k` embedding rows
+/// ([`infr_core::sparse_sc::exp_sparse_sc_row`]); the returned number is the largest dropped
+/// probability mass over the rows (`0.0` on the dense path), which times
+/// [`SelfCondWeights::row_norm_max`] is the sparse error bound.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) fn diffusion_self_cond(
     scw: &SelfCondWeights,
@@ -202,7 +280,8 @@ pub(super) fn diffusion_self_cond(
     sc_logits: &[f32],
     temp_inv: f32,
     cc: usize,
-) -> AResult<Vec<f32>> {
+    sparse_k: Option<usize>,
+) -> AResult<(Vec<f32>, f32)> {
     use rayon::prelude::*;
     let ne = c.n_embd;
     let vocab = c.vocab;
@@ -211,61 +290,87 @@ pub(super) fn diffusion_self_cond(
     let nff = gate_w.len() / ne;
     let sqrt_ne = (ne as f32).sqrt();
     let eps = c.rms_eps;
-    // probs = softmax(logits * temp_inv) over the FULL vocab, all rows up front ([cc, vocab] —
-    // ~1 MB/row; materialized so the soft-embed below can be vocab-TILED across rows).
-    let mut probs = vec![0f32; cc * vocab];
-    probs
-        .par_chunks_mut(vocab)
-        .enumerate()
-        .for_each(|(row, pr)| {
-            let logits_row = &sc_logits[row * vocab..(row + 1) * vocab];
-            let mx = logits_row
-                .iter()
-                .fold(f32::NEG_INFINITY, |m, &v| m.max(v * temp_inv));
-            for (p, &v) in pr.iter_mut().zip(logits_row) {
-                *p = v * temp_inv - mx;
-            }
-            infr_core::math::exp_slice(pr);
-            let mut denom = 0f32;
-            for &p in pr.iter() {
-                denom += p;
-            }
-            for p in pr.iter_mut() {
-                *p /= denom;
-            }
-        });
-    // soft = (probs @ token_embd) — a [ne] weighted sum over ALL vocab rows per canvas row
-    // (token_embd is row-major [vocab, ne], already fully dequantized in host memory).
-    //
-    // TILED over vocab: the naive per-row loop streams the whole [vocab, ne] f32 table once per
-    // canvas row, so the DRAM traffic grows with the canvas. Instead each `SC_VT`-row embedding
-    // tile (L3-resident) is consumed by ALL cc rows while hot, so the table streams from DRAM ONCE
-    // per step. The accumulation uses FMA (`mul_add`): once the tiling made this loop
-    // compute-bound, the unfused mul+add pair was the ceiling — the reference (llama.cpp) runs
-    // this very matmul as f16 weights with FMA accumulation, so f32+FMA is strictly MORE precise
-    // than upstream. Per-(row, e) accumulation order over v is still fixed (ascending).
-    let mut soft_all = vec![0f32; cc * ne];
-    const SC_VT: usize = 2048;
-    for t0 in (0..vocab).step_by(SC_VT) {
-        let t1 = (t0 + SC_VT).min(vocab);
-        soft_all
-            .par_chunks_mut(ne)
-            .enumerate()
-            .for_each(|(row, sr)| {
-                let pr = &probs[row * vocab..(row + 1) * vocab];
-                for v in t0..t1 {
-                    let p = pr[v];
-                    if p == 0.0 {
-                        continue;
-                    }
-                    let row_e = &scw.emb16[v * ne..v * ne + ne];
+    let (soft_all, dropped_max) = if let Some(k) = sparse_k {
+        // Experimental sparse self-conditioning: per row the top-k probabilities of the full-row
+        // softmax, then `soft = Σ p_k · E[idx_k]` over just those embedding rows.
+        let per_row: Vec<(Vec<f32>, f32)> = (0..cc)
+            .into_par_iter()
+            .map(|row| {
+                let logits_row = &sc_logits[row * vocab..(row + 1) * vocab];
+                let (idx, probs, dropped) = exp_sparse_sc_row(logits_row, temp_inv, k);
+                let mut sr = vec![0f32; ne];
+                for (&i, &p) in idx.iter().zip(&probs) {
+                    let row_e = &scw.emb16[i * ne..i * ne + ne];
                     for (s, &e) in sr.iter_mut().zip(row_e) {
                         *s = half::f16::from_bits(e).to_f32().mul_add(p, *s);
                     }
                 }
+                (sr, dropped)
+            })
+            .collect();
+        let dropped_max = per_row.iter().map(|(_, d)| *d).fold(0f32, f32::max);
+        let mut soft_all = Vec::with_capacity(cc * ne);
+        for (sr, _) in per_row {
+            soft_all.extend_from_slice(&sr);
+        }
+        (soft_all, dropped_max)
+    } else {
+        // probs = softmax(logits * temp_inv) over the FULL vocab, all rows up front ([cc, vocab] —
+        // ~1 MB/row; materialized so the soft-embed below can be vocab-TILED across rows).
+        let mut probs = vec![0f32; cc * vocab];
+        probs
+            .par_chunks_mut(vocab)
+            .enumerate()
+            .for_each(|(row, pr)| {
+                let logits_row = &sc_logits[row * vocab..(row + 1) * vocab];
+                let mx = logits_row
+                    .iter()
+                    .fold(f32::NEG_INFINITY, |m, &v| m.max(v * temp_inv));
+                for (p, &v) in pr.iter_mut().zip(logits_row) {
+                    *p = v * temp_inv - mx;
+                }
+                infr_core::math::exp_slice(pr);
+                let mut denom = 0f32;
+                for &p in pr.iter() {
+                    denom += p;
+                }
+                for p in pr.iter_mut() {
+                    *p /= denom;
+                }
             });
-    }
-    drop(probs);
+        // soft = (probs @ token_embd) — a [ne] weighted sum over ALL vocab rows per canvas row
+        // (token_embd is row-major [vocab, ne], already fully dequantized in host memory).
+        //
+        // TILED over vocab: the naive per-row loop streams the whole [vocab, ne] f32 table once per
+        // canvas row, so the DRAM traffic grows with the canvas. Instead each `SC_VT`-row embedding
+        // tile (L3-resident) is consumed by ALL cc rows while hot, so the table streams from DRAM ONCE
+        // per step. The accumulation uses FMA (`mul_add`): once the tiling made this loop
+        // compute-bound, the unfused mul+add pair was the ceiling — the reference (llama.cpp) runs
+        // this very matmul as f16 weights with FMA accumulation, so f32+FMA is strictly MORE precise
+        // than upstream. Per-(row, e) accumulation order over v is still fixed (ascending).
+        let mut soft_all = vec![0f32; cc * ne];
+        const SC_VT: usize = 2048;
+        for t0 in (0..vocab).step_by(SC_VT) {
+            let t1 = (t0 + SC_VT).min(vocab);
+            soft_all
+                .par_chunks_mut(ne)
+                .enumerate()
+                .for_each(|(row, sr)| {
+                    let pr = &probs[row * vocab..(row + 1) * vocab];
+                    for v in t0..t1 {
+                        let p = pr[v];
+                        if p == 0.0 {
+                            continue;
+                        }
+                        let row_e = &scw.emb16[v * ne..v * ne + ne];
+                        for (s, &e) in sr.iter_mut().zip(row_e) {
+                            *s = half::f16::from_bits(e).to_f32().mul_add(p, *s);
+                        }
+                    }
+                });
+        }
+        (soft_all, 0.0)
+    };
     // sc_pre_norm: a NORMAL (weighted) rmsnorm — unlike the canvas embedding's weightless one.
     let mut normed_all = vec![0f32; cc * ne];
     normed_all
@@ -322,7 +427,7 @@ pub(super) fn diffusion_self_cond(
             *o = sig_t[e * cc + row];
         }
     });
-    Ok(sig)
+    Ok((sig, dropped_max))
 }
 
 /// Build the in-graph SC soft-embedding weight ONCE (see `SeamKv::sc_embt`) —

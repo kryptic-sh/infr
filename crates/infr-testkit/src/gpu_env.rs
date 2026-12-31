@@ -136,6 +136,9 @@ const GPU_KNOBS: &[&str] = &[
     "kernels.vulkan.tuning.rows",
     "kernels.vulkan.tuning.file",
     "kernels.vulkan.tuning.disable",
+    // The experimental DiffusionGemma sparse self-conditioning: a graph-shape knob, but the
+    // tolerance gate's GPU runs take it from the environment for the knob-on case.
+    "kernels.exp_sparse_sc",
 ];
 
 /// The tuning-resolution settings [`carry_gpu_knobs`] carries as a layer over the helper's config:
@@ -161,6 +164,9 @@ fn carry_gpu_knobs(layer: &PartialConfig, cfg: &mut Config) {
     cfg.kernels.vulkan.coopmat &= env.kernels.vulkan.coopmat;
     cfg.kernels.vulkan.f16 &= env.kernels.vulkan.f16;
     cfg.kernels.vulkan.i8_dot &= env.kernels.vulkan.i8_dot;
+    // The experimental DiffusionGemma sparse self-conditioning: on when the environment asks
+    // for it, off otherwise (the tolerance gate's knob-on run sets it in a child process).
+    cfg.kernels.exp_sparse_sc |= env.kernels.exp_sparse_sc;
     // The rows switch, the tuning file and the disabled rows the environment set, each by its
     // config path as a typed value, so each replaces the helper's own value as a higher layer does
     // and leaves it alone when unset.
@@ -608,6 +614,7 @@ mod tests {
             "kernels.vulkan.tuning.rows" => "0",
             "kernels.vulkan.tuning.file" => "env-tune.toml",
             "kernels.vulkan.tuning.disable" => "row-a",
+            "kernels.exp_sparse_sc" => "1",
             other => panic!("{other} is taken: give it a value here"),
         };
         for path in GPU_KNOBS {

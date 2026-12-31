@@ -1,0 +1,256 @@
+#version 460
+// Experimental sparse self-conditioning (Op::ExpSparseSoft, kernels.exp_sparse_sc; off by
+// default). One workgroup per canvas row (256 threads): select the row's top-K scaled logits,
+// keep their probabilities under the full-row softmax, and gather + weight their embedding rows
+// into `dst` (`soft = sum_k p_k * table[idx_k]`), replacing the dense `[rows, vocab]` softmax and
+// `sc_embT` GEMM of DiffusionGemma's in-graph self-conditioning.
+//
+// Mirrors `infr_core::sparse_sc::exp_sparse_sc_row` plus the rank-ordered weighted sum:
+//   1. one coalesced pass computes the row's exact softmax normaliser (per-thread online
+//      (max, sum) combined in thread order -> m, Z) and a 256-bin histogram of the top 8 bits of
+//      the order-preserving key of the SCALED logit (`key_of(z)`, `z = logit * temp_inv`), which
+//      narrows the K-th largest scaled logit (ranking z, as the CPU reference does, so a negative
+//      temperature divisor orders the same way);
+//   2. while the selected bucket holds more keys than slots still needed, one more pass builds
+//      the next 8-bit histogram among the keys matching the prefix so far; at most four levels
+//      (a full 32-bit key), usually two;
+//   3. one pass collects the K candidates: every key strictly above the threshold prefix, and
+//      the keys equal to it (all of them when the bucket is exactly the needed count, else
+//      `need` of them -- equal scaled logits have equal probabilities, so which ones does not
+//      change the kept mass);
+//   4. thread 0 sorts the K candidates by key, computes `p_k = exp(z_k - m) / Z` (the key's float
+//      is z_k) and `dropped = max(0, 1 - sum p_k)`, then every thread gathers the K f16
+//      embedding rows (`table` is read as 32-bit words of f16 pairs) and accumulates `p_k * E`
+//      per column.
+//
+// Ties in the scaled logit may resolve in any order (the CPU reference takes the lower index);
+// the kept probability multiset and the dropped mass are the same either way. The sum order is
+// rank order, so a GPU's f32 rounding differs from the CPU reference's.
+layout(local_size_x = 256) in;
+layout(push_constant) uniform PC {
+    uint rows;
+    uint vocab;
+    uint ne;
+    uint k;
+    float temp_inv;
+} pc;
+layout(binding = 0) readonly buffer LB { float logits[]; }; // [rows, vocab]
+layout(binding = 1) readonly buffer TB { uint table_words[]; }; // [vocab, ne] f16 pairs
+layout(binding = 2) writeonly buffer DB { float dst[]; }; // [rows, ne]
+layout(binding = 3) writeonly buffer RB { float dropped[]; }; // [rows]
+
+#define WG 256u
+#define KMAX 64
+
+shared uint hist[WG];
+shared float part_m[WG];
+shared float part_z[WG];
+shared uint cand_v[KMAX];
+shared uint cand_i[KMAX];
+shared float cand_p[KMAX];
+shared uint sh_prefix;
+shared uint sh_shift;
+shared uint sh_above;
+shared uint sh_bucket;
+shared uint sh_need;
+shared uint sh_take_all;
+shared uint sh_count;
+shared uint sh_tie;
+shared float sh_m;
+shared float sh_z;
+
+// Order-preserving map from a finite float to a uint: larger float -> larger key. NaN is not
+// expected in softcapped logits; either sign of zero maps to a distinct key, which is harmless
+// (their probabilities are equal).
+uint key_of(float f) {
+    uint u = floatBitsToUint(f);
+    return (u & 0x80000000u) != 0u ? ~u : (u | 0x80000000u);
+}
+
+float float_of_key(uint k) {
+    uint u = (k & 0x80000000u) != 0u ? (k & 0x7FFFFFFFu) : ~k;
+    return uintBitsToFloat(u);
+}
+
+void main() {
+    uint row = gl_WorkGroupID.x;
+    if (row >= pc.rows) {
+        return;
+    }
+    uint t = gl_LocalInvocationID.x;
+    uint vocab = pc.vocab;
+    uint ne = pc.ne;
+    uint k = pc.k;
+    float temp_inv = pc.temp_inv;
+    uint base = row * vocab;
+
+    // ── Pass 1: row softmax normaliser + level-0 histogram ────────────────────────────────────
+    hist[t] = 0u;
+    barrier();
+    float lm = -1e30;
+    float lz = 0.0;
+    for (uint i = t; i < vocab; i += WG) {
+        float z = logits[base + i] * temp_inv;
+        atomicAdd(hist[key_of(z) >> 24], 1u);
+        if (z > lm) {
+            float d = lm - z;
+            lz = lz * exp(d) + 1.0;
+            lm = z;
+        } else {
+            lz += exp(z - lm);
+        }
+    }
+    part_m[t] = lm;
+    part_z[t] = lz;
+    barrier();
+
+    // ── Combine + select the level-0 bucket (thread 0) ───────────────────────────────────────
+    if (t == 0u) {
+        float m = part_m[0];
+        float zs = part_z[0];
+        for (uint i = 1u; i < WG; i++) {
+            float mi = part_m[i];
+            float zi = part_z[i];
+            if (mi > m) {
+                zs = zs * exp(m - mi) + zi;
+                m = mi;
+            } else {
+                zs += zi * exp(mi - m);
+            }
+        }
+        sh_m = m;
+        sh_z = zs;
+        uint cum = 0u;
+        uint sel = 0u;
+        for (int b = 255; b >= 0; --b) {
+            uint c = hist[uint(b)];
+            if (cum + c >= k) {
+                sel = uint(b);
+                break;
+            }
+            cum += c;
+        }
+        sh_prefix = sel;
+        sh_above = cum;
+        sh_bucket = hist[sel];
+        sh_shift = 24u;
+    }
+    barrier();
+
+    // ── Narrow the threshold bucket one byte at a time until the needed count is certain ─────
+    for (;;) {
+        uint need = k - sh_above;
+        bool take_all = sh_bucket == need;
+        if (take_all || sh_shift == 0u) {
+            if (t == 0u) {
+                sh_need = need;
+                sh_take_all = take_all ? 1u : 0u;
+            }
+            break;
+        }
+        uint shift = sh_shift - 8u;
+        uint match = sh_prefix;
+        hist[t] = 0u;
+        barrier();
+        for (uint i = t; i < vocab; i += WG) {
+            uint key = key_of(logits[base + i] * temp_inv);
+            if ((key >> (shift + 8u)) == match) {
+                atomicAdd(hist[(key >> shift) & 0xFFu], 1u);
+            }
+        }
+        barrier();
+        if (t == 0u) {
+            uint cum = 0u;
+            uint sel = 0u;
+            for (int b = 255; b >= 0; --b) {
+                uint c = hist[uint(b)];
+                if (cum + c >= need) {
+                    sel = uint(b);
+                    break;
+                }
+                cum += c;
+            }
+            sh_prefix = (match << 8) | sel;
+            sh_above += cum;
+            sh_bucket = hist[sel];
+            sh_shift = shift;
+        }
+        barrier();
+    }
+    if (t == 0u) {
+        sh_count = 0u;
+        sh_tie = 0u;
+    }
+    barrier();
+
+    // ── Collect the K candidates ──────────────────────────────────────────────────────────────
+    uint shift = sh_shift;
+    uint prefix = sh_prefix;
+    bool take_all = sh_take_all != 0u;
+    uint need = sh_need;
+    for (uint i = t; i < vocab; i += WG) {
+        uint key = key_of(logits[base + i] * temp_inv);
+        uint hi = key >> shift;
+        if (hi > prefix) {
+            uint slot = atomicAdd(sh_count, 1u);
+            cand_v[slot] = key;
+            cand_i[slot] = i;
+        } else if (hi == prefix) {
+            if (take_all) {
+                uint slot = atomicAdd(sh_count, 1u);
+                cand_v[slot] = key;
+                cand_i[slot] = i;
+            } else {
+                uint slot = atomicAdd(sh_tie, 1u);
+                if (slot < need) {
+                    uint s2 = atomicAdd(sh_count, 1u);
+                    cand_v[s2] = key;
+                    cand_i[s2] = i;
+                }
+            }
+        }
+    }
+    barrier();
+
+    // ── Sort, probabilities, dropped mass ─────────────────────────────────────────────────────
+    if (t == 0u) {
+        for (uint i = 0u; i < k; i++) {
+            uint best = i;
+            for (uint j = i + 1u; j < k; j++) {
+                if (cand_v[j] > cand_v[best]) {
+                    best = j;
+                }
+            }
+            if (best != i) {
+                uint tv = cand_v[i];
+                uint ti = cand_i[i];
+                cand_v[i] = cand_v[best];
+                cand_i[i] = cand_i[best];
+                cand_v[best] = tv;
+                cand_i[best] = ti;
+            }
+        }
+        float m = sh_m;
+        float z = sh_z;
+        float kept = 0.0;
+        for (uint j = 0u; j < k; j++) {
+            float p = exp(float_of_key(cand_v[j]) - m) / z;
+            cand_p[j] = p;
+            kept += p;
+        }
+        dropped[row] = max(0.0, 1.0 - kept);
+    }
+    barrier();
+
+    // ── Gather + weighted sum: dst[row, e] = sum_j p_j * table[idx_j, e] ──────────────────────
+    for (uint e = t; e < ne; e += WG) {
+        float acc = 0.0;
+        for (uint j = 0u; j < k; j++) {
+            uint o = cand_i[j] * ne + e;
+            vec2 hv = unpackHalf2x16(table_words[o >> 1]);
+            float ev = (o & 1u) == 0u ? hv.x : hv.y;
+            acc += cand_p[j] * ev;
+        }
+        dst[row * ne + e] = acc;
+    }
+}

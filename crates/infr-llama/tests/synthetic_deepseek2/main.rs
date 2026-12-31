@@ -502,6 +502,7 @@ fn synthetic_deepseek2_env_cfg_path_set_matches_left_out_filter() {
         "kernels.vulkan.tuning.rows" => "0",
         "kernels.vulkan.tuning.file" => "env-tune.toml",
         "kernels.vulkan.tuning.disable" => "row-a",
+        "kernels.exp_sparse_sc" => "1",
         other => panic!("{other} is taken: give it a value here"),
     };
 

@@ -239,6 +239,7 @@ impl<B: infr_core::backend::Backend> DiffusionGemmaSession<B> {
             crate::seam::runner::prepare_denoise(
                 &self.be,
                 &model.cfg,
+                &model.ecfg,
                 &model.gguf,
                 model.embd(),
                 kv,

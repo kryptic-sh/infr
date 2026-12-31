@@ -4,8 +4,8 @@ use super::{SessionBufs, bind_layer_io, upload_step_inputs, validate_token_ids};
 use crate::seam::TokenEmbd;
 use crate::seam::routing::{RouteBufs, RouteTap};
 use crate::seam::sc::{
-    DenoiseCache, DenoisePlan, DenoiseReq, EbBufs, EbReduced, ScLogits, SelfCondWeights,
-    build_sc_embt, diffusion_self_cond, ensure_eb_bufs,
+    DenoiseCache, DenoisePlan, DenoiseReq, EbBufs, EbReduced, ScLogits, ScSparseEmb,
+    SelfCondWeights, build_sc_embt, build_sc_sparse_emb, diffusion_self_cond, ensure_eb_bufs,
 };
 use crate::{Config, EngineConfig, GenStats};
 use anyhow::{Result as AResult, anyhow};
@@ -38,6 +38,7 @@ pub(super) struct DenoiseCtx<'a, 'r, 't> {
     pub(super) denoise_plan_builds: &'a mut usize,
     pub(super) self_cond_w: &'a mut Option<std::sync::Arc<SelfCondWeights>>,
     pub(super) sc_embt: &'a mut Option<std::sync::Arc<dyn Buffer>>,
+    pub(super) sc_sparse_emb: &'a mut Option<std::sync::Arc<ScSparseEmb>>,
     pub(super) sc_ping: &'a mut Option<[Box<dyn Buffer>; 2]>,
     pub(super) sc_ping_write: &'a mut usize,
     pub(super) sc_ping_valid: &'a mut bool,
@@ -78,6 +79,7 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
     let _phase = DenoisePhase::enter(cx.be);
     let mode = sc_mode(cx.be, cx.req.sc_logits.is_on());
     let (plan_sc, use_ping, dyn_sc) = (mode.plan_sc(), mode.use_ping(), mode.dyn_sc());
+    let sparse_sc = cx.ec.kernels.exp_sparse_sc;
     // A call with host draws reduces on the device inside the denoise graph itself, so the
     // plan shape includes the folded `Op::EbSample`; CPU callers pass `u: None`.
     let reducer = cx.req.u.is_some();
@@ -87,7 +89,7 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
     let CanvasInputs {
         token_embd,
         hidden: hidden_host,
-    } = canvas_inputs(&mut cx, mode)?;
+    } = canvas_inputs(&mut cx, mode, sparse_sc)?;
     let sc_secs = t_sc0.elapsed().as_secs_f64();
     let dn_positions: Vec<i32> = (p as i32..(p + cc) as i32).collect();
 
@@ -98,16 +100,16 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
     // later step of the shape replays it.
     let t_build0 = std::time::Instant::now();
     let route_ask = cx.build.route_ask;
-    let same_shape = cx
-        .denoise_cache
-        .as_ref()
-        .is_some_and(|c| (c.cc, c.p, c.route) == (cc, p, route_ask) && c.reducer == reducer);
+    let same_shape = cx.denoise_cache.as_ref().is_some_and(|c| {
+        (c.cc, c.p, c.route) == (cc, p, route_ask) && c.reducer == reducer && c.sparse == sparse_sc
+    });
     if !same_shape {
         *cx.denoise_cache = Some(DenoiseCache {
             cc,
             p,
             route: route_ask,
             reducer,
+            sparse: sparse_sc,
             plans: [None, None],
         });
     }
@@ -118,7 +120,7 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
         .and_then(|c| c.plans[slot].as_ref())
     {
         Some(_) => None,
-        None => Some(build_denoise_plan(&cx, mode, cc, reducer)?),
+        None => Some(build_denoise_plan(&cx, mode, cc, reducer, sparse_sc)?),
     };
     if let Some(dp) = built {
         cx.denoise_cache
@@ -140,6 +142,7 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
         written_end,
         denoise_cache,
         sc_embt,
+        sc_sparse_emb,
         sc_ping,
         sc_ping_write,
         sc_ping_valid,
@@ -151,8 +154,12 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
 
     // Ensure the one-time SC soft-embedding weight (Vulkan & Metal + SC) — built ONCE per
     // session (shared across forked slots — see `SeamKv::sc_embt`) from the already-dequantized
-    // `token_embd`, here on first use unless `prepare_denoise` already did.
-    if plan_sc && sc_embt.is_none() {
+    // `token_embd`, here on first use unless `prepare_denoise` already did. With the experimental
+    // sparse SC knob on it builds the row-major gather table (`SeamKv::sc_sparse_emb`) instead.
+    if plan_sc && sparse_sc && sc_sparse_emb.is_none() {
+        *sc_sparse_emb = Some(build_sc_sparse_emb_logged(be, token_embd, ne, c.vocab)?);
+    }
+    if plan_sc && !sparse_sc && sc_embt.is_none() {
         *sc_embt = Some(build_sc_embt_logged(be, token_embd, ne, c.vocab)?);
     }
 
@@ -241,8 +248,29 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
         );
         db.bind(
             dcache.dh.sc_embt.expect("plan_sc plan declares sc_embt"),
-            sc_embt.as_ref().expect("ensured present above").as_ref(),
+            if sparse_sc {
+                sc_sparse_emb
+                    .as_ref()
+                    .expect("ensured present above")
+                    .buf
+                    .as_ref()
+            } else {
+                sc_embt.as_ref().expect("ensured present above").as_ref()
+            },
         );
+        if sparse_sc {
+            db.bind(
+                dcache
+                    .dh
+                    .sc_dropped
+                    .expect("a sparse SC plan declares sc_dropped"),
+                dcache
+                    .dropped_buf
+                    .as_ref()
+                    .expect("a sparse SC plan owns its dropped buffer")
+                    .as_ref(),
+            );
+        }
     }
     // With the ping pair (Vulkan & Metal): the slot THIS call writes into — the opposite of the
     // one just bound above as SC input (when `plan_sc`), or simply the current write slot on a
@@ -279,6 +307,25 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
     let exec_secs = t_exec0.elapsed().as_secs_f64();
     if let (Some(route_bufs), Some(tap)) = (&route_bufs, route) {
         route_bufs.download(be, tap, 0)?;
+    }
+    // Experimental sparse self-conditioning: read back the step's dropped probability mass (one
+    // f32 per canvas row) and report its error bound — dropped mass × the largest embedding-row
+    // norm, which bounds `||soft_sparse - soft_dense||` — every step the knob is on.
+    if let Some(dropped_buf) = &dcache.dropped_buf {
+        let mut dropped = vec![0f32; cc];
+        be.download(dropped_buf.as_ref(), bytemuck::cast_slice_mut(&mut dropped))
+            .map_err(|e| anyhow!("{e}"))?;
+        let dropped_max = dropped.iter().copied().fold(0f32, f32::max);
+        let row_norm_max = sc_sparse_emb
+            .as_ref()
+            .expect("ensured present above")
+            .row_norm_max;
+        let bound = dropped_max * row_norm_max;
+        tracing::info!(
+            "[diffusion denoise] exp_sparse_sc k={} dropped_max={dropped_max:.6} \
+             bound={bound:.6}",
+            infr_core::sparse_sc::sparse_sc_k(c.vocab)
+        );
     }
 
     let t_dl0 = std::time::Instant::now();
@@ -524,6 +571,25 @@ fn prepare_sc_ping(
     Ok(())
 }
 
+/// [`build_sc_sparse_emb`], logging its size, the embedding-row norm and its build time.
+fn build_sc_sparse_emb_logged(
+    be: &dyn Backend,
+    token_embd: &[f32],
+    ne: usize,
+    vocab: usize,
+) -> AResult<std::sync::Arc<ScSparseEmb>> {
+    let t0 = std::time::Instant::now();
+    let emb = build_sc_sparse_emb(be, token_embd, ne, vocab)?;
+    tracing::info!(
+        "[diffusion denoise] built the sparse SC embedding table ({:.0} MB, max row norm {:.4}) \
+         in {:.2}s",
+        (ne * vocab * 2) as f64 / 1e6,
+        emb.row_norm_max,
+        t0.elapsed().as_secs_f64()
+    );
+    Ok(std::sync::Arc::new(emb))
+}
+
 /// [`build_sc_embt`], logging its size and build time.
 fn build_sc_embt_logged(
     be: &dyn Backend,
@@ -544,14 +610,16 @@ fn build_sc_embt_logged(
 /// Build, ahead of the first denoise step, the per-session state that step would otherwise build
 /// on first use: the model's host f32 `token_embd` table (every backend gathers canvas rows from
 /// it), and the self-conditioning weights of `be`'s SC path — the device soft-embedding weight
-/// (`SeamKv::sc_embt`) where SC runs in the graph, the host MLP weights
-/// (`SeamKv::self_cond_w`) where it runs on the host. What is already built is kept, so calling
-/// this twice, or after a denoise step, builds nothing; the step's own lazy builds stay as the
-/// fallback for callers that never prepare. Built from the same inputs by the same functions as
-/// the lazy path, so the output does not depend on whether it ran.
+/// (`SeamKv::sc_embt`, or `SeamKv::sc_sparse_emb` with the experimental sparse knob on) where SC
+/// runs in the graph, the host MLP weights (`SeamKv::self_cond_w`) where it runs on the host.
+/// What is already built is kept, so calling this twice, or after a denoise step, builds nothing;
+/// the step's own lazy builds stay as the fallback for callers that never prepare. Built from the
+/// same inputs by the same functions as the lazy path, so the output does not depend on whether
+/// it ran.
 pub(in crate::seam) fn prepare_denoise(
     be: &dyn Backend,
     c: &Config,
+    ec: &EngineConfig,
     g: &Gguf,
     token_embd: TokenEmbd<'_>,
     kv: &mut crate::seam::SeamKv,
@@ -562,7 +630,13 @@ pub(in crate::seam) fn prepare_denoise(
     let token_embd = token_embd.get()?;
     let mode = sc_mode(be, true);
     if mode.plan_sc() {
-        if kv.sc_embt.is_none() {
+        if ec.kernels.exp_sparse_sc {
+            if kv.sc_sparse_emb.is_none() {
+                kv.sc_sparse_emb = Some(build_sc_sparse_emb_logged(
+                    be, token_embd, c.n_embd, c.vocab,
+                )?);
+            }
+        } else if kv.sc_embt.is_none() {
             kv.sc_embt = Some(build_sc_embt_logged(be, token_embd, c.n_embd, c.vocab)?);
         }
     } else if !mode.in_graph() && kv.self_cond_w.is_none() {
@@ -580,7 +654,11 @@ struct CanvasInputs<'a> {
 }
 
 /// Embed the canvas, and prepare or (on the host path) apply the self-conditioning.
-fn canvas_inputs<'a>(cx: &mut DenoiseCtx<'a, '_, '_>, mode: ScMode) -> AResult<CanvasInputs<'a>> {
+fn canvas_inputs<'a>(
+    cx: &mut DenoiseCtx<'a, '_, '_>,
+    mode: ScMode,
+    sparse_sc: bool,
+) -> AResult<CanvasInputs<'a>> {
     let (gpu_sc, dyn_sc) = (mode.in_graph(), mode.dyn_sc());
     let DenoiseCtx {
         c,
@@ -627,7 +705,17 @@ fn canvas_inputs<'a>(cx: &mut DenoiseCtx<'a, '_, '_>, mode: ScMode) -> AResult<C
                 *self_cond_w = Some(std::sync::Arc::new(SelfCondWeights::load(g, token_embd)?));
             }
             let scw = self_cond_w.as_ref().expect("just populated above");
-            let sc_sig = diffusion_self_cond(scw, c, sc_logits, req.temp_inv, cc)?;
+            let sparse_k = sparse_sc.then(|| infr_core::sparse_sc::sparse_sc_k(c.vocab));
+            let (sc_sig, dropped_max) =
+                diffusion_self_cond(scw, c, sc_logits, req.temp_inv, cc, sparse_k)?;
+            if sparse_sc {
+                let bound = dropped_max * scw.row_norm_max;
+                tracing::info!(
+                    "[diffusion denoise] exp_sparse_sc k={} dropped_max={dropped_max:.6} \
+                     bound={bound:.6}",
+                    infr_core::sparse_sc::sparse_sc_k(c.vocab)
+                );
+            }
             for (h, s) in hidden_host.iter_mut().zip(sc_sig.iter()) {
                 *h += s;
             }
@@ -657,6 +745,7 @@ fn build_denoise_plan(
     mode: ScMode,
     cc: usize,
     reducer: bool,
+    sparse_sc: bool,
 ) -> AResult<DenoisePlan> {
     let (use_ping, dyn_sc) = (mode.use_ping(), mode.dyn_sc());
     let DenoiseCtx {
@@ -696,6 +785,7 @@ fn build_denoise_plan(
             shared_kv_tap: Vec::new(),
             eb_sample: reducer,
             eb_stats,
+            sparse_sc,
         },
     );
     let plan = be.compile(&dg).map_err(|e| anyhow!("{e}"))?;
@@ -715,12 +805,23 @@ fn build_denoise_plan(
                 .map_err(|e| anyhow!("{e}"))?,
         )
     };
+    // The sparse SC plan writes one dropped-mass value per canvas row (read back each step to
+    // report the error bound); the dense and no-SC plans have no such output.
+    let dropped_buf = if mode.plan_sc() && sparse_sc {
+        Some(
+            be.alloc(cc * 4, BufferUsage::Readback)
+                .map_err(|e| anyhow!("{e}"))?,
+        )
+    } else {
+        None
+    };
     Ok(DenoisePlan {
         plan,
         dh,
         hidden_buf,
         pos_buf,
         logits_buf,
+        dropped_buf,
     })
 }
 

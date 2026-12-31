@@ -1509,6 +1509,40 @@ pub enum Op {
         rows: u32,
         n: u32,
     },
+    /// EXPERIMENTAL sparse self-conditioning soft-embedding (`kernels.exp_sparse_sc`, off by
+    /// default; DiffusionGemma): a fused per-row pass over `x` (`[rows, vocab]` f32 canvas logits)
+    /// that keeps the row's `k` largest probabilities under `softmax(x * temp_inv)` and gathers
+    /// those `k` embedding rows. For each row `r`, over `z[v] = x[r, v] * temp_inv`:
+    ///
+    /// - `m = max_v z[v]`, `Z = Σ_v exp(z[v] - m)`, `p[v] = exp(z[v] - m) / Z`;
+    /// - the kept set is the `k` largest `z` (ties may resolve in any order; equal `z` give equal
+    ///   `p`, so the kept probability multiset is the same);
+    /// - `dst[r, :] = Σ_k p[idx_k] · table[idx_k, :]` (`table` is the row-major f16 `[vocab, ne]`
+    ///   embedding Weight, row `v` = token `v`'s embedding);
+    /// - `dst_dropped[r] = max(0, 1 - Σ_k p[idx_k])`, the kept-out mass.
+    ///
+    /// Replaces the dense `[rows, vocab]` softmax + `[ne, vocab]` GEMM of the in-graph
+    /// self-conditioning. Not what the reference computes: `||dst - dense_dst|| ≤ dst_dropped ·
+    /// max_v ||table[v]||` for any norm, which the caller reports per step. The CPU backend is
+    /// the reference (f32 index order, ties to the lower index,
+    /// [`crate::sparse_sc::exp_sparse_sc_row`] then the rank-ordered weighted sum). `scale_buf`,
+    /// when `Some`, is the temperature divisor read from that tensor's bound buffer at dispatch
+    /// time instead of the baked `scale`, exactly like [`Op::Softmax::scale_buf`]. `k` must be
+    /// in `1..=min(vocab, EXP_SPARSE_SC_K)`; [`check_exp_sparse_soft`](super::check_exp_sparse_soft)
+    /// checks the geometry on the host.
+    ExpSparseSoft {
+        x: TensorId,
+        /// Row-major f16 `[vocab, ne]` embedding Weight.
+        table: TensorId,
+        dst: TensorId,
+        dst_dropped: Option<TensorId>,
+        scale: f32,
+        scale_buf: Option<TensorId>,
+        rows: u32,
+        vocab: u32,
+        ne: u32,
+        k: u32,
+    },
     /// Gather + dequantize embedding rows: `dst[r, :] = table[ids[r], :] * scale` for `rows`
     /// rows of `ne` elements. `ids` is an I32 input holding token ids; `table` is the (quantized)
     /// `token_embd` Weight; `scale` bakes Gemma's sqrt(n_embd) embed scaling. Lets the host feed
@@ -2052,6 +2086,7 @@ impl Op {
             Self::Penalties { .. } => "Penalties",
             Self::Sample { .. } => "Sample",
             Self::EbSample { .. } => "EbSample",
+            Self::ExpSparseSoft { .. } => "ExpSparseSoft",
             Self::EmbedGather { .. } => "EmbedGather",
             Self::GatherI32 { .. } => "GatherI32",
             Self::GatherRows { .. } => "GatherRows",
@@ -2552,6 +2587,24 @@ impl Op {
                 on_read(ids);
                 on_read(table);
                 on_write(dst);
+            }
+            Self::ExpSparseSoft {
+                x,
+                table,
+                dst,
+                dst_dropped,
+                scale_buf,
+                ..
+            } => {
+                on_read(x);
+                on_read(table);
+                if let Some(t) = scale_buf {
+                    on_read(t);
+                }
+                on_write(dst);
+                if let Some(t) = dst_dropped {
+                    on_write(t);
+                }
             }
             Self::GatherI32 {
                 ids, table, dst, ..
@@ -3254,6 +3307,20 @@ impl Op {
                 r(ids);
                 r(table);
                 w(dst);
+            }
+            Self::ExpSparseSoft {
+                x,
+                table,
+                dst,
+                dst_dropped,
+                scale_buf,
+                ..
+            } => {
+                r(x);
+                r(table);
+                r_opt(scale_buf);
+                w(dst);
+                w_opt(dst_dropped);
             }
             Self::GatherI32 {
                 ids, table, dst, ..

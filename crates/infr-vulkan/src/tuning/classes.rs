@@ -92,6 +92,7 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("exl3_dequant", C5a),
     ("exl3_mmv", C1),
     ("exl3_reduce_had", C5b),
+    ("exp_sparse_sc", C5b),
     ("gather_i32", C5a),
     ("gather_rows", C5a),
     ("gaussian_topk", C1),

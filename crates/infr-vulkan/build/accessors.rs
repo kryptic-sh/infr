@@ -241,6 +241,10 @@ const ACCESSORS: &[Accessor] = &[
     // SPIR-V for the DiffusionGemma entropy-bound sampler reduction: per-canvas-row
     // argmax/entropy/CDF-sample over `[rows, vocab]` logits — see `shaders/dg_eb_sample.comp`.
     profiled("dg_eb_sample"),
+    // SPIR-V for the experimental sparse self-conditioning soft-embedding (Op::ExpSparseSoft):
+    // per-row top-K probabilities and weighted embedding-row gather — see
+    // `shaders/exp_sparse_sc.comp`.
+    profiled("exp_sparse_sc"),
     // SPIR-V for the MoE expert-bucketing passes (count / exclusive-scan / scatter).
     profiled("moe_bucket_count"),
     profiled("moe_bucket_scan"),

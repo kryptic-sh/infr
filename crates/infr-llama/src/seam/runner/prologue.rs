@@ -37,7 +37,9 @@ pub(super) struct PrologueCtx<'a> {
     pub(super) mp_w: Option<TensorId>,
     pub(super) pn_w: Option<TensorId>,
     pub(super) gpu_sc: Option<bool>,
+    pub(super) sparse_sc: bool,
     pub(super) sc_logits_in: Option<TensorId>,
+    pub(super) sc_dropped: Option<TensorId>,
     pub(super) self_cond: &'a SelfCond,
     pub(super) temp_inv_id: Option<TensorId>,
     pub(super) router_ones: Option<TensorId>,
@@ -325,7 +327,9 @@ fn emit_canvas_embed(g: &mut Graph, cx: &PrologueCtx<'_>, sc_on: bool) {
         nff,
         eps,
         hidden,
+        sparse_sc,
         sc_logits_in,
+        sc_dropped,
         self_cond,
         temp_inv_id,
         router_ones,
@@ -354,32 +358,52 @@ fn emit_canvas_embed(g: &mut Graph, cx: &PrologueCtx<'_>, sc_on: bool) {
             down.expect("diffusion-gemma always declares sc_down_id"),
         );
         let vocab = c.vocab;
-        // probs = softmax(sc_logits * scale). `dyn_sc_scale`: `scale_buf` reads temp_inv
-        // from a device buffer per step (Vulkan) — `scale: 1.0` below is then ignored.
-        // Otherwise temp_inv was already applied on the host, so `scale: 1.0` is the real
-        // value (see `sc_logits_in`'s doc / Metal's path).
-        let probs = g.internal(f32d(batch * vocab));
-        g.push(Op::Softmax {
-            x: sc_logits_in,
-            dst: probs,
-            rows: batch as u32,
-            dim: vocab as u32,
-            scale: 1.0,
-            scale_buf: temp_inv_id,
-        });
-        // soft = (probs @ sc_embT) * sqrt(n_embd) — sc_embT is [n_embd, n_vocab]
-        // (Op::Linear's `weight: [out_f, in_f]` convention), so this is exactly the
-        // reference's `ggml_mul_mat(sc_embT, probs)`.
+        // `soft`: `[batch, ne]`, the self-conditioning soft-embed before the `√n_embd` scale.
         let soft = g.internal(f32_2d(batch, ne));
-        g.push(Op::Linear {
-            x: probs,
-            weight: sc_embt,
-            dst: soft,
-            m: batch as u32,
-            in_f: vocab as u32,
-            out_f: ne as u32,
-            w_off: 0,
-        });
+        if sparse_sc {
+            // EXPERIMENTAL (`kernels.exp_sparse_sc`): keep each row's top-K probabilities under
+            // the full-row softmax and gather only those K embedding rows from the row-major f16
+            // table bound to `sc_embt`; `sc_dropped` receives the row dropped mass (the bound's
+            // multiplier, reported per step).
+            g.push(Op::ExpSparseSoft {
+                x: sc_logits_in,
+                table: sc_embt,
+                dst: soft,
+                dst_dropped: sc_dropped,
+                scale: 1.0,
+                scale_buf: temp_inv_id,
+                rows: batch as u32,
+                vocab: vocab as u32,
+                ne: ne as u32,
+                k: infr_core::sparse_sc::sparse_sc_k(vocab) as u32,
+            });
+        } else {
+            // probs = softmax(sc_logits * scale). `dyn_sc_scale`: `scale_buf` reads temp_inv
+            // from a device buffer per step (Vulkan) — `scale: 1.0` below is then ignored.
+            // Otherwise temp_inv was already applied on the host, so `scale: 1.0` is the real
+            // value (see `sc_logits_in`'s doc / Metal's path).
+            let probs = g.internal(f32d(batch * vocab));
+            g.push(Op::Softmax {
+                x: sc_logits_in,
+                dst: probs,
+                rows: batch as u32,
+                dim: vocab as u32,
+                scale: 1.0,
+                scale_buf: temp_inv_id,
+            });
+            // soft = (probs @ sc_embT) * sqrt(n_embd) — sc_embT is [n_embd, n_vocab]
+            // (Op::Linear's `weight: [out_f, in_f]` convention), so this is exactly the
+            // reference's `ggml_mul_mat(sc_embT, probs)`.
+            g.push(Op::Linear {
+                x: probs,
+                weight: sc_embt,
+                dst: soft,
+                m: batch as u32,
+                in_f: vocab as u32,
+                out_f: ne as u32,
+                w_off: 0,
+            });
+        }
         g.push(Op::Scale {
             x: soft,
             dst: soft,

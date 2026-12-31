@@ -117,6 +117,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Experimental sparse self-conditioning for DiffusionGemma (`exp_sparse_sc`,
+  off by default)** — `Op::ExpSparseSoft` and `exp_sparse_sc.comp` keep each
+  row's top-K self-conditioning probabilities (`EXP_SPARSE_SC_K`) and gather
+  those K embedding rows instead of the `[256, 262144]` GEMM, behind
+  `kernels.exp_sparse_sc` (`INFR_EXP_SPARSE_SC`); the dropped mass and its bound
+  are logged per step. On the RX 7900 XTX, knob-on ran 4.54 to 3.53 s device
+  time and gen128 28.6 to 36.6 t/s with identical text at temperature 0. Metal
+  runs a host fallback until its kernel is ported; the accuracy decision is open
+  in the backlog (#224).
 - **DiffusionGemma bench excludes one-time session setup** —
   `DiffusionGemmaSession::prepare` builds the per-session state (host
   `token_embd` table, `sc_embT` or host self-cond weights, denoise plans,

@@ -220,6 +220,76 @@ pub fn check_eb_sample(g: &Graph, op: &Op) -> Result<(), String> {
     Ok(())
 }
 
+/// The host-side geometry check every backend runs before an [`Op::ExpSparseSoft`]: f32 `x`
+/// holding `rows × vocab` logits, an f16 `table` of at least `vocab × ne` elements (and an even
+/// count, so the f16 rows can be read as 32-bit words), f32 `dst` holding `rows × ne`, an optional
+/// f32 `dst_dropped` of `rows`, an optional f32 `scale_buf` of at least one value, and `k` in
+/// `1..=min(vocab, EXP_SPARSE_SC_K)`.
+pub fn check_exp_sparse_soft(g: &Graph, op: &Op) -> Result<(), String> {
+    let Op::ExpSparseSoft {
+        x,
+        table,
+        dst,
+        dst_dropped,
+        scale_buf,
+        rows,
+        vocab,
+        ne,
+        k,
+        ..
+    } = *op
+    else {
+        return Err(format!("check_exp_sparse_soft: got {}", op.kind()));
+    };
+    if rows == 0 || vocab == 0 || ne == 0 {
+        return Err(format!(
+            "Op::ExpSparseSoft: {rows} rows of {vocab} logits into {ne} dims is empty"
+        ));
+    }
+    let kmax = crate::sparse_sc::EXP_SPARSE_SC_K;
+    if k == 0 || k > vocab || k > kmax {
+        return Err(format!(
+            "Op::ExpSparseSoft: k {k} is not in 1..=min({vocab}, {kmax})"
+        ));
+    }
+    let table_elems = u64::from(vocab) * u64::from(ne);
+    if table_elems % 2 != 0 {
+        return Err(format!(
+            "Op::ExpSparseSoft: f16 table of {vocab}×{ne} elements is odd; it is read as 32-bit words"
+        ));
+    }
+    let check = |what: &str, t: TensorId, dtype: DType, want: u64| -> Result<(), String> {
+        let d = g.desc(t);
+        if d.dtype != dtype {
+            return Err(format!(
+                "Op::ExpSparseSoft: {what} must be {dtype:?}, got {:?}",
+                d.dtype
+            ));
+        }
+        if (d.numel() as u64) < want {
+            return Err(format!(
+                "Op::ExpSparseSoft: {what} holds {} elements, short of {want}",
+                d.numel()
+            ));
+        }
+        Ok(())
+    };
+    for (what, t, dtype, want) in [
+        ("x", x, DType::F32, u64::from(rows) * u64::from(vocab)),
+        ("table", table, DType::F16, table_elems),
+        ("dst", dst, DType::F32, u64::from(rows) * u64::from(ne)),
+    ] {
+        check(what, t, dtype, want)?;
+    }
+    if let Some(t) = dst_dropped {
+        check("dst_dropped", t, DType::F32, u64::from(rows))?;
+    }
+    if let Some(t) = scale_buf {
+        check("scale_buf", t, DType::F32, 1)?;
+    }
+    Ok(())
+}
+
 /// The host-side geometry check every backend runs before an [`Op::Hadamard`] or
 /// [`Op::HadamardPerm`]: f32 operands, a power-of-two `block` of at most [`HADAMARD_MAX_BLOCK`]
 /// that divides `n`, `signs` holding `n` values, and `x` and `dst` holding `rows × n`. A permuted

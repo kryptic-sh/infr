@@ -294,6 +294,28 @@ pub(super) fn lower_tp_graph(
                     state.insert(id, Shard::Rep);
                 }
             }
+            Op::ExpSparseSoft {
+                x,
+                table,
+                dst,
+                dst_dropped,
+                ..
+            } => {
+                require(
+                    shard_of(&state, x) == Shard::Rep,
+                    i,
+                    "exp-sparse-soft on a sharded tensor is unsupported under TP",
+                )?;
+                require(
+                    weight_role(table) == TpRole::Replicated,
+                    i,
+                    "ExpSparseSoft table must be replicated under TP",
+                )?;
+                state.insert(dst, Shard::Rep);
+                if let Some(id) = dst_dropped {
+                    state.insert(id, Shard::Rep);
+                }
+            }
             Op::ArgmaxProb {
                 x,
                 dst_id,

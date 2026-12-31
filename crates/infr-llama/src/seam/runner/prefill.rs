@@ -651,6 +651,7 @@ fn dispatch(
             shared_kv_tap: Vec::new(),
             eb_sample: false,
             eb_stats: false,
+            sparse_sc: false,
         },
     );
     pf_g.weight_reuse = weight_reuse;

@@ -4,7 +4,7 @@ use super::common_prefix_len;
 use super::recurrent_ckpt::{
     MtpDeltaCkpt, delta_snapshot_len, invalidate_delta, restore_delta, snapshot_delta,
 };
-use super::sc::{DenoiseCache, SelfCondWeights};
+use super::sc::{DenoiseCache, ScSparseEmb, SelfCondWeights};
 use super::weights::{BoundWeights, SeamWeights};
 use crate::Config;
 use anyhow::{Result as AResult, anyhow};
@@ -239,6 +239,10 @@ pub struct SeamKv {
     /// every non-diffusion-gemma caller. `Arc` so `fork()` shares it with forked
     /// conversation slots for free — mirrors `self_cond_w`.
     pub(super) sc_embt: Option<std::sync::Arc<dyn Buffer>>,
+    /// The sparse self-conditioning gather table (`kernels.exp_sparse_sc`): row-major f16
+    /// `[n_vocab, n_embd]` plus the largest embedding-row norm, built instead of `sc_embt` when
+    /// the knob is on. `Arc` so `fork()` shares it like `sc_embt`.
+    pub(super) sc_sparse_emb: Option<std::sync::Arc<ScSparseEmb>>,
     /// Vulkan, and a CPU backend that asked for the canvas in its graph
     /// (`docs/models/diffusion-gemma.md`): a ping-pong pair of persistent `[cc*vocab]`
     /// device buffers backing the denoise loop's canvas logits, so the previous step's raw output
@@ -643,6 +647,7 @@ impl SeamKv {
             denoise_plan_builds: 0,
             self_cond_w: self.self_cond_w.clone(),
             sc_embt: self.sc_embt.clone(),
+            sc_sparse_emb: self.sc_sparse_emb.clone(),
             // `sc_ping`'s buffers are per-slot device state (bound in the forked slot's own
             // graph executions), unlike the model-derived `self_cond_w`/`sc_embt` above — rebuild
             // lazily on this slot's first Vulkan denoise call, exactly like `denoise_cache`.

@@ -576,3 +576,90 @@ fn prepare_builds_the_reducer_plan_on_a_reducing_backend() {
         "the reducing path produces the block's tokens"
     );
 }
+
+/// The experimental sparse self-conditioning knob (`kernels.exp_sparse_sc`): on the emulated
+/// in-graph CPU session it builds the row-major gather table (`sc_sparse_emb`) instead of the
+/// transposed `sc_embt`, compiles both plan shapes and runs a block; the plain host CPU path
+/// runs `diffusion_self_cond`'s sparse branch and produces the block too.
+#[test]
+fn the_sparse_self_conditioning_knob_builds_the_row_major_table_and_runs() {
+    use crate::EngineConfig;
+    use crate::diffusion::{EbConfig, diffusion_generate};
+    use std::sync::Arc;
+
+    let tmp = synthetic_diffusion_gemma("dg-exp-sparse-sc");
+    let mut ec = EngineConfig::default();
+    ec.kernels.exp_sparse_sc = true;
+    let ecfg = Arc::new(ec);
+    let model = SeamModel::load_with(tmp.path(), None, ecfg.clone()).expect("load synthetic DG");
+    let cfg = model.config();
+    let (canvas_len, vocab, max_ctx) = (cfg.canvas_length, cfg.vocab, 64);
+    let eb = EbConfig::from_config(cfg);
+    let prompt = [3u32, 1, 4, 1, 5];
+    let canvas = vec![0u32; canvas_len];
+
+    // In-graph SC on the CPU reference (the Vulkan/Metal graph shape).
+    let be = CpuBackend::new_with(ecfg.clone()).with_canvas_in_graph(true);
+    let mut sess = DiffusionGemmaSession::new_cpu(be, max_ctx);
+    sess.prefill(&model, &prompt).expect("prefill");
+    sess.prepare(&model, &canvas).expect("prepare");
+    {
+        let kv = sess.state.as_ref().expect("kv initialized");
+        assert!(
+            kv.sc_sparse_emb.is_some(),
+            "the sparse knob builds the row-major gather table"
+        );
+        assert!(kv.sc_embt.is_none(), "and not the dense transposed weight");
+        let plans = &kv.denoise_cache.as_ref().expect("plan cache built").plans;
+        assert!(
+            plans[0].is_some() && plans[1].is_some(),
+            "both plan shapes compile"
+        );
+    }
+    let run = diffusion_generate(
+        &mut sess,
+        &model,
+        &prompt,
+        canvas_len,
+        vocab,
+        &[],
+        &eb,
+        canvas_len,
+        42,
+        max_ctx,
+        None,
+        None,
+        None,
+    )
+    .expect("sparse in-graph run");
+    assert!(run.steps > 0, "the sparse in-graph run took steps");
+    assert!(
+        !run.tokens.is_empty(),
+        "the sparse in-graph run produced the block's tokens"
+    );
+
+    // Plain host CPU path (`ScMode::Host`): `diffusion_self_cond`'s sparse branch.
+    let be = CpuBackend::new_with(ecfg);
+    let mut host = DiffusionGemmaSession::new_cpu(be, max_ctx);
+    let host_run = diffusion_generate(
+        &mut host,
+        &model,
+        &prompt,
+        canvas_len,
+        vocab,
+        &[],
+        &eb,
+        canvas_len,
+        42,
+        max_ctx,
+        None,
+        None,
+        None,
+    )
+    .expect("sparse host run");
+    assert!(host_run.steps > 0, "the sparse host run took steps");
+    assert!(
+        !host_run.tokens.is_empty(),
+        "the sparse host run produced the block's tokens"
+    );
+}

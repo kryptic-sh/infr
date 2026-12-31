@@ -2723,6 +2723,45 @@ fn gpu_seam_tolerance_synthetic_diffusion_gemma() {
     forced::gate(forced::SYNTHETIC_DIFFUSION_GEMMA);
 }
 
+/// The synthetic DiffusionGemma gate with the experimental sparse self-conditioning knob on
+/// (`INFR_EXP_SPARSE_SC=1`): the gate runs in a child process of its own so the env-built
+/// config turns the knob on for the Vulkan run and for the emulated CPU reference (which then
+/// builds `Op::ExpSparseSoft` as the GPU graph does).
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn gpu_seam_tolerance_synthetic_diffusion_gemma_exp_sparse_sc() {
+    const CHILD: &str = "exp-sparse-sc-child";
+    if std::env::var("INFR_TEST_OWN_PROCESS_CHILD").as_deref() == Ok(CHILD) {
+        if !forced::step::left_to_the_run_step() {
+            forced::gate(forced::SYNTHETIC_DIFFUSION_GEMMA);
+        }
+        return;
+    }
+    if forced::step::left_to_the_run_step() {
+        return;
+    }
+    let exe = std::env::current_exe().expect("test binary path");
+    let name = "gpu_seam_tolerance_synthetic_diffusion_gemma_exp_sparse_sc";
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args([name, "--exact", "--nocapture", "--include-ignored"])
+        .env("INFR_TEST_OWN_PROCESS_CHILD", CHILD)
+        .env("INFR_EXP_SPARSE_SC", "1")
+        .stdin(std::process::Stdio::null());
+    let out = infr_testkit::console::no_console_window(&mut cmd)
+        .output()
+        .expect("spawn child test");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    // print-ok: the child test's own output, a skip line included, under this test's capture.
+    print!("{stdout}");
+    eprint!("{stderr}");
+    assert!(
+        out.status.success() && stdout.contains("1 passed"),
+        "the knob-on synthetic DiffusionGemma gate failed ({})",
+        out.status
+    );
+}
+
 /// A computed-bounds-only (`GateMode::Emulated`, no table row) DiffusionGemma case on the CPU:
 /// - passes cleanly on `GateMode::Emulated` with denoise steps and `Phase::Denoise` precision;
 /// - fails when `Phase::Denoise` mixes Linear data types;

@@ -561,6 +561,7 @@ fn cpu_backend_env_cfg_path_set_matches_left_out_filter() {
         "kernels.vulkan.tuning.rows" => "0",
         "kernels.vulkan.tuning.file" => "env-tune.toml",
         "kernels.vulkan.tuning.disable" => "row-a",
+        "kernels.exp_sparse_sc" => "1",
         "debug.cpu_op_hash" => "op-hash.txt",
         "kernels.cpu.max_tier" => "scalar",
         "kernels.cpu.prefill_rows" => "64",

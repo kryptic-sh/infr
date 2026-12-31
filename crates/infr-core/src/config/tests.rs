@@ -82,6 +82,8 @@ fn default_config_matches_documented_defaults() {
 
     // The mmv tier is ON by default.
     assert!(d.kernels.vulkan.mmv);
+    // The experimental sparse self-conditioning is OFF unless asked for.
+    assert!(!d.kernels.exp_sparse_sc);
     // cpu, serve.
     assert_eq!(d.kernels.cpu.max_spins, 1 << 15);
     assert!(d.kernels.cpu.spinpool);
@@ -109,6 +111,17 @@ fn default_config_matches_documented_defaults() {
     assert_eq!(d.spec.ngram_min, 2);
     assert_eq!(d.spec.ngram_max, 4);
     assert_eq!(d.spec.decode_chain, 8);
+}
+
+/// The experimental sparse self-conditioning knob is off unless asked for, and an env value
+/// reaches the field.
+#[test]
+fn exp_sparse_sc_is_off_by_default_and_read_from_the_environment() {
+    assert!(!Config::default().kernels.exp_sparse_sc);
+    let cfg = Config::load_from_layers(&[env_layer(&[("INFR_EXP_SPARSE_SC", "1")])]);
+    assert!(cfg.kernels.exp_sparse_sc);
+    let cfg = Config::load_from_layers(&[env_layer(&[("INFR_EXP_SPARSE_SC", "0")])]);
+    assert!(!cfg.kernels.exp_sparse_sc);
 }
 
 // ── Precedence ───────────────────────────────────────────────────────────────

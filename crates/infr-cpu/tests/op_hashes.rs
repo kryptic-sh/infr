@@ -1878,6 +1878,27 @@ fn elementwise_cases() -> Vec<Case> {
         n: n as u32,
     }));
 
+    // Experimental sparse self-conditioning soft-embed: rows of canvas logits, a row-major f16
+    // embedding table, the kept top-k and the dropped mass.
+    let (rows, vocab, ne, k) = (3usize, 64usize, 16usize, 8usize);
+    let mut c = Case::new("ExpSparseSoft");
+    let x = c.input_f32(vec![rows, vocab], 83);
+    let table = c.weight_q(DType::F16, vocab, ne, 84);
+    let dst = c.output(vec![rows, ne], DType::F32);
+    let dst_dropped = c.output(vec![rows], DType::F32);
+    v.push(c.push(Op::ExpSparseSoft {
+        x,
+        table,
+        dst,
+        dst_dropped: Some(dst_dropped),
+        scale: 1.0,
+        scale_buf: None,
+        rows: rows as u32,
+        vocab: vocab as u32,
+        ne: ne as u32,
+        k: k as u32,
+    }));
+
     for dt in [DType::F32, DType::Q4K, DType::Q8_0] {
         let ne = 256usize;
         let mut c = Case::new(format!("EmbedGather {dt:?}"));
@@ -2379,6 +2400,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::Penalties { .. } => "Penalties",
         Op::Sample { .. } => "Sample",
         Op::EbSample { .. } => "EbSample",
+        Op::ExpSparseSoft { .. } => "ExpSparseSoft",
         Op::EmbedGather { .. } => "EmbedGather",
         Op::GatherI32 { .. } => "GatherI32",
         Op::GatherRows { .. } => "GatherRows",
@@ -2398,7 +2420,7 @@ fn op_name(op: &Op) -> &'static str {
 
 /// The number of `Op` variants [`op_name`] names (keep in step with it: a variant named there
 /// but not counted here fails [`every_op_variant_has_a_case`]).
-const OP_VARIANTS: usize = 68;
+const OP_VARIANTS: usize = 69;
 
 #[test]
 fn every_op_variant_has_a_case() {
@@ -2626,6 +2648,7 @@ const EXPECTED: &[(&str, u64)] = &[
     ("Argmax ArgmaxProb Sample", 0xd1d986129922ec54),
     ("Penalties", 0x47e3f7e6e5f95284),
     ("EbSample", 0x52be3df08df96efd),
+    ("ExpSparseSoft", 0x803ebce5e26729c6),
     ("EmbedGather F32", 0x19fc8dbe6d6a31f0),
     ("EmbedGather Q4K", 0x92c4163a7ea78169),
     ("EmbedGather Q8_0", 0xa84e5c4eb092a6b9),

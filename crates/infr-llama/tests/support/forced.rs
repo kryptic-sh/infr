@@ -1688,12 +1688,13 @@ pub fn reference_case(case: &Case) -> gate::Case {
         || case.model.gguf().shard_handles()[0].path.to_path_buf(),
         std::path::Path::to_path_buf,
     );
-    let model = SeamModel::load_with(
-        &path,
-        None,
-        std::sync::Arc::new(reference_engine_config(env_rope())),
-    )
-    .expect("reference model load");
+    let mut ec = reference_engine_config(env_rope());
+    // The experimental sparse self-conditioning (`INFR_EXP_SPARSE_SC`) is a graph-shape knob:
+    // the reference case builds the same graph as the GPU run (which the emulated shadow holds
+    // it to), so a knob-on gate compares the GPU's sparse path with the CPU reference's.
+    ec.kernels.exp_sparse_sc = env_cfg().kernels.exp_sparse_sc;
+    let model =
+        SeamModel::load_with(&path, None, std::sync::Arc::new(ec)).expect("reference model load");
     gate::Case {
         model,
         prompts: case.prompts.clone(),

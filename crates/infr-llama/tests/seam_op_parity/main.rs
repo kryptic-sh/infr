@@ -359,6 +359,7 @@ mod attention;
 mod compress_pool;
 mod eb_sample;
 mod elementwise;
+mod exp_sparse_sc;
 mod hadamard;
 mod hyper_connect;
 mod index_pool;

@@ -269,6 +269,13 @@ cfg_struct! {
             qkv_fuse: bool = true,
             /// `INFR_GATED_RMSNORM`, ANDed with `caps.gated_rmsnorm` at the site.
             gated_rmsnorm: bool = true,
+            /// `INFR_EXP_SPARSE_SC`: EXPERIMENTAL. DiffusionGemma's self-conditioning soft-embed
+            /// takes only each row's top-`EXP_SPARSE_SC_K` probabilities (`Op::ExpSparseSoft`,
+            /// gathering those embedding rows) instead of the dense `[canvas, vocab]` softmax +
+            /// `sc_embT` GEMM. Off by default; not what the reference computes (the error is
+            /// bounded by the dropped mass times the largest embedding row norm, reported each
+            /// step). No tuning-table row selects it.
+            exp_sparse_sc: bool = false,
         }
     }
 }

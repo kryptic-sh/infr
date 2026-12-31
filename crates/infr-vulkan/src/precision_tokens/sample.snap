@@ -64,6 +64,7 @@ embed_gather_q6k
 embed_gather_q8_0
 embed_gather_tq1_0
 embed_gather_tq2_0
+exp_sparse_sc
   1 call unpackHalf2x16
 
 index_pool

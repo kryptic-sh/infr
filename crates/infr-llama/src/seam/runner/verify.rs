@@ -168,6 +168,7 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
             shared_kv_tap: kv_tap_layers,
             eb_sample: false,
             eb_stats: false,
+            sparse_sc: false,
         },
     );
     let vbuild_secs = t_vbuild0.elapsed().as_secs_f64();

@@ -1151,6 +1151,7 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         Op::Penalties { .. } => lower::sample::penalties(cx, op),
         Op::Sample { .. } => lower::sample::sample(cx, op),
         Op::EbSample { .. } => lower::sample::eb_sample(cx, op),
+        Op::ExpSparseSoft { .. } => lower::sample::exp_sparse_soft(cx, op),
         Op::Argmax { .. } => lower::sample::argmax(cx, op),
         Op::ArgmaxProb { .. } => lower::sample::argmax_prob(cx, op),
         Op::MoeSharedExpertAdd { .. } => lower::moe::moe_shared_expert_add(cx, op),

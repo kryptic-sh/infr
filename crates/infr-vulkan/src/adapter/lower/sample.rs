@@ -191,6 +191,59 @@ pub(in crate::adapter) fn eb_sample(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
     Ok(())
 }
 
+pub(in crate::adapter) fn exp_sparse_soft(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
+    let r = cx.resolver();
+    let LowerCtx {
+        be_,
+        rec,
+        graph,
+        pool,
+        ..
+    } = cx;
+    infr_core::graph::check_exp_sparse_soft(graph, op).map_err(|e| be(format!("vulkan {e}")))?;
+    let Op::ExpSparseSoft {
+        x,
+        table,
+        dst,
+        dst_dropped,
+        scale,
+        scale_buf,
+        rows,
+        vocab,
+        ne,
+        k,
+    } = *op
+    else {
+        unreachable!("`lower_op` sends only `Op::ExpSparseSoft` here");
+    };
+    // The temperature is a push constant (the plan is re-recorded per execute, like EbSample's
+    // temperature), read from the per-step scale buffer when the build supplies one.
+    let temp_inv = match scale_buf {
+        Some(sb) => read_f32_at(be_, r(sb)?, 0)?,
+        None => scale,
+    };
+    let dummy_dropped = match dst_dropped {
+        Some(_) => None,
+        None => Some(pooled(pool, be_, "exp_sparse_dropped", rows as usize * 4)?),
+    };
+    let dropped: &dyn Buffer = match dst_dropped {
+        Some(id) => r(id)?,
+        None => pool[&dummy_dropped.expect("pooled above")].as_ref(),
+    };
+    rec.exp_sparse_sc(
+        r(x)?,
+        r(table)?,
+        r(dst)?,
+        dropped,
+        rows as usize,
+        vocab as usize,
+        ne as usize,
+        k as usize,
+        temp_inv,
+    );
+    Ok(())
+}
+
 /// Element `index` of an f32 buffer the host wrote: straight from the mapping where the buffer is
 /// host-visible (no submit, no sync), else through `download`.
 fn read_f32_at(be_: &VulkanBackend, buf: &dyn Buffer, index: usize) -> Result<f32> {

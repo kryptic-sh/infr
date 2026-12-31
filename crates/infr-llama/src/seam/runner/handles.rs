@@ -168,6 +168,10 @@ pub struct DecodeHandles {
     // device weight bound from `SeamKv::sc_embt`, NOT from the ordinary `weights` upload loop.
     pub(super) sc_logits: Option<TensorId>,
     pub(super) sc_embt: Option<TensorId>,
+    // The experimental sparse SC plan's dropped-mass Output (`Op::ExpSparseSoft`'s
+    // `dst_dropped`, bound from the plan's own readback buffer): `Some` only when the plan was
+    // built with `gpu_sc: Some(true)` and `sparse_sc` on.
+    pub(super) sc_dropped: Option<TensorId>,
     // Vulkan-only perf (`dyn_sc_scale`'s doc on `build_graph`): the 1-element Input the SC
     // subgraph's `Op::Softmax` reads its scale from instead of a baked constant. `Some` only when
     // `build_graph` was called with `gpu_sc: Some(true)` AND `dyn_sc_scale: true`; `None` otherwise

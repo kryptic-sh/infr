@@ -7,7 +7,7 @@
 Slices 1–3 of the DiffusionGemma tolerance-gate setup landed (`69728a5ae`:
 `Phase::Denoise`, `RouteTap` `DenoiseReq`, `ScLogits::Supplied`,
 `GraphShape::canvas_in_graph`, `DenoiseStep` through `forced_run` / `Query` /
-`RefCache` `INFRTRE5`, `GateMode::Emulated` without table rows,
+`RefCache`, `GateMode::Emulated` without table rows,
 `Planted::CanvasMaskShifted`, and `scripts/score-gate-log.py` support), passing
 on the synthetic model on the RX 7900 XTX. Remaining:
 

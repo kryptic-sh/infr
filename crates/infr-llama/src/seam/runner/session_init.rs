@@ -264,6 +264,7 @@ pub(super) fn init_session(
         denoise_plan_builds: 0,
         self_cond_w: None,
         sc_embt: None,
+        sc_sparse_emb: None,
         sc_ping: None,
         sc_ping_write: 0,
         sc_ping_valid: false,

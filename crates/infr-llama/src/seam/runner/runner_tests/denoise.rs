@@ -209,6 +209,8 @@ struct Slot<'m> {
     be: FailingCpu,
     g: &'m Gguf,
     cfg: &'m Config,
+    /// The engine config the slot's forwards run with (default: the shipped one).
+    ec: EngineConfig,
     embd: std::sync::OnceLock<Vec<f32>>,
     state: Option<SeamKv>,
 }
@@ -231,6 +233,7 @@ impl<'m> Slot<'m> {
             },
             g,
             cfg,
+            ec: EngineConfig::default(),
             embd: std::sync::OnceLock::new(),
             state: None,
         };
@@ -239,13 +242,19 @@ impl<'m> Slot<'m> {
         slot
     }
 
+    /// The same slot, its forwards run with `ec` (its later steps, not the prefill).
+    fn with_ec(mut self, ec: EngineConfig) -> Self {
+        self.ec = ec;
+        self
+    }
+
     fn forward(&mut self, prompt: &[u32], max_new: usize, job: ForwardJob) -> anyhow::Result<()> {
         generate_dense_backend(
             &self.be,
             &crate::seam::cpu_upload_bind(&self.be.cpu),
             self.g,
             self.cfg,
-            &EngineConfig::default(),
+            &self.ec,
             TokenEmbd::new(&self.embd, self.g, self.cfg),
             None,
             prompt,
@@ -789,6 +798,65 @@ fn a_backend_without_sampler_stats_gets_no_stats_outputs() {
         (None, None),
         "the folded sampler declares no stats outputs"
     );
+}
+
+/// The experimental sparse self-conditioning knob (`kernels.exp_sparse_sc`): off by default no
+/// denoise plan holds `Op::ExpSparseSoft` and the SC plan keeps the dense full-vocab
+/// `Op::Softmax`; on, the SC plan holds `Op::ExpSparseSoft` and drops that softmax, and the
+/// step runs with the row-major gather table and the dropped-mass output.
+#[test]
+fn the_sparse_self_conditioning_knob_selects_the_exp_plan_only_when_on() {
+    let is_exp = |g: &Graph| {
+        g.ops
+            .iter()
+            .any(|op| matches!(op, infr_core::graph::Op::ExpSparseSoft { .. }))
+    };
+    let is_sc_softmax = |g: &Graph| {
+        g.ops.iter().any(
+            |op| matches!(op, infr_core::graph::Op::Softmax { dim, .. } if *dim == VOCAB as u32),
+        )
+    };
+
+    let (g, cfg) = open_synthetic("exp-sparse-sc-off", &diffusion_gguf());
+    let mut dense = Slot::new(&g, &cfg);
+    let dense_logits = dense.self_conditioned_step().expect("dense step");
+    {
+        let graphs = dense.be.graphs.lock().unwrap();
+        assert!(
+            !graphs.iter().any(is_exp),
+            "the knob is off by default: no Op::ExpSparseSoft"
+        );
+        assert!(
+            graphs.iter().any(is_sc_softmax),
+            "the dense SC plan keeps the full-vocab softmax"
+        );
+    }
+    assert!(
+        dense_logits.iter().all(|v| v.is_finite()),
+        "dense logits finite"
+    );
+
+    let mut ec = EngineConfig::default();
+    ec.kernels.exp_sparse_sc = true;
+    let (g, cfg) = open_synthetic("exp-sparse-sc-on", &diffusion_gguf());
+    let mut sparse = Slot::new(&g, &cfg).with_ec(ec);
+    let sparse_logits = sparse.self_conditioned_step().expect("sparse step");
+    {
+        let graphs = sparse.be.graphs.lock().unwrap();
+        assert!(
+            graphs.iter().any(is_exp),
+            "the sparse knob builds Op::ExpSparseSoft"
+        );
+        assert!(
+            !graphs.iter().any(is_sc_softmax),
+            "the sparse SC plan drops the full-vocab softmax"
+        );
+    }
+    assert!(
+        sparse_logits.iter().all(|v| v.is_finite()),
+        "sparse logits finite"
+    );
+    assert_eq!(sparse_logits.len(), dense_logits.len());
 }
 
 /// One Vulkan slot with a prefilled prompt: [`Slot`]'s twin on the device.

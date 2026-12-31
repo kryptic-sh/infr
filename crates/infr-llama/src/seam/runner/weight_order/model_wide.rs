@@ -486,11 +486,13 @@ pub(super) fn declare_self_cond(d: &mut Declarer<'_>) -> SelfCond {
     let gate = mlp();
     let up = mlp();
     let down = mlp();
-    // The SC soft-embedding weight — `token_embd` dequantized + TRANSPOSED to f16
-    // `[n_embd, n_vocab]` (row e holds embedding dim e across every vocab token; the
-    // reference's `sc_embT` / `dg_ensure_sc_embT`). NOT a GGUF tensor (`wpush` doesn't cover
-    // it) — built once on the host from the already-dequantized `token_embd` and bound
-    // separately by the denoise call site (see `SeamKv::sc_embt`).
+    // The SC soft-embedding table — `token_embd` dequantized to f16. Dense SC binds it as the
+    // TRANSPOSED `[n_embd, n_vocab]` weight (`Op::Linear`, the reference's `sc_embT` /
+    // `dg_ensure_sc_embT`), the experimental sparse SC (`kernels.exp_sparse_sc`) as the
+    // row-major `[n_vocab, n_embd]` gather table (`Op::ExpSparseSoft`). NOT a GGUF tensor
+    // (`wpush` doesn't cover it) — built once on the host from the already-dequantized
+    // `token_embd` and bound separately by the denoise call site (see `SeamKv::sc_embt` /
+    // `SeamKv::sc_sparse_emb`).
     let embt = (d.cx.gpu_sc == Some(true)).then(|| {
         d.g.weight(TensorDesc::new(vec![c.vocab * c.n_embd], DType::F16))
     });

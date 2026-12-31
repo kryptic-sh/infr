@@ -401,4 +401,48 @@ impl<'a> Recorder<'a> {
             rows as u32,
         );
     }
+
+    /// Experimental sparse self-conditioning soft-embedding (`Op::ExpSparseSoft`, the
+    /// `kernels.exp_sparse_sc` knob): per-row top-K probabilities of `[rows, vocab]` logits and
+    /// the weighted gather of their `k` embedding rows from the row-major f16 `table`, one
+    /// workgroup per row. See `exp_sparse_sc.comp`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what sizes the grid"
+    )]
+    pub fn exp_sparse_sc(
+        &self,
+        logits: &dyn Buffer,
+        table: &dyn Buffer,
+        dst: &dyn Buffer,
+        dropped: &dyn Buffer,
+        rows: usize,
+        vocab: usize,
+        ne: usize,
+        k: usize,
+        temp_inv: f32,
+    ) {
+        let kernel = self
+            .be
+            .kernel("exp_sparse_sc", crate::kernels::exp_sparse_sc_spv(), 4, 20);
+        let mut push = [0u8; 20];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(vocab as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(ne as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(k as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&temp_inv.to_ne_bytes());
+        self.neutral();
+        self.dispatch(
+            kernel,
+            &[
+                Self::vkb(logits),
+                Self::vkb(table),
+                Self::vkb(dst),
+                Self::vkb(dropped),
+            ],
+            2,
+            &push,
+            rows as u32,
+        );
+    }
 }

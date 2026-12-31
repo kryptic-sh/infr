@@ -445,16 +445,62 @@ Expected gains are per steady step (104 ms) unless stated. Together S1–S9 targ
 
 ### S10 — `exp_` sparse self-conditioning (off by default)
 
-- **Code:** S2's pass can keep each row's top-K probabilities and the dropped
-  mass; `soft = Σ p_k · E_k` over K gathered embedding rows replaces the
-  `[256, 262144]` GEMM. Off by default, behind an `exp_` knob.
-- **Expected gain:** ~4 ms after S3 (K = 64: ~92 MB of gathers).
-- **Risk:** high — not what the reference computes. The error is bounded by
-  dropped mass × the largest embedding row norm; measure on the real GGUF before
-  anyone turns it on.
-- **Verified by:** the bound reported per step, the DG tolerance case run with
-  the knob on.
-- **Portability:** backend-agnostic.
+- **Status:** implemented experimental (2026-12-31), behind
+  `kernels.exp_sparse_sc` (`INFR_EXP_SPARSE_SC`), off by default; no
+  tuning-table row selects it.
+- **Code:** `Op::ExpSparseSoft` replaces the dense full-vocab `Op::Softmax` +
+  `sc_embT` `Op::Linear` GEMM of the in-graph self-conditioning: one workgroup
+  per canvas row keeps the row's top-`EXP_SPARSE_SC_K` (64) logits, computes
+  their probabilities under the full-row softmax and the dropped mass, and
+  gathers those embedding rows from a row-major f16 copy of `token_embd`
+  (`SeamKv::sc_sparse_emb`) to sum `soft = Σ p_k · E_k`. The host CPU path
+  (`diffusion_self_cond`) takes the same sparse branch; the CPU backend runs the
+  reference arithmetic (`infr_core::sparse_sc`); Vulkan runs
+  `exp_sparse_sc.comp`; Metal runs the host fallback. Each step with the knob on
+  logs `dropped_max` and `bound = dropped_max · max embedding-row L2 norm`
+  (`6.5335` on this file).
+- **Measured (RX 7900 XTX, RADV, `unsloth/diffusiongemma-26B-A4B-it-GGUF`
+  `Q4_K_M`, `infr bench --dev Vulkan0 <model> -p 0 -n 128 -r 1`, 1 rep):**
+  - knob off: device total `4.54 s`, `gen128: 28.6 t/s`, `48.0 steps`, in-step
+    parallel `2744.8 t/s`, setup `1.61 s`; the replaced rows are `lin_vocab_in`
+    `985.4 ms` / 48 calls (`20.5 ms/step`) and `softmax_dyn` `91.1 ms`
+    (`1.9 ms/step`).
+  - knob on: device total `3.53 s`, `gen128: 36.6 t/s`, in-step parallel
+    `3514.5 t/s`, setup `0.73 s`; `exp_sparse_sc` `95.4 ms` / 48 calls
+    (`2.0 ms/step`). −1.01 s device total, −21.0 ms/step: the whole win is the
+    GEMM plus softmax it replaces.
+  - stage run (`infr run --dev Vulkan0 --temp 0 --seed 42 --max-new 64`, "What
+    is the capital of France?", `INFR_PROF_STAGES=1`): knob off 54 tokens @
+    `28.4 tok/s`, per-step total `0.093–0.122 s`; knob on `48.7 tok/s`, per-step
+    total `0.072–0.075 s`, the same tokens as the dense run and the oracle text.
+- **Accuracy (the bound is real):** on that prompt's 6 self-conditioned steps
+  the per-step bound is `0.001271–0.188325` (dropped mass `0.000195–0.028824`)
+  and the output is identical to the dense path. The bench's random canvases are
+  high-entropy on every row: over its 48 steps the bound reaches `2.436969`
+  (dropped mass up to `0.372995`), so the knob must stay off until the owner
+  accepts the accuracy loss. The synthetic gate passes with the knob on
+  (`gpu_seam_tolerance_synthetic_diffusion_gemma_exp_sparse_sc`, shadow PASS on
+  Vulkan0); the real 26B `gpu_seam_tolerance_diffusion_gemma` still fails on
+  RADV for pre-existing reasons
+  ([backlog](../backlog/diffusion-tolerance-case.md)).
+- **Verified by:** `the_sparse_soft_embed_stays_within_the_reported_bound`,
+  `exp_sparse_soft_matches_its_definition_on_the_cpu`, `exp_sparse_sc_parity`
+  (Vulkan), `a_bad_exp_sparse_soft_geometry_is_refused`, the `op_hashes` case,
+  `exp_sparse_sc_is_off_by_default_and_read_from_the_environment`,
+  `the_sparse_self_conditioning_knob_selects_the_exp_plan_only_when_on`,
+  `the_sparse_self_conditioning_knob_builds_the_row_major_table_and_runs`,
+  `gpu_seam_tolerance_synthetic_diffusion_gemma_exp_sparse_sc`.
+- **What is left:** the owner's accuracy decision on the real GGUF, and a Metal
+  MSL kernel (Metal runs the host reference fallback today, which decodes the
+  f16 table to a cached f32 copy — ~2.9 GB for the 26B model — and trips the
+  working-set guard on a Mac); `K` is fixed at `EXP_SPARSE_SC_K`. Recorded in
+  [`../backlog/exp-sparse-sc.md`](../backlog/exp-sparse-sc.md).
+- **Note on the synthetic gate:** the synthetic DG fixture has
+  `VOCAB = 64 == EXP_SPARSE_SC_K`, so the knob-on gate keeps every probability
+  (`dropped == 0`) and checks the wiring, graph shape and kernel parity only,
+  not the dropped-mass regime; the real-model bounds above are the accuracy
+  evidence.
+- **Portability:** backend-agnostic graph change (`Op::ExpSparseSoft`).
 
 ## Ranked by expected gain
 
@@ -465,7 +511,7 @@ S3 closed at no gain (measured, see S3), so it is not listed.
 | S5    | ~12 ms                                                         |
 | S6    | ~2 ms measured (Q5_0 A_GLOBAL; BM=128 and int8 declined)       |
 | S2    | ~5.4 ms measured (0.60 ms shader, folded into the step submit) |
-| S10   | ~4 ms (experimental)                                           |
+| S10   | ~20 ms measured (experimental, off by default)                 |
 | S7    | ~3.5 ms                                                        |
 | S8    | ~3 ms (more at depth)                                          |
 | S4    | ~2.4 ms                                                        |

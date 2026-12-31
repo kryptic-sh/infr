@@ -432,4 +432,31 @@ warp-cooperative layout measures 0.60 ms/step (one 268 MB read, 30.0 ms over 50
 calls against 293.7 ms for the three-pass version); the selected chunk's rescan
 is staged over contiguous sub-blocks summed in index order so the draw stays
 deterministic. Measurements and the rest of the slice are in
-[`../plan/diffusion-gemma-beyond-vulkan.md`](../plan/diffusion-gemma-beyond-vulkan.md#s2--one-read-dg_eb_sample-folded-into-the-steps-submit).
+[`../plan/diffusion-gemma-beyond-vulkan.md`](../plan/diffusion-gemma-beyond-vulkan.md).
+
+## Experimental sparse self-conditioning (`exp_sparse_sc`)
+
+`Op::ExpSparseSoft` (`exp_sparse_sc.comp`, the experimental
+`kernels.exp_sparse_sc` / `INFR_EXP_SPARSE_SC` knob, off by default and selected
+by no table row) replaces DiffusionGemma's dense full-vocab SC softmax and
+`sc_embT` GEMM. One 256-thread workgroup per canvas row streams the row for its
+softmax normaliser and a 256-bin histogram of the top bits of the
+order-preserving float key, narrows the threshold bucket one byte per pass until
+the top-`k` count is certain (at most four passes, usually two), collects the
+`k` candidates, sorts them and writes `p_k = exp(z_k - m) / Z` and
+`dropped = max(0, 1 - Σ p_k)`, then gathers those `k` embedding rows from the
+row-major f16 table (read as 32-bit words) and sums `p_k · E_k` per column. The
+kernel is subgroup-free (`local_size_x = 256`, `tuning/classes.rs` class C5b),
+so it carries no `params.glsl`.
+
+The dropped mass is the accuracy statement: a row's sparse soft-embed error is
+bounded by `dropped · max_v ||E_v||_2`, logged each step the knob is on along
+with `dropped_max`. On the RX 7900 XTX (RADV 26.3.3,
+`diffusiongemma-26B-A4B Q4_K_M`, the max embedding-row norm is `6.5335`) the
+bench (`-p 0 -n 128 -r 1`) measures `exp_sparse_sc` at 2.0 ms/step (95.4 ms over
+48 calls) against `lin_vocab_in` 20.5 ms/step and `softmax_dyn` 1.9 ms/step:
+device total 4.54 → 3.53 s, gen128 28.6 → 36.6 t/s. A greedy 64-token prompt run
+has bounds 0.0013–0.188 over its 6 steps and produces the dense run's tokens;
+the bench's random canvases reach a bound of 2.44 (dropped mass 0.373), which is
+why the knob stays off. Details are in
+[`../plan/diffusion-gemma-beyond-vulkan.md`](../plan/diffusion-gemma-beyond-vulkan.md).

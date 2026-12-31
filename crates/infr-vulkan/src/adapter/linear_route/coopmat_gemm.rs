@@ -226,9 +226,9 @@ fn coopmat_gemm_inner(
         rec,
         ..
     } = c;
-    // GEMM writes ceil(m/64)*64 rows; `with_padded_dst` writes an Internal (row-padded)
-    // `dst` direct and any other dst via the padded temp + copy of the m real rows. Same dance
-    // as the nc tier.
+    // GEMM writes ceil(m/64)*64 rows; `with_padded_dst` writes the dst direct when its buffer
+    // holds those rows (`padded_dst_direct`: an Internal scratch, or a whole-pad Output) and
+    // otherwise via the padded temp + copy of the m real rows. Same dance as the nc tier.
     with_padded_dst(be_, graph, rec, dst, y, m, out_f, pool, |pool, out| {
         let el = gemm_eligibility(&c);
         // The tiers below that bind the weight buffer run only on a resident weight.

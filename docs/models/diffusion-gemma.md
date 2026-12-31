@@ -112,6 +112,14 @@ previous step's logits from the ping pair as Vulkan does. It emulates what the
 report files of the step, the projections and the attention; the softmax, the
 norms and the activation functions run in f32.
 
+The 256-row LM head runs the Q6_K warp tile at `m = 256` and writes its f32
+logits straight into the ping-pong slot: `padded_dst_direct` takes the direct
+path for an Output whose rows are a whole 64-row pad, so the 268 MB copy out of
+the padded temp is gone, and the warp tile's grid walks the M tiles in groups of
+four so the canvas's four 64-row tiles share every weight block in L2.
+Measurements in [`kernel-tuning/gemm.md`](../kernel-tuning/gemm.md) ("Dense
+projections at `m = 256`").
+
 The self-conditioning soft-embed has an experimental sparse path behind
 `kernels.exp_sparse_sc` (`INFR_EXP_SPARSE_SC`, off by default): the in-graph
 `Op::ExpSparseSoft` keeps each canvas row's top-`EXP_SPARSE_SC_K` (64)

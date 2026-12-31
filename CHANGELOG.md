@@ -1120,6 +1120,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Swizzled warp GEMM grid and direct whole-pad output for DiffusionGemma's
+  `m = 256` LM head (DiffusionGemma S7)** — `native_gemm_warp.comp` walks the M
+  tiles of one N column in groups of four so the 64-row tiles of `m = 256` share
+  each weight column in L2, and a GEMM whose destination buffer holds its whole
+  64-row pad is written directly (no padded temp or `copy_buffer`). The LM head
+  `2816 × 262144` Q6_K call drops from 8.12 to 6.99 ms; gen128 28.5 → 29.4 t/s
+  and whole-run device 4.54 → 4.45 s on the RX 7900 XTX (#224).
 - **Faster `head_dim = 64` Metal flash attention (`attnflash2_f16kv_hd64`)** —
   keeps both `O` fragments in registers, pairs `Q·Kᵀ` loads, and uses separate
   score/probability scratch buffers for a two-barrier loop (+5.5–5.6%

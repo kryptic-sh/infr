@@ -436,6 +436,54 @@ superseded by the Q5_0 A_GLOBAL build above, which keeps f16 activations. No
 RADV row sets `gemm_i8cm_kq.enabled` (see that section for the earlier Qwen3
 measurement).
 
+**LM head at `m = 256` (measured 2026-12-31):** the bench also carries the
+canvas LM-head shapes (`q6k_lm_head` 2816×262144 — the 7.6 ms/step row — plus a
+narrower-`N`, wider-`k` and Q4_K variant). Two changes landed and two levers
+were declined:
+
+| Shape (`k × n`, dtype)          | N      | baseline µs | swizzled µs | TF (swizzled) |
+| ------------------------------- | ------ | ----------: | ----------: | ------------: |
+| `q6k_lm_head` 2816×262144 Q6_K  | 262144 |      8122.4 |      6985.5 |         54.11 |
+| `q6k_lm_head_n24576` 2816×24576 | 24576  |       717.2 |       640.3 |         55.34 |
+| `q6k_lm_head_k4096` 4096×262144 | 262144 |     10034.2 |      8443.6 |         65.11 |
+| `q4k_lm_head` 2816×262144 Q4_K  | 262144 |      5509.3 |      4665.1 |         81.02 |
+
+- **Workgroup-grid swizzle (landed, in `native_gemm_warp.comp`):** `tile_coords`
+  walks the M tiles of one N column consecutively in groups of four, so the four
+  64-row tiles of `m = 256` stream one weight column in the same L2 window (the
+  LM head's 605 MB weight is fetched from DRAM once instead of four times). The
+  LM-head rows above are 11–16% faster. The nine dense shapes above, from the
+  same two bench runs as the table, moved between −6.8% (`q6k_kv` split-K 139.8
+  → 130.3) and +2.8% (`q4k_ffn_gate_up` 188.3 → 193.5): `q4k_q_swa` 209.2 →
+  200.5 and `q8_0_ffn_down` 68.3 → 65.5 (−4.1%) also fell, the rest (e.g.
+  `q4k_kv` 157.5 → 159.2, `q4k_q_full` 246.2 → 252.7) stayed within ±3%. The map
+  is a bijection over the tile grid, so each output's accumulation is unchanged.
+- **Direct output write (landed, `with_padded_dst`):** an Output whose rows are
+  a whole 64-row pad (the 256-row `sc_ping` slot) is now written directly
+  instead of through the pooled padded temp plus `copy_buffer`. On
+  DiffusionGemma that removes one 268 MB copy a step (571/568 µs measured) and
+  leaves the f32 logits written once; over the whole run the dispatches fall
+  68,213 → 68,163 (the 50 `copy_buffer` calls).
+- **Wide BN=256 tile (declined):** `INFR_TUNE=gemm_warp.wide_tile=true`
+  (`native_gemm_warp_q6k_ag`, BK=32) is slower on every LM-head row:
+  `q6k_lm_head` 8122 → 10381 µs, `q6k_lm_head_k4096` 10034 → 16024,
+  `q4k_lm_head` 5509 → 6908, `q6k_lm_head_n24576` 717 → 830, and `q4k_q_full`
+  246 → 585. Its 8 accumulators a warp cost more occupancy than the wider tile
+  saves. No row sets `gemm_warp.wide_tile`.
+- **Int8 coopmat Q6_K route (declined):** `INFR_TUNE=gemm_i8cm_kq.enabled=true`
+  runs the 2816→262144 LM head as `native_gemm_i8cm_q6k_l` at 8.25 ms/step
+  against 7.34 ms for the f16 warp tile, and the route's activation quantize
+  adds 1.21 ms/step (`quant_q8` 121 calls 13.1 µs vs 0.38 ms/step, 31 calls).
+  Whole run: gen128 27.9 vs 28.9 t/s, in-step parallel 2677.0 vs 2770.9 t/s,
+  device total 4.67 vs 4.52 s (final binary: 28.4 vs 29.4 t/s, 4.62 vs 4.45 s).
+  Q6_K's in-shader dequant is not cheaper on the int8 tile, and the int8 WMMA
+  peak equals f16's, so there is no ceiling to reach either. No RADV row sets
+  `gemm_i8cm_kq.enabled`.
+- **Left open:** the LM head is still at ~7.3 ms against its 3.1 ms f16 compute
+  floor, dequant-bound like the dense tiles (the Q4_K LM-head row at 4.67 ms /
+  81 TF shows the format is the limit); see
+  [`dense-m256-left`](../backlog/dense-m256-left.md).
+
 ## Int8, BF16, and FP8 cooperative-matrix prefill GEMMs
 
 ### `gemm.i8_coopmat_q8`

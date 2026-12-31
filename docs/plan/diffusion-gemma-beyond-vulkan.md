@@ -393,15 +393,59 @@ Expected gains are per steady step (104 ms) unless stated. Together S1–S9 targ
 
 ### S7 — LM head at `m = 256`
 
-- **Code:** `m256 2816→262144` Q6_K takes the f16 warp tile at 7.6 ms. Try the
-  int8 coopmat Q6_K route and a wider N tile; keep the f32 output written once
-  into `sc_ping`. As in S6, int8 cannot raise the ceiling (both WMMA peaks are
-  ~123 TOPS, floor 3.1 ms), so the int8 route is worth measuring for its cheaper
-  dequant and operand traffic; the wider N tile is the main lever.
-- **Expected gain:** 7.6 → ~4 ms: ~3.5 ms/step.
+- **Status: landed (measured 2026-12-31 on the RX 7900 XTX, RADV Mesa 26.3.3,
+  `b9de01157` + this change, #224).** Two changes landed and the two named
+  levers were measured and declined; the ~3.5 ms/step target was not met. The
+  **workgroup-grid swizzle** in `native_gemm_warp.comp` (`tile_coords`) walks
+  the M tiles of one N column consecutively in groups of four, so the four
+  64-row tiles of `m = 256` stream each weight column through one L2 window (the
+  LM head's 605 MB weight is fetched from DRAM once instead of four times; the
+  map is a bijection over the tile grid, so outputs are unchanged). The **direct
+  output write** in `padded_dst_direct` lets an `Output` whose rows are a whole
+  64-row pad — the 256-row `sc_ping` slot — be written by the GEMM directly
+  instead of through the pooled padded temp plus `copy_buffer`, leaving the f32
+  logits written once (one 268 MB copy a step gone). **Measuring the named
+  levers** (`gemm_bench dense_m256_projection_bench`, now with the four LM-head
+  rows; table in [`kernel-tuning/gemm.md`](../kernel-tuning/gemm.md), "Dense
+  projections at `m = 256`"): the **wide BN=256 tile**
+  (`INFR_TUNE=gemm_warp.wide_tile=true`, `native_gemm_warp_q6k_ag`, BK=32) is
+  slower on every LM-head row (`q6k_lm_head` 2816×262144 8122 → 10381 µs,
+  `k = 4096` 10034 → 16024, `q4k_lm_head` 5509 → 6908, `n24576` 717 → 830,
+  `q4k_q_full` 246 → 585), so no row sets it. The **int8 coopmat Q6_K route**
+  (`gemm_i8cm_kq.enabled=true`) runs the LM head as `native_gemm_i8cm_q6k_l` at
+  8.25 ms/step against 7.34 ms for the f16 warp tile, and its activation
+  quantize adds 1.21 ms/step (`quant_q8` 121 calls 13.1 µs vs 0.38 ms/step);
+  whole-run gen128 27.9 vs 28.9 t/s, in-step parallel 2677.0 vs 2770.9 t/s,
+  device total 4.67 vs 4.52 s (final binary: 28.4 vs 29.4 t/s, 4.62 vs 4.45 s) —
+  declined, no row. **ABBA (OFF/ON/ON/OFF,
+  `infr bench --dev Vulkan0 ... -p 0 -n 128 -r 1` with
+  `INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1`):** gen128 28.5/28.5 vs 29.4/29.3 t/s,
+  in-step parallel 2737.2/2736.4 vs 2820.3/2817.3 t/s, whole-run device total
+  4.54/4.53 vs 4.45/4.46 s, dispatches 68,213 → 68,163; the LM head op 7.6/7.7
+  vs 7.3/7.3 ms a call, the 571/568 µs `copy_buffer` gone, `softcap` 576/577 →
+  500/509 µs. **Expected gain not met:** 7.6 → ~4 ms did not happen; the LM head
+  stays dequant-bound at 54 TF (`q4k_lm_head` reaches 81 TF on the same shape),
+  left open in [`dense-m256-left`](../backlog/dense-m256-left.md).
+- **Code (original plan):** `m256 2816→262144` Q6_K takes the f16 warp tile at
+  7.6 ms. Try the int8 coopmat Q6_K route and a wider N tile; keep the f32
+  output written once into `sc_ping`. As in S6, int8 cannot raise the ceiling
+  (both WMMA peaks are ~123 TOPS, floor 3.1 ms), so the int8 route is worth
+  measuring for its cheaper dequant and operand traffic; the wider N tile is the
+  main lever.
+- **Expected gain:** 7.6 → ~4 ms: ~3.5 ms/step (measured: −1.7 ms/step).
 - **Risk:** as S6.
-- **Verified by:** `gemm_bench` for the shape, DG tolerance tests.
-- **Portability:** as S6.
+- **Verified by:** `gemm_bench` LM-head rows (measurements);
+  `padded_dst_direct_needs_the_padded_rows_in_the_buffer` and
+  `a_whole_pad_output_records_no_copy` (the direct Output write, the latter
+  counting the recorder's copy dispatches at 256 vs 250 rows);
+  `native_gemm_warp_iq4nl_matches_cpu` (m = 70 and 300: the swizzle's two-tile
+  and five-tile grids, the latter with a one-tile tail group);
+  `iq2_s_and_iq3_s_warp_gemm_matches_host`,
+  `warp_q5_0_ag_matches_the_staged_tile_and_host`; the DG synthetic tolerance
+  gate (`gpu_seam_tolerance_synthetic_diffusion_gemma`).
+- **Portability:** the M-major grid order ports to Metal's `cmm` tile choice
+  (grid ordering is backend code); the direct output write is backend-agnostic;
+  the int8 route has no Metal equivalent.
 
 ### S8 — Canvas attention tiles
 
@@ -506,14 +550,14 @@ Expected gains are per steady step (104 ms) unless stated. Together S1–S9 targ
 
 S3 closed at no gain (measured, see S3), so it is not listed.
 
-| Slice | Gain per step                                                  |
-| ----- | -------------------------------------------------------------- |
-| S5    | ~12 ms                                                         |
-| S6    | ~2 ms measured (Q5_0 A_GLOBAL; BM=128 and int8 declined)       |
-| S2    | ~5.4 ms measured (0.60 ms shader, folded into the step submit) |
-| S10   | ~20 ms measured (experimental, off by default)                 |
-| S7    | ~3.5 ms                                                        |
-| S8    | ~3 ms (more at depth)                                          |
-| S4    | ~2.4 ms                                                        |
-| S9    | ~1.3 ms gross, ~0 net (wasted step)                            |
-| S1    | −1.43 s per session (+27.5%)                                   |
+| Slice | Gain per step                                                                         |
+| ----- | ------------------------------------------------------------------------------------- |
+| S5    | ~12 ms                                                                                |
+| S6    | ~2 ms measured (Q5_0 A_GLOBAL; BM=128 and int8 declined)                              |
+| S2    | ~5.4 ms measured (0.60 ms shader, folded into the step submit)                        |
+| S10   | ~20 ms measured (experimental, off by default)                                        |
+| S7    | ~1.7 ms measured (grid swizzle + direct `sc_ping` write; wide tile and int8 declined) |
+| S8    | ~3 ms (more at depth)                                                                 |
+| S4    | ~2.4 ms                                                                               |
+| S9    | ~1.3 ms gross, ~0 net (wasted step)                                                   |
+| S1    | −1.43 s per session (+27.5%)                                                          |

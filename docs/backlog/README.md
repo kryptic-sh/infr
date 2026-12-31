@@ -190,7 +190,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [A paged MoE model could run its one replay plan statically](replay-only-static.md)
 - [The run decode is not fully checked off AMD Windows](run-decode-other-drivers.md)
 - [PRs 105 to 107 as tuning parameters: what is still open](rx580-pr-parameters-open.md)
-- [S7 LM head at m = 256: parked experiment on `hrdr/s7-lmhead-m256`](s7-lmhead-m256-parked.md)
 - [S8 canvas attention tiles: parked experiment on `hrdr/s8-canvas-attn-tiles`](s8-canvas-attention-tiles-parked.md)
 - [The codebase audit's deferred findings](shader-audit-leftovers.md)
 - [Whether to replace GLSL as the shader language](shader-language-question.md)

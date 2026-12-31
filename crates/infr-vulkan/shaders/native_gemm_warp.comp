@@ -239,6 +239,20 @@ shared uint tile_any_scaled;
 
 #include "native_decode.glsl"
 
+// 2-D tile grid swizzle, M fastest in groups of `M_TILE_GROUP`: consecutive workgroups walk the
+// M tiles of one N column before advancing N, so every M tile of a weight column streams the same
+// weight blocks within one L2 window — the blocks are fetched from DRAM once instead of once per
+// M tile (at m = 256 that is 4 tiles over the same weights). The group bounds the A rows kept hot
+// across a column when `m` is large. `id` runs over `tilesM * tilesN` tiles in any order.
+const uint M_TILE_GROUP = 4u;
+void tile_coords(uint id, uint tilesN, uint tilesM, out uint wgRow, out uint wgCol) {
+    uint group = id / (M_TILE_GROUP * tilesN);
+    uint rem = id % (M_TILE_GROUP * tilesN);
+    uint mg = min(M_TILE_GROUP, tilesM - group * M_TILE_GROUP);
+    wgCol = (rem / mg) * BN;
+    wgRow = (group * M_TILE_GROUP + rem % mg) * BM;
+}
+
 void main() {
     GRID_INIT; // barrier inside — must run in uniform control flow before any dqblk()
 #ifdef STREAMED
@@ -253,18 +267,21 @@ void main() {
 #else
     uint tilesN = pc.n / BN;
 #ifdef SPLIT_K
-    uint tilesMN = (pc.mpad / BM) * tilesN;
+    uint tilesM = pc.mpad / BM;
+    uint tilesMN = tilesM * tilesN;
     uint split = gl_WorkGroupID.x / tilesMN;
     uint tile = gl_WorkGroupID.x % tilesMN;
-    uint wgRow = (tile / tilesN) * BM;
-    uint wgCol = (tile % tilesN) * BN;
+    uint wgRow;
+    uint wgCol;
+    tile_coords(tile, tilesN, tilesM, wgRow, wgCol);
     // This split's k-range, BK-aligned (dqblk needs 32-elem alignment; BK covers it).
     uint kchunk = ((pc.k / pc.splits + BK - 1u) / BK) * BK;
     uint kstart = split * kchunk;
     uint kend = min(pc.k, kstart + kchunk);
 #else
-    uint wgRow = (gl_WorkGroupID.x / tilesN) * BM;
-    uint wgCol = (gl_WorkGroupID.x % tilesN) * BN;
+    uint wgRow;
+    uint wgCol;
+    tile_coords(gl_WorkGroupID.x, tilesN, (pc.m + BM - 1u) / BM, wgRow, wgCol);
 #endif
 #endif
     uint warp = gl_SubgroupID;

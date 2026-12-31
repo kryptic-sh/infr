@@ -1317,6 +1317,7 @@ native_gemm_warp_q8_0_srow
   1 const BK=32u
   1 const BM=64u
   1 const BN=256u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=32u
   1 const WN=64u
@@ -1371,6 +1372,7 @@ native_gemm_warp_tq1_0_cm8_res
   1 const BK=64u
   1 const BM=32u
   1 const BN=128u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=128
   1 const WM=16u
   1 const WN=32u
@@ -1407,6 +1409,7 @@ native_gemm_warp_q6k_fa_srow
   1 const BK=32u
   1 const BM=64u
   1 const BN=256u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=32u
   1 const WN=64u
@@ -1525,6 +1528,7 @@ native_gemm_warp_q8_0_sk_srow
   1 const BK=64u
   1 const BM=64u
   1 const BN=128u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=32u
   1 const WN=32u
@@ -1579,6 +1583,7 @@ native_gemm_warp_q6k_sk_fa_srow
   1 const BK=64u
   1 const BM=64u
   1 const BN=128u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=32u
   1 const WN=32u
@@ -1592,6 +1597,7 @@ native_gemm_warp_bf16cm
   1 const BK=32u
   1 const BM=64u
   1 const BN=256u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=32u
   1 const WN=64u
@@ -1605,6 +1611,7 @@ native_gemm_warp_bf16cm_n128
   1 const BK=64u
   1 const BM=64u
   1 const BN=128u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=32u
   1 const WN=32u
@@ -1725,6 +1732,7 @@ native_gemm_warp_tq1_0_ag_srow
   1 const BK=32u
   1 const BM=64u
   1 const BN=256u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=32u
   1 const WN=64u
@@ -1842,6 +1850,7 @@ native_gemm_warp_tq1_0_sk_ag
   1 const BK=64u
   1 const BM=64u
   1 const BN=128u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=32u
   1 const WN=32u
@@ -1894,6 +1903,7 @@ native_gemm_warp_tq1_0_ag_fa_srow
   1 const BK=32u
   1 const BM=64u
   1 const BN=256u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=32u
   1 const WN=64u
@@ -1961,6 +1971,7 @@ native_gemm_warp_tq1_0_sk_ag_fa
   1 const BK=64u
   1 const BM=64u
   1 const BN=128u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=32u
   1 const WN=32u
@@ -1977,6 +1988,7 @@ native_gemm_warp_q4k_ag_srow
   1 const BK=64u
   1 const BM=64u
   1 const BN=256u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=32u
   1 const WN=64u
@@ -1993,6 +2005,7 @@ native_gemm_warp_q4k_ag_fa_srow
   1 const BK=64u
   1 const BM=64u
   1 const BN=256u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=32u
   1 const WN=64u
@@ -2009,6 +2022,7 @@ native_gemm_warp_q4k_n128_ag_bk32_srow
   1 const BK=32u
   1 const BM=64u
   1 const BN=128u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=32u
   1 const WN=32u
@@ -2025,6 +2039,7 @@ native_gemm_warp_q4k_n128_ag_bk32_fa_srow
   1 const BK=32u
   1 const BM=64u
   1 const BN=128u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=32u
   1 const WN=32u
@@ -2053,6 +2068,7 @@ native_gemm_warp_q8_0_n128_ag_bm16_srow
   1 const BK=64u
   1 const BM=16u
   1 const BN=128u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=16u
   1 const WN=16u
@@ -2077,6 +2093,7 @@ native_gemm_warp_q6k_n128_ag_bm16_fa_srow
   1 const BK=64u
   1 const BM=16u
   1 const BN=128u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=16u
   1 const WN=16u
@@ -2105,6 +2122,7 @@ native_gemm_warp_q8_0_n128_ag_bm32_srow
   1 const BK=64u
   1 const BM=32u
   1 const BN=128u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=16u
   1 const WN=32u
@@ -2129,6 +2147,7 @@ native_gemm_warp_q6k_n128_ag_bm32_fa_srow
   1 const BK=64u
   1 const BM=32u
   1 const BN=128u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=16u
   1 const WN=32u
@@ -2149,6 +2168,7 @@ native_gemm_warp_q8_0_n128_direct_bm16_res
   1 const BK=64u
   1 const BM=16u
   1 const BN=128u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=16u
   1 const WN=16u
@@ -2167,6 +2187,7 @@ native_gemm_warp_q6k_n128_direct_bm16_fa_res
   1 const BK=64u
   1 const BM=16u
   1 const BN=128u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=16u
   1 const WN=16u
@@ -2187,6 +2208,7 @@ native_gemm_warp_q8_0_n128_direct_bm32_res
   1 const BK=64u
   1 const BM=32u
   1 const BN=128u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=16u
   1 const WN=32u
@@ -2205,6 +2227,7 @@ native_gemm_warp_q6k_n128_direct_bm32_fa_res
   1 const BK=64u
   1 const BM=32u
   1 const BN=128u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=16u
   1 const WN=32u
@@ -2218,6 +2241,7 @@ native_gemm_warp_q8_0_n128_bh
   1 const BK=32u
   1 const BM=64u
   1 const BN=128u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=32u
   1 const WN=32u
@@ -2231,6 +2255,7 @@ native_gemm_warp_q8_0_n128_bh_bm16
   1 const BK=32u
   1 const BM=16u
   1 const BN=128u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=16u
   1 const WN=16u
@@ -2244,6 +2269,7 @@ native_gemm_warp_q8_0_n128_bh_bm32
   1 const BK=32u
   1 const BM=32u
   1 const BN=128u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=16u
   1 const WN=32u
@@ -2260,6 +2286,7 @@ native_gemm_warp_q8_0_n64_srow
   1 const BK=64u
   1 const BM=64u
   1 const BN=64u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=32u
   1 const WN=16u
@@ -2276,6 +2303,7 @@ native_gemm_warp_q8_0_n64_ag_srow
   1 const BK=64u
   1 const BM=64u
   1 const BN=64u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=32u
   1 const WN=16u
@@ -2292,6 +2320,7 @@ native_gemm_warp_q8_0_n64_ag_bm32_srow
   1 const BK=64u
   1 const BM=32u
   1 const BN=64u
+  1 const M_TILE_GROUP=4u
   1 const THREADS=256
   1 const WM=16u
   1 const WN=16u

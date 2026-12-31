@@ -18,6 +18,11 @@ still 2.6× away. What the slice measured and declined is in
 - **int8 coopmat route:** flat to worse end to end on RADV (activation quantize
   ~1 ms/step; its Q5_0 win is covered by the A_GLOBAL build).
 - **Q5_0 staged vs A_GLOBAL:** fixed by the row above.
+- **LM head at `m = 256` (S7):** the grid swizzle and the direct Output write
+  landed (see the same section); the wide BN=256 tile and the int8 route were
+  measured and declined. The LM head still runs at ~7.3 ms against its 3.1 ms
+  f16 floor, dequant-bound like the dense tiles (the Q4_K LM head at the same
+  shape reaches 81 TF).
 
 Open ideas not yet measured, in rough order of expected value:
 

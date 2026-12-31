@@ -15,6 +15,7 @@ mod bench_support;
 use bench_support::backend_with as be_with;
 use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_vulkan::{DELTANET_CHUNKED_SHARED_BYTES, DELTANET_SPLIT_SHARED_BYTES, VulkanBackend};
+use std::time::Duration;
 
 fn profile<T>(be: &VulkanBackend, small: T, discrete: T) -> T {
     if be.capabilities().integrated {
@@ -2011,7 +2012,8 @@ fn bm16_crossover_bench() {
 /// Dense q/k/v/o and FFN warp GEMMs at DiffusionGemma's 256-row canvas (`m = 256`): one row per
 /// profiled dense shape across the five output widths `N = 2048, 2816, 4096, 4224, 8192`, with the
 /// format and `k` each carries in the 26B Q4_K_M model (Q4_K/Q6_K k/v, Q4_K q and FFN gate/up,
-/// Q4_K o, Q5_0/Q8_0 dense FFN down). Two arms, through the recorder's tile pick:
+/// Q4_K o, Q5_0/Q8_0 dense FFN down), plus the LM head (Q6_K `k = 2816`, `N = 262144`). Two arms,
+/// through the recorder's tile pick:
 /// - `direct`: the `matmul_native_f16a` A_GLOBAL narrow tile (BM=64, BN=128), Q5_0 included;
 /// - `splitk`: the production split-K plan (`VulkanBackend::split_k_splits`) where it splits
 ///   (`splits > 1`), `matmul_native_splitk` over the same A_GLOBAL format.
@@ -2043,6 +2045,10 @@ fn dense_m256_projection_bench() {
         ("q4k_o_full", infr_core::DType::Q4K, 8192, 2816),
         ("q5_0_ffn_down", infr_core::DType::Q5_0, 2112, 2816),
         ("q8_0_ffn_down", infr_core::DType::Q8_0, 2112, 2816),
+        ("q6k_lm_head", infr_core::DType::Q6K, 2816, 262144),
+        ("q6k_lm_head_n24576", infr_core::DType::Q6K, 2816, 24576),
+        ("q6k_lm_head_k4096", infr_core::DType::Q6K, 4096, 262144),
+        ("q4k_lm_head", infr_core::DType::Q4K, 2816, 262144),
     ];
     for &(label, dtype, k, n) in shapes {
         let (belem, bbytes) = infr_gguf::block_layout(dtype);
@@ -2061,12 +2067,19 @@ fn dense_m256_projection_bench() {
         }
         for (arm, splits) in arms {
             let before: Vec<&'static str> = be.built_kernel_names();
+            // The helper fills each timed batch to its budget (`reps_for` caps the operations
+            // to `budget / elapsed`) and stops when a batch overshoots it; the 50 ms default
+            // leaves an LM-head row (7–10 ms) sitting on that boundary, so record/submit
+            // overhead or variance ends the run before a mean. 500 ms puts `MAX_OPERATIONS`
+            // (16 × ~10 ms ≈ 160 ms) well inside the budget.
+            const BUDGET: Duration = Duration::from_millis(500);
             // Prime pipeline compilation on its own submission: a first-use compile can push the
             // cold batch past the helper's budget and stop the timed run.
-            bench_support::time(
+            bench_support::time_within(
                 &be,
                 &format!("[m256 N={n} {label}] arm={arm} prime"),
                 0,
+                BUDGET,
                 |rec| match splits {
                     Some(splits) => rec.matmul_native_splitk(
                         dtype,
@@ -2085,10 +2098,11 @@ fn dense_m256_projection_bench() {
                 },
             )
             .unwrap();
-            let Some(us) = bench_support::time(
+            let Some(us) = bench_support::time_within(
                 &be,
                 &format!("[m256 N={n} {label}] arm={arm} k={k} n={n}"),
                 reps,
+                BUDGET,
                 |rec| match splits {
                     Some(splits) => rec.matmul_native_splitk(
                         dtype,

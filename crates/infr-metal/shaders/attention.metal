@@ -1482,6 +1482,102 @@ typedef decltype(attnflash2_canvas_f16kv_t<256, 4, 64>) attnflash2_canvas_t;
 template [[host_name("attnflash2_canvas_f16kv_hd256")]]
 kernel attnflash2_canvas_t attnflash2_canvas_f16kv_t<256, 4, 64>;
 
+// Shared single 32-key block step for `attnvec_body` (`O_REG = false`, accumulating into
+// threadgroup `so4`) and `attnvec_split_body` (`O_REG = true`, accumulating into register `o_reg`).
+// Callers seed `M = -MAXFLOAT / 2`: MSL `max(x, y)` drops NaN with either floor and `exp(s - M)`
+// stays NaN either way, while the finite floor keeps `M` finite on an all-masked block so `ms`
+// never computes `exp(-INF - (-INF))`, and keeps each simdgroup's `M` finite in the merge.
+// Published `partial_ml` values may still be `-INFINITY` on purpose (an empty split writes
+// `(-INFINITY, 0)` and the merge writes `-INFINITY` when its sum is `0`; the reduce skips both).
+template<uint hd, uint C, uint NE, uint NL, uint NI, bool O_REG>
+inline void attnvec_block_step(device const half4* k4,
+                               device const half4* v4,
+                               threadgroup const float4* sq4,
+                               threadgroup float* ss,
+                               threadgroup float4* so4,
+                               thread float4* o_reg,
+                               thread float& S,
+                               thread float& M,
+                               uint ic, uint lo, uint abs, uint kvl,
+                               uint kvh, uint n_kv, uint cap_rows, float scale,
+                               uint tx, uint ty, ushort tiisg) {
+    constexpr uint hd4 = hd / 4u;
+    // Q*K^T — each (ty, tx) fold: row ic + NE*cc + ty, 8-lane split of the hd dot.
+    {
+        float mqk[C / NE];
+        for (uint cc = 0u; cc < C / NE; cc++) {
+            // clamp tail rows into the cache; their scores are masked below
+            uint rc = min(ic + NE * cc + ty, kvl - 1u);
+            uint rr = attn_kv_row(rc, cap_rows);
+            device const half4* pk = k4 + ((ulong)rr * n_kv + kvh) * hd4;
+            float acc = 0.0f;
+            for (uint ii = 0u; ii < NI; ii++)
+                acc += dot(float4(pk[ii * NL + tx]), sq4[ii * NL + tx]);
+            // fold the 8 tx-lane partials of each row
+            acc += simd_shuffle_down(acc, 4);
+            acc += simd_shuffle_down(acc, 2);
+            acc += simd_shuffle_down(acc, 1);
+            mqk[cc] = simd_shuffle(acc, NL * ty);  // broadcast row sum within the ty group
+        }
+        ss[NE * tx + ty] = mqk[tx];  // lane (tx, ty) stores score of row ic + NE*tx + ty
+    }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+
+    // online softmax — one pass over the whole 32-score block
+    {
+        float s = ss[tiisg] * scale;
+        uint jkv = ic + tiisg;
+        bool valid = (jkv >= lo) && (jkv <= abs);
+        float m = M;
+        M = simd_max(max(M, valid ? s : -MAXFLOAT / 2));
+        float ms = exp(m - M);
+        float vs = valid ? exp(s - M) : 0.0f;
+        S = S * ms + simd_sum(vs);
+        ss[tiisg] = vs;
+        if (ty == 0u) {
+            for (uint ii = 0u; ii < NI; ii++) {
+                if (O_REG) {
+                    o_reg[ii] *= ms;
+                } else {
+                    so4[ii * NL + tx] *= ms;
+                }
+            }
+        }
+    }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+
+    // O += P*V — same (ty, tx) fold as Q*K^T, accumulated into the ty==0 lanes' columns.
+    // Skip V loads when `pw == 0` so a non-finite V under a masked key (window edge or
+    // past-causal row) never contaminates the sum via `0 * non-finite`.
+    {
+        float4 lov[NI];
+        for (uint ii = 0u; ii < NI; ii++) lov[ii] = float4(0.0f);
+        for (uint cc = 0u; cc < C / NE; cc++) {
+            float pw = ss[NE * cc + ty];
+            if (pw != 0.0f) {
+                uint rc = min(ic + NE * cc + ty, kvl - 1u);
+                uint rr = attn_kv_row(rc, cap_rows);
+                device const half4* pv = v4 + ((ulong)rr * n_kv + kvh) * hd4;
+                for (uint ii = 0u; ii < NI; ii++)
+                    lov[ii] += float4(pv[ii * NL + tx]) * pw;
+            }
+        }
+        for (uint ii = 0u; ii < NI; ii++) {
+            lov[ii] += simd_shuffle_down(lov[ii], 16);
+            lov[ii] += simd_shuffle_down(lov[ii], 8);
+        }
+        if (ty == 0u) {
+            for (uint ii = 0u; ii < NI; ii++) {
+                if (O_REG) {
+                    o_reg[ii] += lov[ii];
+                } else {
+                    so4[ii * NL + tx] += lov[ii];
+                }
+            }
+        }
+    }
+}
+
 // ---- Vector flash attention for decode (f16 KV cache, hd 64 or 128, one query row per
 // threadgroup): the llama.cpp `kernel_flash_attn_ext_vec` structure. NSG simdgroups each own
 // interleaved C=32-position KV blocks with a PRIVATE online softmax, merged once at the end by a
@@ -1497,6 +1593,7 @@ kernel attnflash2_canvas_t attnflash2_canvas_f16kv_t<256, 4, 64>;
 // The body is a plain inline function so the static kernel (baked pos/kv_len from AttnParams)
 // and the DYNAMIC-POS kernel (pos read from the bound positions buffer — the decode-replay
 // contract, where one recorded dispatch is replayed every token) share it exactly.
+
 template<uint hd, uint NSG>
 inline void attnvec_body(device const float* q,
                          device const half*  k,
@@ -1540,69 +1637,9 @@ inline void attnvec_body(device const float* q,
 
     for (uint ic = sgitg * C; ic <= abs; ic += NSG * C) {
         if (ic + C <= lo) continue;   // whole block below the window (uniform per simdgroup)
-
-        // Q*K^T — each (ty, tx) fold: row ic + NE*cc + ty, 8-lane split of the hd dot
-        {
-            float mqk[C / NE];
-            for (uint cc = 0; cc < C / NE; cc++) {
-                // clamp tail rows into the cache; their scores are masked below
-                uint rc = min(ic + NE * cc + ty, kvl - 1u);
-                uint rr = attn_kv_row(rc, p.cap_rows);
-                device const half4* pk = k4 + ((ulong)rr * p.n_kv + kvh) * hd4;
-                float acc = 0.0f;
-                for (uint ii = 0; ii < NI; ii++)
-                    acc += dot(float4(pk[ii * NL + tx]), sq4[ii * NL + tx]);
-                // fold the 8 tx-lane partials of each row
-                acc += simd_shuffle_down(acc, 4);
-                acc += simd_shuffle_down(acc, 2);
-                acc += simd_shuffle_down(acc, 1);
-                mqk[cc] = simd_shuffle(acc, NL * ty);  // broadcast row sum within the ty group
-            }
-            ss[NE * tx + ty] = mqk[tx];  // lane (tx, ty) stores score of row ic + NE*tx + ty
-        }
-        simdgroup_barrier(mem_flags::mem_threadgroup);
-
-        // online softmax — one pass over the whole 32-score block
-        {
-            float s = ss[tiisg] * p.scale;
-            uint jkv = ic + tiisg;
-            bool valid = (jkv >= lo) && (jkv <= abs);
-            float m = M;
-            M = simd_max(max(M, valid ? s : -MAXFLOAT / 2));
-            float ms = exp(m - M);
-            float vs = valid ? exp(s - M) : 0.0f;
-            S = S * ms + simd_sum(vs);
-            ss[tiisg] = vs;
-            if (ty == 0) {
-                for (uint ii = 0; ii < NI; ii++) so4[ii * NL + tx] *= ms;
-            }
-        }
-        simdgroup_barrier(mem_flags::mem_threadgroup);
-
-        // O += P*V — same (ty, tx) fold as Q*K^T, accumulated into the ty==0 lanes' columns.
-        // Skip V loads when `pw == 0` so a non-finite V under a masked key (window edge or
-        // past-causal row) never contaminates the sum via `0 * non-finite`.
-        {
-            float4 lov[NI];
-            for (uint ii = 0; ii < NI; ii++) lov[ii] = float4(0.0f);
-            for (uint cc = 0; cc < C / NE; cc++) {
-                float pw = ss[NE * cc + ty];
-                if (pw != 0.0f) {
-                    uint rc = min(ic + NE * cc + ty, kvl - 1u);
-                    uint rr = attn_kv_row(rc, p.cap_rows);
-                    device const half4* pv = v4 + ((ulong)rr * p.n_kv + kvh) * hd4;
-                    for (uint ii = 0; ii < NI; ii++)
-                        lov[ii] += float4(pv[ii * NL + tx]) * pw;
-                }
-            }
-            for (uint ii = 0; ii < NI; ii++) {
-                lov[ii] += simd_shuffle_down(lov[ii], 16);
-                lov[ii] += simd_shuffle_down(lov[ii], 8);
-            }
-            if (ty == 0) {
-                for (uint ii = 0; ii < NI; ii++) so4[ii * NL + tx] += lov[ii];
-            }
-        }
+        attnvec_block_step<hd, C, NE, NL, NI, false>(
+            k4, v4, sq4, ss, so4, nullptr, S, M,
+            ic, lo, abs, kvl, kvh, p.n_kv, p.cap_rows, p.scale, tx, ty, tiisg);
     }
 
     // publish (S, M) for the merge (scores are dead)
@@ -1742,9 +1779,7 @@ inline void attnvec_split_body(device const float* q,
     threadgroup float* ss = ssc + sgitg * C;
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    // Match attnvec_body's -MAXFLOAT/2 floor so a NaN in every valid score of a
-    // simdgroup's first live block stays in exp(s - M) instead of being dropped
-    // by simd_max while M stays -INFINITY.
+    // Seed M = -MAXFLOAT / 2 (see attnvec_block_step) so all-masked blocks and per-simdgroup merges keep M finite.
     float S = 0.0f, M = -MAXFLOAT / 2;
     float4 o_reg[NI];
     for (uint ii = 0u; ii < NI; ii++) o_reg[ii] = float4(0.0f);
@@ -1755,60 +1790,9 @@ inline void attnvec_split_body(device const float* q,
     uint ic_end = b1 * C;
 
     for (uint ic = (b0 + sgitg) * C; ic < ic_end; ic += NSG * C) {
-        {
-            float mqk[C / NE];
-            for (uint cc = 0u; cc < C / NE; cc++) {
-                uint rc = min(ic + NE * cc + ty, kvl - 1u);
-                uint rr = attn_kv_row(rc, p.cap_rows);
-                device const half4* pk = k4 + ((ulong)rr * p.n_kv + kvh) * hd4;
-                float acc = 0.0f;
-                for (uint ii = 0u; ii < NI; ii++)
-                    acc += dot(float4(pk[ii * NL + tx]), sq4[ii * NL + tx]);
-                acc += simd_shuffle_down(acc, 4);
-                acc += simd_shuffle_down(acc, 2);
-                acc += simd_shuffle_down(acc, 1);
-                mqk[cc] = simd_shuffle(acc, NL * ty);
-            }
-            ss[NE * tx + ty] = mqk[tx];
-        }
-        simdgroup_barrier(mem_flags::mem_threadgroup);
-
-        {
-            float s = ss[tiisg] * p.scale;
-            uint jkv = ic + tiisg;
-            bool valid = (jkv >= lo) && (jkv <= abs);
-            float m = M;
-            M = simd_max(max(M, valid ? s : -MAXFLOAT / 2));
-            float ms = exp(m - M);
-            float vs = valid ? exp(s - M) : 0.0f;
-            S = S * ms + simd_sum(vs);
-            ss[tiisg] = vs;
-            if (ty == 0u) {
-                for (uint ii = 0u; ii < NI; ii++) o_reg[ii] *= ms;
-            }
-        }
-        simdgroup_barrier(mem_flags::mem_threadgroup);
-
-        // Skip V loads when `pw == 0` so a non-finite V under a masked key never contaminates O.
-        {
-            float4 lov[NI];
-            for (uint ii = 0u; ii < NI; ii++) lov[ii] = float4(0.0f);
-            for (uint cc = 0u; cc < C / NE; cc++) {
-                float pw = ss[NE * cc + ty];
-                if (pw != 0.0f) {
-                    uint rc = min(ic + NE * cc + ty, kvl - 1u);
-                    uint rr = attn_kv_row(rc, p.cap_rows);
-                    device const half4* pv = v4 + ((ulong)rr * p.n_kv + kvh) * hd4;
-                    for (uint ii = 0u; ii < NI; ii++)
-                        lov[ii] += float4(pv[ii * NL + tx]) * pw;
-                }
-            }
-            for (uint ii = 0u; ii < NI; ii++) {
-                lov[ii] += simd_shuffle_down(lov[ii], 16);
-                lov[ii] += simd_shuffle_down(lov[ii], 8);
-                if (ty == 0u) o_reg[ii] += lov[ii];
-            }
-        }
+        attnvec_block_step<hd, C, NE, NL, NI, true>(
+            k4, v4, sq4, ss, nullptr, o_reg, S, M,
+            ic, lo, abs, kvl, kvh, p.n_kv, p.cap_rows, p.scale, tx, ty, tiisg);
     }
 
     if (tiisg == 0u) { ss[0] = S; ss[1] = M; }

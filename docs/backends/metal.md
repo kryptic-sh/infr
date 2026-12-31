@@ -168,10 +168,10 @@ O(kv_len) chain:
   NSG·hd·4 B and 32 simdgroups would blow the threadgroup budget): NSG
   simdgroups per (query, head), each owning interleaved 32-position KV blocks
   with a private online softmax — 4 KV rows × 8-lane dots per pass, shuffle-tree
-  reduce, ONE simd_max/simd_sum per block (the split kernels below run that
-  chain once per position and are latency-bound on it) — merged once at the end
-  by a log2 tree. Q stays f32 (parity 1e-4); tail rows clamp into the cache and
-  mask in the softmax.
+  reduce, ONE simd_max/simd_sum per block (`attnsplit32_*` / `attnsplit_*` run
+  that chain once per position and are latency-bound on it) — merged once at the
+  end by a log2 tree. Q stays f32 (parity 1e-4); tail rows clamp into the cache
+  and mask in the softmax.
 - **`attnvec_split_f16kv_hd256` / `attnvec_dyn_split_f16kv_hd256` +
   `attnvec_split_reduce_f32`** — multi-threadgroup split-KV decode for
   under-subscribed single-row `f16` `head_dim = 256` launches

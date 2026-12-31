@@ -1120,6 +1120,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Metal cooperative flash on wrapped sliding-window rings**
+  (`attnflash2_f16kv_*`, including `attnflash2_f16kv_rego_t` and
+  `attnflash2_c128_f16kv_hd128`): runs on launches with `rows * n_head >= 256`
+  when `cap_rows` is a multiple of the KV block (`64`/`128`) and covers the
+  call's live key span, avoiding the vector kernel `attnvec_f16kv_*` at depth
+  (e.g. `gemma-3-1b` `pp512@d4096`–`d32768`: `+9.6%` to `+13.4%` on M3 Pro)
+  (#231).
 - **Swizzled warp GEMM grid and direct whole-pad output for DiffusionGemma's
   `m = 256` LM head (DiffusionGemma S7)** — `native_gemm_warp.comp` walks the M
   tiles of one N column in groups of four so the 64-row tiles of `m = 256` share

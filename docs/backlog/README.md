@@ -288,6 +288,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 ## Metal
 
+- [The Apple M3 Pro device page predates flash attention on wrapped SWA rings](apple-m3-pro-flash2-swa-ring-perf-page.md)
 - [Metal pipeline archive adds and saves can overlap across backends](metal-archive-concurrent-add.md)
 - [Metal's benches have no segmented runner](metal-bench-runner.md)
 - [Metal: command-buffer errors and waits are untested](metal-command-buffer-errors.md)

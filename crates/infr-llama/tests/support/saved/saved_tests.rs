@@ -317,6 +317,7 @@ fn fixed() -> Fixed {
                 gated_rmsnorm: true,
                 canvas_in_graph: true,
                 sparse_sc: true,
+                sc_softmax_linear: true,
                 ubatch: Some(32),
             },
         },

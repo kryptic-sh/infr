@@ -69,6 +69,14 @@ pub(super) struct EbBufs {
     pub(super) sampled: Box<dyn Buffer>,
     pub(super) max: Option<Box<dyn Buffer>>,
     pub(super) z: Option<Box<dyn Buffer>>,
+    /// The sampler temperature divisor (`DenoiseReq::sample_temp_inv`) the `max`/`z` buffers
+    /// hold statistics for: `Some` only when the last successful step both wrote the logits the
+    /// ping read slot holds and reduced its sampler with those statistics outputs (so the two
+    /// belong together), `None` after a step that wrote no statistics (no reducer, or no stats
+    /// outputs) and after a reallocation or a reset. The next step's `Op::SoftmaxLinear` reads
+    /// them as its row `max` and `Z`, so `denoise_forward` refuses unless this equals that step's
+    /// self-conditioning `temp_inv`.
+    pub(super) stats_temp_inv: Option<f32>,
 }
 
 /// Size the reducer buffers for a `rows`-row canvas, allocating on first use and reallocating when
@@ -107,6 +115,7 @@ pub(super) fn ensure_eb_bufs(
         sampled,
         max,
         z,
+        stats_temp_inv: None,
     });
     Ok(())
 }

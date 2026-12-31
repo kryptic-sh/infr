@@ -624,6 +624,22 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             v.extend(dst_z);
             v
         }
+        Op::SoftmaxLinear {
+            x,
+            weight,
+            max,
+            z,
+            dst,
+            scale: _,
+            scale_buf,
+            rows: _,
+            vocab: _,
+            ne: _,
+        } => {
+            let mut v = vec![x, weight, max, z, dst];
+            v.extend(scale_buf);
+            v
+        }
         Op::ExpSparseSoft {
             x,
             table,
@@ -1404,6 +1420,18 @@ fn every_op() -> Vec<Op> {
             rows: 0,
             n: 0,
         },
+        Op::SoftmaxLinear {
+            x: t(),
+            weight: t(),
+            max: t(),
+            z: t(),
+            dst: t(),
+            scale: 1.0,
+            scale_buf: Some(t()),
+            rows: 0,
+            vocab: 0,
+            ne: 0,
+        },
         Op::ExpSparseSoft {
             x: t(),
             table: t(),
@@ -2149,6 +2177,95 @@ fn a_bad_eb_sample_geometry_is_refused() {
         (op(computed, out, None, None, 3, 8), "must be a graph input"),
     ] {
         let err = check_eb_sample(&g, &bad).expect_err(want);
+        assert!(err.contains(want), "{want:?} missing from: {err}");
+    }
+}
+
+/// `check_softmax_linear` takes a good geometry (with and without a `scale_buf`) and refuses
+/// each bad one by name: empty shapes, short `x`/`weight`/`max`/`z`/`dst`, and a dtype that is
+/// not the op's.
+#[test]
+fn a_bad_softmax_linear_geometry_is_refused() {
+    let mut g = Graph::new();
+    let f32d = |n| TensorDesc::new(vec![n], DType::F32);
+    let x = g.input(f32d(2 * 16));
+    let weight = g.weight(TensorDesc::new(vec![8 * 16], DType::F16));
+    let f32_weight = g.weight(f32d(8 * 16));
+    let max = g.input(f32d(2));
+    let short_max = g.input(f32d(1));
+    let z = g.input(f32d(2));
+    let short_z = g.input(f32d(1));
+    let f16_z = g.input(TensorDesc::new(vec![2], DType::F16));
+    let dst = g.output(f32d(2 * 8));
+    let short_dst = g.output(f32d(2 * 7));
+    let scale_buf = g.input(f32d(1));
+    let f16_scale = g.input(TensorDesc::new(vec![1], DType::F16));
+    let op =
+        |weight, max, z, dst, scale_buf: Option<TensorId>, rows, vocab, ne| Op::SoftmaxLinear {
+            x,
+            weight,
+            max,
+            z,
+            dst,
+            scale: 1.0,
+            scale_buf,
+            rows,
+            vocab,
+            ne,
+        };
+    let good = op(weight, max, z, dst, Some(scale_buf), 2, 16, 8);
+    assert_eq!(check_softmax_linear(&g, &good), Ok(()));
+    assert_eq!(
+        check_softmax_linear(&g, &op(weight, max, z, dst, None, 2, 16, 8)),
+        Ok(())
+    );
+    for (bad, want) in [
+        (
+            op(weight, max, z, dst, Some(scale_buf), 0, 16, 8),
+            "is empty",
+        ),
+        (
+            op(weight, max, z, dst, Some(scale_buf), 2, 0, 8),
+            "is empty",
+        ),
+        (
+            op(weight, max, z, dst, Some(scale_buf), 2, 16, 0),
+            "is empty",
+        ),
+        (
+            op(weight, max, z, dst, Some(scale_buf), 3, 16, 8),
+            "x holds 32 elements",
+        ),
+        (
+            op(f32_weight, max, z, dst, Some(scale_buf), 2, 16, 8),
+            "weight must be F16",
+        ),
+        (
+            op(weight, max, z, dst, Some(scale_buf), 2, 16, 9),
+            "weight holds 128 elements",
+        ),
+        (
+            op(weight, short_max, z, dst, Some(scale_buf), 2, 16, 8),
+            "max holds 1 elements",
+        ),
+        (
+            op(weight, max, short_z, dst, Some(scale_buf), 2, 16, 8),
+            "z holds 1 elements",
+        ),
+        (
+            op(weight, max, f16_z, dst, Some(scale_buf), 2, 16, 8),
+            "z must be F32",
+        ),
+        (
+            op(weight, max, z, short_dst, Some(scale_buf), 2, 16, 8),
+            "dst holds 14 elements",
+        ),
+        (
+            op(weight, max, z, dst, Some(f16_scale), 2, 16, 8),
+            "scale_buf must be F32",
+        ),
+    ] {
+        let err = check_softmax_linear(&g, &bad).expect_err(want);
         assert!(err.contains(want), "{want:?} missing from: {err}");
     }
 }

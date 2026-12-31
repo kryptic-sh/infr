@@ -1136,3 +1136,117 @@ fn coopmat_warp_store_f16_memo_dedups_dispatches_and_matches_bits() {
         "post-write Linear must read the updated x (2x) bit-identically"
     );
 }
+
+/// The fused self-conditioning softmax GEMM (`Op::SoftmaxLinear`) lowered through the adapter:
+/// the graph the runner builds runs the `-DSC_SOFT` wide float FMA tile the shape's plan names,
+/// with the `splitk_reduce` its k-slice plan asks for, writes the rows its descriptor declares
+/// through `with_padded_dst` (the `rows = 70` destination is not a whole 64-row pad), and matches
+/// an f64 reference of `exp(x·t − max) / z` projected onto the f16 weight — pinning the
+/// lowering's argument order, statistics and temperature bindings, padded-dst copy and split-K
+/// scratch sizing. Skipped on a device or shape whose plan is not the wide float FMA tile.
+#[test]
+#[ignore = "requires a Vulkan GPU whose float tile route is the wide FMA tile"]
+fn the_fused_softmax_gemm_lowers_and_matches_cpu() {
+    use half::f16;
+    // `rows = 70`: one 64-row tile plus 6 rows (`mpad = 128`), so `with_padded_dst` copies out of
+    // the padded scratch; `ne = 128` divides BN=64 and 128; `vocab = 64` is two BK=32 tiles.
+    let (rows, vocab, ne) = (70usize, 64usize, 128usize);
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(crate::VulkanBackend::new()) else {
+        return;
+    };
+    let Some((bn, splits)) = crate::adapter::sc_softmax_linear_plan(&be_, rows, vocab, ne) else {
+        infr_testkit::note_skip(&"no fused softmax build for this device or shape");
+        return;
+    };
+    println!("fused softmax GEMM plan: bn={bn} splits={splits}");
+    let temp_inv = 1.25f32;
+    let w_f16: Vec<u16> = (0..ne * vocab)
+        .map(|i| {
+            let raw = ((i as u32).wrapping_mul(2654435761) >> 16) as i16 as f32 / 65536.0;
+            f16::from_f32(raw).to_bits()
+        })
+        .collect();
+    let w_f32: Vec<f32> = w_f16.iter().map(|&b| f16::from_bits(b).to_f32()).collect();
+    let w_bytes: Vec<u8> = w_f16.iter().flat_map(|b| b.to_le_bytes()).collect();
+    let x: Vec<f32> = (0..rows * vocab)
+        .map(|i| ((i as f32) * 0.17).sin() * 3.0 - 0.03)
+        .collect();
+    let mut max = vec![0f32; rows];
+    let mut z = vec![0f32; rows];
+    for r in 0..rows {
+        let row = &x[r * vocab..(r + 1) * vocab];
+        let mx = row
+            .iter()
+            .fold(f32::NEG_INFINITY, |a, &v| a.max(v * temp_inv));
+        let sum: f32 = row
+            .iter()
+            .map(|&v| infr_core::math::exp(v * temp_inv - mx))
+            .sum();
+        max[r] = mx;
+        z[r] = sum;
+    }
+    let mut g = Graph::new();
+    let xi = g.input(TensorDesc::new(vec![rows, vocab], DType::F32));
+    let wi = g.weight(TensorDesc::new(vec![ne, vocab], DType::F16));
+    let mi = g.input(TensorDesc::new(vec![rows], DType::F32));
+    let zi = g.input(TensorDesc::new(vec![rows], DType::F32));
+    let si = g.input(TensorDesc::new(vec![1], DType::F32));
+    let di = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+    g.push(Op::SoftmaxLinear {
+        x: xi,
+        weight: wi,
+        max: mi,
+        z: zi,
+        dst: di,
+        scale: 1.0,
+        scale_buf: Some(si),
+        rows: rows as u32,
+        vocab: vocab as u32,
+        ne: ne as u32,
+    });
+    let got = infr_testkit::run_graph(
+        &be_,
+        &g,
+        &[
+            (xi, infr_testkit::f32_bytes(&x)),
+            (wi, w_bytes),
+            (mi, infr_testkit::f32_bytes(&max)),
+            (zi, infr_testkit::f32_bytes(&z)),
+            (si, infr_testkit::f32_bytes(&[temp_inv])),
+        ],
+        di,
+        rows * ne,
+    );
+    let names = be_.built_kernel_names();
+    let want = if bn == 64 {
+        "native_gemm_fma_wide_f16_t64_sc"
+    } else {
+        "native_gemm_fma_wide_f16_t128_sc"
+    };
+    assert!(names.contains(&want), "bn={bn} splits={splits}: {names:?}");
+    assert_eq!(
+        names.iter().any(|k| k.starts_with("splitk_reduce")),
+        splits > 1,
+        "bn={bn} splits={splits}: {names:?}"
+    );
+    for r in 0..rows {
+        let p: Vec<f64> = (0..vocab)
+            .map(|v| {
+                (f64::from(x[r * vocab + v]) * f64::from(temp_inv) - f64::from(max[r])).exp()
+                    / f64::from(z[r])
+            })
+            .collect();
+        for o in 0..ne {
+            let cpu: f64 = w_f32[o * vocab..(o + 1) * vocab]
+                .iter()
+                .zip(&p)
+                .map(|(&w, &q)| f64::from(w) * q)
+                .sum();
+            let g = got[r * ne + o];
+            assert!(
+                g.is_finite() && (f64::from(g) - cpu).abs() < 1e-4 + 1e-4 * cpu.abs(),
+                "row {r} out {o}: gpu {g} cpu {cpu}"
+            );
+        }
+    }
+}

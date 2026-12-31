@@ -526,6 +526,10 @@ impl Backend for VulkanBackend {
         Some(self.tuning().moe_int8_experts && !self.tuning().float_lineup(&self.shared.caps))
     }
 
+    fn sc_softmax_linear(&self, rows: usize, vocab: usize, ne: usize) -> bool {
+        adapter::sc_softmax_linear_plan(self, rows, vocab, ne).is_some()
+    }
+
     fn act_arena(&self) -> bool {
         self.tuning().memory_act_arena
     }

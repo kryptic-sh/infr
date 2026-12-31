@@ -333,3 +333,81 @@ pub(in crate::adapter) fn f16_fused_add_native_ok(
         && f16_native_gemv_sg_ok(caps)
         && !crate::kernels::f16_coopvec_gemv_ok(caps, tuning, m, in_f, out_f, w_addr)
 }
+
+/// Tile width and k-slice count of the fused self-conditioning softmax GEMM
+/// (`Op::SoftmaxLinear`, `native_gemm_fma.comp` `-DWIDE -DFMT_F16 -DSC_SOFT`) for a `rows`-row
+/// canvas of `vocab` logits projected onto the f16 `[ne, vocab]` soft-embedding weight, or `None`
+/// where the device does not take that tile for the shape: the same route [`float_linear`]
+/// chooses for the `sc_embT` projection, and only where it is the wide float FMA tile — a coopmat
+/// tier (or `gemm.float_coopmat` on a coopmat device) runs another kernel and no fused build
+/// exists for it. `Backend::sc_softmax_linear` and `lower::softmax_linear` both read this, so the
+/// runner only builds the op where it lowers.
+pub fn sc_softmax_linear_plan(
+    caps: &infr_core::backend::Capabilities,
+    vk: &infr_core::config::VulkanCfg,
+    tuning: &crate::tuning::Tuning,
+    max_x: u32,
+    rows: usize,
+    vocab: usize,
+    ne: usize,
+) -> Option<(usize, usize)> {
+    if rows <= 1 || !ne.is_multiple_of(64) || !vocab.is_multiple_of(32) {
+        return None;
+    }
+    // The f16 GEMV bands take small row counts before any tiled tier.
+    if f16_native_gemv_choice(caps, vk, tuning, rows, vocab, ne, 0).is_some() {
+        return None;
+    }
+    if crate::recorder::bda_weight_breaches(infr_core::DType::F16, vocab, ne, vk) {
+        return None;
+    }
+    let route_caps = gemm_route_caps(
+        caps,
+        infr_core::DType::F16,
+        tuning.gemm_float_coopmat,
+        tuning.gemm_quant_coopmat,
+        true,
+    );
+    let gemm_ok = ne.is_multiple_of(64) && vocab.is_multiple_of(32);
+    // The coopmat tier owns the shape where it runs, and has no fused softmax build.
+    if cm8_gemm_ok(
+        caps,
+        tuning,
+        &route_caps,
+        infr_core::DType::F16,
+        gemm_ok,
+        true,
+        vocab,
+        ne,
+    ) || (gemm_ok && route_caps.is_none() && caps.f16_coopmat())
+    {
+        return None;
+    }
+    // `nc_gemm_choice` reads the graph only for its fp32 K-quant arm (`kq_f32_prefill`), which an
+    // f16 weight never takes (`native_gemm_kq_fma_block(F16)` is `None`), so an empty graph
+    // answers; every arm but `FmaWide` is a route without a fused softmax build.
+    let tier = NcTier {
+        caps: route_caps.as_ref().unwrap_or(caps),
+        vk,
+        tuning,
+        max_x,
+        demote_int8_mrow: false,
+    };
+    match nc_gemm_choice(
+        tier,
+        &Graph::new(),
+        infr_core::DType::F16,
+        gemm_ok,
+        rows,
+        vocab,
+        ne,
+        0,
+    ) {
+        Some(NcGemm::FmaWide { bn, splits })
+            if crate::kernels::native_gemm_fma_wide_sc_spv(bn).is_some() =>
+        {
+            Some((bn, splits))
+        }
+        _ => None,
+    }
+}

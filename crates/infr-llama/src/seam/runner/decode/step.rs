@@ -212,6 +212,7 @@ pub(super) fn run_step(
                 eb_sample: false,
                 eb_stats: false,
                 sparse_sc: false,
+                sc_fused: false,
             },
         );
         let plan = be.compile(&g).map_err(|e| anyhow!("{e}"))?;

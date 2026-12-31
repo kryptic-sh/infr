@@ -169,6 +169,7 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
             eb_sample: false,
             eb_stats: false,
             sparse_sc: false,
+            sc_fused: false,
         },
     );
     let vbuild_secs = t_vbuild0.elapsed().as_secs_f64();

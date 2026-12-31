@@ -313,6 +313,43 @@ pub enum Op {
         /// prior behavior: `scale` is a plain compile-time constant, unmodified.
         scale_buf: Option<TensorId>,
     },
+    /// Row-softmax then projection, fused into one op: DiffusionGemma's in-graph
+    /// self-conditioning softmax folded into its `sc_embT` GEMM. For each row `r` over
+    /// `z[v] = x[r, v] * t`, where `t` is the temperature divisor (`scale`, or read from
+    /// `scale_buf`'s bound buffer at dispatch time like [`Op::Softmax::scale_buf`]):
+    ///
+    /// ```text
+    /// p[r, v] = exp(z[v] - max[r]) / z[r]
+    /// dst[r, :] = Σ_v p[r, v] · weight[:, v]
+    /// ```
+    ///
+    /// `max` and `z` are the row's `m = max_v z[v]` and `Z = Σ_v exp(z[v] - m)` — the previous
+    /// denoise step's [`Op::EbSample`] `dst_max`/`dst_z` for the same logits at the same
+    /// temperature (`denoise_block` runs the next step's self-conditioning softmax at this step's
+    /// sampler temperature). Supplying them lets a backend apply the normalising transform to the
+    /// matrix operand as its GEMM loads it, so neither the `[rows, vocab]` probability matrix nor
+    /// an `Op::Softmax` pass over it exists. `weight` is the f16 `[ne, vocab]` soft-embedding
+    /// weight (`Op::Linear`'s `weight: [out_f, in_f]` convention, transposed embeddings).
+    /// [`check_softmax_linear`](super::check_softmax_linear) checks the geometry on the host.
+    SoftmaxLinear {
+        /// `[rows, vocab]` f32 raw logits.
+        x: TensorId,
+        /// f16 `[ne, vocab]` embedding weight (row `e` = embedding dim `e` across the vocab).
+        weight: TensorId,
+        /// `[rows]` f32 per-row `max_v (x[r, v] · t)`.
+        max: TensorId,
+        /// `[rows]` f32 per-row `Σ_v exp(x[r, v] · t − max[r])`.
+        z: TensorId,
+        /// `[rows, ne]` f32 output.
+        dst: TensorId,
+        /// Temperature divisor baked into the plan; ignored when `scale_buf` is `Some`.
+        scale: f32,
+        /// Per-dispatch temperature divisor read from a 1-element device buffer.
+        scale_buf: Option<TensorId>,
+        rows: u32,
+        vocab: u32,
+        ne: u32,
+    },
     /// Per-head RMSNorm of `x` (`rows × n_head × head_dim`) with a per-`head_dim` `weight`
     /// (Qwen3 / Gemma Q-norm and K-norm). In place when `dst == x`.
     QkNorm {
@@ -2038,6 +2075,7 @@ impl Op {
             Self::RmsNormAdd { .. } => "RmsNormAdd",
             Self::LayerNorm { .. } => "LayerNorm",
             Self::Softmax { .. } => "Softmax",
+            Self::SoftmaxLinear { .. } => "SoftmaxLinear",
             Self::Linear { .. } => "Linear",
             Self::QkNorm { .. } => "QkNorm",
             Self::GatedRmsNorm { .. } => "GatedRmsNorm",
@@ -2141,6 +2179,24 @@ impl Op {
                 x, dst, scale_buf, ..
             } => {
                 on_read(x);
+                if let Some(t) = scale_buf {
+                    on_read(t);
+                }
+                on_write(dst);
+            }
+            Self::SoftmaxLinear {
+                x,
+                weight,
+                max,
+                z,
+                dst,
+                scale_buf,
+                ..
+            } => {
+                on_read(x);
+                on_read(weight);
+                on_read(max);
+                on_read(z);
                 if let Some(t) = scale_buf {
                     on_read(t);
                 }
@@ -2898,6 +2954,22 @@ impl Op {
                 x, dst, scale_buf, ..
             } => {
                 r(x);
+                r_opt(scale_buf);
+                w(dst);
+            }
+            Self::SoftmaxLinear {
+                x,
+                weight,
+                max,
+                z,
+                dst,
+                scale_buf,
+                ..
+            } => {
+                r(x);
+                r(weight);
+                r(max);
+                r(z);
                 r_opt(scale_buf);
                 w(dst);
             }

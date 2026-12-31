@@ -233,7 +233,23 @@ layout(binding = 0) readonly buffer AB { vec4 a4[]; };
 #ifdef USE_RES
 layout(binding = 1) readonly buffer RB { vec4 r4[]; }; // [m, n] fused residual
 #endif
+#if defined(USE_RES) && defined(SC_SOFT)
+#error "SC_SOFT (Op::SoftmaxLinear) and USE_RES are separate builds"
+#endif
+#ifdef SC_SOFT
+// Op::SoftmaxLinear: the row-normalised softmax applied to the activation as it is loaded —
+// `a = exp(x·scale − max[row]) / z[row]`, the row's `max` and `z` being the previous denoise
+// step's `Op::EbSample` outputs, and `scale` the step's temperature divisor read from its
+// 1-element buffer (the same buffer `Op::Softmax::scale_buf` reads). No `[rows, k]` probability
+// matrix is written or read. The destination stays the LAST binding, which the recorder's hazard
+// tracking reads as the dispatch's output.
+layout(binding = 2) readonly buffer MXB { float sc_max[]; }; // [m]
+layout(binding = 3) readonly buffer ZB { float sc_z[]; };    // [m]
+layout(binding = 4) readonly buffer SB { float sc_scale_buf; };
+layout(binding = 5) writeonly buffer CB { vec4 c4[]; };
+#else
 layout(binding = 2) writeonly buffer CB { vec4 c4[]; };
+#endif
 
 #include "native_weight_addr.glsl"
 
@@ -255,6 +271,15 @@ void loadRaw(uint k0) {
     if (gr < pc.m) {
         uint base = (gr * pc.k + k0 + kh * 16u) >> 2u;
         [[unroll]] for (uint j = 0u; j < 4u; j++) ar[j] = a4[base + j];
+#ifdef SC_SOFT
+        float sc = sc_scale_buf;
+        float neg_m = -sc_max[gr];
+        float zv = sc_z[gr];
+        [[unroll]] for (uint j = 0u; j < 4u; j++)
+            [[unroll]] for (uint c = 0u; c < 4u; c++) {
+                ar[j][c] = exp(fma(ar[j][c], sc, neg_m)) / zv;
+            }
+#endif
     } else {
         [[unroll]] for (uint j = 0u; j < 4u; j++) ar[j] = vec4(0.0);
     }

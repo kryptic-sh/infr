@@ -115,6 +115,28 @@ previous step's logits from the ping pair as Vulkan does. It emulates what the
 report files of the step, the projections and the attention; the softmax, the
 norms and the activation functions run in f32.
 
+On Vulkan the dense in-graph self-conditioning softmax is fused into its
+`sc_embT` GEMM as one `Op::SoftmaxLinear` (`Backend::sc_softmax_linear`,
+`native_gemm_fma_wide_f16_t64_sc`, `-DSC_SOFT`): `denoise_block` runs the
+sampler's `Op::EbSample` at the temperature the next step conditions on (step
+k's self-conditioning divisor is step k-1's sampler divisor), so the plan reads
+that step's row `max` and `Z` from `EbBufs` and applies `exp(x·t − m) / z` to
+the GEMM's activation as it is loaded — no `[rows, vocab]` probability matrix
+and no `softmax_dyn` pass. The runner asks
+`Backend::sc_softmax_linear(rows, vocab, ne)` and falls back to `Op::Softmax` +
+`Op::Linear` where the answer is no (another route for the shape, a coopmat
+device, Metal, or a plan without the reducer's statistics). The row statistics
+belong to the step whose logits the ping pair holds, so a step that writes none
+clears them and the next fused step is refused with a message naming the
+statistics: a previous step that did not reduce (no `u`), one that reduced at
+another sampler temperature, supplied logits, and seed logits (a full-length
+`Kept` slice after a reset or a failed step — the fused path has no host-side
+fallback for that, so such a block restarts from a self-conditioning-off step).
+The measurements are in
+[`plan/diffusion-gemma-beyond-vulkan.md`](../plan/diffusion-gemma-beyond-vulkan.md)'s
+S4 entry; the LM-head `softcap` is still a dispatch of its own
+([`backlog/dg-lmhead-softcap-epilogue.md`](../backlog/dg-lmhead-softcap-epilogue.md)).
+
 The 256-row LM head runs the Q6_K warp tile at `m = 256` and writes its f32
 logits straight into the ping-pong slot: `padded_dst_direct` takes the direct
 path for an Output whose rows are a whole 64-row pad, so the 268 MB copy out of

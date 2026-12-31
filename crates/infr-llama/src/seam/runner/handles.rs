@@ -172,6 +172,11 @@ pub struct DecodeHandles {
     // `dst_dropped`, bound from the plan's own readback buffer): `Some` only when the plan was
     // built with `gpu_sc: Some(true)` and `sparse_sc` on.
     pub(super) sc_dropped: Option<TensorId>,
+    /// The fused SC plan's (`BuildArgs::sc_fused`) two `[batch]` f32 Inputs: the previous step's
+    /// `Op::EbSample` row `max` and `Z`, which the denoise call site binds to that step's
+    /// `EbBufs::max`/`z`. `None` unless `gpu_sc == Some(true) && sc_fused`.
+    pub(super) sc_max: Option<TensorId>,
+    pub(super) sc_z: Option<TensorId>,
     // Vulkan-only perf (`dyn_sc_scale`'s doc on `build_graph`): the 1-element Input the SC
     // subgraph's `Op::Softmax` reads its scale from instead of a baked constant. `Some` only when
     // `build_graph` was called with `gpu_sc: Some(true)` AND `dyn_sc_scale: true`; `None` otherwise

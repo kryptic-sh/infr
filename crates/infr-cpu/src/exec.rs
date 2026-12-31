@@ -26,6 +26,7 @@ mod moe;
 mod norm_rope;
 mod recurrent;
 mod sample;
+mod softmax_linear;
 mod sparse_sc;
 
 pub use attention::ATTN_QUERY_BLOCK;
@@ -596,6 +597,7 @@ impl CpuBackend {
             Op::Sample { .. } => self.op_sample(cx, op)?,
             Op::EbSample { .. } => self.op_eb_sample(cx, op)?,
             Op::ExpSparseSoft { .. } => self.op_exp_sparse_soft(cx, op)?,
+            Op::SoftmaxLinear { .. } => self.op_softmax_linear(cx, op)?,
             Op::Argmax { .. } => self.op_argmax(cx, op)?,
             Op::ArgmaxProb { .. } => self.op_argmax_prob(cx, op)?,
             Op::MoeSharedExpertAdd { .. } => self.op_moe_shared_expert_add(cx, op)?,

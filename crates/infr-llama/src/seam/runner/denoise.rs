@@ -196,6 +196,41 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
         None
     };
 
+    // A fused self-conditioning softmax (`Op::SoftmaxLinear`, the plan's `sc_max`/`sc_z` inputs)
+    // normalises with the `Op::EbSample` row max and Z of the step whose logits the ping read slot
+    // holds: that step must have reduced its sampler at this step's self-conditioning temperature
+    // (`denoise_block` passes step k-1's `temp_inv` as step k's divisor), and no later step can
+    // have overwritten the ping slot without also replacing the statistics
+    // (`EbBufs::stats_temp_inv` is cleared by any step that writes no statistics).
+    if plan_sc && dcache.dh.sc_max.is_some() {
+        if matches!(req.sc_logits, ScLogits::Supplied(_)) {
+            return Err(anyhow!(
+                "denoise: this session fuses the self-conditioning softmax into its sc_embT \
+                 GEMM, which reads the previous step's sampler statistics; supplied logits carry \
+                 no statistics, so pass the previous step's own kept logits instead"
+            ));
+        }
+        match eb_bufs.as_ref().and_then(|b| b.stats_temp_inv) {
+            Some(t) if t == req.temp_inv => {}
+            Some(t) => {
+                return Err(anyhow!(
+                    "denoise: the self-conditioning softmax needs the previous step's sampler \
+                     statistics at temperature {}, but that step wrote them at {t}; call step k \
+                     with temp_inv equal to step k-1's sample_temp_inv",
+                    req.temp_inv
+                ));
+            }
+            None => {
+                return Err(anyhow!(
+                    "denoise: the self-conditioning softmax needs the previous step's sampler \
+                     statistics at temperature {}, and the step whose logits are kept wrote none \
+                     (it did not reduce its sampler, or its logits were seeded)",
+                    req.temp_inv
+                ));
+            }
+        }
+    }
+
     be.upload(
         dcache.hidden_buf.as_ref(),
         bytemuck::cast_slice(&hidden_host),
@@ -271,6 +306,25 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
                     .as_ref(),
             );
         }
+        if let (Some(max_id), Some(z_id)) = (dcache.dh.sc_max, dcache.dh.sc_z) {
+            let ebuf = eb_bufs
+                .as_ref()
+                .expect("a fused SC plan runs with the reducer that owns its statistics");
+            db.bind(
+                max_id,
+                ebuf.max
+                    .as_ref()
+                    .expect("a fused SC plan's backend writes the sampler statistics")
+                    .as_ref(),
+            );
+            db.bind(
+                z_id,
+                ebuf.z
+                    .as_ref()
+                    .expect("a fused SC plan's backend writes the sampler statistics")
+                    .as_ref(),
+            );
+        }
     }
     // With the ping pair (Vulkan & Metal): the slot THIS call writes into — the opposite of the
     // one just bound above as SC input (when `plan_sc`), or simply the current write slot on a
@@ -305,6 +359,15 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
     *written_end = (*written_end).max(p + cc);
     be.execute(dcache.plan.as_ref(), &db)?;
     let exec_secs = t_exec0.elapsed().as_secs_f64();
+    // The statistics belong to the logits this step just wrote into the ping slot. A step that
+    // wrote no statistics (no reducer, or a backend whose sampler has no `max`/`Z` outputs) leaves
+    // the slot's logits newer than any statistics, so forget them: the next fused
+    // self-conditioning step then refuses rather than normalising these logits with an earlier
+    // step's rows.
+    if let Some(ebuf) = eb_bufs.as_mut() {
+        let wrote_stats = eb.is_some_and(|h| h.max.is_some());
+        ebuf.stats_temp_inv = wrote_stats.then_some(req.sample_temp_inv);
+    }
     if let (Some(route_bufs), Some(tap)) = (&route_bufs, route) {
         route_bufs.download(be, tap, 0)?;
     }
@@ -567,6 +630,14 @@ fn prepare_sc_ping(
         let read_idx = 1 - *sc_ping_write;
         be.upload(ping[read_idx].as_ref(), bytemuck::cast_slice(seed))
             .map_err(|e| anyhow!("{e}"))?;
+        seeded = true;
+    }
+    if seeded {
+        // Seeded logits carry no sampler statistics (the fused self-conditioning softmax reads the
+        // previous step's row max and Z): forget any earlier step's, so a fused step refuses them.
+        if let Some(b) = cx.eb_bufs.as_mut() {
+            b.stats_temp_inv = None;
+        }
     }
     Ok(())
 }
@@ -762,6 +833,11 @@ fn build_denoise_plan(
     // writes the row max/Z outputs declares the optional stats outputs; one that does not
     // leaves them absent.
     let eb_stats = reducer && be.eb_sample_stats();
+    // The fused self-conditioning softmax (one `Op::SoftmaxLinear`, normalised by this plan's
+    // `Op::EbSample` row max and Z) needs those two outputs, a dense (not sparse) SC subgraph and
+    // a backend that fuses the softmax into the `sc_embT` GEMM for this shape.
+    let sc_fused =
+        mode.plan_sc() && !sparse_sc && eb_stats && be.sc_softmax_linear(cc, c.vocab, ne);
     let (dg, dh) = build_graph(
         build,
         BuildArgs {
@@ -786,6 +862,7 @@ fn build_denoise_plan(
             eb_sample: reducer,
             eb_stats,
             sparse_sc,
+            sc_fused,
         },
     );
     let plan = be.compile(&dg).map_err(|e| anyhow!("{e}"))?;

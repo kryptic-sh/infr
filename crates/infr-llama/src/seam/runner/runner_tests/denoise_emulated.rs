@@ -95,6 +95,9 @@ struct Recording {
     name: &'static str,
     phase: Mutex<Phase>,
     executed: Mutex<Vec<(Phase, Graph)>>,
+    /// Armed by [`Recording::fail_next_execute`]: the next `execute` is refused before running
+    /// the plan, as a backend failure mid-step does.
+    fail_execute: std::sync::atomic::AtomicBool,
 }
 
 struct Recorded {
@@ -115,7 +118,14 @@ impl Recording {
             name,
             phase: Mutex::new(Phase::Prefill),
             executed: Mutex::new(Vec::new()),
+            fail_execute: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Refuse the next `execute` (once), before the plan runs — a step that fails mid-call.
+    fn fail_next_execute(&self) {
+        self.fail_execute
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// The graphs executed in `phase`, in order.
@@ -213,6 +223,9 @@ impl Backend for Recording {
     fn eb_sample_stats(&self) -> bool {
         self.cpu.eb_sample_stats()
     }
+    fn sc_softmax_linear(&self, rows: usize, vocab: usize, ne: usize) -> bool {
+        self.cpu.sc_softmax_linear(rows, vocab, ne)
+    }
     fn memory(&self) -> Option<&dyn DeviceMemory> {
         None
     }
@@ -232,6 +245,12 @@ impl Backend for Recording {
         }))
     }
     fn execute(&self, plan: &dyn Plan, bindings: &Bindings) -> infr_core::Result<()> {
+        if self
+            .fail_execute
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(infr_core::Error::Backend("refused".into()));
+        }
         let plan = plan
             .as_any()
             .downcast_ref::<Recorded>()
@@ -408,7 +427,7 @@ fn an_emulated_canvas_run_takes_its_own_report_and_no_other() {
     const STEPS: usize = 3;
     let (g, cfg) = open_synthetic("denoise-emulated-report", &batched_prefill_gguf());
     let vulkan_named = || Recording::new(CpuBackend::new(), "vulkan");
-    let shape = GraphShape::of(&vulkan_named(), &EngineConfig::default());
+    let shape = GraphShape::of(&vulkan_named(), &cfg, &EngineConfig::default());
     assert!(shape.canvas_in_graph);
     let report = recorded(vulkan_named(), &g, &cfg, STEPS);
     for phase in [Phase::Prefill, Phase::Decode, Phase::Denoise] {
@@ -482,7 +501,7 @@ fn an_emulated_canvas_step_writes_what_the_card_wrote_op_by_op() {
         return;
     };
     let ec = Arc::new(probe_vk.vk.cfg().clone());
-    let shape = GraphShape::of(&probe_vk.vk, &ec);
+    let shape = GraphShape::of(&probe_vk.vk, &cfg, &ec);
     assert!(shape.canvas_in_graph);
     let f32_cpu = CpuBackend::reference_with(ec.clone()).with_canvas_in_graph(true);
     let mut plain =
@@ -738,4 +757,204 @@ fn a_supplied_step_matches_the_cards_kept_logits_bit_for_bit() {
             "Vulkan step {step} supplied with kept logits differed from kept ping"
         );
     }
+}
+
+/// One self-conditioning canvas step with the device reducer on (`u: Some`), returning the
+/// step's logits as `sc_ping` holds them (the write slot, then flipped) — the path the
+/// production denoise loop takes, where the fused `Op::SoftmaxLinear` is built.
+fn reduced_canvas_step(
+    s: &mut Session<'_>,
+    sc: ScLogits<'_>,
+    temp_inv: f32,
+    sample_temp_inv: f32,
+    u: &[f32],
+) -> anyhow::Result<Vec<f32>> {
+    let canvas: Vec<u32> = (0..CANVAS as u32).map(|i| i * 3 % VOCAB as u32).collect();
+    let mut logits = Vec::new();
+    let mut reduced = None;
+    s.forward(
+        &[],
+        0,
+        ForwardJob {
+            denoise_req: Some(crate::seam::DenoiseReq {
+                canvas_tokens: &canvas,
+                sc_logits: sc,
+                temp_inv,
+                out_logits: &mut logits,
+                u: Some(u),
+                sample_temp_inv,
+                reduced: &mut reduced,
+            }),
+            ..Default::default()
+        },
+    )?;
+    assert!(reduced.is_some(), "the reducer ran");
+    let kv = s.state.as_ref().expect("a prefilled slot");
+    let buf: &dyn Buffer =
+        kv.sc_ping.as_ref().expect("the ping pair")[1 - kv.sc_ping_write].as_ref();
+    let mut raw = vec![0u8; CANVAS * VOCAB * 4];
+    s.be.download(buf, &mut raw)?;
+    Ok(bytemuck::cast_slice(&raw).to_vec())
+}
+
+/// One self-conditioning canvas step WITHOUT the device reducer (`u: None`): the step writes its
+/// logits into the ping slot and no sampler statistics, which is the state a fused
+/// self-conditioning step must refuse to read.
+fn unreduced_canvas_step(
+    s: &mut Session<'_>,
+    sc: ScLogits<'_>,
+    temp_inv: f32,
+) -> anyhow::Result<Vec<f32>> {
+    let canvas: Vec<u32> = (0..CANVAS as u32).map(|i| i * 3 % VOCAB as u32).collect();
+    let mut logits = Vec::new();
+    let mut reduced = None;
+    s.forward(
+        &[],
+        0,
+        ForwardJob {
+            denoise_req: Some(crate::seam::DenoiseReq {
+                canvas_tokens: &canvas,
+                sc_logits: sc,
+                temp_inv,
+                out_logits: &mut logits,
+                u: None,
+                sample_temp_inv: 1.0,
+                reduced: &mut reduced,
+            }),
+            ..Default::default()
+        },
+    )?;
+    assert!(reduced.is_none(), "u: None takes the full-logits path");
+    Ok(logits)
+}
+
+fn op_softmax_linear_n(g: &Graph) -> usize {
+    g.ops
+        .iter()
+        .filter(|op| matches!(op, Op::SoftmaxLinear { .. }))
+        .count()
+}
+
+/// The fused self-conditioning softmax (`Op::SoftmaxLinear`, `Backend::sc_softmax_linear`): a
+/// canvas step whose previous step ran the reducer builds one `Op::SoftmaxLinear` in place of
+/// `Op::Softmax` + `Op::Linear`, and answers as the split pair does — the row `max` and `Z` its
+/// previous step's `Op::EbSample` wrote at the sampler temperature this step conditions on, and
+/// the same f16 soft-embedding projection.
+#[test]
+fn the_fused_self_conditioning_softmax_answers_as_the_split_pair() {
+    let (g, cfg) = open_synthetic("denoise-emulated-fused-sc", &diffusion_gguf());
+    let ec = Arc::new(EngineConfig::default());
+    let open = |fused: bool| {
+        let cpu = CpuBackend::reference_with(ec.clone())
+            .with_canvas_in_graph(true)
+            .with_sc_softmax_linear(fused);
+        Session::new(Recording::new(cpu, "cpu"), ec.clone(), &g, &cfg).expect("prefill")
+    };
+    let (mut split, mut fused) = (open(false), open(true));
+    let u = vec![0.5f32; CANVAS];
+    // Temperatures a sampler schedule would scale by: a step conditions on the previous step's
+    // sampler temperature (`denoise_block` passes step k-1's `temp_inv` as step k's divisor).
+    // One self-conditioned step is compared from the same step-0 logits: a second would compound
+    // the first's rounding through the diffusion loop, as `docs/models/diffusion-gemma.md` notes.
+    let (t0, t1) = (1.5f32, 1.25f32);
+    let a0 = reduced_canvas_step(&mut split, ScLogits::Off, t0, t0, &u).expect("split step 0");
+    let b0 = reduced_canvas_step(&mut fused, ScLogits::Off, t0, t0, &u).expect("fused step 0");
+    assert_eq!(
+        a0.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+        b0.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
+        "the self-conditioning-off step builds no fused op and matches bit for bit"
+    );
+    assert_eq!(
+        op_softmax_linear_n(fused.be.graphs(Phase::Denoise).last().unwrap()),
+        0
+    );
+    let a = reduced_canvas_step(&mut split, ScLogits::Kept(&[]), t0, t1, &u).expect("split step");
+    let b = reduced_canvas_step(&mut fused, ScLogits::Kept(&[]), t0, t1, &u).expect("fused step");
+    let ran = fused.be.graphs(Phase::Denoise);
+    let last = ran.last().expect("a canvas graph");
+    assert_eq!(op_softmax_linear_n(last), 1, "the self-conditioned plan");
+    assert!(
+        !has_softmax(last),
+        "the fused plan keeps no separate softmax"
+    );
+    let bound = rounding_bound(last);
+    let apart = worst_relative(&a, &b);
+    println!("fused {apart:e}, bound {bound:e}");
+    assert!(apart <= bound, "fused {apart:e} over {bound:e}");
+}
+
+/// The fused plan reads the PREVIOUS step's sampler statistics: a step whose self-conditioning
+/// temperature differs from the last reduced step's sampler temperature, or one handed supplied
+/// logits (which carry no statistics), is refused rather than normalised by another step's rows.
+#[test]
+fn the_fused_self_conditioning_softmax_refuses_mismatched_statistics() {
+    let (g, cfg) = open_synthetic("denoise-emulated-fused-sc-refuse", &diffusion_gguf());
+    let ec = Arc::new(EngineConfig::default());
+    let open = || {
+        let cpu = CpuBackend::reference_with(ec.clone())
+            .with_canvas_in_graph(true)
+            .with_sc_softmax_linear(true);
+        Session::new(Recording::new(cpu, "cpu"), ec.clone(), &g, &cfg).expect("prefill")
+    };
+    let u = vec![0.5f32; CANVAS];
+    // A failed step clears the kept-logits validity, so each refusal gets a fresh block.
+    let mut s = open();
+    reduced_canvas_step(&mut s, ScLogits::Off, 1.5, 1.5, &u).expect("step 0");
+    let err = reduced_canvas_step(&mut s, ScLogits::Kept(&[]), 2.0, 1.25, &u)
+        .expect_err("a self-conditioning temperature the statistics were not reduced at");
+    let err = format!("{err:#}");
+    assert!(
+        err.contains("statistics") && err.contains("temperature"),
+        "{err}"
+    );
+    let mut s = open();
+    reduced_canvas_step(&mut s, ScLogits::Off, 1.5, 1.5, &u).expect("step 0");
+    let seed = vec![0.25f32; CANVAS * VOCAB];
+    let err = reduced_canvas_step(&mut s, ScLogits::Supplied(&seed), 1.5, 1.25, &u)
+        .expect_err("supplied logits carry no sampler statistics");
+    let err = format!("{err:#}");
+    assert!(err.contains("supplied logits"), "{err}");
+    // The step the statistics do fit runs.
+    let mut s = open();
+    reduced_canvas_step(&mut s, ScLogits::Off, 1.5, 1.5, &u).expect("step 0");
+    reduced_canvas_step(&mut s, ScLogits::Kept(&[]), 1.5, 1.25, &u).expect("matching step");
+    // A step that runs WITHOUT the reducer overwrites the ping slot's logits and writes no
+    // statistics: the next reduced step must refuse the earlier step's rows rather than
+    // normalising the newer logits with them — even at the same temperature.
+    let mut s = open();
+    reduced_canvas_step(&mut s, ScLogits::Off, 1.5, 1.5, &u).expect("step 0");
+    unreduced_canvas_step(&mut s, ScLogits::Kept(&[]), 1.5).expect("unreduced step 1");
+    let err = reduced_canvas_step(&mut s, ScLogits::Kept(&[]), 1.5, 1.25, &u)
+        .expect_err("statistics of a step the ping slot no longer holds");
+    let err = format!("{err:#}");
+    assert!(
+        err.contains("statistics") && err.contains("did not reduce"),
+        "{err}"
+    );
+    // Seed logits (a full-length `Kept` slice on a slot with no valid previous step, as after a
+    // reset or a failed step) carry no statistics either: the fused step refuses them.
+    let mut s = open();
+    let seed = vec![0.25f32; CANVAS * VOCAB];
+    let err = reduced_canvas_step(&mut s, ScLogits::Kept(&seed), 1.5, 1.5, &u)
+        .expect_err("a seeded self-conditioning step has no sampler statistics");
+    let err = format!("{err:#}");
+    assert!(
+        err.contains("statistics") && err.contains("seeded"),
+        "{err}"
+    );
+    // Step 0 leaves statistics at its sampler temperature T; a later step that FAILS clears the
+    // ping validity but not the statistics; the next call seeds the ping pair with full-length
+    // logits at T — the seed must drop the earlier step's statistics, or the guard would pass and
+    // the fused op would normalise the seeded logits with step 0's rows.
+    let mut s = open();
+    reduced_canvas_step(&mut s, ScLogits::Off, 1.5, 1.5, &u).expect("step 0");
+    s.be.fail_next_execute();
+    reduced_canvas_step(&mut s, ScLogits::Kept(&[]), 1.5, 1.25, &u).expect_err("the refused step");
+    let err = reduced_canvas_step(&mut s, ScLogits::Kept(&seed), 1.5, 1.25, &u)
+        .expect_err("seeded logits after a failed step keep no earlier statistics");
+    let err = format!("{err:#}");
+    assert!(
+        err.contains("statistics") && err.contains("seeded"),
+        "{err}"
+    );
 }

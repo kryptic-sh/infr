@@ -867,3 +867,56 @@ fn native_gemv_bf16_params_pin_full_subgroups_at_every_width() {
         );
     }
 }
+
+/// The fused self-conditioning softmax GEMM (`Op::SoftmaxLinear`,
+/// `Backend::sc_softmax_linear`): on the RADV RDNA3 fixture the DiffusionGemma SC shape
+/// (`m = 256`, `vocab = 262144`, `ne = 2816`, the f16 `sc_embT` weight) takes the wide float FMA
+/// tile the `sc_embT` projection routes to, at BN=64 with 8 k slices — the tile the fused
+/// `-DSC_SOFT` build exists for. A shape whose `ne` or `vocab` breaks the tile's alignment, a
+/// small-row f16 GEMV shape, and a device with the coopmat tier on (no fused build) answer none.
+#[test]
+fn the_fused_softmax_gemm_plans_the_sc_embt_tile_on_radv() {
+    use infr_core::backend::{COOPMAT_TILE_16, Capabilities};
+
+    let t = crate::tuning::tests::fixture_tuning("rx7900xtx-radv");
+    let facts = crate::tuning::tests::fixture("rx7900xtx-radv");
+    let (cu, shared) = (facts.compute_units as usize, facts.max_shared_memory);
+    let max_x = crate::recorder::Recorder::MAX_GROUP_COUNT_X;
+    let caps = Capabilities {
+        compute_units: facts.compute_units,
+        max_shared_memory_bytes: shared,
+        coopmat_f16: facts.matrix_units.then_some(COOPMAT_TILE_16),
+        i8_dot: facts.dot_accelerated,
+        ..Capabilities::default()
+    };
+    let vk = infr_core::config::VulkanCfg::default();
+    let plan = |caps: &Capabilities, t: &crate::tuning::Tuning, rows, vocab, ne| {
+        super::super::linear_route::sc_softmax_linear_plan(caps, &vk, t, max_x, rows, vocab, ne)
+    };
+    assert_eq!(
+        plan(&caps, &t, 256, 262144, 2816),
+        Some((64, 8)),
+        "the SC soft-embedding shape takes the FMA-wide tile at BN=64 with 8 slices"
+    );
+    assert_eq!(
+        plan(&caps, &t, 256, 262144, 2816),
+        fma_wide_plan(
+            256,
+            262144,
+            2816,
+            cu,
+            shared,
+            max_x,
+            KqFmaFill::fma_wide(&t)
+        ),
+        "the fused plan is the sc_embT projection's own"
+    );
+    // Shapes the wide tile cannot take: a ragged `ne`, a ragged `vocab`, a single row.
+    assert_eq!(plan(&caps, &t, 256, 262144, 2810), None);
+    assert_eq!(plan(&caps, &t, 256, 262100, 2816), None);
+    assert_eq!(plan(&caps, &t, 1, 262144, 2816), None);
+    // A device whose coopmat tier owns the shape (float coopmat on) has no fused build.
+    let mut coopmat_on = t.clone();
+    coopmat_on.gemm_float_coopmat = true;
+    assert_eq!(plan(&caps, &coopmat_on, 256, 262144, 2816), None);
+}

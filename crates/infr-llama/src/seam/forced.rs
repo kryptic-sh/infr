@@ -148,19 +148,24 @@ pub struct GraphShape {
     /// self-conditioning then holds `Op::ExpSparseSoft` instead of the dense softmax +
     /// `sc_embT` GEMM, so an emulated reference has to build that graph too.
     pub sparse_sc: bool,
+    /// Whether the run's backend fused the dense in-graph self-conditioning softmax into its
+    /// `sc_embT` GEMM (`Backend::sc_softmax_linear`): the graph then holds one `Op::SoftmaxLinear`
+    /// in place of `Op::Softmax` + `Op::Linear`, so an emulated reference has to build that graph.
+    pub sc_softmax_linear: bool,
     /// The prefill chunk height; `None` leaves the backend's own.
     pub ubatch: Option<usize>,
 }
 
 impl GraphShape {
-    /// The shape of the graphs a run on `be` under `ec` builds.
-    pub(crate) fn of(be: &dyn Backend, ec: &EngineConfig) -> Self {
+    /// The shape of the graphs a run on `be` over the model `cfg` under `ec` builds.
+    pub(crate) fn of(be: &dyn Backend, cfg: &Config, ec: &EngineConfig) -> Self {
         let caps = be.capabilities();
         Self {
             combined_gu: caps.combined_gu,
             gated_rmsnorm: caps.gated_rmsnorm && ec.kernels.gated_rmsnorm,
             canvas_in_graph: runner::canvas_in_graph(be),
             sparse_sc: ec.kernels.exp_sparse_sc,
+            sc_softmax_linear: be.sc_softmax_linear(cfg.canvas_length, cfg.vocab, cfg.n_embd),
             ubatch: Some(ubatch_rows(ec)),
         }
     }
@@ -186,6 +191,7 @@ impl GraphShape {
             self.gated_rmsnorm,
         )
         .with_canvas_in_graph(self.canvas_in_graph);
+        let be = be.with_sc_softmax_linear(self.sc_softmax_linear);
         (ec, be)
     }
 }
@@ -527,7 +533,7 @@ pub fn forced_run_bound(
         routing,
         chunk_starts,
         precision: None,
-        shape: GraphShape::of(be, ec),
+        shape: GraphShape::of(be, cfg, ec),
     })
 }
 

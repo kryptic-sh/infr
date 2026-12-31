@@ -50,6 +50,9 @@ pub fn classify(graph: &Graph, op: &Op) -> Option<(OpRole, &'static str, [Option
     let pair = |k: DType, v: DType| [Some(k), (v != k).then_some(v)];
     Some(match op {
         Op::Linear { .. } => (OpRole::Linear, "Linear", [None, None]),
+        // The self-conditioning softmax folded into its `sc_embT` projection: one GEMM's worth of
+        // arithmetic, filed as a Linear so the emulated reference gets its precision.
+        Op::SoftmaxLinear { .. } => (OpRole::Linear, "SoftmaxLinear", [None, None]),
         Op::MoeFfn { .. } => (OpRole::Linear, "MoeFfn", [None, None]),
         // The router GEMV of a routed-expert layer lowered on its own: the same projection an
         // `Op::MoeFfn` runs inside its `Part::Router`.

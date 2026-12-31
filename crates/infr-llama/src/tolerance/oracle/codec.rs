@@ -5,8 +5,8 @@ use anyhow::{Result, anyhow, bail, ensure};
 /// A [`ForcedLogits`] of the CPU reference in a defined encoding, field by field, little-endian:
 /// `vocab`, `prefill_rows`, the chunk starts, the positions, the sequence, the logits' bits, the
 /// routing (a tag, then its layers, `n_used`, `n_expert`, ids and scores' bits), the graph shape
-/// (`combined_gu`, `gated_rmsnorm` and `canvas_in_graph` as a byte each, then the chunk height
-/// behind a tag). An error
+/// (`combined_gu`, `gated_rmsnorm`, `canvas_in_graph`, `sparse_sc` and `sc_softmax_linear` as a
+/// byte each, then the chunk height behind a tag). An error
 /// for a run that built kernels, used the packed int8 dot or reported what its dispatches computed
 /// in: the CPU does none of these, and none is read back.
 pub fn encode(f: &ForcedLogits) -> Result<Vec<u8>> {
@@ -53,6 +53,7 @@ pub fn encode(f: &ForcedLogits) -> Result<Vec<u8>> {
     out.push(f.shape.gated_rmsnorm.into());
     out.push(f.shape.canvas_in_graph.into());
     out.push(f.shape.sparse_sc.into());
+    out.push(f.shape.sc_softmax_linear.into());
     match f.shape.ubatch {
         None => out.push(0),
         Some(rows) => {
@@ -125,6 +126,11 @@ pub fn decode(b: &[u8]) -> Result<ForcedLogits> {
         1 => true,
         t => bail!("sparse_sc byte {t}"),
     };
+    let sc_softmax_linear = match r.take(1)?[0] {
+        0 => false,
+        1 => true,
+        t => bail!("sc_softmax_linear byte {t}"),
+    };
     let ubatch = match r.take(1)?[0] {
         0 => None,
         1 => Some(r.usize()?),
@@ -171,6 +177,7 @@ pub fn decode(b: &[u8]) -> Result<ForcedLogits> {
             gated_rmsnorm,
             canvas_in_graph,
             sparse_sc,
+            sc_softmax_linear,
             ubatch,
         },
     })

@@ -221,6 +221,7 @@ fn build_decode_scale_stats(be: &infr_cpu::CpuBackend, g: &Gguf, cfg: &Config) -
             eb_sample: false,
             eb_stats: false,
             sparse_sc: false,
+            sc_fused: false,
         },
     );
     let n_scale = graph

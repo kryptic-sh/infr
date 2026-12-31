@@ -1120,6 +1120,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Fused DiffusionGemma self-conditioning softmax (`Op::SoftmaxLinear`,
+  `native_gemm_fma_wide_f16_t64_sc`/`_t128_sc`)** — the next step's
+  self-conditioning softmax is computed inside the `sc_embT` GEMM, normalised by
+  the previous step's `dg_eb_sample` row `max` and `Z`; `softmax_dyn` and the
+  268 MB probability buffer are gone. The seam refuses a fused step whose
+  previous call did not reduce at the same sampler temperature (or whose logits
+  were seeded). On the RX 7900 XTX, gen128 29.2 → 29.8 t/s and whole-run device
+  4.46 → 4.38 s (~1.7 ms/step); folding `softcap` into the LM-head epilogue is
+  still open in the backlog (DiffusionGemma S4, #224).
 - **Tiled canvas attention for `hd512` on RDNA3 RADV (`attn_nc_fa.canvas_tile`,
   `radv-rdna3-canvas-attn-tile`)** — an `attn_nc_fa_bidir_hd512_r32` build
   (BM=32) takes the Canvas mask at hd 257..=512 and rows ≥ 32. On the RX 7900

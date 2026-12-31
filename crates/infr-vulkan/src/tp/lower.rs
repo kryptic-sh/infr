@@ -316,6 +316,31 @@ pub(super) fn lower_tp_graph(
                     state.insert(id, Shard::Rep);
                 }
             }
+            Op::SoftmaxLinear {
+                x,
+                weight,
+                max,
+                z,
+                dst,
+                ..
+            } => {
+                require(
+                    shard_of(&state, x) == Shard::Rep,
+                    i,
+                    "softmax-linear on a sharded tensor is unsupported under TP",
+                )?;
+                require(
+                    weight_role(weight) == TpRole::Replicated,
+                    i,
+                    "SoftmaxLinear weight must be replicated under TP",
+                )?;
+                require(
+                    shard_of(&state, max) == Shard::Rep && shard_of(&state, z) == Shard::Rep,
+                    i,
+                    "SoftmaxLinear row statistics must be replicated under TP",
+                )?;
+                state.insert(dst, Shard::Rep);
+            }
             Op::ArgmaxProb {
                 x,
                 dst_id,

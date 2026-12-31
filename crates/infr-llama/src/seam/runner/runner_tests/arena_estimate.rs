@@ -777,6 +777,7 @@ fn build_model_graph_for_kv(
         eb_sample: false,
         eb_stats: false,
         sparse_sc: false,
+        sc_fused: false,
     };
     build_graph(&bx, args)
 }

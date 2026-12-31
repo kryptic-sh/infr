@@ -231,6 +231,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::Sample { .. } => "Sample",
         Op::EbSample { .. } => "EbSample",
         Op::ExpSparseSoft { .. } => "ExpSparseSoft",
+        Op::SoftmaxLinear { .. } => "SoftmaxLinear",
         Op::EmbedGather { .. } => "EmbedGather",
         Op::GatherI32 { .. } => "GatherI32",
         Op::GatherRows { .. } => "GatherRows",
@@ -635,6 +636,11 @@ impl MetalBackend {
             Op::Sample { .. } => self.sample(cx, op),
             Op::EbSample { .. } => self.eb_sample(cx, op),
             Op::ExpSparseSoft { .. } => self.exp_sparse_soft(cx, op),
+            Op::SoftmaxLinear { .. } => Err(Error::backend(
+                "metal backend: Op::SoftmaxLinear: the fused self-conditioning softmax-and-\
+                 projection has no Metal kernel; the runner keeps the separate Op::Softmax and \
+                 Op::Linear",
+            )),
             Op::EmbedGather { .. } => self.embed_gather(cx, op),
             Op::Argmax { .. } => self.argmax(cx, op),
             Op::ArgmaxProb { .. } => self.argmax_prob(cx, op),

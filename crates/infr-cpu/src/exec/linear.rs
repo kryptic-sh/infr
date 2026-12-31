@@ -48,7 +48,7 @@ pub fn blk32_batch<const CAPPED: bool>(dt: DType, in_f: usize) -> Option<Blk32Ba
 
 /// How a fused residual `Op::Add` folds into an `Op::Linear`'s output.
 #[derive(Clone, Copy)]
-enum ResidualAdd<'a> {
+pub(super) enum ResidualAdd<'a> {
     /// Standalone `Op::Linear`: overwrite `out`.
     None,
     /// `out` already holds the residual; replace each element with
@@ -58,19 +58,19 @@ enum ResidualAdd<'a> {
     OutOfPlace { res: &'a [f32], dst_is_a: bool },
 }
 /// What the steps of one `Op::Linear` share.
-struct LinearArgs<'a> {
-    dt: DType,
+pub(super) struct LinearArgs<'a> {
+    pub(super) dt: DType,
     /// The weight's `out_f` rows, `bpr` bytes each.
-    wbytes: &'a [u8],
-    bpr: usize,
+    pub(super) wbytes: &'a [u8],
+    pub(super) bpr: usize,
     /// The activations, `m × in_f`.
-    xs: &'a [f32],
-    m: usize,
-    in_f: usize,
-    out_f: usize,
+    pub(super) xs: &'a [f32],
+    pub(super) m: usize,
+    pub(super) in_f: usize,
+    pub(super) out_f: usize,
     /// The op's index in its graph, which names it in a refusal.
-    op_idx: usize,
-    dots: Dots,
+    pub(super) op_idx: usize,
+    pub(super) dots: Dots,
 }
 
 impl<'a> LinearArgs<'a> {
@@ -810,7 +810,7 @@ impl CpuBackend {
         clippy::too_many_arguments,
         reason = "linear args, emulation params, recycler, output, and optional fused residual"
     )]
-    fn linear_reference(
+    pub(super) fn linear_reference(
         &self,
         l: &LinearArgs<'_>,
         lemu: LinearEmu,

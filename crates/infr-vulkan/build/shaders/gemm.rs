@@ -451,6 +451,19 @@ pub(super) const MMQ: &[Entry] = &[
         "native_gemm_fma_wide_f32_t128",
         &["-DWIDE", "-DFMT_F32", "-DBN=128"],
     ),
+    // Op::SoftmaxLinear (DiffusionGemma's fused self-conditioning softmax and `sc_embT` GEMM):
+    // the wide float FMA tile on an f16 weight with the row softmax applied to the activation as
+    // it is loaded (`-DSC_SOFT`), its row `max`/`Z` and temperature divisor bound.
+    (
+        "native_gemm_fma",
+        "native_gemm_fma_wide_f16_t64_sc",
+        &["-DWIDE", "-DFMT_F16", "-DBN=64", "-DSC_SOFT"],
+    ),
+    (
+        "native_gemm_fma",
+        "native_gemm_fma_wide_f16_t128_sc",
+        &["-DWIDE", "-DFMT_F16", "-DBN=128", "-DSC_SOFT"],
+    ),
     (
         "native_gemm_fma",
         "native_gemm_fma_wide_f32_t128_res",

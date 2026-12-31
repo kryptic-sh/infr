@@ -76,6 +76,7 @@ impl<'a, 'r, W> LinearCall<'a, 'r, W> {
 
 pub(super) use coopmat_gemm::{cm8_gemm_ok, coopmat_gemm_fused};
 pub(super) use f32_prefill::mrow_tier_of;
+pub use float::sc_softmax_linear_plan;
 pub(super) use float::{
     f16_fused_add_native_ok, f16_native_gemv_choice, f32_small_mrow_ok, float_linear,
 };
@@ -96,6 +97,7 @@ pub(super) use quantized::{
 pub(super) use recurrent::{
     DeltaNetRoute, KdaRoute, deltanet_q8_kernel_ok, deltanet_route, kda_route,
 };
+pub(in crate::adapter) use tiled::with_padded_dst;
 
 #[cfg(test)]
 pub(super) use f32_prefill::{kq_f32_prefill, moe_prefill_runs_int8, prefill_is_f32_only};

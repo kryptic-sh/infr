@@ -645,6 +645,12 @@ impl Backend for PipelineBackend {
         self.backends.iter().all(|b| b.eb_sample_stats())
     }
 
+    fn sc_softmax_linear(&self, rows: usize, vocab: usize, ne: usize) -> bool {
+        self.backends
+            .iter()
+            .all(|b| b.sc_softmax_linear(rows, vocab, ne))
+    }
+
     fn capabilities(&self) -> Capabilities {
         // The devices' most conservative caps (see `crate::multi::conservative_capabilities`)
         // with GPU-resident decode replay, GPU sampling, penalties, and argmax LEFT ON: each stage

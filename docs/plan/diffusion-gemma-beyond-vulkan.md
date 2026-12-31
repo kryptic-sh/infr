@@ -120,7 +120,8 @@ canvas update.
 
 Expected gains are per steady step (104 ms) unless stated. Together S1–S9 target
 ~66 ms/step (~3,900 t/s steady in-step parallel, ~1.6×); S3 closed at no gain
-(measured, see S3).
+(measured, see S3), and S4 landed its fused SC softmax (~1.7 ms/step measured)
+with the LM-head softcap epilogue open.
 
 ### S1 — Session start on the GPU: `sc_embT` and the canvas embedding
 
@@ -307,6 +308,67 @@ Expected gains are per steady step (104 ms) unless stated. Together S1–S9 targ
 
 ### S4 — Fused self-conditioning softmax and LM-head softcap
 
+- **Status: partial (measured 2026-12-31 on the RX 7900 XTX, RADV Mesa 26.3.3,
+  `e578d23e0` + this change, #224).** The next step's self-conditioning softmax
+  is now one `Op::SoftmaxLinear` (asked for by `Backend::sc_softmax_linear`):
+  the dense in-graph SC plan reads the previous step's `Op::EbSample` row `max`
+  and `Z` and applies `exp(x·t − m) / z` to the `sc_embT` GEMM's activation as
+  it is loaded (`native_gemm_fma.comp` `-DWIDE -DFMT_F16 -DSC_SOFT`,
+  `native_gemm_fma_wide_f16_t64_sc`, split-K ×8), so `softmax_dyn` and the 268
+  MB `probs` buffer are gone from the step. **ABBA (ON/OFF/OFF/ON)** with two
+  release binaries (`e578d23e0` and this tree;
+  `INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr bench --dev Vulkan0 unsloth/diffusiongemma-26B-A4B-it-GGUF -p 0 -n 128 -r 1`):
+  in-step parallel 2856.6/2853.1 vs 2805.2/2808.4 t/s (+1.7%), gen128 29.8/29.7
+  vs 29.2/29.3 t/s, whole-run device total 4.38/4.38 vs 4.46/4.46 s (−1.8%, ~1.7
+  ms/step), dispatches 68,115 vs 68,163. The op rows: off `lin_vocab_in` 20.2
+  ms + `softmax_dyn` 1.9 ms a step (969.0 + 91.0 ms over 48 calls); on
+  `native_gemm_fma_wide_f16_t64_sc` 21.7–21.8 ms a step (1.04–1.05 s over 48) —
+  the fused GEMM costs ~1.5 ms/step more than the plain one (the exp recomputed
+  on each of the 44 BN-tile re-reads of the activation) while removing the 1.9
+  ms/step softmax pass, and the rest of the 1.7 ms/step saving is the 268 MB
+  probability matrix no longer written and re-read (the other kernels run
+  slightly faster on the smaller working set). Stage run (`INFR_PROF_STAGES=1`):
+  gen128 29.8/29.8 vs 29.3/29.3 t/s, in-step parallel 2864.7/2862.5 vs
+  2815.7/2812.7 t/s. **Accuracy:** on "What is the capital of France?"
+  (`infr run --dev Vulkan0 --temp 0 --seed 42 --max-new 64`, 64 tokens) both
+  builds answer "... the capital of France is Paris"; the diffusion trace
+  (`INFR_PROF_DIFFUSION_TRACE=1`) has step 0 (no SC) identical (mean entropy
+  0.526661, 144/256 accepted) and the first self-conditioned step within 0.2%
+  (0.430920 vs 0.431923, both 176/256 accepted); later steps diverge as the
+  entropy-bound loop amplifies a one-ulp change (the documented behaviour — a
+  later intermediate sentence differs, the answer does not). Verified by
+  `matmul_fma_wide_sc_matches_cpu` (Vulkan0: direct and split-K against an f64
+  CPU reference within 1e-4), `the_fused_softmax_gemm_lowers_and_matches_cpu`
+  (the lowering through the adapter: the `_sc` tile and its `splitk_reduce`
+  recorded, the padded-dst copy, the output against an f64 reference),
+  `softmax_linear_matches_softmax_then_linear` and
+  `softmax_linear_reads_the_first_rows_of_an_oversized_weight` (CPU),
+  `a_bad_softmax_linear_geometry_is_refused` (`check_softmax_linear`),
+  `the_fused_self_conditioning_softmax_answers_as_the_split_pair` and
+  `the_fused_self_conditioning_softmax_refuses_mismatched_statistics` (CPU
+  emulated ping graph: 9.2e-5 against the split pair's 3.5e-4 bound),
+  `the_fused_softmax_gemm_plans_the_sc_embt_tile_on_radv`, the `op_hashes` case
+  and the precision-token snapshot. The synthetic DG tolerance gate and
+  `an_emulated_canvas_step_writes_what_the_card_wrote_op_by_op` drive denoise
+  with `u: None` (no reducer, no statistics), so they build the split
+  `Op::Softmax` + `Op::Linear` graph and do not exercise the fused op. **Softcap
+  not done:** the LM-head `softcap` still runs as its own dispatch (53
+  dispatches, 26.6 ms over the run, 0.55 ms/step over the 48 denoise steps) —
+  the epilogue fold is open in
+  [`dg-lmhead-softcap-epilogue`](../backlog/dg-lmhead-softcap-epilogue.md).
+  **Portability:** the op is backend-agnostic (`Op::SoftmaxLinear`,
+  `check_softmax_linear`); the CPU executes the reference, Vulkan lowers it to
+  the wide FMA tile only where its route for the shape is that tile (a coopmat
+  device or another shape keeps the split pair — the runner asks
+  `Backend::sc_softmax_linear(rows, vocab, ne)`), and Metal refuses the op in
+  `check_supported_graph` and keeps the split pair. The statistics belong to the
+  step whose logits the ping slot holds: any step that writes no statistics (no
+  reducer, or a backend without the stats outputs) clears them, so a fused step
+  whose previous step did not reduce, whose previous step reduced at another
+  sampler temperature, or that is handed supplied or seeded logits (a
+  full-length `Kept` seed after a reset or a failed step, which the fused path
+  has no host-side fallback for — such a block restarts from a
+  self-conditioning-off step) is refused with a message naming the statistics.
 - **Code:** the next step's SC softmax uses the same temperature as this step's
   sampler (`prev_temp_inv = temp_inv` in `denoise_block`), so take S2's row
   `max` and `Z` and compute `exp(l·t − m) / Z` while S3's GEMM loads its
@@ -393,15 +455,59 @@ Expected gains are per steady step (104 ms) unless stated. Together S1–S9 targ
 
 ### S7 — LM head at `m = 256`
 
-- **Code:** `m256 2816→262144` Q6_K takes the f16 warp tile at 7.6 ms. Try the
-  int8 coopmat Q6_K route and a wider N tile; keep the f32 output written once
-  into `sc_ping`. As in S6, int8 cannot raise the ceiling (both WMMA peaks are
-  ~123 TOPS, floor 3.1 ms), so the int8 route is worth measuring for its cheaper
-  dequant and operand traffic; the wider N tile is the main lever.
-- **Expected gain:** 7.6 → ~4 ms: ~3.5 ms/step.
+- **Status: landed (measured 2026-12-31 on the RX 7900 XTX, RADV Mesa 26.3.3,
+  `b9de01157` + this change, #224).** Two changes landed and the two named
+  levers were measured and declined; the ~3.5 ms/step target was not met. The
+  **workgroup-grid swizzle** in `native_gemm_warp.comp` (`tile_coords`) walks
+  the M tiles of one N column consecutively in groups of four, so the four
+  64-row tiles of `m = 256` stream each weight column through one L2 window (the
+  LM head's 605 MB weight is fetched from DRAM once instead of four times; the
+  map is a bijection over the tile grid, so outputs are unchanged). The **direct
+  output write** in `padded_dst_direct` lets an `Output` whose rows are a whole
+  64-row pad — the 256-row `sc_ping` slot — be written by the GEMM directly
+  instead of through the pooled padded temp plus `copy_buffer`, leaving the f32
+  logits written once (one 268 MB copy a step gone). **Measuring the named
+  levers** (`gemm_bench dense_m256_projection_bench`, now with the four LM-head
+  rows; table in [`kernel-tuning/gemm.md`](../kernel-tuning/gemm.md), "Dense
+  projections at `m = 256`"): the **wide BN=256 tile**
+  (`INFR_TUNE=gemm_warp.wide_tile=true`, `native_gemm_warp_q6k_ag`, BK=32) is
+  slower on every LM-head row (`q6k_lm_head` 2816×262144 8122 → 10381 µs,
+  `k = 4096` 10034 → 16024, `q4k_lm_head` 5509 → 6908, `n24576` 717 → 830,
+  `q4k_q_full` 246 → 585), so no row sets it. The **int8 coopmat Q6_K route**
+  (`gemm_i8cm_kq.enabled=true`) runs the LM head as `native_gemm_i8cm_q6k_l` at
+  8.25 ms/step against 7.34 ms for the f16 warp tile, and its activation
+  quantize adds 1.21 ms/step (`quant_q8` 121 calls 13.1 µs vs 0.38 ms/step);
+  whole-run gen128 27.9 vs 28.9 t/s, in-step parallel 2677.0 vs 2770.9 t/s,
+  device total 4.67 vs 4.52 s (final binary: 28.4 vs 29.4 t/s, 4.62 vs 4.45 s) —
+  declined, no row. **ABBA (OFF/ON/ON/OFF,
+  `infr bench --dev Vulkan0 ... -p 0 -n 128 -r 1` with
+  `INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1`):** gen128 28.5/28.5 vs 29.4/29.3 t/s,
+  in-step parallel 2737.2/2736.4 vs 2820.3/2817.3 t/s, whole-run device total
+  4.54/4.53 vs 4.45/4.46 s, dispatches 68,213 → 68,163; the LM head op 7.6/7.7
+  vs 7.3/7.3 ms a call, the 571/568 µs `copy_buffer` gone, `softcap` 576/577 →
+  500/509 µs. **Expected gain not met:** 7.6 → ~4 ms did not happen; the LM head
+  stays dequant-bound at 54 TF (`q4k_lm_head` reaches 81 TF on the same shape),
+  left open in [`dense-m256-left`](../backlog/dense-m256-left.md).
+- **Code (original plan):** `m256 2816→262144` Q6_K takes the f16 warp tile at
+  7.6 ms. Try the int8 coopmat Q6_K route and a wider N tile; keep the f32
+  output written once into `sc_ping`. As in S6, int8 cannot raise the ceiling
+  (both WMMA peaks are ~123 TOPS, floor 3.1 ms), so the int8 route is worth
+  measuring for its cheaper dequant and operand traffic; the wider N tile is the
+  main lever.
+- **Expected gain:** 7.6 → ~4 ms: ~3.5 ms/step (measured: −1.7 ms/step).
 - **Risk:** as S6.
-- **Verified by:** `gemm_bench` for the shape, DG tolerance tests.
-- **Portability:** as S6.
+- **Verified by:** `gemm_bench` LM-head rows (measurements);
+  `padded_dst_direct_needs_the_padded_rows_in_the_buffer` and
+  `a_whole_pad_output_records_no_copy` (the direct Output write, the latter
+  counting the recorder's copy dispatches at 256 vs 250 rows);
+  `native_gemm_warp_iq4nl_matches_cpu` (m = 70 and 300: the swizzle's two-tile
+  and five-tile grids, the latter with a one-tile tail group);
+  `iq2_s_and_iq3_s_warp_gemm_matches_host`,
+  `warp_q5_0_ag_matches_the_staged_tile_and_host`; the DG synthetic tolerance
+  gate (`gpu_seam_tolerance_synthetic_diffusion_gemma`).
+- **Portability:** the M-major grid order ports to Metal's `cmm` tile choice
+  (grid ordering is backend code); the direct output write is backend-agnostic;
+  the int8 route has no Metal equivalent.
 
 ### S8 — Canvas attention tiles
 
@@ -555,14 +661,14 @@ Expected gains are per steady step (104 ms) unless stated. Together S1–S9 targ
 
 S3 closed at no gain (measured, see S3), so it is not listed.
 
-| Slice | Gain per step                                                                             |
-| ----- | ----------------------------------------------------------------------------------------- |
-| S5    | ~12 ms                                                                                    |
-| S6    | ~2 ms measured (Q5_0 A_GLOBAL; BM=128 and int8 declined)                                  |
-| S2    | ~5.4 ms measured (0.60 ms shader, folded into the step submit)                            |
-| S10   | ~20 ms measured (experimental, off by default)                                            |
-| S7    | ~3.5 ms                                                                                   |
-| S8    | ~0.1 ms measured at kv 257, ~0.6 ms at kv 1025 (hd512 `_r32`; hd256 64-row tile declined) |
-| S4    | ~2.4 ms                                                                                   |
-| S9    | ~1.3 ms gross, ~0 net (wasted step)                                                       |
-| S1    | −1.43 s per session (+27.5%)                                                              |
+| Slice | Gain per step                                                                                        |
+| ----- | ---------------------------------------------------------------------------------------------------- |
+| S5    | ~12 ms                                                                                               |
+| S6    | ~2 ms measured (Q5_0 A_GLOBAL; BM=128 and int8 declined)                                             |
+| S2    | ~5.4 ms measured (0.60 ms shader, folded into the step submit)                                       |
+| S10   | ~20 ms measured (experimental, off by default)                                                       |
+| S7    | ~1.7 ms measured (grid swizzle + direct `sc_ping` write; wide tile and int8 declined)                |
+| S8    | ~0.1 ms measured at kv 257, ~0.6 ms at kv 1025 (hd512 `_r32`; hd256 64-row tile declined)            |
+| S4    | ~1.7 ms measured (SC softmax fused into the GEMM; LM-head softcap epilogue open, ~0.55 ms/step left) |
+| S9    | ~1.3 ms gross, ~0 net (wasted step)                                                                  |
+| S1    | −1.43 s per session (+27.5%)                                                                         |

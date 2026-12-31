@@ -140,6 +140,7 @@ pub(super) fn record_plan<'a>(cx: &DecodeCx<'a, '_>) -> AResult<Option<Replay<'a
             eb_sample: false,
             eb_stats: false,
             sparse_sc: false,
+            sc_fused: false,
         },
     );
     let plan = be.compile(&g).map_err(|e| anyhow!("{e}"))?;

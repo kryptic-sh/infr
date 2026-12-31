@@ -190,6 +190,18 @@ pub trait Backend: Send + Sync {
         true
     }
 
+    /// Whether this backend runs DiffusionGemma's dense in-graph self-conditioning softmax and
+    /// its `sc_embT` projection as one [`Op::SoftmaxLinear`](crate::graph::Op::SoftmaxLinear) for
+    /// a `rows`-row canvas of `vocab` logits into `ne` dims: the softmax applied to the GEMM's
+    /// operand as it loads it, normalised by the previous step's `Op::EbSample` row `max` and `Z`.
+    /// `false` (the default, and every backend whose own kind would not run the fused path) keeps
+    /// the separate `Op::Softmax` and `Op::Linear`. An emulated CPU reference answers as the run
+    /// it emulates did (`GraphShape::sc_softmax_linear`), so the two build the same graph.
+    fn sc_softmax_linear(&self, rows: usize, vocab: usize, ne: usize) -> bool {
+        let _ = (rows, vocab, ne);
+        false
+    }
+
     /// Whether this backend's batched and paged MoE expert GEMMs may run on the packed int8 dot —
     /// the Vulkan tuning parameter `moe.int8_experts`, which is on by default.
     ///

@@ -1245,3 +1245,154 @@ fn kq_fma_gemm_streamed_matches_resident_and_repeats() {
     }
     assert!(ran > 0, "no GEMM ran");
 }
+
+/// The fused self-conditioning softmax GEMM (`native_gemm_fma_wide_f16_{t64,t128}_sc`,
+/// `Op::SoftmaxLinear`) against an f64 CPU reference of `p = exp(x·t − max) / z` projected onto
+/// the f16 weight, across both tile widths, direct and split-K dispatches, a partial last row
+/// tile (`m = 65, 130`) and a 1-element temperature buffer; and no write past `ceil(m/64)*64`
+/// rows.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn matmul_fma_wide_sc_matches_cpu() {
+    let Some(be) = infr_testkit::gpu_or_skip(crate::VulkanBackend::new()) else {
+        infr_testkit::note_skip(&"no Vulkan device");
+        return;
+    };
+    let max_shared = be.caps().max_shared_memory_bytes;
+    let mut ran = 0usize;
+
+    for bn in crate::kernels::FMA_WIDE_BN {
+        if crate::kernels::native_gemm_fma_wide_shared_bytes(bn) > max_shared
+            || crate::kernels::native_gemm_fma_wide_sc_spv(bn).is_none()
+        {
+            continue;
+        }
+        for &(m, k, n, splits) in &[
+            (65usize, 128usize, 128usize, 1usize),
+            (130, 256, 256, 1),
+            (130, 256, 128, 4),
+            (512, 256, 256, 2),
+        ] {
+            let mut w_f32 = Vec::with_capacity(n * k);
+            let mut w_bytes = Vec::with_capacity(n * k * 2);
+            for i in 0..n * k {
+                let raw = ((i as u32).wrapping_mul(2654435761) >> 16) as i16 as f32 / 65536.0;
+                let h = half::f16::from_f32(raw);
+                w_f32.push(h.to_f32());
+                w_bytes.extend_from_slice(&h.to_le_bytes());
+            }
+            // f32 logits, and a `max`/`z` pair the CPU reference normalises the same rows with.
+            let x: Vec<f32> = (0..m * k)
+                .map(|i| ((i as f32) * 0.17).sin() * 3.0 - 0.03)
+                .collect();
+            let temp_inv = 1.25f32;
+            let mut max = vec![0f32; m];
+            let mut z = vec![0f32; m];
+            for r in 0..m {
+                let row = &x[r * k..(r + 1) * k];
+                let mx = row
+                    .iter()
+                    .fold(f32::NEG_INFINITY, |a, &v| a.max(v * temp_inv));
+                let sum: f64 = row
+                    .iter()
+                    .map(|&v| (f64::from(v) * f64::from(temp_inv) - f64::from(mx)).exp())
+                    .sum();
+                max[r] = mx;
+                z[r] = sum as f32;
+            }
+
+            let x_buf = be.alloc(m * k * 4, BufferUsage::Activations).unwrap();
+            be.upload(x_buf.as_ref(), bytemuck::cast_slice(&x)).unwrap();
+            let max_buf = be.alloc(m * 4, BufferUsage::Activations).unwrap();
+            be.upload(max_buf.as_ref(), bytemuck::cast_slice(&max))
+                .unwrap();
+            let z_buf = be.alloc(m * 4, BufferUsage::Activations).unwrap();
+            be.upload(z_buf.as_ref(), bytemuck::cast_slice(&z)).unwrap();
+            let sbuf = be.alloc(4, BufferUsage::Activations).unwrap();
+            be.upload(sbuf.as_ref(), bytemuck::cast_slice(&[temp_inv]))
+                .unwrap();
+            let w_buf = be.alloc(w_bytes.len(), BufferUsage::Weights).unwrap();
+            be.upload(w_buf.as_ref(), &w_bytes).unwrap();
+            let w_addr = w_buf.device_addr().unwrap();
+
+            let mpad = m.div_ceil(64) * 64;
+            let sentinel = f32::from_bits(0xDEAD_BEEF);
+            let init = vec![sentinel; (mpad + 1) * n];
+            let out = be
+                .alloc((mpad + 1) * n * 4, BufferUsage::Activations)
+                .unwrap();
+            be.upload(out.as_ref(), bytemuck::cast_slice(&init))
+                .unwrap();
+            let parts = (splits > 1).then(|| {
+                be.alloc(splits * mpad * n * 4, BufferUsage::Activations)
+                    .unwrap()
+            });
+
+            let rec = be.recorder().unwrap();
+            if let Some(p) = &parts {
+                rec.matmul_fma_wide_sc_splitk_at(
+                    bn,
+                    x_buf.as_ref(),
+                    max_buf.as_ref(),
+                    z_buf.as_ref(),
+                    sbuf.as_ref(),
+                    w_addr,
+                    0,
+                    p.as_ref(),
+                    out.as_ref(),
+                    m,
+                    k,
+                    n,
+                    splits,
+                );
+            } else {
+                rec.matmul_fma_wide_sc_at(
+                    bn,
+                    x_buf.as_ref(),
+                    max_buf.as_ref(),
+                    z_buf.as_ref(),
+                    sbuf.as_ref(),
+                    w_addr,
+                    0,
+                    out.as_ref(),
+                    m,
+                    k,
+                    n,
+                );
+            }
+            rec.finish().unwrap();
+
+            let mut got = vec![0f32; (mpad + 1) * n];
+            be.download(out.as_ref(), bytemuck::cast_slice_mut(&mut got))
+                .unwrap();
+            assert!(
+                got[mpad * n..]
+                    .iter()
+                    .all(|v| v.to_bits() == sentinel.to_bits()),
+                "t{bn} m={m} k={k} n={n} splits={splits}: wrote past mpad={mpad}"
+            );
+            for r in 0..m {
+                let p_row: Vec<f64> = (0..k)
+                    .map(|v| {
+                        (f64::from(x[r * k + v]) * f64::from(temp_inv) - f64::from(max[r])).exp()
+                            / f64::from(z[r])
+                    })
+                    .collect();
+                for o in 0..n {
+                    let cpu: f64 = w_f32[o * k..(o + 1) * k]
+                        .iter()
+                        .zip(&p_row)
+                        .map(|(&w, &p)| f64::from(w) * p)
+                        .sum();
+                    let g = got[r * n + o];
+                    assert!(
+                        g.is_finite() && (f64::from(g) - cpu).abs() < 1e-4 + 1e-4 * cpu.abs(),
+                        "t{bn} m={m} k={k} n={n} splits={splits} at ({r},{o}): gpu={g} cpu={cpu}"
+                    );
+                }
+            }
+            ran += 1;
+        }
+    }
+    assert!(ran > 0, "no fused softmax build fit device shared memory");
+}

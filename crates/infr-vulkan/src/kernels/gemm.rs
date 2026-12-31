@@ -327,6 +327,25 @@ pub fn native_gemm_fma_wide_spv(
         _ => return None,
     })
 }
+/// SPIR-V (kernel-cache name + words) of the fused self-conditioning softmax GEMM
+/// ([`Op::SoftmaxLinear`](infr_core::graph::Op::SoftmaxLinear)): the wide float FMA tile on an
+/// f16 weight (`native_gemm_fma.comp` `-DWIDE -DFMT_F16 -DSC_SOFT`) at tile width `bn`; `None`
+/// for a width without a build.
+#[cfg_attr(feature = "profile", infr_prof::instrument)]
+pub fn native_gemm_fma_wide_sc_spv(bn: usize) -> Option<(&'static str, &'static [u32])> {
+    macro_rules! spv {
+        ($name:literal) => {{
+            const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"));
+            static S: OnceLock<Vec<u32>> = OnceLock::new();
+            ($name, S.get_or_init(|| spv_words(BYTES)).as_slice())
+        }};
+    }
+    Some(match bn {
+        64 => spv!("native_gemm_fma_wide_f16_t64_sc"),
+        128 => spv!("native_gemm_fma_wide_f16_t128_sc"),
+        _ => return None,
+    })
+}
 /// Output rows per workgroup of the fp32 K-quant prefill GEMM (`native_gemm_kq_fma.comp`'s `BM`):
 /// the grid's row tiles are counted in it.
 pub const KQ_FMA_BM: usize = 128;

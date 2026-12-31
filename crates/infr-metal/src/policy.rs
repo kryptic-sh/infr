@@ -482,6 +482,7 @@ pub fn static_walk_live_positions(
             | Op::Hadamard { .. }
             | Op::HadamardPerm { .. }
             | Op::Softcap { .. }
+            | Op::SoftmaxLinear { .. }
             | Op::Argmax { .. }
             | Op::ArgmaxProb { .. }
             | Op::Sample { .. }
@@ -890,6 +891,15 @@ pub fn check_implemented_fields(_op: &infr_core::graph::Op) -> Result<(), String
 pub fn check_supported_graph(g: &infr_core::graph::Graph) -> Result<(), String> {
     use infr_core::graph::{AttnMask, GatedFields, Op};
     for (i, op) in g.ops.iter().enumerate() {
+        // The fused self-conditioning softmax-and-projection has no Metal kernel yet: the runner
+        // only builds it where the backend fuses it (`Backend::sc_softmax_linear`), so a Metal
+        // graph that holds one was built for another backend.
+        if matches!(op, Op::SoftmaxLinear { .. }) {
+            return Err(format!(
+                "op {i} (SoftmaxLinear) is not implemented on Metal: the runner keeps the separate \
+                 Op::Softmax and Op::Linear on a backend that does not fuse them"
+            ));
+        }
         // `Op::MoeFfn` and `Op::MoeRoute` support `router_b` and per-expert biases on both the
         // device and host paths.
         if !matches!(op, Op::MoeFfn { .. } | Op::MoeRoute { .. })

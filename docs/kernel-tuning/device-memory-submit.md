@@ -454,7 +454,8 @@ bounded by `dropped · max_v ||E_v||_2`, logged each step the knob is on along
 with `dropped_max`. On the RX 7900 XTX (RADV 26.3.3,
 `diffusiongemma-26B-A4B Q4_K_M`, the max embedding-row norm is `6.5335`) the
 bench (`-p 0 -n 128 -r 1`) measures `exp_sparse_sc` at 2.0 ms/step (95.4 ms over
-48 calls) against `lin_vocab_in` 20.5 ms/step and `softmax_dyn` 1.9 ms/step:
+48 calls) against `lin_vocab_in` 20.5 ms/step and `softmax_dyn` 1.9 ms/step
+(measured before S4 fused the dense pair into one `sc_embT` GEMM, see the plan):
 device total 4.54 → 3.53 s, gen128 28.6 → 36.6 t/s. A greedy 64-token prompt run
 has bounds 0.0013–0.188 over its 6 steps and produces the dense run's tokens;
 the bench's random canvases reach a bound of 2.44 (dropped mass 0.373), which is

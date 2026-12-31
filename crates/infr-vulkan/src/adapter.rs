@@ -1085,6 +1085,27 @@ fn preserves_mmv_memo(op: &Op, memo_tid: TensorId) -> bool {
     matches!(op, Op::AddBias { dst, .. } if *dst != memo_tid)
 }
 
+/// Whether this device lowers a fused self-conditioning softmax GEMM
+/// ([`Op::SoftmaxLinear`](infr_core::graph::Op::SoftmaxLinear)) for a `rows`-row canvas of
+/// `vocab` logits projected to `ne` dims ([`Backend::sc_softmax_linear`]): the device's route
+/// for that shape is the wide float FMA tile, which has the `-DSC_SOFT` build.
+pub fn sc_softmax_linear_plan(
+    be_: &VulkanBackend,
+    rows: usize,
+    vocab: usize,
+    ne: usize,
+) -> Option<(usize, usize)> {
+    linear_route::sc_softmax_linear_plan(
+        be_.caps(),
+        &be_.cfg().kernels.vulkan,
+        be_.tuning(),
+        be_.kernel_limits().workgroup_count[0],
+        rows,
+        vocab,
+        ne,
+    )
+}
+
 /// Lower ONE graph op into the recorder. Shared by the static (`execute_static`) and record-once
 /// (`record_decode_replay`) paths — only the three pos-dependent ops branch on `mode`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -1117,6 +1138,7 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         Op::RmsNormAdd { .. } => lower::norm_rope::rmsnorm_add(cx, op),
         Op::LayerNorm { .. } => lower::norm_rope::layernorm(cx, op),
         Op::Softmax { .. } => lower::norm_rope::softmax(cx, op),
+        Op::SoftmaxLinear { .. } => lower::softmax_linear::softmax_linear(cx, op),
         Op::QkNormRope { .. } => lower::norm_rope::qk_norm_rope(cx, op),
         Op::Rope { .. } => lower::norm_rope::rope(cx, op),
         Op::QkNorm { .. } => lower::norm_rope::qk_norm(cx, op),

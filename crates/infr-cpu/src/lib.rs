@@ -228,6 +228,11 @@ pub struct CpuBackend {
     phase: Mutex<infr_core::precision::Phase>,
     /// [`Backend::asks_canvas_in_graph`]: [`Self::with_canvas_in_graph`].
     canvas_in_graph: bool,
+    /// [`Backend::sc_softmax_linear`]: [`Self::with_sc_softmax_linear`]. Never true on a plain
+    /// CPU run (its canvas step runs self-conditioning on the host); an emulated reference pins
+    /// it to whether the run it is a reference of fused the self-conditioning softmax into its
+    /// `sc_embT` GEMM, so the two build the same graph.
+    sc_softmax_linear: bool,
     /// The forwards an emulated reference has executed of each graph ([`precision::graph_id`])
     /// in each phase, which number its forwards as the GPU's precision log numbered the run's:
     /// the table can hold an op forward by forward.
@@ -315,6 +320,7 @@ impl CpuBackend {
             paged_weights: std::sync::atomic::AtomicBool::new(false),
             phase: Mutex::new(infr_core::precision::Phase::Prefill),
             canvas_in_graph: false,
+            sc_softmax_linear: false,
             emulated_forwards: Mutex::default(),
             #[cfg(test)]
             double_whole_bank_stride: std::sync::atomic::AtomicBool::new(false),
@@ -395,6 +401,14 @@ impl CpuBackend {
     /// did, instead of computing them on the host.
     pub fn with_canvas_in_graph(mut self, in_graph: bool) -> Self {
         self.canvas_in_graph = in_graph;
+        self
+    }
+
+    /// Emit one `Op::SoftmaxLinear` for a canvas step's in-graph self-conditioning as the run
+    /// this backend is a reference of did ([`Backend::sc_softmax_linear`]), instead of the
+    /// separate `Op::Softmax` and `Op::Linear` pair. The op's CPU execution is its reference.
+    pub fn with_sc_softmax_linear(mut self, fused: bool) -> Self {
+        self.sc_softmax_linear = fused;
         self
     }
 
@@ -737,6 +751,10 @@ impl Backend for CpuBackend {
 
     fn asks_canvas_in_graph(&self) -> bool {
         self.canvas_in_graph
+    }
+
+    fn sc_softmax_linear(&self, _rows: usize, _vocab: usize, _ne: usize) -> bool {
+        self.sc_softmax_linear
     }
 
     /// Kept for the emulated reference, whose table is keyed by phase.

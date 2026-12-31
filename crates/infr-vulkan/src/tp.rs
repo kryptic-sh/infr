@@ -305,6 +305,12 @@ impl Backend for TensorParallelBackend {
         self.ranks.iter().all(|b| b.eb_sample_stats())
     }
 
+    fn sc_softmax_linear(&self, rows: usize, vocab: usize, ne: usize) -> bool {
+        self.ranks
+            .iter()
+            .all(|b| b.sc_softmax_linear(rows, vocab, ne))
+    }
+
     fn capabilities(&self) -> Capabilities {
         // The ranks' most conservative caps (see `crate::multi::conservative_capabilities`) with
         // the GPU-resident decode fast paths (decode_replay, embed_gather, gpu_sample,

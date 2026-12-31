@@ -50,7 +50,7 @@ pub(super) fn padded_dst_direct(graph: &Graph, dst: &TensorId, m: usize, out_f: 
     clippy::too_many_arguments,
     reason = "where the padded scratch and the copy back go, the destination and its shape, and the dispatch to record"
 )]
-pub(super) fn with_padded_dst<F>(
+pub(in crate::adapter) fn with_padded_dst<F>(
     be_: &VulkanBackend,
     graph: &Graph,
     rec: &Recorder<'_>,

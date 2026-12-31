@@ -220,6 +220,67 @@ pub fn check_eb_sample(g: &Graph, op: &Op) -> Result<(), String> {
     Ok(())
 }
 
+/// The host-side geometry check every backend runs before an [`Op::SoftmaxLinear`]: f32 `x`
+/// holding `rows × vocab` logits, an f16 `weight` of at least `vocab × ne` elements, f32 `max`,
+/// `z` of at least `rows` values each, f32 `dst` holding `rows × ne`, and an optional f32
+/// `scale_buf` of at least one value.
+pub fn check_softmax_linear(g: &Graph, op: &Op) -> Result<(), String> {
+    let Op::SoftmaxLinear {
+        x,
+        weight,
+        max,
+        z,
+        dst,
+        scale_buf,
+        rows,
+        vocab,
+        ne,
+        ..
+    } = *op
+    else {
+        return Err(format!("check_softmax_linear: got {}", op.kind()));
+    };
+    if rows == 0 || vocab == 0 || ne == 0 {
+        return Err(format!(
+            "Op::SoftmaxLinear: {rows} rows of {vocab} logits into {ne} dims is empty"
+        ));
+    }
+    let check = |what: &str, t: TensorId, dtype: DType, want: u64| -> Result<(), String> {
+        let d = g.desc(t);
+        if d.dtype != dtype {
+            return Err(format!(
+                "Op::SoftmaxLinear: {what} must be {dtype:?}, got {:?}",
+                d.dtype
+            ));
+        }
+        if (d.numel() as u64) < want {
+            return Err(format!(
+                "Op::SoftmaxLinear: {what} holds {} elements, short of {want}",
+                d.numel()
+            ));
+        }
+        Ok(())
+    };
+    for (what, t, dtype, want) in [
+        ("x", x, DType::F32, u64::from(rows) * u64::from(vocab)),
+        (
+            "weight",
+            weight,
+            DType::F16,
+            u64::from(vocab) * u64::from(ne),
+        ),
+        ("max", max, DType::F32, u64::from(rows)),
+        ("z", z, DType::F32, u64::from(rows)),
+        ("dst", dst, DType::F32, u64::from(rows) * u64::from(ne)),
+    ] {
+        check(what, t, dtype, want)?;
+    }
+    if let Some(t) = scale_buf {
+        check("scale_buf", t, DType::F32, 1)?;
+    }
+    Ok(())
+}
+
 /// The host-side geometry check every backend runs before an [`Op::ExpSparseSoft`]: f32 `x`
 /// holding `rows × vocab` logits, an f16 `table` of at least `vocab × ne` elements (and an even
 /// count, so the f16 rows can be read as 32-bit words), f32 `dst` holding `rows × ne`, an optional

@@ -756,6 +756,12 @@ impl Backend for ExpertParallelBackend {
         self.ranks.iter().all(|b| b.eb_sample_stats())
     }
 
+    fn sc_softmax_linear(&self, rows: usize, vocab: usize, ne: usize) -> bool {
+        self.ranks
+            .iter()
+            .all(|b| b.sc_softmax_linear(rows, vocab, ne))
+    }
+
     fn capabilities(&self) -> Capabilities {
         // In symmetric mode, report the ranks' most conservative caps so an integrated rank's
         // hang watchdog bounds prefill chunks. In primary-offload mode, rank 0 owns all attention,

@@ -337,6 +337,7 @@ impl SeamKv {
         self.cached.clear();
         self.written_end = 0;
         self.sc_ping_valid = false;
+        self.clear_eb_stats();
         invalidate_delta(&mut self.mtp_delta_ckpt);
     }
 
@@ -391,6 +392,7 @@ impl SeamKv {
         self.cached.clear();
         self.written_end = 0;
         self.sc_ping_valid = false;
+        self.clear_eb_stats();
         invalidate_delta(&mut self.mtp_delta_ckpt);
     }
 
@@ -409,7 +411,18 @@ impl SeamKv {
         self.cached.truncate(depth);
         self.written_end = self.written_end.min(depth);
         self.sc_ping_valid = false;
+        self.clear_eb_stats();
         invalidate_delta(&mut self.mtp_delta_ckpt);
+    }
+
+    /// Forget which step's sampler statistics `eb_bufs` holds (`SeamKv::sc_ping_valid`'s twin for
+    /// the fused self-conditioning softmax, whose statistics belong to the same previous step as
+    /// the kept logits): the next self-conditioning step then refuses them rather than reading
+    /// another step's row max and Z.
+    pub(crate) fn clear_eb_stats(&mut self) {
+        if let Some(b) = self.eb_bufs.as_mut() {
+            b.stats_temp_inv = None;
+        }
     }
 
     /// The prefix position a turn over `prompt` would reuse on this slot, without mutating it.

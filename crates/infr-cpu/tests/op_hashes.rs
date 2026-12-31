@@ -1899,6 +1899,28 @@ fn elementwise_cases() -> Vec<Case> {
         k: k as u32,
     }));
 
+    // Fused self-conditioning softmax + projection (`Op::SoftmaxLinear`): the row statistics
+    // normalise `exp(x * scale - max) / z` before the f16 embedding projection.
+    let (rows, vocab, ne) = (3usize, 64usize, 16usize);
+    let mut c = Case::new("SoftmaxLinear");
+    let x = c.input_f32(vec![rows, vocab], 85);
+    let weight = c.weight_q(DType::F16, ne, vocab, 86);
+    let max = c.input(vec![rows], DType::F32, f32_bytes(&[0.25, 0.5, 0.75]));
+    let z = c.input(vec![rows], DType::F32, f32_bytes(&[2.0, 3.0, 4.0]));
+    let dst = c.output(vec![rows, ne], DType::F32);
+    v.push(c.push(Op::SoftmaxLinear {
+        x,
+        weight,
+        max,
+        z,
+        dst,
+        scale: 1.5,
+        scale_buf: None,
+        rows: rows as u32,
+        vocab: vocab as u32,
+        ne: ne as u32,
+    }));
+
     for dt in [DType::F32, DType::Q4K, DType::Q8_0] {
         let ne = 256usize;
         let mut c = Case::new(format!("EmbedGather {dt:?}"));
@@ -2401,6 +2423,7 @@ fn op_name(op: &Op) -> &'static str {
         Op::Sample { .. } => "Sample",
         Op::EbSample { .. } => "EbSample",
         Op::ExpSparseSoft { .. } => "ExpSparseSoft",
+        Op::SoftmaxLinear { .. } => "SoftmaxLinear",
         Op::EmbedGather { .. } => "EmbedGather",
         Op::GatherI32 { .. } => "GatherI32",
         Op::GatherRows { .. } => "GatherRows",
@@ -2420,7 +2443,7 @@ fn op_name(op: &Op) -> &'static str {
 
 /// The number of `Op` variants [`op_name`] names (keep in step with it: a variant named there
 /// but not counted here fails [`every_op_variant_has_a_case`]).
-const OP_VARIANTS: usize = 69;
+const OP_VARIANTS: usize = 70;
 
 #[test]
 fn every_op_variant_has_a_case() {
@@ -2649,6 +2672,7 @@ const EXPECTED: &[(&str, u64)] = &[
     ("Penalties", 0x47e3f7e6e5f95284),
     ("EbSample", 0x52be3df08df96efd),
     ("ExpSparseSoft", 0x803ebce5e26729c6),
+    ("SoftmaxLinear", 0x48b873188367defe),
     ("EmbedGather F32", 0x19fc8dbe6d6a31f0),
     ("EmbedGather Q4K", 0x92c4163a7ea78169),
     ("EmbedGather Q8_0", 0xa84e5c4eb092a6b9),

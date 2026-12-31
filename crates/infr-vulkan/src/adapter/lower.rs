@@ -16,3 +16,4 @@ pub(super) mod msa;
 pub(super) mod norm_rope;
 pub(super) mod recurrent;
 pub(super) mod sample;
+pub(super) mod softmax_linear;

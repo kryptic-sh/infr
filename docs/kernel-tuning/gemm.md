@@ -828,3 +828,16 @@ convention), but it regresses small-m F16/F32 prefill (`LFM3-1.7B-F16` `pp64`
 `2557` -> `2439 t/s`, `gemma-4-E2B-it-Q4_K_M` `pp128` `8578` -> `8338 t/s`), so
 no row sets it; a shape rule in the tile choice is left for
 [the BN=128 FMA-wide shape rule](../backlog/dg-sc-embt-wide-tile-shape-rule.md).
+
+The same `sc_embT` shape runs as one fused build on Vulkan (`Op::SoftmaxLinear`,
+`native_gemm_fma_wide_f16_{t64,t128}_sc`, the wide tile with
+`-DWIDE -DFMT_F16 -DSC_SOFT` plus the `max`/`Z`/temperature bindings and
+`splitk_reduce` when the plan splits k): the activation is loaded as
+`exp(x·t − max[row]) / z[row]` from the raw logits and the previous denoise
+step's `Op::EbSample` row statistics, so `softmax_dyn` and the `[256, 262144]`
+probability buffer are gone. On the RX 7900 XTX the fused GEMM takes 21.7–21.8
+ms/step at `m = 256` (`BN=64`, 8 slices) against the plain tile's 20.2 ms plus
+`softmax_dyn`'s 1.9 ms, and the whole bench run drops 4.46 → 4.38 s device time
+(`docs/plan/diffusion-gemma-beyond-vulkan.md`, S4). The op is built only where
+`Backend::sc_softmax_linear` answers for the device and shape — the coopmat tier
+has no fused build, so those devices keep `Op::Softmax` + `Op::Linear`.

@@ -37,6 +37,9 @@ turned out not to be this: it is the AMD Windows driver's `tanh`.
   `attnflash2_f16kv_rego_t`, and `attnflash2_q8kv_t` skip `pw == 0` on
   edge/diagonal blocks and decode blocks
   (`crates/infr-metal/tests/parity/attention.rs`,
-  `crates/infr-metal/tests/parity/attention_decode_split.rs`). The CPU attention
+  `crates/infr-metal/tests/parity/attention_decode_split.rs`). On `attnflash2`
+  edge/diagonal blocks, a live key whose `2^15`-scaled weight underflows to `0`
+  in `half` (`< 2^-40`) also skips its V load, while interior blocks still carry
+  it through the MMA. The CPU attention
   (`crates/infr-cpu/src/exec/attention.rs`, `attend`) scores and sums only
   `[lo, abs]` per query row.

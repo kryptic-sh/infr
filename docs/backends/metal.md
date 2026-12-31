@@ -133,23 +133,28 @@ O(kv_len) chain:
   mask's edges only (`flash_pv`). A check per 8-key piece in every block took
   35% of `pp512@d16k` (449 -> 696 t/s), 38% of `pp512@d32k` (233 -> 374 t/s),
   49% of `pp4@d4k` (130 -> 256 t/s), and 59% of `pp4@d16k` (39 -> 96 t/s) on
-  Qwen3-0.6B Q4_K_M (Apple M3 Pro, macOS 26.7.1, 2026-12-27). The zeroing needs
-  a 512 B scratch, so 8.5 KB of threadgroup memory a group instead of 8 KB at hd
-  128, and 10.5 instead of 10 KB in the 4-row build. Against a kernel with
-  neither scratch nor mask that costs nothing measurable there: `pp512@d16k`
-  696.4 against 698.1 t/s, `pp4@d16k` 95.8 against 95.7. Templated over
-  compile-time head_dim (hd 64/128/256 instantiations — the fully-unrolled loops
-  were worth +38% alone; hd=256 is gemma, whose absence was a 3× prefill
-  crater); NSG=8 benched slower. At `hd=64`, `attnflash2_f16kv_hd64` runs
-  `attnflash2_f16kv_rego_t`, keeping its two O fragments per simdgroup resident
-  in registers across the KV loop, pairing QK^T score fragments so `sq` loads
-  once per pair, and splitting scores (`ss`) from f32 probabilities (`sp`) so
-  each KV step needs two threadgroup barriers instead of three (5.1 KiB shared
-  memory). Wider shapes (`hd=128`, `hd=256`, `C=128`) keep O staged in
-  threadgroup `so` because holding 4–8 O fragments live across QK^T and softmax
-  hits register-pressure/occupancy cliffs on M3 Pro. On wrapped sliding-window
-  ring caches (wide launches with `rows * n_head >= 256`) whose row capacity is
-  a multiple of the kernel's KV block (`C=64`, or `C=128` for
+  Qwen3-0.6B Q4_K_M (Apple M3 Pro, macOS 26.7.1, 2026-12-27). Against an earlier
+  kernel with neither scratch nor mask that cost nothing measurable there:
+  `pp512@d16k` 696.4 against 698.1 t/s, `pp4@d16k` 95.8 against 95.7. Templated
+  over compile-time head_dim (hd 64/128/256 instantiations — the fully-unrolled
+  loops were worth +38% alone; hd=256 is gemma, whose absence was a 3× prefill
+  crater); NSG=8 benched slower. Both `attnflash2_body` and
+  `attnflash2_body_rego` run softmax in base-2 log space (`exp2`, scaling
+  `scale`, ALiBi slopes, and sinks by log2(e)), store `2^15`-scaled `half`
+  probabilities (max `32768 < 65504`, full normal precision down to `2^-29`,
+  cutoff `2^-40`; cancelled by `1 / S`) in a disjoint `sp` buffer for
+  `half`×`half`->`f32` `simdgroup_matrix` P·V, pair QK^T score fragments so Q
+  loads once per pair, and use two threadgroup barriers per KV step (with one
+  post-loop barrier in `attnflash2_body` before the row-split O/S epilogue). At
+  `hd=64`, `attnflash2_f16kv_hd64` runs `attnflash2_f16kv_rego_t`, keeping both
+  its two O fragments and its `q_reg[hd/8]` half Q fragments resident in
+  registers across the KV loop (4.1 KiB shared memory). Wider shapes (`hd=128`,
+  `hd=256`, `C=128`, and `attnflash2_canvas_f16kv_hd256`) keep O staged in
+  threadgroup `so` (9, 15, 12, and 15 KiB shared memory respectively) because
+  holding 4–8 O fragments live across QK^T and softmax hits
+  register-pressure/occupancy cliffs on M3 Pro. On wrapped sliding-window ring
+  caches (wide launches with `rows * n_head >= 256`) whose row capacity is a
+  multiple of the kernel's KV block (`C=64`, or `C=128` for
   `attnflash2_c128_f16kv_hd128`) and at least the call's live key span
   (`policy::flash_coop_ring_fits`), each block maps contiguously into the ring
   at `ic % cap_rows` with logical positions retained for bounds, masks, the

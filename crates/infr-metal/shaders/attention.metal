@@ -772,12 +772,13 @@ kernel void attention_canvas_hd512_q4_f16kv(device const float* q          [[buf
 
 // The cooperative kernels' O += P*V over the `nblk` 8-key fragments of an interior KV block
 // (every key live for every row of the 8-row tile): paired fragments keep 2 P and 2 * NO V loads
-// in flight.
+// in flight. Softmax probabilities enter as half fragments against half V fragments, with f32 O
+// accumulation.
 template<uint NO, uint NSG>
-static inline void flash_pv(thread simdgroup_float8x8* o, threadgroup const float* ps, uint sh,
+static inline void flash_pv(thread simdgroup_float8x8* o, threadgroup const half* ps, uint sh,
                             device const half* pv, ulong stride, uint nblk) {
     for (uint cc = 0; cc + 1u < nblk; cc += 2u) {
-        simdgroup_float8x8 vs[2];
+        simdgroup_half8x8 vs[2];
         simdgroup_load(vs[0], ps + 8u * cc, sh);
         simdgroup_load(vs[1], ps + 8u * cc + 8u, sh);
         for (uint ii = 0; ii < NO; ii++) {
@@ -791,7 +792,7 @@ static inline void flash_pv(thread simdgroup_float8x8* o, threadgroup const floa
         pv += 16u * stride;
     }
     if (nblk & 1u) {
-        simdgroup_float8x8 vs;
+        simdgroup_half8x8 vs;
         simdgroup_load(vs, ps + 8u * (nblk - 1u), sh);
         for (uint ii = 0; ii < NO; ii++) {
             simdgroup_half8x8 mv;
@@ -985,7 +986,15 @@ kernel void attnflash_f16kv(device const half*  q   [[buffer(0)]],
 // force pw=0, and M is floored at -MAXFLOAT/2 so an all-masked block leaves S/O untouched.
 // A partial final query tile zero-pads Q rows in shared memory and skips their output store
 // (the fallback serial path in attnflash_f16kv is not needed here). Score/O accumulation is f32;
-// P rounds through f32 shared and enters the V MMA as an f32 fragment against half V fragments.
+// softmax runs in base-2 log space (`exp2`, with `scale`, ALiBi slope, and sinks multiplied by
+// log2(e)), scales stored `half` probabilities in disjoint `sp` by `2^15` (`FLASH2_P_EXP_BIAS =
+// 15.0f`: max `32768 < 65504`, full normal `half` precision down to `2^-29`, cutoff at `2^-40`),
+// cancels that factor via `1 / S`, uses two barriers per KV step, and feeds P to the V MMA as
+// half fragments against half V fragments. On edge/diagonal blocks, a live key whose scaled
+// weight underflows to `0` in `half` also skips its V load (`pw != 0.0f`); interior blocks still
+// carry `0 * V` through the MMA. In `attnflash2_body`, one barrier after the KV loop orders the
+// final column-split `so` stores before the row-split epilogue reads. `attnflash2_body_rego`
+// (`hd=64`) also keeps `q_reg[hd/8]` in registers across the KV loop.
 // Tail KV blocks read up to 7 rows past the causal limit (same host-checked contract as above);
 // 8-row blocks entirely past it are skipped, so reads never go further. Any KV block touching an
 // edge or the 8-row diagonal runs a per-row scalar P*V pass skipping `pw == 0`, so a non-finite V
@@ -1061,13 +1070,17 @@ static inline void flash2_stage_q(device const half* q,
 }
 
 // Shared online softmax — rows split across simdgroups, C / 32 scores (float2s) per lane.
-// `sp_out` may alias `ss_in` (`attnflash2_body`), or point to a disjoint buffer so the KV loop
-// needs only two barriers (`attnflash2_body_rego`).
+// Works in base-2 log space (`exp2`) with `scale` (and ALiBi slope / sinks) scaled by log2(e),
+// scales stored `half` weights by `2^15` (max `32768 < 65504`, normal down to `2^-29`, cutoff
+// `2^-40`; cancelled by `1 / S`) into a disjoint `sp_out` buffer so each KV loop step needs only
+// two threadgroup barriers.
+constant constexpr float FLASH2_LOG2E = 1.4426950408889634f;
+constant constexpr float FLASH2_P_EXP_BIAS = 15.0f;
 template<uint hd, uint NSG, uint C, bool BIDIR, bool WRITE_SMS, bool RESCALE_SO>
 static inline void flash2_softmax(Flash2Args p,
                                   uint r0, uint abs0, uint ic, float alibi_slope,
                                   threadgroup const float* ss_in,
-                                  threadgroup float* sp_out,
+                                  threadgroup half* sp_out,
                                   threadgroup float* so,
                                   threadgroup float* sms,
                                   thread float* S,
@@ -1075,6 +1088,8 @@ static inline void flash2_softmax(Flash2Args p,
                                   ushort sgitg, ushort tiisg) {
     constexpr uint QT = 8, NQ = QT / NSG, SH = C, hd4 = hd / 4u;
     constexpr uint NP = C / 64u;
+    float scale2 = p.scale * FLASH2_LOG2E;
+    float alibi2 = alibi_slope * FLASH2_LOG2E;
     for (uint jj = 0; jj < NQ; jj++) {
         uint j = jj * NSG + sgitg;
         // Rows past p.rows compute junk, never stored; the bidirectional ones take the last
@@ -1083,18 +1098,18 @@ static inline void flash2_softmax(Flash2Args p,
         uint2 range = flash2_kv_range<BIDIR>(p.mask_type, p.window, p.kv_len, absr);
         float m = M[jj];
         threadgroup const float2* ss2 = (threadgroup const float2*)(ss_in + j * SH);
-        threadgroup float2* sp2 = (threadgroup float2*)(sp_out + j * SH);
+        threadgroup half2* sp2 = (threadgroup half2*)(sp_out + j * SH);
         float2 scores[NP];
         bool2 valid[NP];
         float local_max = m;
         for (uint kk = 0; kk < NP; kk++) {
-            scores[kk] = ss2[tiisg + 32u * kk] * p.scale;
+            scores[kk] = ss2[tiisg + 32u * kk] * scale2;
             uint c0 = ic + 64u * kk + 2u * tiisg;
             if (BIDIR && alibi_slope != 0.0f) {
                 uint dist0 = (c0 >= absr) ? (c0 - absr) : (absr - c0);
                 uint dist1 = (c0 + 1u >= absr) ? (c0 + 1u - absr) : (absr - c0 - 1u);
-                scores[kk].x += alibi_slope * (-(float)dist0);
-                scores[kk].y += alibi_slope * (-(float)dist1);
+                scores[kk].x += alibi2 * (-(float)dist0);
+                scores[kk].y += alibi2 * (-(float)dist1);
             }
             valid[kk] = bool2((c0 >= range.x) && (c0 < range.y),
                               (c0 + 1u >= range.x) && (c0 + 1u < range.y));
@@ -1103,13 +1118,14 @@ static inline void flash2_softmax(Flash2Args p,
                                 valid[kk].y ? scores[kk].y : -MAXFLOAT / 2));
         }
         float mnew = simd_max(local_max);
-        float ms = exp(m - mnew);
+        float ms = exp2(m - mnew);
         float local_sum = 0.0f;
         for (uint kk = 0; kk < NP; kk++) {
-            float2 pw = float2(valid[kk].x ? exp(scores[kk].x - mnew) : 0.0f,
-                               valid[kk].y ? exp(scores[kk].y - mnew) : 0.0f);
-            sp2[tiisg + 32u * kk] = pw;
-            local_sum += pw.x + pw.y;
+            float2 pw = float2(valid[kk].x ? exp2((scores[kk].x - mnew) + FLASH2_P_EXP_BIAS) : 0.0f,
+                               valid[kk].y ? exp2((scores[kk].y - mnew) + FLASH2_P_EXP_BIAS) : 0.0f);
+            half2 pwh = half2(pw);
+            sp2[tiisg + 32u * kk] = pwh;
+            local_sum += (float)pwh.x + (float)pwh.y;
         }
         S[jj] = S[jj] * ms + simd_sum(local_sum);
         M[jj] = mnew;
@@ -1130,7 +1146,8 @@ inline void attnflash2_body(device const half*  q,
                             Flash2Args          p,
                             threadgroup half*   sq,    // Q tile (rows x hd, half)
                             threadgroup float*  so,    // O accumulator (rows x hd, f32)
-                            threadgroup float*  ss,    // scores, then P, per KV block (rows x C)
+                            threadgroup float*  ss,    // raw QK scores per KV block (rows x C)
+                            threadgroup half*   sp,    // softmax weights P (rows x C, half)
                             uint3  tgpig,
                             ushort sgitg,
                             ushort tiisg) {
@@ -1170,182 +1187,6 @@ inline void attnflash2_body(device const half*  q,
     // and `nkeys` stays on logical `ic`.
     uint ic_row =
         (!BIDIR && p.cap_rows > 0u && ic_start >= p.cap_rows) ? (ic_start % p.cap_rows) : ic_start;
-    for (uint ic = ic_start; ic < hi_max; ic += C) {
-        // Q*K^T — C / 8 score fragments split across simdgroups (fragment f covers KV rows
-        // ic+8f, columns interleaved so each simdgroup's fragments are NSG apart)
-        {
-            device const half* pk = k + ((ulong)(ic_row + 8u * sgitg) * p.n_kv + kvh) * hd;
-            threadgroup float* ps = ss + 8u * sgitg;
-            for (uint cc = 0; cc < NC; cc++) {
-                simdgroup_float8x8 mqk = simdgroup_float8x8(0.0f);
-                if (ic + 8u * (sgitg + cc * NSG) < hi_max) {
-                    for (uint i = 0; i < hd; i += 16u) {
-                        simdgroup_half8x8 mq, mk;
-                        simdgroup_load(mq, sq + i, hd);
-                        simdgroup_load(mk, pk + i, kvstride, ulong2(0, 0), true);
-                        simdgroup_multiply_accumulate(mqk, mq, mk, mqk);
-                        simdgroup_load(mq, sq + i + 8u, hd);
-                        simdgroup_load(mk, pk + i + 8u, kvstride, ulong2(0, 0), true);
-                        simdgroup_multiply_accumulate(mqk, mq, mk, mqk);
-                    }
-                }
-                simdgroup_store(mqk, ps, SH);
-                pk += (ulong)(8u * NSG) * kvstride;
-                ps += 8u * NSG;
-            }
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        flash2_softmax<hd, NSG, C, BIDIR, false, true>(
-            p, r0, abs0, ic, alibi_slope, ss, ss, so, nullptr, S, M, sgitg, tiisg);
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        // O += P*V — interior blocks (every key live for all 8 rows) run the cooperative
-        // simdgroup_matrix MMA; edge and 8-row diagonal blocks accumulate per-row directly into
-        // `so`, skipping `pw == 0` so a non-finite V under a masked key never contaminates a
-        // live row.
-        if (ic >= lo_max && ic + C <= hi_min) {
-            simdgroup_float8x8 lo[no];
-            threadgroup float* sot = so + 8u * sgitg;
-            for (uint ii = 0; ii < no; ii++) simdgroup_load(lo[ii], sot + 8u * NSG * ii, hd);
-            device const half* pv = v + ((ulong)ic_row * p.n_kv + kvh) * hd + 8u * sgitg;
-            flash_pv<no, NSG>(lo, ss, SH, pv, kvstride, C / 8u);
-            for (uint ii = 0; ii < no; ii++) simdgroup_store(lo[ii], sot + 8u * NSG * ii, hd);
-        } else {
-            uint nkeys = min(C, hi_max - ic);
-            for (uint jj = 0; jj < NQ; jj++) {
-                uint j = jj * NSG + sgitg;
-                if (r0 + j >= p.rows) continue;
-                threadgroup float4* so4 = (threadgroup float4*)so + j * hd4;
-                threadgroup const float* ps = ss + j * SH;
-                for (uint kk = 0; kk < nkeys; kk++) {
-                    float pw = ps[kk];
-                    if (pw != 0.0f) {
-                        device const half4* pv4 =
-                            (device const half4*)(v + ((ulong)(ic_row + kk) * p.n_kv + kvh) * hd);
-                        for (uint i = tiisg; i < hd4; i += 32u) {
-                            so4[i] += float4(pv4[i]) * pw;
-                        }
-                    }
-                }
-            }
-        }
-        ic_row += C;
-        if (!BIDIR && p.cap_rows > 0u && ic_row == p.cap_rows) ic_row = 0u;
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-    }
-
-    // O / S — same row split as the softmax (that simdgroup holds the row's S)
-    for (uint jj = 0; jj < NQ; jj++) {
-        uint j = jj * NSG + sgitg;
-        if (r0 + j >= p.rows) continue;
-        float sc = S[jj] == 0.0f ? 0.0f : 1.0f / S[jj];
-        if (BIDIR && p.has_sinks != 0u && S[jj] != 0.0f) {
-            // the sink joins the softmax max and denominator with no value row, as in
-            // ATTNSPLIT_CANVAS_KERNEL's merge
-            float sink = sinks[h];
-            float gm = max(M[jj], sink);
-            float w = exp(M[jj] - gm);
-            sc = w / (S[jj] * w + exp(sink - gm));
-        }
-        device float4* out = (device float4*)(dst + ((ulong)(r0 + j)) * qstride + (ulong)h * hd);
-        threadgroup const float4* so4 = (threadgroup const float4*)so + j * hd4;
-        for (uint i = tiisg; i < hd4; i += 32u) out[i] = so4[i] * sc;
-    }
-}
-
-template<uint hd, uint NSG, uint C> // compile-time shape: fully unrolled, exact shared sizing
-kernel void attnflash2_f16kv_t(device const half*  q   [[buffer(0)]],
-                               device const half*  k   [[buffer(1)]],
-                               device const half*  v   [[buffer(2)]],
-                               device float*       dst [[buffer(3)]],
-                               constant AttnParams& p  [[buffer(4)]],
-                               uint3  tgpig [[threadgroup_position_in_grid]],
-                               ushort sgitg [[simdgroup_index_in_threadgroup]],
-                               ushort tiisg [[thread_index_in_simdgroup]]) {
-    threadgroup half  sq[8u * hd];
-    threadgroup float so[8u * hd];
-    threadgroup float ss[8u * C];
-    Flash2Args a = {p.rows, p.kv_len, p.n_head, p.n_kv, p.scale, p.window, p.pos, 0u, 0u, p.cap_rows};
-    attnflash2_body<hd, NSG, C, false>(q, k, v, nullptr, dst, a, sq, so, ss, tgpig, sgitg, tiisg);
-}
-
-template<uint hd, uint NSG, uint C>
-kernel void attnflash2_canvas_f16kv_t(device const half*  q     [[buffer(0)]],
-                                      device const half*  k     [[buffer(1)]],
-                                      device const half*  v     [[buffer(2)]],
-                                      device const float* sinks [[buffer(3)]],
-                                      device float*       dst   [[buffer(4)]],
-                                      constant AttnBidirParams& p [[buffer(5)]],
-                                      uint3  tgpig [[threadgroup_position_in_grid]],
-                                      ushort sgitg [[simdgroup_index_in_threadgroup]],
-                                      ushort tiisg [[thread_index_in_simdgroup]]) {
-    threadgroup half  sq[8u * hd];
-    threadgroup float so[8u * hd];
-    threadgroup float ss[8u * C];
-    Flash2Args a = {p.rows, p.kv_len, p.n_head, p.n_kv, p.scale,
-                    p.window, p.pos, p.mask_type, p.has_sinks, 0u};
-    attnflash2_body<hd, NSG, C, true>(q, k, v, sinks, dst, a, sq, so, ss, tgpig, sgitg, tiisg);
-}
-
-// Register-resident variant for hd=64 (`no = 2` O fragments per simdgroup, 4 floats/lane): keeps
-// `lo[no]` in registers across the entire KV loop (eliminating threadgroup `so` rescale and
-// load/store round-trips), pairs Q*K^T score fragments so `sq` loads once per pair, and separates
-// `ss` (scores) from `sp` (f32 softmax weights) so each KV step needs only two barriers instead of
-// three. Larger widths (`hd=128`, `hd=256`, `C=128`) stay on `attnflash2_body`'s threadgroup `so`
-// path because keeping `lo[4..8]` live across Q*K^T and softmax triggers register-pressure and
-// occupancy cliffs on Apple9.
-template<uint hd, uint NSG, uint C>
-inline void attnflash2_body_rego(device const half*  q,
-                                 device const half*  k,
-                                 device const half*  v,
-                                 device float*       dst,
-                                 Flash2Args          p,
-                                 threadgroup half*   sq,      // Q tile (rows x hd, half)
-                                 threadgroup float*  ss,      // raw QK scores per KV block (rows x C)
-                                 threadgroup float*  sp,      // softmax weights P (rows x C, f32)
-                                 threadgroup float*  sms,     // per-row rescale factors (rows)
-                                 threadgroup float*  sscale,  // per-row final norm factors (rows)
-                                 uint3  tgpig,
-                                 ushort sgitg,
-                                 ushort tiisg) {
-    constexpr uint QT = 8, NQ = QT / NSG, SH = C;
-    constexpr uint no = hd / (8u * NSG);          // O column fragments owned per simdgroup
-    constexpr uint NC = (C / 8u) / NSG;           // score fragments owned per simdgroup
-
-    uint ntq = (p.rows + QT - 1u) / QT;
-    uint qt = tgpig.x % ntq;                      // same-head tiles adjacent (SLC locality)
-    uint h  = tgpig.x / ntq;
-    uint kvh = h / (p.n_head / p.n_kv);
-    uint r0 = qt * QT;
-    uint abs0 = p.pos + r0;
-    uint abs_max = p.pos + min(p.rows - 1u, r0 + QT - 1u);
-    uint2 range_first = flash2_kv_range<false>(0u, p.window, 0u, abs0);
-    uint2 range_last = flash2_kv_range<false>(0u, p.window, 0u, abs_max);
-    uint lo_min = range_first.x;
-    uint hi_min = range_first.y;
-    uint lo_max = range_last.x;
-    uint hi_max = range_last.y;
-    ulong qstride = (ulong)p.n_head * hd;
-    ulong kvstride = (ulong)p.n_kv * hd;
-    // Apple Silicon simdgroup_float8x8 thread_elements() (row, col) layout matches SMM_KERNEL in
-    // moe.metal. Apple does not document this mapping;
-    // attention_flash2_partial_tile_register_acc_parity guards it here.
-    uint r_lane = ((tiisg >> 2) & 4u) + ((tiisg >> 1) & 3u);
-    uint c_lane = ((tiisg >> 2) & 2u) * 2u + (tiisg & 1u) * 2u;
-
-    flash2_stage_q<hd, NSG, false>(q, p.rows, r0, h, qstride, sq, nullptr, sgitg, tiisg);
-
-    simdgroup_float8x8 lo[no];
-    for (uint ii = 0; ii < no; ii++) lo[ii] = simdgroup_float8x8(0.0f);
-    float S[NQ];
-    float M[NQ];
-    for (uint jj = 0; jj < NQ; jj++) { S[jj] = 0.0f; M[jj] = -MAXFLOAT / 2; }
-
-    uint ic_start = lo_min & ~(C - 1u);
-    // On a wrapped ring (`cap_rows % C == 0`), map only the buffer base address modulo
-    // `cap_rows` once before the loop and wrap by increment; every bound, mask, interior check,
-    // and `nkeys` stays on logical `ic`.
-    uint ic_row =
-        (p.cap_rows > 0u && ic_start >= p.cap_rows) ? (ic_start % p.cap_rows) : ic_start;
     for (uint ic = ic_start; ic < hi_max; ic += C) {
         // Phase 1: Q*K^T — pair (cc, cc+1) when both are live so `sq` loads once per pair.
         {
@@ -1390,9 +1231,206 @@ inline void attnflash2_body_rego(device const half*  q,
                 ps += 16u * NSG;
             }
         }
+        // Barrier A: orders `ss` writes from Phase 1 and finishes the prior step's `sp`/`so`.
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        flash2_softmax<hd, NSG, C, BIDIR, false, true>(
+            p, r0, abs0, ic, alibi_slope, ss, sp, so, nullptr, S, M, sgitg, tiisg);
+        // Barrier B: orders `sp`/`so` writes from Phase 2 and finishes reads of `ss`.
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        // O += P*V — interior blocks (every key live for all 8 rows) run the cooperative
+        // simdgroup_matrix MMA; edge and 8-row diagonal blocks accumulate per-row directly into
+        // `so`, skipping `pw == 0` so a non-finite V under a masked key never contaminates a
+        // live row.
+        if (ic >= lo_max && ic + C <= hi_min) {
+            simdgroup_float8x8 lo[no];
+            threadgroup float* sot = so + 8u * sgitg;
+            for (uint ii = 0; ii < no; ii++) simdgroup_load(lo[ii], sot + 8u * NSG * ii, hd);
+            device const half* pv = v + ((ulong)ic_row * p.n_kv + kvh) * hd + 8u * sgitg;
+            flash_pv<no, NSG>(lo, sp, SH, pv, kvstride, C / 8u);
+            for (uint ii = 0; ii < no; ii++) simdgroup_store(lo[ii], sot + 8u * NSG * ii, hd);
+        } else {
+            uint nkeys = min(C, hi_max - ic);
+            for (uint jj = 0; jj < NQ; jj++) {
+                uint j = jj * NSG + sgitg;
+                if (r0 + j >= p.rows) continue;
+                threadgroup float4* so4 = (threadgroup float4*)so + j * hd4;
+                threadgroup const half* ps = sp + j * SH;
+                for (uint kk = 0; kk < nkeys; kk++) {
+                    float pw = (float)ps[kk];
+                    if (pw != 0.0f) {
+                        device const half4* pv4 =
+                            (device const half4*)(v + ((ulong)(ic_row + kk) * p.n_kv + kvh) * hd);
+                        for (uint i = tiisg; i < hd4; i += 32u) {
+                            so4[i] += float4(pv4[i]) * pw;
+                        }
+                    }
+                }
+            }
+        }
+        ic_row += C;
+        if (!BIDIR && p.cap_rows > 0u && ic_row == p.cap_rows) ic_row = 0u;
+    }
+
+    // Orders the last KV step's column-split `so` stores before the row-split O / S reads.
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    // O / S — same row split as the softmax (that simdgroup holds the row's S)
+    for (uint jj = 0; jj < NQ; jj++) {
+        uint j = jj * NSG + sgitg;
+        if (r0 + j >= p.rows) continue;
+        float sc = S[jj] == 0.0f ? 0.0f : 1.0f / S[jj];
+        if (BIDIR && p.has_sinks != 0u && S[jj] != 0.0f) {
+            // the sink joins the softmax max and denominator with no value row, as in
+            // ATTNSPLIT_CANVAS_KERNEL's merge (M[jj] is in base-2 log space)
+            float sink2 = sinks[h] * FLASH2_LOG2E;
+            float gm = max(M[jj], sink2);
+            float w = exp2(M[jj] - gm);
+            sc = w / (S[jj] * w + exp2((sink2 - gm) + FLASH2_P_EXP_BIAS));
+        }
+        device float4* out = (device float4*)(dst + ((ulong)(r0 + j)) * qstride + (ulong)h * hd);
+        threadgroup const float4* so4 = (threadgroup const float4*)so + j * hd4;
+        for (uint i = tiisg; i < hd4; i += 32u) out[i] = so4[i] * sc;
+    }
+}
+
+template<uint hd, uint NSG, uint C> // compile-time shape: fully unrolled, exact shared sizing
+kernel void attnflash2_f16kv_t(device const half*  q   [[buffer(0)]],
+                               device const half*  k   [[buffer(1)]],
+                               device const half*  v   [[buffer(2)]],
+                               device float*       dst [[buffer(3)]],
+                               constant AttnParams& p  [[buffer(4)]],
+                               uint3  tgpig [[threadgroup_position_in_grid]],
+                               ushort sgitg [[simdgroup_index_in_threadgroup]],
+                               ushort tiisg [[thread_index_in_simdgroup]]) {
+    threadgroup half  sq[8u * hd];
+    threadgroup float so[8u * hd];
+    threadgroup float ss[8u * C];
+    threadgroup half  sp[8u * C];
+    Flash2Args a = {p.rows, p.kv_len, p.n_head, p.n_kv, p.scale, p.window, p.pos, 0u, 0u, p.cap_rows};
+    attnflash2_body<hd, NSG, C, false>(q, k, v, nullptr, dst, a, sq, so, ss, sp, tgpig, sgitg, tiisg);
+}
+
+template<uint hd, uint NSG, uint C>
+kernel void attnflash2_canvas_f16kv_t(device const half*  q     [[buffer(0)]],
+                                      device const half*  k     [[buffer(1)]],
+                                      device const half*  v     [[buffer(2)]],
+                                      device const float* sinks [[buffer(3)]],
+                                      device float*       dst   [[buffer(4)]],
+                                      constant AttnBidirParams& p [[buffer(5)]],
+                                      uint3  tgpig [[threadgroup_position_in_grid]],
+                                      ushort sgitg [[simdgroup_index_in_threadgroup]],
+                                      ushort tiisg [[thread_index_in_simdgroup]]) {
+    threadgroup half  sq[8u * hd];
+    threadgroup float so[8u * hd];
+    threadgroup float ss[8u * C];
+    threadgroup half  sp[8u * C];
+    Flash2Args a = {p.rows, p.kv_len, p.n_head, p.n_kv, p.scale,
+                    p.window, p.pos, p.mask_type, p.has_sinks, 0u};
+    attnflash2_body<hd, NSG, C, true>(q, k, v, sinks, dst, a, sq, so, ss, sp, tgpig, sgitg, tiisg);
+}
+
+// Register-resident variant for hd=64 (`no = 2` O fragments per simdgroup, 4 floats/lane): keeps
+// both `lo[no]` and `q_reg[hd/8]` in registers across the entire KV loop (eliminating threadgroup
+// `so` rescale/load/store and repeated `sq` loads), pairs Q*K^T score fragments, and separates
+// `ss` (scores) from `sp` (half softmax weights) so each KV step needs only two barriers.
+// Larger widths (`hd=128`, `hd=256`, `C=128`) stay on `attnflash2_body`'s threadgroup `so` path
+// because keeping `lo[4..8]` live across Q*K^T and softmax triggers register-pressure and
+// occupancy cliffs on Apple9.
+template<uint hd, uint NSG, uint C>
+inline void attnflash2_body_rego(device const half*  q,
+                                 device const half*  k,
+                                 device const half*  v,
+                                 device float*       dst,
+                                 Flash2Args          p,
+                                 threadgroup half*   sq,      // Q tile (rows x hd, half)
+                                 threadgroup float*  ss,      // raw QK scores per KV block (rows x C)
+                                 threadgroup half*   sp,      // softmax weights P (rows x C, half)
+                                 threadgroup float*  sms,     // per-row rescale factors (rows)
+                                 threadgroup float*  sscale,  // per-row final norm factors (rows)
+                                 uint3  tgpig,
+                                 ushort sgitg,
+                                 ushort tiisg) {
+    constexpr uint QT = 8, NQ = QT / NSG, SH = C;
+    constexpr uint no = hd / (8u * NSG);          // O column fragments owned per simdgroup
+    constexpr uint NC = (C / 8u) / NSG;           // score fragments owned per simdgroup
+    constexpr uint qk_tiles = hd / 8u;
+
+    uint ntq = (p.rows + QT - 1u) / QT;
+    uint qt = tgpig.x % ntq;                      // same-head tiles adjacent (SLC locality)
+    uint h  = tgpig.x / ntq;
+    uint kvh = h / (p.n_head / p.n_kv);
+    uint r0 = qt * QT;
+    uint abs0 = p.pos + r0;
+    uint abs_max = p.pos + min(p.rows - 1u, r0 + QT - 1u);
+    uint2 range_first = flash2_kv_range<false>(0u, p.window, 0u, abs0);
+    uint2 range_last = flash2_kv_range<false>(0u, p.window, 0u, abs_max);
+    uint lo_min = range_first.x;
+    uint hi_min = range_first.y;
+    uint lo_max = range_last.x;
+    uint hi_max = range_last.y;
+    ulong qstride = (ulong)p.n_head * hd;
+    ulong kvstride = (ulong)p.n_kv * hd;
+    // Apple Silicon simdgroup_float8x8 thread_elements() (row, col) layout matches SMM_KERNEL in
+    // moe.metal. Apple does not document this mapping;
+    // attention_flash2_partial_tile_register_acc_parity guards it here.
+    uint r_lane = ((tiisg >> 2) & 4u) + ((tiisg >> 1) & 3u);
+    uint c_lane = ((tiisg >> 2) & 2u) * 2u + (tiisg & 1u) * 2u;
+
+    flash2_stage_q<hd, NSG, false>(q, p.rows, r0, h, qstride, sq, nullptr, sgitg, tiisg);
+
+    simdgroup_half8x8 q_reg[qk_tiles];
+    for (uint i = 0; i < qk_tiles; i++) {
+        simdgroup_load(q_reg[i], sq + i * 8u, hd);
+    }
+
+    simdgroup_float8x8 lo[no];
+    for (uint ii = 0; ii < no; ii++) lo[ii] = simdgroup_float8x8(0.0f);
+    float S[NQ];
+    float M[NQ];
+    for (uint jj = 0; jj < NQ; jj++) { S[jj] = 0.0f; M[jj] = -MAXFLOAT / 2; }
+
+    uint ic_start = lo_min & ~(C - 1u);
+    // On a wrapped ring (`cap_rows % C == 0`), map only the buffer base address modulo
+    // `cap_rows` once before the loop and wrap by increment; every bound, mask, interior check,
+    // and `nkeys` stays on logical `ic`.
+    uint ic_row =
+        (p.cap_rows > 0u && ic_start >= p.cap_rows) ? (ic_start % p.cap_rows) : ic_start;
+    for (uint ic = ic_start; ic < hi_max; ic += C) {
+        // Phase 1: Q*K^T — pair (cc, cc+1) when both are live using register-resident `q_reg`.
+        {
+            device const half* pk = k + ((ulong)(ic_row + 8u * sgitg) * p.n_kv + kvh) * hd;
+            threadgroup float* ps = ss + 8u * sgitg;
+            for (uint cc = 0; cc < NC; cc += 2u) {
+                bool live0 = ic + 8u * (sgitg + cc * NSG) < hi_max;
+                bool live1 = (cc + 1u < NC) && (ic + 8u * (sgitg + (cc + 1u) * NSG) < hi_max);
+                simdgroup_float8x8 mqk0 = simdgroup_float8x8(0.0f);
+                simdgroup_float8x8 mqk1 = simdgroup_float8x8(0.0f);
+                if (live0 && live1) {
+                    device const half* pk1 = pk + (ulong)(8u * NSG) * kvstride;
+                    for (uint i = 0; i < qk_tiles; i++) {
+                        simdgroup_half8x8 mk0, mk1;
+                        simdgroup_load(mk0, pk + i * 8u, kvstride, ulong2(0, 0), true);
+                        simdgroup_load(mk1, pk1 + i * 8u, kvstride, ulong2(0, 0), true);
+                        simdgroup_multiply_accumulate(mqk0, q_reg[i], mk0, mqk0);
+                        simdgroup_multiply_accumulate(mqk1, q_reg[i], mk1, mqk1);
+                    }
+                } else if (live0) {
+                    for (uint i = 0; i < qk_tiles; i++) {
+                        simdgroup_half8x8 mk;
+                        simdgroup_load(mk, pk + i * 8u, kvstride, ulong2(0, 0), true);
+                        simdgroup_multiply_accumulate(mqk0, q_reg[i], mk, mqk0);
+                    }
+                }
+                simdgroup_store(mqk0, ps, SH);
+                if (cc + 1u < NC) {
+                    simdgroup_store(mqk1, ps + 8u * NSG, SH);
+                }
+                pk += (ulong)(16u * NSG) * kvstride;
+                ps += 16u * NSG;
+            }
+        }
         // Barrier A: orders `ss` writes from Phase 1 and the prior step's `sp`/`sms` reads.
         threadgroup_barrier(mem_flags::mem_threadgroup);
-        // Phase 2: online softmax — scores stay f32, P writes f32 to `sp`, `ms` to `sms`.
+        // Phase 2: exp2 online softmax — scores stay f32, P writes half to `sp`, `ms` to `sms`.
         flash2_softmax<hd, NSG, C, false, true, false>(
             p, r0, abs0, ic, 0.0f, ss, sp, nullptr, sms, S, M, sgitg, tiisg);
         // Barrier B: orders `sp`/`sms` writes from Phase 2 and finishes reads of `ss`.
@@ -1409,9 +1447,9 @@ inline void attnflash2_body_rego(device const half*  q,
         } else {
             uint nkeys = min(C, hi_max - ic);
             if (r0 + r_lane < p.rows) {
-                threadgroup const float* ps_row = sp + r_lane * SH;
+                threadgroup const half* ps_row = sp + r_lane * SH;
                 for (uint kk = 0; kk < nkeys; kk++) {
-                    float pw = ps_row[kk];
+                    float pw = (float)ps_row[kk];
                     if (pw != 0.0f) {
                         device const half* vr =
                             v + ((ulong)(ic_row + kk) * p.n_kv + kvh) * hd + 8u * sgitg + c_lane;
@@ -1457,7 +1495,7 @@ kernel void attnflash2_f16kv_rego_t(device const half*  q   [[buffer(0)]],
                                     ushort tiisg [[thread_index_in_simdgroup]]) {
     threadgroup half  sq[8u * hd];
     threadgroup float ss[8u * C];
-    threadgroup float sp[8u * C];
+    threadgroup half  sp[8u * C];
     threadgroup float sms[8];
     threadgroup float sscale[8];
     Flash2Args a = {p.rows, p.kv_len, p.n_head, p.n_kv, p.scale, p.window, p.pos, 0u, 0u, p.cap_rows};
@@ -1465,14 +1503,13 @@ kernel void attnflash2_f16kv_rego_t(device const half*  q   [[buffer(0)]],
         q, k, v, dst, a, sq, ss, sp, sms, sscale, tgpig, sgitg, tiisg);
 }
 
-// hd=64: sq 1KB + ss 2KB + sp 2KB + sms/sscale 64B = 5.1KB shared, 2 register-resident O frags.
+// hd=64: sq 1KB + ss 2KB + sp 1KB + sms/sscale 64B = 4.1KB shared, 2 register-resident O frags + q_reg.
 typedef decltype(attnflash2_f16kv_rego_t<64, 4, 64>) attnflash2_rego_t;
 template [[host_name("attnflash2_f16kv_hd64")]]
 kernel attnflash2_rego_t attnflash2_f16kv_rego_t<64, 4, 64>;
 typedef decltype(attnflash2_f16kv_t<128, 4, 64>) attnflash2_t;
 template [[host_name("attnflash2_f16kv_hd128")]] kernel attnflash2_t attnflash2_f16kv_t<128, 4, 64>;
-// hd=256 (gemma): sq 4KB + so 8KB + ss 2KB + the 512B V-fragment scratch = 14.5KB shared,
-// 8 O fragments per simdgroup.
+// hd=256 (gemma): sq 4KB + so 8KB + ss 2KB + sp 1KB = 15KB shared, 8 O fragments per simdgroup.
 template [[host_name("attnflash2_f16kv_hd256")]] kernel attnflash2_t attnflash2_f16kv_t<256, 4, 64>;
 typedef decltype(attnflash2_f16kv_t<128, 4, 128>) attnflash2_c128_t;
 template [[host_name("attnflash2_c128_f16kv_hd128")]]

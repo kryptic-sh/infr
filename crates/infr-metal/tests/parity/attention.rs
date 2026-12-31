@@ -2847,3 +2847,92 @@ fn attention_hd_above_512_is_refused() {
         );
     }
 }
+
+/// Deep-tail precision and large-V interior MMA overflow checks for `2^15`-scaled `half` P in
+/// cooperative `attnflash2` (`hd = 64` register-O path and `hd = 128` threadgroup-O path):
+///
+/// 1. **32,768-key long tail at ~17.5 nats:** one dominant key at `j = 0` (`V = 0`) and 32,767
+///    tail keys (`V = +1`). Unscaled `half` drops every tail key below `2^-25` to `0`, losing
+///    `~8.22e-4` of `O`. With `2^15` scaling (`FLASH2_P_EXP_BIAS = 15.0f`), each tail weight is
+///    `~8.22e-4` in normal `half`, so the tolerance `5e-5` cleanly separates scaled from unscaled.
+/// 2. **`|V| = 8.0` on an interior block (`ic = 0`):** `32768 * 8 = 262144 > 65504`, so if
+///    `half8x8 * half8x8 -> float8x8` formed products in `half` instead of `f32`, the output would
+///    overflow to `inf`/`NaN`.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_flash2_deep_tail_and_large_v_parity() {
+    let be = MetalBackend::new().expect("metal backend");
+    let cpu = CpuBackend::new();
+    let (rows, nh, nkv) = (8usize, 32usize, 1usize);
+    let run_case = |hd: usize, kernel: &str, kv_len: usize, dom_k: f32, v0: f32, v_tail: f32| {
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+        let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        g.push(Op::Attention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask: AttnMask::Causal,
+            pos: (kv_len - rows) as u32,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        let mut q_data = vec![0.0f32; rows * nh * hd];
+        for r in 0..rows * nh {
+            q_data[r * hd] = 1.0;
+        }
+        let mut k_data = vec![0.0f32; kv_len * nkv * hd];
+        k_data[0] = dom_k;
+        let mut v_data = vec![v_tail; kv_len * nkv * hd];
+        v_data[..hd].fill(v0);
+        let bound = vec![
+            (q, f32_bytes(&q_data)),
+            (kc, f16_bytes(&k_data)),
+            (vc, f16_bytes(&v_data)),
+        ];
+        let want = run(&cpu, &g, &bound, dst, rows * nh * hd);
+        be.observe_dispatches(true);
+        let got = run(&be, &g, &bound, dst, rows * nh * hd);
+        be.assert_kernel_dispatched(kernel);
+        be.observe_dispatches(false);
+        (want, got)
+    };
+    for (hd, kernel, dom_k_tail, dom_k_large) in [
+        (64usize, "attnflash2_f16kv_hd64", 140.0f32, 8.0f32),
+        (128usize, "attnflash2_f16kv_hd128", 198.0f32, 11.0f32),
+    ] {
+        let (want, got) = run_case(hd, kernel, 32768, dom_k_tail, 0.0, 1.0);
+        let max_err = want
+            .iter()
+            .zip(&got)
+            .map(|(&w, &m)| {
+                assert!(m.is_finite(), "tail hd={hd}: non-finite metal output {m}");
+                (w - m).abs()
+            })
+            .fold(0.0f32, f32::max);
+        eprintln!("attention_flash2_deep_tail hd={hd} max_err={max_err:.6e}");
+        assert!(max_err <= 5e-5, "tail hd={hd}: {max_err:.6e} > 5e-5");
+
+        let (want, got) = run_case(hd, kernel, 256, dom_k_large, 8.0, -4.0);
+        let max_rel = want
+            .iter()
+            .zip(&got)
+            .map(|(&w, &m)| {
+                assert!(m.is_finite(), "large_v hd={hd}: non-finite output {m}");
+                (w - m).abs() / w.abs().max(1.0)
+            })
+            .fold(0.0f32, f32::max);
+        eprintln!("attention_flash2_large_v hd={hd} max_rel={max_rel:.6e}");
+        assert!(max_rel <= 1e-4, "large_v hd={hd}: {max_rel:.6e} > 1e-4");
+    }
+}

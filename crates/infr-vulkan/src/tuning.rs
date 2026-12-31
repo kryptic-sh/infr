@@ -1036,6 +1036,8 @@ pub(crate) struct Tuning {
     pub gemm_warp_wide_min_grid: usize,
     pub gemm_warp_wide_tile: bool,
     pub gemm_warp_direct_a: bool,
+    /// `gemm_warp.q5_0_ag`: the Q5_0 A_GLOBAL warp-tile family (else the staged narrow tile).
+    pub gemm_warp_q5_0_ag: bool,
     /// `gemm_i8cm_kq.*`: the int8 cooperative-matrix K-quant prefill GEMM.
     pub i8cm_kq_enabled: bool,
     pub i8cm_kq_l_fill_per_cu: usize,

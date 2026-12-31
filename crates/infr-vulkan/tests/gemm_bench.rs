@@ -2008,6 +2008,123 @@ fn bm16_crossover_bench() {
     }
 }
 
+/// Dense q/k/v/o and FFN warp GEMMs at DiffusionGemma's 256-row canvas (`m = 256`): one row per
+/// profiled dense shape across the five output widths `N = 2048, 2816, 4096, 4224, 8192`, with the
+/// format and `k` each carries in the 26B Q4_K_M model (Q4_K/Q6_K k/v, Q4_K q and FFN gate/up,
+/// Q4_K o, Q5_0/Q8_0 dense FFN down). Two arms, through the recorder's tile pick:
+/// - `direct`: the `matmul_native_f16a` A_GLOBAL narrow tile (BM=64, BN=128), Q5_0 included;
+/// - `splitk`: the production split-K plan (`VulkanBackend::split_k_splits`) where it splits
+///   (`splits > 1`), `matmul_native_splitk` over the same A_GLOBAL format.
+///
+/// The arms call the recorder directly, which pins the kernel each arm measures, not the
+/// adapter's tuning gate: on a device whose row does not enable `gemm_warp.q5_0_ag`,
+/// `q5_0_ffn_down`'s `direct` arm still measures the A_GLOBAL build while production takes the
+/// staged tile.
+#[test]
+#[ignore = "requires a Vulkan GPU (perf micro-bench)"]
+fn dense_m256_projection_bench() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
+    let be = be_with(|_| {});
+    if !supported(be.capabilities().f16_coopmat(), "dense warp GEMM tiles") {
+        return;
+    }
+    let m = 256usize;
+    let reps = 30usize;
+    // (label, dtype, k, n)
+    let shapes: &[(&str, infr_core::DType, usize, usize)] = &[
+        ("q4k_kv", infr_core::DType::Q4K, 2816, 2048),
+        ("q6k_kv", infr_core::DType::Q6K, 2816, 2048),
+        ("q4k_q_swa", infr_core::DType::Q4K, 2816, 4096),
+        ("q4k_ffn_gate_up", infr_core::DType::Q4K, 2816, 4224),
+        ("q4k_q_full", infr_core::DType::Q4K, 2816, 8192),
+        ("q4k_o_swa", infr_core::DType::Q4K, 4096, 2816),
+        ("q4k_o_full", infr_core::DType::Q4K, 8192, 2816),
+        ("q5_0_ffn_down", infr_core::DType::Q5_0, 2112, 2816),
+        ("q8_0_ffn_down", infr_core::DType::Q8_0, 2112, 2816),
+    ];
+    for &(label, dtype, k, n) in shapes {
+        let (belem, bbytes) = infr_gguf::block_layout(dtype);
+        let wbytes = n * (k / belem) * bbytes;
+        let (w, addr) = be.alloc_arena_bda(wbytes).unwrap();
+        let a = be.alloc(m * k * 2, BufferUsage::Activations).unwrap();
+        let c = be.alloc(m * n * 4, BufferUsage::Activations).unwrap();
+        let splits = be.split_k_splits(m, k, n);
+        let mpad = m.div_ceil(64) * 64;
+        let partials = be
+            .alloc(splits.max(1) * mpad * n * 4, BufferUsage::Activations)
+            .unwrap();
+        let mut arms: Vec<(&str, Option<usize>)> = vec![("direct", None)];
+        if splits > 1 {
+            arms.push(("splitk", Some(splits)));
+        }
+        for (arm, splits) in arms {
+            let before: Vec<&'static str> = be.built_kernel_names();
+            // Prime pipeline compilation on its own submission: a first-use compile can push the
+            // cold batch past the helper's budget and stop the timed run.
+            bench_support::time(
+                &be,
+                &format!("[m256 N={n} {label}] arm={arm} prime"),
+                0,
+                |rec| match splits {
+                    Some(splits) => rec.matmul_native_splitk(
+                        dtype,
+                        a.as_ref(),
+                        addr,
+                        0,
+                        partials.as_ref(),
+                        c.as_ref(),
+                        m,
+                        k,
+                        n,
+                        splits,
+                        true,
+                    ),
+                    None => rec.matmul_native_f16a(dtype, a.as_ref(), addr, 0, c.as_ref(), m, k, n),
+                },
+            )
+            .unwrap();
+            let Some(us) = bench_support::time(
+                &be,
+                &format!("[m256 N={n} {label}] arm={arm} k={k} n={n}"),
+                reps,
+                |rec| match splits {
+                    Some(splits) => rec.matmul_native_splitk(
+                        dtype,
+                        a.as_ref(),
+                        addr,
+                        0,
+                        partials.as_ref(),
+                        c.as_ref(),
+                        m,
+                        k,
+                        n,
+                        splits,
+                        true,
+                    ),
+                    None => rec.matmul_native_f16a(dtype, a.as_ref(), addr, 0, c.as_ref(), m, k, n),
+                },
+            )
+            .unwrap()
+            .mean_us() else {
+                continue;
+            };
+            let new: Vec<&str> = be
+                .built_kernel_names()
+                .into_iter()
+                .filter(|name| !before.contains(name))
+                .collect();
+            let flops = 2.0 * m as f64 * k as f64 * n as f64;
+            let tflops = flops / (us * 1e-6) / 1e12;
+            println!(
+                "[m256 {label:>15} k={k:>4} n={n:>4}] arm={arm:>6}: {us:7.1} us  ({tflops:5.2} TFLOP/s)  new={new:?}",
+            );
+        }
+        drop((w, a, c, partials));
+    }
+}
+
 // REAL production routing distributions captured via `INFR_MOE_COUNTS_DEBUG=1
 // INFR_MOE_COUNTS_DUMP=1 infr bench <model> -p 512 -n 0 -r 1 --ngl 0` (CPU reference path, whose
 // top-k routing is bit-identical to the GPU's) at pp512 on the bench's synthetic `i%100` prompt.

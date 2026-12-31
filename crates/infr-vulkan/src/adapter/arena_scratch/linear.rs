@@ -504,6 +504,7 @@ fn collect_coopmat_gemm(
         && crate::kernels::native_gemm_warp_n128_direct_kernel_name(dt).is_some();
     let use_ag = !use_direct
         && crate::kernels::native_gemm_warp_on(env.tuning, dt)
+        && crate::kernels::native_gemm_warp_ag_on(env.tuning, dt)
         && k64
         && ((out_f.is_multiple_of(128)
             && crate::kernels::native_gemm_warp_ag_kernel_name(dt).is_some())

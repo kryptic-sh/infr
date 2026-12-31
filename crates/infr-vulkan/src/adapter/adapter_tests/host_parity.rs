@@ -206,8 +206,7 @@ fn linear_graph_matches_host() {
 /// The narrow warptiles stage k in 64-wide steps with no tail guard, so on such a width the
 /// last step folds the next row's first 32 elements into every dot. Each shape reaches one of
 /// the routes that picked such a tile: the A_GLOBAL tile (Q8_0), split-K (`in_f >= 1024`,
-/// Q8_0 and the F16 arm), and `matmul_native_off`'s narrow pick (Q5_0, BF16 — no A_GLOBAL
-/// build).
+/// Q8_0 and the F16 arm), and `matmul_native_off`'s narrow pick (BF16 — no A_GLOBAL build).
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
 fn linear_gemm_k_odd_32_matches_host() {

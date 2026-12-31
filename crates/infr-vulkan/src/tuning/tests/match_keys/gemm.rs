@@ -849,6 +849,42 @@ fn q2_warp_is_off_unless_set() {
     }
 }
 
+/// `gemm_warp.q5_0_ag` is enabled on discrete RDNA3 under Mesa RADV
+/// (`radv-rdna3-dense-q5-0-ag`), off on every other fixture, and `INFR_TUNE` overrides it; the
+/// A_GLOBAL gate it drives passes every other format through.
+#[test]
+fn q5_0_ag_is_the_radv_rdna3_row_and_gates_only_q5_0() {
+    use infr_core::DType::{Q4K, Q5_0, Q6K};
+    for (id, f) in &fixtures() {
+        let r = resolve_with(f, &Config::default(), table::builtin(), None).unwrap();
+        let on_by_row = *id == "rx7900xtx-radv";
+        assert_eq!(r.tuning.gemm_warp_q5_0_ag, on_by_row, "{id}");
+        let expected = if on_by_row {
+            ("true".into(), "row radv-rdna3-dense-q5-0-ag".into())
+        } else {
+            ("false".into(), "default".into())
+        };
+        assert_eq!(value_of(&r, "gemm_warp.q5_0_ag"), expected, "{id}");
+        assert_eq!(
+            crate::kernels::native_gemm_warp_ag_on(&r.tuning, Q5_0),
+            on_by_row,
+            "{id}"
+        );
+        assert!(
+            crate::kernels::native_gemm_warp_ag_on(&r.tuning, Q4K),
+            "{id}"
+        );
+        assert!(
+            crate::kernels::native_gemm_warp_ag_on(&r.tuning, Q6K),
+            "{id}"
+        );
+    }
+    let cfg = env_cfg(&[("INFR_TUNE", "gemm_warp.q5_0_ag=true")]);
+    let r = resolve_with(&fixture("unknown"), &cfg, table::builtin(), None).unwrap();
+    assert!(r.tuning.gemm_warp_q5_0_ag);
+    assert!(crate::kernels::native_gemm_warp_ag_on(&r.tuning, Q5_0));
+}
+
 /// `gemm_warp.enabled` and `gemm.mmq_fallback` default to `true` on every fixture and take
 /// overrides from `INFR_TUNE`, `[kernels.vulkan.tune]`, and `--set` (precedence: cli > env >
 /// config).

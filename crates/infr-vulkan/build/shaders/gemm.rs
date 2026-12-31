@@ -1857,6 +1857,29 @@ pub(super) const WARP: &[Entry] = &[
         "native_gemm_warp_q5_0_n128",
         &["-DFMT_Q5_0", "-DNARROW_N"],
     ),
+    // Q5_0 A_GLOBAL family (wide, narrow, split-K). DiffusionGemma's Q4_K_M weights keep 16 of
+    // its 30 dense FFN down projections as Q5_0; at m=256 the staged narrow tile above (f32 A
+    // staged in LDS) measured 202 us on the RX 7900 XTX (RADV) against 56 us for the identical
+    // Q8_0 A_GLOBAL shape, so the staged A stage and its occupancy cost, not the Q5_0 decode,
+    // is what holds Q5_0 back. The narrow and split-K A_GLOBAL tiles are bit-identical to the
+    // staged narrow tile (same BK=64, same MMA order, same f16 A rounding — only where A is
+    // read from; the wide `_ag`, BN=256 / BK=32, is not compared). Opt-in behind
+    // `gemm_warp.q5_0_ag` / the `radv-rdna3-dense-q5-0-ag` row.
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_q5_0_ag",
+        &["-DFMT_Q5_0", "-DA_GLOBAL"],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_q5_0_n128_ag",
+        &["-DFMT_Q5_0", "-DNARROW_N", "-DA_GLOBAL"],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_q5_0_sk_ag",
+        &["-DFMT_Q5_0", "-DNARROW_N", "-DSPLIT_K", "-DA_GLOBAL"],
+    ),
     ("native_gemm_warp", "native_gemm_warp_q5_1", &["-DFMT_Q5_1"]),
     (
         "native_gemm_warp",

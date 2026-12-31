@@ -170,9 +170,10 @@ pub(in crate::adapter) fn coopmat_gemm_fused(
         }
         let splits = be_.split_k_splits(m, in_f, out_f);
         let split_tile = crate::kernels::native_gemm_warp_sk_kernel_name(dt).or_else(|| {
-            crate::kernels::native_gemm_warp_on(be_.tuning(), dt)
-                .then(|| crate::kernels::native_gemm_warp_sk_ag_kernel_name(dt))
-                .flatten()
+            (crate::kernels::native_gemm_warp_on(be_.tuning(), dt)
+                && crate::kernels::native_gemm_warp_ag_on(be_.tuning(), dt))
+            .then(|| crate::kernels::native_gemm_warp_sk_ag_kernel_name(dt))
+            .flatten()
         });
         if splits > 1
             && out_f.is_multiple_of(128)
@@ -601,6 +602,7 @@ fn native_warp_gemm(
     // these: without `use_ag` they end in `matmul_native_off`'s 64x64 tile.
     let use_ag = !use_direct
         && crate::kernels::native_gemm_warp_on(be_.tuning(), dt)
+        && crate::kernels::native_gemm_warp_ag_on(be_.tuning(), dt)
         && k64
         && ((out_f.is_multiple_of(128)
             && crate::kernels::native_gemm_warp_ag_kernel_name(dt).is_some())

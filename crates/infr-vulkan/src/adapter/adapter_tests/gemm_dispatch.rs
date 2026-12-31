@@ -296,6 +296,112 @@ fn quant_coopmat_switch_flips_the_quant_gemm() {
     assert_eq!(f_on, f_off, "a float Linear must not follow the switch");
 }
 
+/// A backend with f16 coopmat, `gemm_warp.q5_0_ag` pinned to `on`, the int8 coopmat K-quant
+/// route pinned off (it would otherwise take the shape first on a device whose row enables it)
+/// and the default split-K window pinned (so the 88-workgroup shape splits whatever the
+/// device's rows say); `None` without such a GPU.
+fn q5_0_ag_backend(on: bool) -> Option<VulkanBackend> {
+    let mut cfg = crate::test_config();
+    let tune = &mut cfg.kernels.vulkan.tune;
+    tune.pin("gemm_warp.q5_0_ag", if on { "true" } else { "false" });
+    tune.pin("gemm_i8cm_kq.enabled", "false");
+    tune.pin("split_k.fixed_grid", "128");
+    tune.pin("split_k.min_k", "1024");
+    tune.pin("split_k.max_splits", "8");
+    let be_ = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))?;
+    if !be_.caps().f16_coopmat() {
+        infr_testkit::note_skip(&"this device has no f16 cooperative matrix");
+        return None;
+    }
+    Some(be_)
+}
+
+/// The kernels a `[256, 2112] -> [256, 2816]` Q5_0 `Linear` followed by its `Add` builds (the
+/// DiffusionGemma dense FFN-down shape: 2 split-K slices on a 96-CU part, its narrow grid 88 < 128).
+fn q5_0_fused_add_kernels(be_: &VulkanBackend) -> Vec<&'static str> {
+    let (m, in_f, out_f) = (256usize, 2112usize, 2816usize);
+    let (elems, bytes) = infr_gguf::block_layout(DType::Q5_0);
+    let wb: Vec<u8> = (0..out_f * in_f / elems * bytes)
+        .map(|i| ((i.wrapping_mul(2654435761) >> 7) % 0x40) as u8)
+        .collect();
+    let x: Vec<f32> = (0..m * in_f)
+        .map(|i| ((i % 89) as f32 - 44.0) * 0.013)
+        .collect();
+    let b: Vec<f32> = vec![0.0; m * out_f];
+    let mut g = Graph::new();
+    let xi = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let bi = g.input(TensorDesc::new(vec![m, out_f], DType::F32));
+    let wi = g.weight(TensorDesc::new(vec![out_f, in_f], DType::Q5_0));
+    let hi = g.internal(TensorDesc::new(vec![m, out_f], DType::F32));
+    let ri = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x: xi,
+        weight: wi,
+        dst: hi,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    g.push(Op::Add {
+        a: hi,
+        b: bi,
+        dst: ri,
+        n: (m * out_f) as u32,
+    });
+    infr_testkit::run_graph(
+        be_,
+        &g,
+        &[
+            (xi, infr_testkit::f32_bytes(&x)),
+            (bi, infr_testkit::f32_bytes(&b)),
+            (wi, wb),
+        ],
+        ri,
+        m * out_f,
+    );
+    be_.built_kernel_names()
+}
+
+/// `gemm_warp.q5_0_ag` gates the fused Q5_0 `Linear+Add`'s split-K fallback: with it off the
+/// fused path keeps the staged residual warp tile (`native_gemm_warp_q5_0_n128_res`) and runs no
+/// split-K; with it on the fused path declines (the residual epilogue has no split-K arm), so the
+/// GEMM runs the split-K A_GLOBAL tile (`native_gemm_warp_q5_0_sk_ag`) plus a separate add.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU with f16 cooperative matrix"]
+fn q5_0_ag_switch_gates_the_fused_split_k_fallback() {
+    let Some(off) = q5_0_ag_backend(false) else {
+        return;
+    };
+    let on = q5_0_ag_backend(true).expect("same device");
+    let off_kernels = q5_0_fused_add_kernels(&off);
+    let on_kernels = q5_0_fused_add_kernels(&on);
+    assert!(
+        off_kernels.contains(&"native_gemm_warp_q5_0_n128_res"),
+        "{off_kernels:?}"
+    );
+    assert!(
+        !off_kernels.contains(&"native_gemm_warp_q5_0_sk_ag"),
+        "{off_kernels:?}"
+    );
+    assert!(
+        !off_kernels.iter().any(|k| k.starts_with("splitk_reduce")),
+        "{off_kernels:?}"
+    );
+    assert!(
+        on_kernels.contains(&"native_gemm_warp_q5_0_sk_ag"),
+        "{on_kernels:?}"
+    );
+    assert!(
+        on_kernels.iter().any(|k| k.starts_with("splitk_reduce")),
+        "{on_kernels:?}"
+    );
+    assert!(
+        !on_kernels.contains(&"native_gemm_warp_q5_0_n128_res"),
+        "{on_kernels:?}"
+    );
+}
+
 /// `gemm.coopmat_fresh_acc` reaches the dispatch: by default F16, BF16, Q4_K and Q6_K prefill
 /// Linears build a cooperative-matrix GEMM with no `_fa` twin among them; with it on they build
 /// coopmat GEMMs that are all `_fa` twins of those, and every other kernel they build is the

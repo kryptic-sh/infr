@@ -1226,6 +1226,7 @@ pub fn native_gemm_warp_ag_kernel_name(dtype: infr_core::DType) -> Option<&'stat
         Q3K => "native_gemm_warp_q3k_ag",
         Q4_0 => "native_gemm_warp_q4_0_ag",
         Q4_1 => "native_gemm_warp_q4_1_ag",
+        Q5_0 => "native_gemm_warp_q5_0_ag",
         Mxfp4 => "native_gemm_warp_mxfp4_ag",
         Nvfp4 => "native_gemm_warp_nvfp4_ag",
         Iq2S => "native_gemm_warp_iq2s_ag",
@@ -1242,6 +1243,15 @@ pub fn native_gemm_warp_ag_kernel_name(dtype: infr_core::DType) -> Option<&'stat
         Ptq1_0 => "native_gemm_warp_ptq1_0_ag",
         _ => return None,
     })
+}
+
+/// Whether the A_GLOBAL warp tiles are enabled for `dtype` under `t`: every format with an
+/// A_GLOBAL build except Q5_0, whose A_GLOBAL family (`native_gemm_warp_q5_0_ag`, `_n128_ag`,
+/// `_sk_ag`) is opt-in behind `gemm_warp.q5_0_ag` — measured a 2.5x win on discrete RDNA3 under
+/// RADV at DiffusionGemma's m=256 dense FFN-down shape, while its default elsewhere stays the
+/// staged narrow tile.
+pub fn native_gemm_warp_ag_on(t: &crate::tuning::Tuning, dtype: infr_core::DType) -> bool {
+    !matches!(dtype, infr_core::DType::Q5_0) || t.gemm_warp_q5_0_ag
 }
 
 /// Whether the A_GLOBAL warp tiles may take a `dtype` weight: Q2_0 and PQ2_0 only under
@@ -1303,6 +1313,7 @@ pub fn native_gemm_warp_n128_ag_kernel_name(dtype: infr_core::DType) -> Option<&
         Q3K => "native_gemm_warp_q3k_n128_ag",
         Q4_0 => "native_gemm_warp_q4_0_n128_ag",
         Q4_1 => "native_gemm_warp_q4_1_n128_ag",
+        Q5_0 => "native_gemm_warp_q5_0_n128_ag",
         Mxfp4 => "native_gemm_warp_mxfp4_n128_ag",
         Nvfp4 => "native_gemm_warp_nvfp4_n128_ag",
         Iq2S => "native_gemm_warp_iq2s_n128_ag",
@@ -1359,6 +1370,7 @@ pub fn native_gemm_warp_sk_ag_kernel_name(dtype: infr_core::DType) -> Option<&'s
         Q3K => "native_gemm_warp_q3k_sk_ag",
         Q4_0 => "native_gemm_warp_q4_0_sk_ag",
         Q4_1 => "native_gemm_warp_q4_1_sk_ag",
+        Q5_0 => "native_gemm_warp_q5_0_sk_ag",
         Mxfp4 => "native_gemm_warp_mxfp4_sk_ag",
         Nvfp4 => "native_gemm_warp_nvfp4_sk_ag",
         Iq2S => "native_gemm_warp_iq2s_sk_ag",

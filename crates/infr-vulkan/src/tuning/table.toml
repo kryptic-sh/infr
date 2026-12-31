@@ -262,6 +262,20 @@ command = "ABBA (ON/OFF/OFF/ON) with INFR_TUNE_DISABLE=radv-rdna3-moe-xp16 under
 evidence = "DiffusionGemma-26B-A4B-it Q4_K_M on RX 7900 XTX RADV (2026-12-31): gate_up expert_gateup 1500 dispatches over the run (48 timed steps plus the untimed prepare/prefill) i8cm_q4k xp16 = 847.0/849.6 ms (564.7/566.4 us each; 17.65 ms per timed step = total/48) vs xp32 = 910.3/911.7 ms (606.8/607.8 us each; 18.97 ms per timed step), -6.9%; down and the hoisted quant unchanged; gen128 27.2/27.1 vs 26.9/26.9 t/s, in-step parallel 2610.4/2597.7 vs 2582.5/2577.8 t/s, device total 4.78/4.80 vs 4.83/4.84 s. Only the int8 coopmat Q4_K/Q6_K expert GEMMs carry a 16-token build (the mmq Q5_0/Q8_0 down `_xp16` was measured too and regressed 19%/16%: BM=16 re-reads each expert's weights once per row tile, and ~45% of experts hold 17-32 rows); RDNA3 RADV discrete only, other GPUs untested"
 
 [[row]]
+id = "radv-rdna3-dense-q5-0-ag"
+match = { vendor = "amd", arch = "AmdRdna3", driver = "MESA_RADV", integrated = false }
+verified = "maintainer"
+params = { "gemm_warp.q5_0_ag" = true }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 7900 XTX (RADV NAVI31, 96 CUs)"
+driver = "Mesa RADV (MESA_RADV)"
+date = "2026-12-31"
+command = "ABBA (ON/OFF/OFF/ON) with INFR_TUNE_DISABLE=radv-rdna3-dense-q5-0-ag under gatr perf, release build: INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr bench --dev Vulkan0 unsloth/diffusiongemma-26B-A4B-it-GGUF -p 0 -n 128 -r 1 (DiffusionGemma Q4_K_M, dense FFN down Q5_0 m=256 k=2112 n=2816); INFR_MEASURE=1 gemm_bench dense_m256_projection_bench on Vulkan0; warp_gemm_parity on Vulkan0"
+evidence = "DiffusionGemma-26B-A4B-it Q4_K_M on RX 7900 XTX RADV (2026-12-31): the Q5_0 2112x2816 calls (m=256, k=2112, n=2816, 17 steady-step calls = 16 dense FFN down + the fused self-conditioning down) moved from the staged native_gemm_warp_q5_0_n128 197.6 us average a call (3.36 ms/step) to the split-K A_GLOBAL native_gemm_warp_q5_0_sk_ag 72.1 us plus splitk_reduce 5.8 us (1.33 ms/step), -2.0 ms/step; the steady op profile's dense q/k/v/o+FFN rows fall from 18.89 to 17.01 ms/step and the whole-run device total from 4.81 to 4.76 s. ABBA (ON/OFF/OFF/ON) INFR_PROF_OPS=1 runs: in-step parallel 2606.1/2596.4 vs 2570.7/2561.6 t/s, gen128 27.1/27.0 vs 26.8/26.7 t/s, device total 4.76/4.76 vs 4.81/4.81 s (66,517 dispatches off vs 68,213 on, the extra being splitk_reduce); INFR_PROF_STAGES=1 runs: in-step parallel 2626.2/2618.1 vs 2597.8/2584.1 t/s, gen128 27.4/27.3 vs 27.1/26.9 t/s, steady step exec 92 ms + dl 6 ms. gemm_bench dense_m256_projection_bench at m=256, Q5_0 2112x2816: staged 202.0 us vs A_GLOBAL n128_ag 82.9 us and sk_ag 82.4 us (Q8_0 same shape 56.5/82.8 us). warp_q5_0_ag_matches_the_staged_tile_and_host passes on Vulkan0 (A_GLOBAL n128_ag bitwise equal to the staged tile, both tiles inside host L2 1e-3). The A_GLOBAL family is gated behind this row: discrete RDNA3 under Mesa RADV only, every other device keeps the staged tile and is unmeasured"
+
+[[row]]
 id = "radv-rdna3-rmsnorm-fuse-q8-max-rows"
 match = { vendor = "amd", arch = "AmdRdna3", driver = "MESA_RADV", integrated = false }
 verified = "maintainer"

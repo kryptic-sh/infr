@@ -587,7 +587,9 @@ fn prefill_kernels(report: &PrecisionReport) -> Vec<&'static str> {
         .collect()
 }
 
-/// Pre-cast cooperative-matrix `native_gemm_warp_*_ag` under `gemm.act_scale = row`:
+/// Pre-cast cooperative-matrix `native_gemm_warp_*_ag` under `gemm.act_scale = row` (Q5_0's
+/// A_GLOBAL family is pinned on with `gemm_warp.q5_0_ag = true`; its staged twins are covered by
+/// `linear_large_activations_act_scale_row_staged_on_vulkan`):
 ///
 /// - Loud `1e5` rows on plain BM=64, small-m BM=32 (17–24 rows), split-K (`splitk_reduce_srow`),
 ///   and fused residual (`_res_srow`) produce finite outputs matching the CPU reference within
@@ -659,6 +661,9 @@ fn linear_large_activations_act_scale_row_on_vulkan() {
         ("split_k.max_splits", "8"),
         ("split_k.fixed_grid", "128"),
     ];
+    // Q5_0's A_GLOBAL family is opt-in per device row; pin it on so these cases cover its
+    // `_ag_srow` / `_ag_res_srow` twins on every GPU.
+    const Q5_0_AG_PINS: &[(&str, &str)] = &[("gemm_warp.q5_0_ag", "true")];
 
     // 1. Loud 1e5 rows across plain BM=64, small-m BM=32 (20 rows), split-K, and fused residual.
     let loud_cases: &[ActScaleCase] = &[
@@ -752,6 +757,24 @@ fn linear_large_activations_act_scale_row_on_vulkan() {
             with_res: true,
             extra: &[],
         },
+        ActScaleCase {
+            label: "plain_q5_0_ag_m64",
+            dtype: DType::Q5_0,
+            rows: 64,
+            in_f: 256,
+            out_f: 128,
+            with_res: false,
+            extra: Q5_0_AG_PINS,
+        },
+        ActScaleCase {
+            label: "res_q5_0_ag_m64",
+            dtype: DType::Q5_0,
+            rows: 64,
+            in_f: 256,
+            out_f: 128,
+            with_res: true,
+            extra: Q5_0_AG_PINS,
+        },
     ];
 
     let mut misses = Vec::new();
@@ -789,6 +812,18 @@ fn linear_large_activations_act_scale_row_on_vulkan() {
             misses.push(format!(
                 "{label}: expected *_res_srow fused kernel (kernels: {kernels:?})"
             ));
+        }
+        // The Q5_0 A_GLOBAL cases pin `gemm_warp.q5_0_ag = true`: assert the `_ag` twin itself
+        // ran, which the staged `native_gemm_warp_q5_0_n128(_res)_srow` would not satisfy.
+        if label.contains("q5_0_ag") {
+            let want = if with_res {
+                "native_gemm_warp_q5_0_n128_ag_res_srow"
+            } else {
+                "native_gemm_warp_q5_0_n128_ag_srow"
+            };
+            if !kernels.iter().any(|k| *k == want) {
+                misses.push(format!("{label}: expected `{want}` (kernels: {kernels:?})"));
+            }
         }
         let w = dequant_block(dtype, &binds[1].1).expect("dequant");
         let bounds: Vec<f64> = acts
@@ -946,7 +981,11 @@ fn ran_f16_row_scaled_gemm(report: &PrecisionReport) -> bool {
 
 /// Staged cooperative-matrix GEMM paths (`Q4_1`, `Q5_0`, `Q5_1`, `BF16`, `F16`, 64×64
 /// `native_gemm_*`, staged `native_gemm_warp_*`, and staged F16 split-K) under
-/// `gemm.act_scale = row`:
+/// `gemm.act_scale = row` (Q5_0 is pinned to the staged tile with
+/// `gemm_warp.q5_0_ag = false` so the staged family is exercised whatever the device's row
+/// selects; its A_GLOBAL twins are covered by
+/// `linear_large_activations_act_scale_row_on_vulkan`; Q4_1's out_f = 128 case takes its
+/// A_GLOBAL tile, which exists independently of any switch):
 ///
 /// - Loud `1e5` rows produce finite outputs matching the CPU reference within bounds and report
 ///   `Act::F16RowScaled`.
@@ -965,6 +1004,7 @@ fn linear_large_activations_act_scale_row_staged_on_vulkan() {
         ("gemm.float_coopmat", "true"),
         ("gemm_bf16cm.enabled", "false"),
         ("gemm_warp.direct_a", "false"),
+        ("gemm_warp.q5_0_ag", "false"),
     ];
     let Some(probe) = gpu_pinned(base_pins) else {
         return;
@@ -1026,13 +1066,15 @@ fn linear_large_activations_act_scale_row_staged_on_vulkan() {
     // 1. Loud 1e5 rows across every staged cooperative-matrix GEMM path.
     let loud_cases: &[StagedCase] = &[
         StagedCase {
-            label: "q4_1_64x64_n128",
+            // Q4_1 has an A_GLOBAL family, so out_f % 128 == 0 takes its n128_ag tile (the
+            // out_f = 64 case below keeps the 64x64 tile).
+            label: "q4_1_warp_n128_ag",
             dtype: DType::Q4_1,
             rows: 64,
             in_f: 256,
             out_f: 128,
             with_res: false,
-            want_kernel_substr: "native_gemm_q4_1_srow",
+            want_kernel_substr: "native_gemm_warp_q4_1_n128_ag_srow",
             extra: &[],
         },
         StagedCase {

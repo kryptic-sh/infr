@@ -175,6 +175,20 @@ pub(super) const PARAMS: &[Param] = &[
         set: |t, _, v| t.gemm_warp_direct_a = v.flag(),
     },
     Param {
+        family: "gemm_warp",
+        name: "q5_0_ag",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the Q5_0 A_GLOBAL warp-tile builds (native_gemm_warp_q5_0_ag, _n128_ag, _sk_ag) \
+              for Q5_0-weight prefill Linears; off keeps the staged narrow tile \
+              (native_gemm_warp_q5_0 / _n128, f32 A staged in shared memory)",
+        rule: "false (the table row radv-rdna3-dense-q5-0-ag turns it on for the measured class)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.gemm_warp_q5_0_ag),
+        set: |t, _, v| t.gemm_warp_q5_0_ag = v.flag(),
+    },
+    Param {
         family: "gemm",
         name: "kq_fma",
         kind: Kind::Variant,

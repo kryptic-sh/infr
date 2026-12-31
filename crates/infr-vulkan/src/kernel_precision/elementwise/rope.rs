@@ -366,15 +366,17 @@ fn measure_rope_native_sincos() {
                 native_sincos,
                 native_div,
             } = *variant;
-            let mut push = [0u8; 28];
+            let mut push = [0u8; 32];
             push[0..4].copy_from_slice(&(MEASURE_T as u32).to_ne_bytes());
             push[4..8].copy_from_slice(&1u32.to_ne_bytes());
             push[8..12].copy_from_slice(&(ROPE_HD as u32).to_ne_bytes());
             push[12..16].copy_from_slice(&(ROPE_HD as u32).to_ne_bytes());
             push[16..20].copy_from_slice(&ROPE_THETA.to_ne_bytes());
             push[20..24].copy_from_slice(&pos0.to_ne_bytes());
+            // `out_base` stays 0; one position a row.
+            push[28..32].copy_from_slice(&1u32.to_ne_bytes());
             let n_buf = if with_ff { 4 } else { 3 };
-            let k = be.kernel(name, spv, n_buf, 28);
+            let k = be.kernel(name, spv, n_buf, 32);
             let inputs: Vec<&[f32]> = if with_ff {
                 vec![&x, &freqs, &ff]
             } else {

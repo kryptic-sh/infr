@@ -294,12 +294,12 @@ impl VulkanBackend {
         rope_dim: usize,
         theta: f32,
     ) -> Result<Vec<f32>> {
-        // push_size 28 must match rope.comp's full PC block (…, pos_offset, out_base) AND the
-        // recorder's `kernel("rope", …, 28)` — the kernel cache is shared by name, so a smaller
+        // push_size 32 must match rope.comp's full PC block (…, out_base, pos_stride) AND the
+        // recorder's `kernel("rope", …, 32)` — the kernel cache is shared by name, so a smaller
         // range here would create a pipeline layout that doesn't contain the shader's block
         // (VUID-VkComputePipelineCreateInfo-layout-10069).
-        let k = self.kernel("rope", crate::kernels::rope_spv(), 3, 28);
-        let mut push = [0u8; 28];
+        let k = self.kernel("rope", crate::kernels::rope_spv(), 3, 32);
+        let mut push = [0u8; 32];
         push[0..4].copy_from_slice(&(t as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(n_heads as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(hd as u32).to_ne_bytes());
@@ -307,6 +307,7 @@ impl VulkanBackend {
         push[16..20].copy_from_slice(&theta.to_ne_bytes());
         push[20..24].copy_from_slice(&0u32.to_ne_bytes()); // pos_offset
         push[24..28].copy_from_slice(&0u32.to_ne_bytes()); // out_base (eager: write at row 0)
+        push[28..32].copy_from_slice(&1u32.to_ne_bytes()); // pos_stride
         let groups = (t * n_heads) as u32;
         let freqs = infr_core::math::rope_freqs(theta, rope_dim);
         self.run_kernel(k, &[x, &freqs], t * n_heads * hd, &push, groups)

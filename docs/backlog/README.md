@@ -168,7 +168,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Owner's decisions on the MoE switches and accuracy](moe-switch-decisions-queued.md)
 - [Verify the MTP head's in-place q+gate read on Metal](mtp-gate-copy.md)
 - [What keeps an MTP verify batch off the decode step's bits](mtp-verify-bit-identity.md)
-- [Paths that refuse gpt-oss](gpt-oss-refused-paths.md)
 - [Multi-GPU modes infr does not have](multi-gpu-modes-missing.md)
 - [Multi-GPU wrappers and shader bodies, 2026-11-12: fixed, refused and left](multi-gpu-wrappers-left.md)
 - [gpt-oss-20b `MXFP4` MoE prefill and decode trail llama.cpp on Vulkan](mxfp4-moe-vulkan-speed.md)
@@ -284,6 +283,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 ## Metal
 
+- [Metal pipeline archive adds and saves can overlap across backends](metal-archive-concurrent-add.md)
 - [Metal's benches have no segmented runner](metal-bench-runner.md)
 - [Metal: command-buffer errors and waits are untested](metal-command-buffer-errors.md)
 - [DiffusionGemma has never run on an Apple GPU](metal-diffusion-gemma-unvalidated.md)

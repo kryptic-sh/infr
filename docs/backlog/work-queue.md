@@ -123,8 +123,7 @@ of coders is a start: each session adjusts it to what its machine carries.
   switch; `qwen3-deep-int8-kl-mean`, `qwen3-ub32-prefill-rdna3`, the XTX's S9
   switch; [`flash-fold-fresh-acc-spread`](flash-fold-fresh-acc-spread.md);
   [`gpu-large-activation-overflow`](gpu-large-activation-overflow.md), then
-  `gpt-oss` ([`gpt-oss-refused-paths`](gpt-oss-refused-paths.md),
-  [`hot-models-real-file-checks`](hot-models-real-file-checks.md));
+  `gpt-oss` ([`hot-models-real-file-checks`](hot-models-real-file-checks.md));
   [retire-exact-tests](../plan/retire-exact-tests.md)'s S9;
   [`moe-gap-rx7900xtx`](moe-gap-rx7900xtx.md);
   [`aarch64-cpu-kernels`](aarch64-cpu-kernels.md) /

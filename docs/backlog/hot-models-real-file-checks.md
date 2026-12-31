@@ -23,10 +23,11 @@ remains for those families.
 
 Still open:
 
-- **`gpt-oss`:** S2c Metal MXFP4 MoE parity cases (Metal has MXFP4 dense kernels
-  but no MXFP4 expert kernel yet; run via macOS CI); S2g real-file `20b`/`120b`
-  checks (CPU and GPU logits vs `llama.cpp` on identical token ids at several
-  prompt lengths including past the sliding window, computed-limit
+- **`gpt-oss`:** S2c Metal MXFP4 MoE parity case
+  (`moe_ffn_gpt_oss_mxfp4_biased_swiglu_oai_device_parity` in
+  `crates/infr-metal/tests/parity/moe.rs`; macOS CI run pending); S2g real-file
+  `20b`/`120b` checks (CPU and GPU logits vs `llama.cpp` on identical token ids
+  at several prompt lengths including past the sliding window, computed-limit
   `gpu_tolerance` row, tokenizer parity, and `infr compare`).
 - **`mistral3`:** computed-limit `gpu_tolerance` row, `infr serve` on GPU, iGPU
   run, centred `Q4_K` synthetic test, CPU golden, and real-file metadata /

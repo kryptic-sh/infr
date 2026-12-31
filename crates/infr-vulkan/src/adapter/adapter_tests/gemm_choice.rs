@@ -445,6 +445,97 @@ fn split_k_scaling_is_limited_to_the_measured_driver() {
     }
 }
 
+/// The DiffusionGemma SC soft-embedding GEMM (`m = 256`, `in_f = 262144`, `out_f = 2816`, the
+/// `lin_vocab_in` profile label) on the RADV RDNA3 fixture: `gemm.float_coopmat` is off there
+/// (`radv-rdna3-float-coopmat-off`), so the Linear takes the non-coopmat wide float FMA tile
+/// (`native_gemm_fma_wide_f16_t64`, f32 activations) instead of the coopmat split-K warptile
+/// `split_k_plan` would pick. That is the measured route: the coopmat warptile took ~36 ms/step
+/// at 2 splits against the FMA tile's ~20 ms, and the FMA tile's own slice count is flat (1, 2,
+/// 4 and 8 slices each ~20 ms), so the window stays at 2 splits and the FMA plan at BN=64 with
+/// `gemm_kq_fma.split_k_per_cu` slices.
+#[test]
+fn diffusion_gemma_sc_embt_routes_to_the_fma_wide_tile_on_radv() {
+    use infr_core::DType::F16;
+    use infr_core::backend::{COOPMAT_TILE_16, Capabilities};
+
+    let t = crate::tuning::tests::fixture_tuning("rx7900xtx-radv");
+    // The fixture's own facts (tuning/fixtures.toml: 96 CUs, 64 KB shared memory, 16x16x16 f16
+    // coopmat) and its resolved fill knobs.
+    let facts = crate::tuning::tests::fixture("rx7900xtx-radv");
+    let (cu, shared) = (facts.compute_units as usize, facts.max_shared_memory);
+    let max_x = crate::recorder::Recorder::MAX_GROUP_COUNT_X;
+    assert_eq!((cu, shared), (96, 64 * 1024));
+    assert_eq!(t.gemm_kq_fma_split_k_per_cu, 8);
+    assert_eq!(t.gemm_kq_fma_wide_fill_per_cu, 1);
+    assert_eq!(
+        split_k_plan_for(&t, facts.compute_units, 256, 262144, 2816),
+        2
+    );
+    assert!(
+        !t.gemm_float_coopmat,
+        "the RADV RDNA3 row routes float Linears to the non-coopmat FMA tile"
+    );
+    assert_eq!(
+        fma_wide_plan(
+            256,
+            262144,
+            2816,
+            cu,
+            shared,
+            max_x,
+            KqFmaFill::fma_wide(&t)
+        ),
+        Some((64, 8)),
+        "the unmodified RADV fixture takes the FMA-wide tile at BN=64 with 8 slices"
+    );
+    let caps = Capabilities {
+        compute_units: facts.compute_units,
+        max_shared_memory_bytes: shared,
+        coopmat_f16: facts.matrix_units.then_some(COOPMAT_TILE_16),
+        i8_dot: facts.dot_accelerated,
+        ..Capabilities::default()
+    };
+    assert!(caps.f16_coopmat());
+    let route_caps = gemm_route_caps(&caps, F16, t.gemm_float_coopmat, t.gemm_quant_coopmat, true)
+        .expect("gemm.float_coopmat is off on this fixture");
+    let vk = infr_core::config::VulkanCfg::default();
+    let tier = NcTier {
+        caps: &route_caps,
+        vk: &vk,
+        tuning: &t,
+        max_x,
+        demote_int8_mrow: false,
+    };
+    assert_eq!(
+        nc_gemm_choice(tier, &Graph::new(), F16, true, 256, 262144, 2816, 0),
+        Some(NcGemm::FmaWide { bn: 64, splits: 8 })
+    );
+
+    let plan = |per_cu: usize, wide_fill_per_cu: usize| {
+        let mut t = crate::tuning::tests::fixture_tuning("rx7900xtx-radv");
+        t.gemm_kq_fma_split_k_per_cu = per_cu;
+        t.gemm_kq_fma_wide_fill_per_cu = wide_fill_per_cu;
+        fma_wide_plan(
+            256,
+            262144,
+            2816,
+            cu,
+            shared,
+            max_x,
+            KqFmaFill::fma_wide(&t),
+        )
+    };
+    // The measured slice sweep: per_cu 0, 1, 2, 4 and 8 give 1, 2, 4, 8 and 8 slices.
+    assert_eq!(plan(0, 1), Some((64, 1)));
+    assert_eq!(plan(1, 1), Some((64, 2)));
+    assert_eq!(plan(2, 1), Some((64, 4)));
+    assert_eq!(plan(4, 1), Some((64, 8)));
+    assert_eq!(plan(8, 1), Some((64, 8)));
+    // `wide_fill_per_cu = 0` takes the BN=128 tile (measured 11.5% faster on this shape, but it
+    // regresses small-m F16/F32 prefill on the same card, so the default stays 1).
+    assert_eq!(plan(8, 0), Some((128, 8)));
+}
+
 /// #6: the extracted `split_k_plan` must reproduce the copy-pasted narrow-grid/splits formula
 /// exactly (it fed the resident native-quant arm, the F16 split-K arm, and the streamed route)
 /// when the compute-unit count is unknown.

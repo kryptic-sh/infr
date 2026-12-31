@@ -1,6 +1,6 @@
 device = "Intel(R) Graphics (RPL-U) (IntelXe1, INTEL_OPEN_SOURCE_MESA, integrated)"
 match = "vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=true device_id=0xa721 cu=0 subgroup=8-32 driver_version=0x6803001"
-hash = "ffd2eb3e"
+hash = "5450b933"
 rows = [
   "intel-xe-lp-anv-integrated-mmq-lo [class row, maintainer] sets gemm.mmq_lo",
   "intel-xe-lp-anv-integrated-mmq-lo-q2-off [class row, maintainer] sets gemm.mmq_lo@pq2_0, gemm.mmq_lo@q2_0",
@@ -188,6 +188,7 @@ rows = [
 "moe.coopvec" = { value = "false", source = "default" }
 "moe.paged_decode_handoff" = { value = "false", source = "default" }
 "moe_mmq.bm32_max_avg_rows" = { value = "24", source = "default" }
+"moe_mmq.bm16_max_avg_rows" = { value = "0", source = "default" }
 "moe_mmq.wide_bn_max_k" = { value = "1024", source = "default" }
 "moe_mmq.wide_bn_small_tile" = { value = "true", source = "default" }
 "queue.family" = { value = "graphics", source = "default" }

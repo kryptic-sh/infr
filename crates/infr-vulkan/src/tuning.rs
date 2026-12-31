@@ -1017,6 +1017,9 @@ pub(crate) struct Tuning {
     pub moe_paged_decode_handoff: bool,
     /// `moe_mmq.*`: batched MoE expert MMQ tile selection (`recorder::matmul_mmq_experts*`).
     pub moe_mmq_bm32_max_avg_rows: usize,
+    /// `moe_mmq.bm16_max_avg_rows`: max mean rows per active expert selecting the 16-row tile
+    /// (`_xp16`) over BM=32/64 where the kernel family has one (0 disables BM=16).
+    pub moe_mmq_bm16_max_avg_rows: usize,
     pub moe_mmq_wide_bn_max_k: usize,
     pub moe_mmq_wide_bn_small_tile: bool,
     /// `split_k.*`: the coopmat prefill GEMM's narrow-grid split-K window and caps.

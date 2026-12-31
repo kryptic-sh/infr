@@ -341,23 +341,43 @@ impl<'a> Recorder<'a> {
         if !self.native_k_fits("matmul_i8cm_kq_experts", k) {
             return;
         }
-        let avg_rows = rows.saturating_mul(n_used) / n_expert.max(1);
+        let avg_rows = moe_mmq_avg_rows(rows, n_expert, n_used);
         let small_tile = avg_rows <= self.tuning().moe_mmq_bm32_max_avg_rows;
-        let bm: usize = if small_tile { 32 } else { 64 };
-        let bn: usize = MOE_EXPERT_BN;
-        let (name, spv) =
+        // The 16-token tile (`_xp16`) is built for the default coopmat builds only; the cm2
+        // builds stay on the 32/64 tiles, and the grid must match the build that runs.
+        let (name, spv, bm, bn) =
             if crate::kernels::moe_i8cm_kq_coopmat2_ok(self.be.caps(), self.tuning(), dtype) {
-                crate::kernels::native_gemm_i8cm_cm2_kq_xp_spv(dtype, small_tile)
+                let bm = if small_tile { 32 } else { 64 };
+                let (name, spv) = crate::kernels::native_gemm_i8cm_cm2_kq_xp_spv(dtype, small_tile)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "matmul_i8cm_kq_experts: no cm2 EXPERT_GRID int8 coopmat build for \
+                                 {dtype:?}"
+                        )
+                    });
+                (name, spv, bm, MOE_EXPERT_BN)
             } else {
-                crate::kernels::native_gemm_i8cm_kq_xp_spv(
+                let bm = if crate::kernels::native_gemm_i8cm_kq_xp16_ok(dtype)
+                    && moe_mmq_bm16_ok(self.tuning(), rows, n_expert, n_used)
+                {
+                    16
+                } else if small_tile {
+                    32
+                } else {
+                    64
+                };
+                let (name, spv) = crate::kernels::native_gemm_i8cm_kq_xp_spv(
                     dtype,
-                    small_tile,
+                    bm,
                     self.be.i8cm_build_layout(),
                 )
-            }
-            .unwrap_or_else(|| {
-                panic!("matmul_i8cm_kq_experts: no EXPERT_GRID int8 coopmat build for {dtype:?}")
-            });
+                .unwrap_or_else(|| {
+                    panic!(
+                        "matmul_i8cm_kq_experts: no EXPERT_GRID int8 coopmat build for {dtype:?}"
+                    )
+                });
+                (name, spv, bm, MOE_EXPERT_BN)
+            };
         let Some(gx) = self.expert_grid_x_or_refuse(name, dtype, rows, bm, n, bn) else {
             return;
         };

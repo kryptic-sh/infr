@@ -248,6 +248,20 @@ command = "ABBA prefill benchmark and 64-token greedy parity check on RX 7900 XT
 evidence = "Qwen3.6-35B-A3B ABBA on RX 7900 XTX RADV: pp512@d0 4404 -> 4701 t/s (+6.75%), pp2048@d0 4968 -> 5211 t/s (+4.88%), 64/64 greedy identical; MXFP4 stays off (moe.coopmat_mxfp4 = false) because gpt-oss-20b MXFP4 regressed -10.08% under coopmat"
 
 [[row]]
+id = "radv-rdna3-moe-xp16"
+match = { vendor = "amd", arch = "AmdRdna3", driver = "MESA_RADV", integrated = false }
+verified = "maintainer"
+params = { "moe_mmq.bm16_max_avg_rows" = 16 }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 7900 XTX (RADV NAVI31, 96 CUs)"
+driver = "Mesa RADV (MESA_RADV)"
+date = "2026-12-31"
+command = "ABBA (ON/OFF/OFF/ON) with INFR_TUNE_DISABLE=radv-rdna3-moe-xp16 under gatr perf, release build: INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr bench --dev Vulkan0 unsloth/diffusiongemma-26B-A4B-it-GGUF -p 0 -n 128 -r 1 (DiffusionGemma Q4_K_M, canvas 256 rows x top-8 over 128 experts = 16 rows/expert); coopmat_expert_grid_matches_cpu_for_q4k_q6k_mxfp4 on Vulkan0"
+evidence = "DiffusionGemma-26B-A4B-it Q4_K_M on RX 7900 XTX RADV (2026-12-31): gate_up expert_gateup 1500 dispatches over the run (48 timed steps plus the untimed prepare/prefill) i8cm_q4k xp16 = 847.0/849.6 ms (564.7/566.4 us each; 17.65 ms per timed step = total/48) vs xp32 = 910.3/911.7 ms (606.8/607.8 us each; 18.97 ms per timed step), -6.9%; down and the hoisted quant unchanged; gen128 27.2/27.1 vs 26.9/26.9 t/s, in-step parallel 2610.4/2597.7 vs 2582.5/2577.8 t/s, device total 4.78/4.80 vs 4.83/4.84 s. Only the int8 coopmat Q4_K/Q6_K expert GEMMs carry a 16-token build (the mmq Q5_0/Q8_0 down `_xp16` was measured too and regressed 19%/16%: BM=16 re-reads each expert's weights once per row tile, and ~45% of experts hold 17-32 rows); RDNA3 RADV discrete only, other GPUs untested"
+
+[[row]]
 id = "radv-rdna3-rmsnorm-fuse-q8-max-rows"
 match = { vendor = "amd", arch = "AmdRdna3", driver = "MESA_RADV", integrated = false }
 verified = "maintainer"

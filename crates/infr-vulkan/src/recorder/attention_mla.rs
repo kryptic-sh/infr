@@ -895,6 +895,88 @@ impl<'a> Recorder<'a> {
         n_src: u32,
         fill: f32,
     ) {
+        self.gather_rows_marking(
+            src,
+            idx,
+            dst,
+            rows,
+            idx_off,
+            src_stride,
+            src_col,
+            n,
+            group,
+            dst_group_stride,
+            dst_row_off,
+            n_src,
+            fill,
+            None,
+        );
+    }
+
+    /// [`Self::gather_rows`] copying bytes that are already rounded as `rounds` (the batched MoE's
+    /// quantized-row gather): the dispatch declares the rounding the quantizer that wrote `src`
+    /// did, so the precision log traces the destination buffer to it, exactly as it did to the
+    /// fused `quant_q8_gather`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, plus the rounding declared"
+    )]
+    pub fn gather_rows_rounded(
+        &self,
+        src: &dyn Buffer,
+        idx: &dyn Buffer,
+        dst: &dyn Buffer,
+        rows: u32,
+        idx_off: u32,
+        src_stride: u32,
+        src_col: u32,
+        n: u32,
+        group: u32,
+        dst_group_stride: u32,
+        dst_row_off: u32,
+        n_src: u32,
+        fill: f32,
+        rounds: infr_core::precision::Rounds,
+    ) {
+        self.gather_rows_marking(
+            src,
+            idx,
+            dst,
+            rows,
+            idx_off,
+            src_stride,
+            src_col,
+            n,
+            group,
+            dst_group_stride,
+            dst_row_off,
+            n_src,
+            fill,
+            Some(rounds),
+        );
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, plus the optional rounding declared"
+    )]
+    fn gather_rows_marking(
+        &self,
+        src: &dyn Buffer,
+        idx: &dyn Buffer,
+        dst: &dyn Buffer,
+        rows: u32,
+        idx_off: u32,
+        src_stride: u32,
+        src_col: u32,
+        n: u32,
+        group: u32,
+        dst_group_stride: u32,
+        dst_row_off: u32,
+        n_src: u32,
+        fill: f32,
+        rounds: Option<infr_core::precision::Rounds>,
+    ) {
         let total = rows * n;
         let k = self
             .be
@@ -917,7 +999,10 @@ impl<'a> Recorder<'a> {
         {
             push[i * 4..i * 4 + 4].copy_from_slice(&v.to_ne_bytes());
         }
-        self.neutral();
+        match rounds {
+            Some(r) => self.rounds(r),
+            None => self.neutral(),
+        }
         self.dispatch_wide(
             k,
             &[Self::vkb(src), Self::vkb(idx), Self::vkb(dst)],

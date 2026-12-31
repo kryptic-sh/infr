@@ -1,6 +1,6 @@
 device = "AMD Radeon RX 7900 XTX (RADV NAVI31) (AmdRdna3, MESA_RADV)"
 match = "vendor=amd arch=AmdRdna3 driver=MESA_RADV integrated=false device_id=0x744c cu=96 subgroup=32-64 driver_version=0x6803001"
-hash = "6e4766ac"
+hash = "f6a049f3"
 rows = [
   "radv-rdna3-flash-row-own [class row, maintainer] sets attn_flash.row_own",
   "radv-rdna3-flash-sg-rows [class row, maintainer] sets attn_flash.sg_rows",
@@ -13,6 +13,7 @@ rows = [
   "radv-rdna3-mrows-gqa4 [class row, maintainer] sets attn_mrows.gqa_heads",
   "radv-rdna3-flash-few-rows [class row, maintainer] sets attn_flash.min_head_rows, attn_flash.min_rows",
   "radv-rdna3-moe-coopmat-experts [class row, maintainer] sets moe.coopmat_experts",
+  "radv-rdna3-moe-xp16 [class row, maintainer] sets moe_mmq.bm16_max_avg_rows",
   "radv-rdna3-rmsnorm-fuse-q8-max-rows [class row, maintainer] sets rmsnorm.fuse_q8_max_rows",
   "radv-rx7900xtx-llc [device row, maintainer] sets device.llc_bytes",
   "radv-rx7900xtx-decode-gqa-ladder [device row, maintainer] sets attn_split.decode_gqa_heads",
@@ -190,6 +191,7 @@ rows = [
 "moe.coopvec" = { value = "false", source = "default" }
 "moe.paged_decode_handoff" = { value = "false", source = "default" }
 "moe_mmq.bm32_max_avg_rows" = { value = "24", source = "default" }
+"moe_mmq.bm16_max_avg_rows" = { value = "16", source = "row radv-rdna3-moe-xp16" }
 "moe_mmq.wide_bn_max_k" = { value = "1024", source = "default" }
 "moe_mmq.wide_bn_small_tile" = { value = "true", source = "default" }
 "queue.family" = { value = "auto", source = "default" }

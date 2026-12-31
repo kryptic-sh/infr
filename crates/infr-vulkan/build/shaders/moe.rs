@@ -1165,6 +1165,19 @@ pub(super) const EXPERT_MMQ: &[Entry] = &[
         ],
     ),
     (
+        // 16-token tile (`_xp16`): one 16-row coopmat fragment per subgroup, for the ~16 rows
+        // per active expert a small expert pool gets at 256 rows × top-8 (`moe_mmq.bm16_max_avg_rows`).
+        "native_gemm_i8cm_kq",
+        "native_gemm_i8cm_q4k_xp16",
+        &[
+            "-DFMT_Q4K",
+            "-DEXPERT_GRID",
+            "-DTILE_BT=16u",
+            "-DTILE_BW=64u",
+            "-DTILE_BKS=2u",
+        ],
+    ),
+    (
         "native_gemm_i8cm_kq",
         "native_gemm_i8cm_q6k_xp",
         &[
@@ -1182,6 +1195,18 @@ pub(super) const EXPERT_MMQ: &[Entry] = &[
             "-DFMT_Q6K",
             "-DEXPERT_GRID",
             "-DTILE_BT=32u",
+            "-DTILE_BW=64u",
+            "-DTILE_BKS=2u",
+        ],
+    ),
+    (
+        // 16-token tile (`_xp16`), the q6k twin of `native_gemm_i8cm_q4k_xp16`.
+        "native_gemm_i8cm_kq",
+        "native_gemm_i8cm_q6k_xp16",
+        &[
+            "-DFMT_Q6K",
+            "-DEXPERT_GRID",
+            "-DTILE_BT=16u",
             "-DTILE_BW=64u",
             "-DTILE_BKS=2u",
         ],

@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::recorder::{ActBias, DownBias, GateUp, Q8Out};
+use infr_core::precision::Rounds;
 
 /// Whether `dt` at `(k, n)` can dispatch the int8 cooperative-matrix `EXPERT_GRID` GEMM on
 /// `be_` (`moe.coopmat_experts` for `Q4_K`/`Q6_K`, `moe.coopmat_mxfp4` for `MXFP4`).
@@ -172,16 +173,31 @@ fn batched_ffn_with_mode(
         } else {
             None
         };
-        ExpertActScratch::Int8 {
+        // The gate/up input rows quantized once each (`rows`), then gathered into the packed
+        // `n_used`-fold slots: the same Q8 codes a per-slot quantize would write, at `rows` rows of
+        // work instead of `n_pairs`.
+        let qa_row = pooled(pool, be_, "moe_qa_row", rows * ne)?;
+        let qda_row = pooled(pool, be_, "moe_qda_row", rows * (ne / 32) * 2)?;
+        let qsa_row = pooled(pool, be_, "moe_qsa_row", rows * (ne / 32) * 2)?;
+        let qha_row = if gu_hi {
+            Some(pooled(pool, be_, "moe_qha_row", rows * (ne / 32) * 8)?)
+        } else {
+            None
+        };
+        ExpertActScratch::Int8(Box::new(Int8Scratch {
             qa,
             qda,
             qsa,
+            qha,
             dqa,
             dda,
             dsa,
-            qha,
             dha,
-        }
+            qa_row,
+            qda_row,
+            qsa_row,
+            qha_row,
+        }))
     };
 
     let buckets = Buckets {
@@ -358,21 +374,29 @@ fn route_into_buckets(
 }
 
 /// Activation scratch for the bucketed expert GEMMs: gathered f32 rows for the float tile arm,
-/// or quantized int8 rows + scales (+ optional outlier remainders) for the int8 arm.
+/// or the int8 arm's quantized rows, scales and optional outlier remainders.
 enum ExpertActScratch {
-    Float {
-        xa: ScratchKey,
-    },
-    Int8 {
-        qa: ScratchKey,
-        qda: ScratchKey,
-        qsa: ScratchKey,
-        dqa: ScratchKey,
-        dda: ScratchKey,
-        dsa: ScratchKey,
-        qha: Option<ScratchKey>,
-        dha: Option<ScratchKey>,
-    },
+    Float { xa: ScratchKey },
+    Int8(Box<Int8Scratch>),
+}
+
+/// The int8 arm's scratch: the input rows `[rows, ne]` quantized once each (`rows`, not the
+/// `n_used`-fold packed slots) into the `*_row` buffers, then gathered per `bucket_rows` slot
+/// into the packed `qa`/... ones — a token's Q8 codes do not depend on the expert that reads
+/// them — and the down stage's quantized packed activation (`dqa`/...).
+struct Int8Scratch {
+    qa: ScratchKey,
+    qda: ScratchKey,
+    qsa: ScratchKey,
+    qha: Option<ScratchKey>,
+    dqa: ScratchKey,
+    dda: ScratchKey,
+    dsa: ScratchKey,
+    dha: Option<ScratchKey>,
+    qa_row: ScratchKey,
+    qda_row: ScratchKey,
+    qsa_row: ScratchKey,
+    qha_row: Option<ScratchKey>,
 }
 
 /// What the bucketed expert dispatches read and write besides the buckets: the operands, the
@@ -386,6 +410,45 @@ struct ExpertPass<'s> {
     ae: ScratchKey,
     ye: ScratchKey,
     act_scratch: ExpertActScratch,
+}
+
+/// Gather the MoE per-token quantized buffers into the packed slot layout by `bucket_rows`:
+/// packed row `r` copies token `bucket_rows[r]`'s row, through `gather_rows` (its group/stride
+/// push constants pick row `r` for row `r`, and the token count bounds the index the shader
+/// reads). The widths the batched arm's `moe_expert_gemm_widths_ok` gate (`ne % 64 == 0`)
+/// guarantees keep every row a whole number of 4-byte words: `ne / 4` for the int8 codes,
+/// `ne / 64` for an f16 scale row (`ne / 32` scale values), and `ne / 16` for an
+/// outlier-remainder row (`ne / 32` `vec2`). The copy is declared to round what it writes as the
+/// quantizer that produced its source did (`q`), so the GEMMs' precision report traces the
+/// packed rows to that quantizer as it did to the fused `quant_q8_gather`.
+struct QuantRowGather<'a, 'r> {
+    rec: &'a Recorder<'r>,
+    bucket_rows: &'a dyn Buffer,
+    n_slots: usize,
+    n_tokens: usize,
+    q: Rounds,
+}
+
+impl QuantRowGather<'_, '_> {
+    /// Copy one `n_tokens`-row buffer of `words` 4-byte words per row into `n_slots` packed rows.
+    fn copy(&self, src: &dyn Buffer, dst: &dyn Buffer, words: usize) {
+        self.rec.gather_rows_rounded(
+            src,
+            self.bucket_rows,
+            dst,
+            self.n_slots as u32,
+            0,
+            words as u32,
+            0,
+            words as u32,
+            self.n_slots as u32,
+            self.n_slots as u32,
+            0,
+            self.n_tokens as u32,
+            0.0,
+            self.q,
+        );
+    }
 }
 
 /// Quantize the gathered rows, run the expert gate/up GEMMs, the activation and the down GEMM over
@@ -448,11 +511,9 @@ fn run_bucketed_experts(
         ref act_scratch,
     } = pass;
     let (gw, dw) = (r(if ungated { up_exps } else { gate_exps })?, r(down_exps)?);
-    let q8_down = match *act_scratch {
+    let q8_down = match act_scratch {
         ExpertActScratch::Float { .. } => None,
-        ExpertActScratch::Int8 {
-            dqa, dda, dsa, dha, ..
-        } => Some((dqa, dda, dsa, dha)),
+        ExpertActScratch::Int8(s) => Some((s.dqa, s.dda, s.dsa, s.dha)),
     };
     // `ae` stays allocated as an unread sink: the `-DQ8` shaders unconditionally write `y[i] = v`.
     let fuse_act_q8 = q8_down.is_some_and(|(_, _, _, dha)| {
@@ -491,12 +552,12 @@ fn run_bucketed_experts(
     // bucket row past `rows.div_ceil(bm) * bm` is left uncomputed (uninitialized VRAM → NaN/garbage
     // in `moe_scatter_reduce`).
     let expert_grid_rows = if ffn.ep_band.is_some() { n_pairs } else { rows };
-    match *act_scratch {
+    match act_scratch {
         ExpertActScratch::Float { xa } => {
             rec.gather_rows(
                 xb,
                 bucket_rows,
-                pool[&xa].as_ref(),
+                pool[xa].as_ref(),
                 n_pairs as u32,
                 0,
                 ne as u32,
@@ -511,7 +572,7 @@ fn run_bucketed_experts(
             rec.matmul_kq_fma_experts(
                 gdt,
                 "expert_gateup",
-                pool[&xa].as_ref(),
+                pool[xa].as_ref(),
                 gw,
                 0,
                 stride,
@@ -529,7 +590,7 @@ fn run_bucketed_experts(
                 rec.matmul_kq_fma_experts(
                     udt,
                     "expert_gateup",
-                    pool[&xa].as_ref(),
+                    pool[xa].as_ref(),
                     r(up_exps)?,
                     0,
                     stride,
@@ -545,21 +606,42 @@ fn run_bucketed_experts(
                 rec.suppress_sync(false);
             }
         }
-        ExpertActScratch::Int8 {
-            qa, qda, qsa, qha, ..
-        } => {
-            // Gather+quant all assignments into the packed layout in one pass.
-            let qh = qha.map(|k| pool[&k].as_ref());
-            rec.quant_q8_gather_with(
+        ExpertActScratch::Int8(s) => {
+            let (qa, qda, qsa, qha) = (s.qa, s.qda, s.qsa, s.qha);
+            let (qa_row, qda_row, qsa_row, qha_row) = (s.qa_row, s.qda_row, s.qsa_row, s.qha_row);
+            // Quantize every input row ONCE (`rows`, not the `n_used`-fold slot rows), then gather
+            // the codes and scales into the packed layout by `bucket_rows`: a row's Q8 codes do not
+            // depend on which expert reads it, so each packed row gets the bits the per-slot
+            // `quant_q8_gather` wrote, at a fraction of the rows.
+            let qh_row = qha_row.map(|k| pool[&k].as_ref());
+            rec.quant_q8_with(
                 xb,
-                bucket_rows,
-                pool[&qa].as_ref(),
-                pool[&qda].as_ref(),
-                pool[&qsa].as_ref(),
-                qh,
-                n_pairs,
+                pool[&qa_row].as_ref(),
+                pool[&qda_row].as_ref(),
+                pool[&qsa_row].as_ref(),
+                qh_row,
+                rows,
                 ne,
             );
+            let q = Rounds::ActInt8(if qha.is_some() {
+                crate::precision::Q8_OUTLIER
+            } else {
+                crate::precision::Q8_PLAIN
+            });
+            let gather = QuantRowGather {
+                rec,
+                bucket_rows,
+                n_slots: n_pairs,
+                n_tokens: rows,
+                q,
+            };
+            gather.copy(pool[&qa_row].as_ref(), pool[&qa].as_ref(), ne / 4);
+            gather.copy(pool[&qda_row].as_ref(), pool[&qda].as_ref(), ne / 64);
+            gather.copy(pool[&qsa_row].as_ref(), pool[&qsa].as_ref(), ne / 64);
+            if let (Some(qha_row), Some(qha)) = (qha_row, qha) {
+                gather.copy(pool[&qha_row].as_ref(), pool[&qha].as_ref(), ne / 16);
+            }
+            let qh = qha.map(|k| pool[&k].as_ref());
             let gate_needs_sact = infr_core::tensor::moe_mmq_needs_sact(gdt);
             if i8cm_xp_ok(gdt, ne, gu_width, qh.is_some()) {
                 rec.matmul_i8cm_kq_experts(

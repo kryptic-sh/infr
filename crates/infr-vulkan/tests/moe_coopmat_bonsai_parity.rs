@@ -1,7 +1,8 @@
 //! Live Vulkan GPU parity tests for:
 //! - Cooperative-matrix (`int8` WMMA) `EXPERT_GRID` batched MoE GEMMs (`Q4_K`, `Q6_K` gated
-//!   behind `moe.coopmat_experts`, `MXFP4` gated behind `moe.coopmat_mxfp4`), covering both
-//!   `BM=64` (`_xp`) and `BM=32` (`_xp32`) row tiles and `k % 128 == 64` shapes.
+//!   behind `moe.coopmat_experts`, `MXFP4` gated behind `moe.coopmat_mxfp4`), covering the
+//!   `BM=64` (`_xp`), `BM=32` (`_xp32`) and 16-token (`_xp16`, `moe_mmq.bm16_max_avg_rows`) row
+//!   tiles and `k % 128 == 64` shapes.
 //! - `BN=64` (`-DNARROW_N64`) warp GEMM for `out_f % 128 != 0 && out_f % 64 == 0` dense `Q8_0`
 //!   projections (`native_gemm_warp_q8_0_n64_ag*`, fused `_res`, and `gemm.act_scale=row`
 //!   `_srow`), including the `2880`-wide `gpt-oss-20b` `o_proj` width.
@@ -217,10 +218,14 @@ fn coopmat_expert_grid_matches_cpu_for_q4k_q6k_mxfp4() {
     let cases: &[(DType, &str, usize, usize, usize, &str)] = &[
         // avg_rows = 64*2/4 = 32 > 24 -> BM=64 (_xp)
         (DType::Q4K, "q4k", 256, 256, 64, "native_gemm_i8cm_q4k_xp"),
-        // avg_rows = 16*2/4 = 8 <= 24 -> BM=32 (_xp32)
+        // avg_rows = 16*2/4 = 8 <= 24 -> BM=32 (_xp32), with the 16-row tile pinned off
         (DType::Q4K, "q4k", 256, 256, 16, "native_gemm_i8cm_q4k_xp32"),
+        // avg_rows = 32*2/4 = 16 -> the 16-token tile (_xp16) when `moe_mmq.bm16_max_avg_rows`
+        // admits it (pinned 16 below)
+        (DType::Q4K, "q4k", 256, 256, 32, "native_gemm_i8cm_q4k_xp16"),
         (DType::Q6K, "q6k", 256, 256, 64, "native_gemm_i8cm_q6k_xp"),
         (DType::Q6K, "q6k", 256, 256, 16, "native_gemm_i8cm_q6k_xp32"),
+        (DType::Q6K, "q6k", 256, 256, 32, "native_gemm_i8cm_q6k_xp16"),
         // MXFP4 with k % 128 == 64 (matching gpt-oss-20b 2880 alignment)
         (
             DType::Mxfp4,
@@ -255,6 +260,14 @@ fn coopmat_expert_grid_matches_cpu_for_q4k_q6k_mxfp4() {
             .vulkan
             .tune
             .pin("moe.coopmat_mxfp4", if is_mxfp4 { "true" } else { "false" });
+        cfg.kernels.vulkan.tune.pin(
+            "moe_mmq.bm16_max_avg_rows",
+            if expected_prefix.ends_with("_xp16") {
+                "16"
+            } else {
+                "0"
+            },
+        );
         let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg)))
         else {
             return;
@@ -263,11 +276,18 @@ fn coopmat_expert_grid_matches_cpu_for_q4k_q6k_mxfp4() {
             infr_testkit::note_skip(&"no int8 coopmat on this device");
             return;
         }
+        // The kernel cache key names the build for the device's accumulator layout: RDNA4 takes
+        // the `-DI8CM_GFX12` twin (`kernels/gemm.rs`'s `i8cm_spv!`), whose name carries `_gfx12`.
+        let expected = if be.int8_coopmat_gfx12() {
+            format!("{expected_prefix}_gfx12")
+        } else {
+            expected_prefix.to_string()
+        };
         let (got, want) = run_moe_graph(&be, dt, ne, nff, rows);
         let built = be.built_kernel_names();
         assert!(
-            built.iter().any(|k| k.starts_with(expected_prefix)),
-            "{tag} rows={rows}: expected {expected_prefix}* to dispatch, built={built:?}"
+            built.contains(&expected.as_str()),
+            "{tag} rows={rows}: expected {expected} to dispatch, built={built:?}"
         );
         let err = rel_l2(&got, &want);
         eprintln!("coopmat EXPERT_GRID {tag} {ne}x{nff} rows={rows}: rel_l2={err:.6e}");

@@ -3,6 +3,26 @@
 
 use super::*;
 
+/// The mean rows per active expert the batched expert GEMM tile thresholds compare against:
+/// `rows * n_used / n_expert` (integer division; sum(counts) == rows·n_used == n_pairs spread
+/// evenly is the EXACT mean, not a bound).
+pub(super) fn moe_mmq_avg_rows(rows: usize, n_expert: usize, n_used: usize) -> usize {
+    rows.saturating_mul(n_used) / n_expert.max(1)
+}
+
+/// Whether the mean rows per active expert is at or below `moe_mmq.bm16_max_avg_rows` (`0`
+/// disables the 16-row tile). Callers apply it only for a kernel family that has a 16-row build
+/// (`native_gemm_i8cm_kq_xp16_ok` here), since the tile is a row-tile switch only.
+pub(super) fn moe_mmq_bm16_ok(
+    t: &crate::tuning::Tuning,
+    rows: usize,
+    n_expert: usize,
+    n_used: usize,
+) -> bool {
+    t.moe_mmq_bm16_max_avg_rows > 0
+        && moe_mmq_avg_rows(rows, n_expert, n_used) <= t.moe_mmq_bm16_max_avg_rows
+}
+
 /// `matmul_mmq_experts`' BM=64 → BM=32 row-tile and BN=64 → BN=128 column-tile selection,
 /// governed by `moe_mmq.{bm32_max_avg_rows, wide_bn_max_k, wide_bn_small_tile}` (defaults 24,
 /// 1024, true). Returns `(small_tile, wide_bn)`.
@@ -15,7 +35,7 @@ pub(super) fn moe_mmq_tile_choice(
     n_expert: usize,
     n_used: usize,
 ) -> (bool, bool) {
-    let avg_rows = rows.saturating_mul(n_used) / n_expert.max(1);
+    let avg_rows = moe_mmq_avg_rows(rows, n_expert, n_used);
     let small_tile = t.moe_mmq_bm32_max_avg_rows > 0 && avg_rows <= t.moe_mmq_bm32_max_avg_rows;
     let wide_bn_ok = if small_tile {
         t.moe_mmq_wide_bn_small_tile

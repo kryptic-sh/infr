@@ -10,7 +10,9 @@ use super::*;
 /// gate/up rows within an expert all the same vector so every 32-element activation block is
 /// constant and no block splits (the plain and outlier quantizers then write identical
 /// `qa`/`dact`/`sact` bits). Require bit-identical output, and that the fused kernel is built
-/// only on the fused backend while `quant_q8_hi` is built only on the reference backend.
+/// only on the fused backend while the two-step reference runs the gate/up row quantize plus a
+/// separate down quantize (`quant_q8_hi`; the fused path runs only the one hoisted gate/up
+/// `quant_q8`).
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
 fn moe_ffn_batched_fused_act_q8_matches_outlier_reference_bit_for_bit() {
@@ -80,110 +82,147 @@ fn moe_ffn_batched_fused_act_q8_matches_outlier_reference_bit_for_bit() {
     );
     let x: Vec<f32> = (0..rows * ne).map(|i| f(i, 0.11) * 0.1 + 0.05).collect();
     let clamp = Some(infr_core::graph::SwigluClamp::PreAct(1.5f32));
+    /// The run's output bits, the kernels it built, and the execute's captured dispatch grids
+    /// (`recorder::capture_test_grids`), which count the quantize dispatches per forward.
+    type RunResult = (Vec<u32>, Vec<&'static str>, crate::recorder::TestGrids);
 
-    let run =
-        |be_: &VulkanBackend, fused: bool, act: Activation| -> (Vec<u32>, Vec<&'static str>) {
-            let mut g = Graph::new();
-            let xi = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
-            let ri = g.weight(TensorDesc::new(vec![n_expert, ne], DType::Q8_0));
-            let gu_width = if fused { 2 * nff } else { nff };
-            let gi = g.weight(TensorDesc::new(vec![n_expert, gu_width, ne], DType::Q8_0));
-            let ui = if fused {
-                gi
-            } else {
-                g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0))
-            };
-            let di = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q4K));
-            let yi = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
-            g.push(Op::MoeFfn {
-                x: xi,
-                router_x: xi,
-                router: ri,
-                gate_exps: gi,
-                up_exps: ui,
-                down_exps: di,
-                in_scale: None,
-                down_scale: None,
-                fused_gate_up: fused,
-                dst: yi,
-                ne: ne as u32,
-                n_expert: n_expert as u32,
-                n_used: n_used as u32,
-                n_ff_exp: nff as u32,
-                scale: 1.0,
-                act,
-                gating: infr_core::graph::MoeGating::Softmax,
-                norm_w: true,
-                weight_before: false,
-                ep_band: None,
-                exp_probs_b: None,
-                router_b: None,
-                gate_exps_b: None,
-                up_exps_b: None,
-                down_exps_b: None,
-                n_expert_groups: 0,
-                n_expert_groups_used: 0,
-                swiglu_clamp: clamp,
-                expert_ids: None,
-                ungated: false,
-                router_ne: 0,
-            });
-            let mk = |bytes: &[u8], usage| {
-                let b = be_.alloc(bytes.len(), usage).unwrap();
-                be_.upload(b.as_ref(), bytes).unwrap();
-                b
-            };
-            let xb = mk(bytemuck::cast_slice(&x), BufferUsage::Activations);
-            let rb = mk(&rq, BufferUsage::Weights);
-            let gb = mk(
-                if fused { &fused_guq } else { &split_gq },
-                BufferUsage::Weights,
-            );
-            let db = mk(&dq, BufferUsage::Weights);
-            let yb = be_.alloc(rows * ne * 4, BufferUsage::Activations).unwrap();
-            let plan = be_.compile(&g).unwrap();
-            let mut bind = Bindings::new();
-            bind.bind(xi, xb.as_ref());
-            bind.bind(ri, rb.as_ref());
-            bind.bind(gi, gb.as_ref());
-            let ub = if fused {
-                None
-            } else {
-                Some(mk(&split_uq, BufferUsage::Weights))
-            };
-            if let Some(ub) = &ub {
-                bind.bind(ui, ub.as_ref());
-            }
-            bind.bind(di, db.as_ref());
-            bind.bind(yi, yb.as_ref());
-            be_.execute(plan.as_ref(), &bind).unwrap();
-            let mut got = vec![0f32; rows * ne];
-            be_.download(yb.as_ref(), bytemuck::cast_slice_mut(&mut got))
-                .unwrap();
-            assert!(got.iter().all(|v| v.is_finite()));
-            assert!(got.iter().any(|&v| v != 0.0));
-            (
-                got.iter().map(|v| v.to_bits()).collect(),
-                be_.built_kernel_names(),
-            )
+    let run = |be_: &VulkanBackend, fused: bool, act: Activation| -> RunResult {
+        let mut g = Graph::new();
+        let xi = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+        let ri = g.weight(TensorDesc::new(vec![n_expert, ne], DType::Q8_0));
+        let gu_width = if fused { 2 * nff } else { nff };
+        let gi = g.weight(TensorDesc::new(vec![n_expert, gu_width, ne], DType::Q8_0));
+        let ui = if fused {
+            gi
+        } else {
+            g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q8_0))
         };
+        let di = g.weight(TensorDesc::new(vec![n_expert, ne, nff], DType::Q4K));
+        let yi = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+        g.push(Op::MoeFfn {
+            x: xi,
+            router_x: xi,
+            router: ri,
+            gate_exps: gi,
+            up_exps: ui,
+            down_exps: di,
+            in_scale: None,
+            down_scale: None,
+            fused_gate_up: fused,
+            dst: yi,
+            ne: ne as u32,
+            n_expert: n_expert as u32,
+            n_used: n_used as u32,
+            n_ff_exp: nff as u32,
+            scale: 1.0,
+            act,
+            gating: infr_core::graph::MoeGating::Softmax,
+            norm_w: true,
+            weight_before: false,
+            ep_band: None,
+            exp_probs_b: None,
+            router_b: None,
+            gate_exps_b: None,
+            up_exps_b: None,
+            down_exps_b: None,
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+            swiglu_clamp: clamp,
+            expert_ids: None,
+            ungated: false,
+            router_ne: 0,
+        });
+        let mk = |bytes: &[u8], usage| {
+            let b = be_.alloc(bytes.len(), usage).unwrap();
+            be_.upload(b.as_ref(), bytes).unwrap();
+            b
+        };
+        let xb = mk(bytemuck::cast_slice(&x), BufferUsage::Activations);
+        let rb = mk(&rq, BufferUsage::Weights);
+        let gb = mk(
+            if fused { &fused_guq } else { &split_gq },
+            BufferUsage::Weights,
+        );
+        let db = mk(&dq, BufferUsage::Weights);
+        let yb = be_.alloc(rows * ne * 4, BufferUsage::Activations).unwrap();
+        let plan = be_.compile(&g).unwrap();
+        let mut bind = Bindings::new();
+        bind.bind(xi, xb.as_ref());
+        bind.bind(ri, rb.as_ref());
+        bind.bind(gi, gb.as_ref());
+        let ub = if fused {
+            None
+        } else {
+            Some(mk(&split_uq, BufferUsage::Weights))
+        };
+        if let Some(ub) = &ub {
+            bind.bind(ui, ub.as_ref());
+        }
+        bind.bind(di, db.as_ref());
+        bind.bind(yi, yb.as_ref());
+        // Capture the execute's own dispatches: the fused path must quantize only the gate/up
+        // input rows (one `quant_q8`), the two-step reference the down input as well.
+        let ((), grids) =
+            crate::recorder::capture_test_grids(|| be_.execute(plan.as_ref(), &bind).unwrap());
+        let mut got = vec![0f32; rows * ne];
+        be_.download(yb.as_ref(), bytemuck::cast_slice_mut(&mut got))
+            .unwrap();
+        assert!(got.iter().all(|v| v.is_finite()));
+        assert!(got.iter().any(|&v| v != 0.0));
+        (
+            got.iter().map(|v| v.to_bits()).collect(),
+            be_.built_kernel_names(),
+            grids,
+        )
+    };
 
     for (act, fused, expect) in [
         (Activation::Silu, false, "silu_mul_q8"),
         (Activation::Silu, true, "silu_mul_fused_q8"),
         (Activation::Gelu, true, "gelu_mul_fused_q8"),
     ] {
-        let (on_bits, k_on) = run(&be_on, fused, act);
-        let (off_bits, k_off) = run(&be_off, fused, act);
+        let (on_bits, k_on, g_on) = run(&be_on, fused, act);
+        let (off_bits, k_off, g_off) = run(&be_off, fused, act);
         assert!(
             k_off.contains(&expect),
             "{expect}: fused path (hi off) did not build {expect}: {k_off:?}"
         );
-        assert!(
-            !k_off
+        let quant = |grids: &[(&str, [u32; 3])], k: &str| {
+            grids.iter().filter(|(name, _)| *name == k).count()
+        };
+        let quant_dispatches = |grids: &[(&str, [u32; 3])]| {
+            grids
                 .iter()
-                .any(|k| *k == "quant_q8" || *k == "quant_q8_hi"),
-            "{expect}: fused path still built a separate down quantizer: {k_off:?}"
+                .filter(|(name, _)| name.starts_with("quant_q8"))
+                .count()
+        };
+        assert_eq!(
+            quant_dispatches(&g_off),
+            1,
+            "{expect}: the fused path must run one quantize dispatch (the hoisted gate/up row \
+             quantize), not a second one over the down input: {g_off:?}"
+        );
+        assert_eq!(
+            quant(&g_off, "quant_q8"),
+            1,
+            "{expect}: the fused path's one quantize is the plain gate/up row quantizer: {g_off:?}"
+        );
+        assert_eq!(
+            quant(&g_off, "quant_q8_hi"),
+            0,
+            "{expect}: the fused path (hi off) ran an outlier quantizer: {g_off:?}"
+        );
+        assert_eq!(
+            quant_dispatches(&g_on),
+            2,
+            "{expect}: the two-step reference runs the gate/up row quantize and a separate down \
+             input quantize: {g_on:?}"
+        );
+        assert_eq!(
+            quant(&g_on, "quant_q8_hi"),
+            1,
+            "{expect}: the two-step reference's down quantize should take the outlier quantizer \
+             (Q4_K down has an outlier build): {g_on:?}"
         );
         assert!(
             k_on.contains(&"quant_q8_hi"),
@@ -202,7 +241,8 @@ fn moe_ffn_batched_fused_act_q8_matches_outlier_reference_bit_for_bit() {
 
 /// The paged batched arm (`paged_batched_ffn`) fuses the activation's Q8 output quantization the
 /// same way: with a plain down bank and split SiLU, it builds `silu_mul_q8` and not `silu_mul`,
-/// and skips the separate `quant_q8` over `ae` (the gate/up input still runs `quant_q8_gather`).
+/// and skips the separate `quant_q8` over `ae` (the gate/up input still runs the fused
+/// `quant_q8_gather`).
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
 fn paged_batched_ffn_fuses_act_q8() {

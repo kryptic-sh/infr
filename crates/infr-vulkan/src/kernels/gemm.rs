@@ -1254,24 +1254,31 @@ pub fn native_gemm_warp_on(t: &crate::tuning::Tuning, dtype: infr_core::DType) -
 
 /// SPIR-V (kernel-cache name + words) for the int8 cooperative-matrix batched-MoE `EXPERT_GRID`
 /// GEMM (`native_gemm_i8cm_kq.comp -DEXPERT_GRID`) for `Q4_K`, `Q6_K`, and `MXFP4`, in the build
-/// matching `layout` (`BT=64, BW=64, BKS=2` when `!small_tile`; `BT=32, BW=64, BKS=2` when
-/// `small_tile`).
+/// matching `layout` and the token tile `tile`: `64` (`BT=64, BW=64, BKS=2`), `32` (`BT=32`) or
+/// `16` (`BT=16`, `_xp16` on `Q4_K`/`Q6_K` only).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_gemm_i8cm_kq_xp_spv(
     dtype: infr_core::DType,
-    small_tile: bool,
+    tile: usize,
     layout: I8cmLayout,
 ) -> Option<(&'static str, &'static [u32])> {
     use infr_core::DType::{Mxfp4, Q4K, Q6K};
-    Some(match (dtype, small_tile) {
-        (Q4K, false) => i8cm_spv!(layout, "native_gemm_i8cm_q4k_xp"),
-        (Q4K, true) => i8cm_spv!(layout, "native_gemm_i8cm_q4k_xp32"),
-        (Q6K, false) => i8cm_spv!(layout, "native_gemm_i8cm_q6k_xp"),
-        (Q6K, true) => i8cm_spv!(layout, "native_gemm_i8cm_q6k_xp32"),
-        (Mxfp4, false) => i8cm_spv!(layout, "native_gemm_i8cm_mxfp4_xp"),
-        (Mxfp4, true) => i8cm_spv!(layout, "native_gemm_i8cm_mxfp4_xp32"),
+    Some(match (dtype, tile) {
+        (Q4K, 64) => i8cm_spv!(layout, "native_gemm_i8cm_q4k_xp"),
+        (Q4K, 32) => i8cm_spv!(layout, "native_gemm_i8cm_q4k_xp32"),
+        (Q4K, 16) => i8cm_spv!(layout, "native_gemm_i8cm_q4k_xp16"),
+        (Q6K, 64) => i8cm_spv!(layout, "native_gemm_i8cm_q6k_xp"),
+        (Q6K, 32) => i8cm_spv!(layout, "native_gemm_i8cm_q6k_xp32"),
+        (Q6K, 16) => i8cm_spv!(layout, "native_gemm_i8cm_q6k_xp16"),
+        (Mxfp4, 64) => i8cm_spv!(layout, "native_gemm_i8cm_mxfp4_xp"),
+        (Mxfp4, 32) => i8cm_spv!(layout, "native_gemm_i8cm_mxfp4_xp32"),
         _ => return None,
     })
+}
+
+/// Whether the int8 cooperative-matrix batched-MoE GEMM has a 16-token tile (`_xp16`) for `dtype`.
+pub fn native_gemm_i8cm_kq_xp16_ok(dtype: infr_core::DType) -> bool {
+    matches!(dtype, infr_core::DType::Q4K | infr_core::DType::Q6K)
 }
 
 /// Whether `native_gemm_i8cm_kq` has an `EXPERT_GRID` build for `dtype`, and the block alignment

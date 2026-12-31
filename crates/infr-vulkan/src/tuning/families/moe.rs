@@ -113,6 +113,20 @@ pub(super) const PARAMS: &[Param] = &[
     },
     Param {
         family: "moe_mmq",
+        name: "bm16_max_avg_rows",
+        kind: Kind::Host,
+        ty: uint(0, 256),
+        axis: Axis::None,
+        doc: "max average rows per active expert (rows * n_used / n_expert) selecting the 16-row \
+              tile (_xp16) over the BM=32/64 tiles on the batched MoE expert GEMMs that carry one \
+              (the int8 coopmat Q4_K/Q6_K expert_grid GEMM; 0 disables the 16-row tile)",
+        rule: "0",
+        default: |_, _| Value::Uint(0),
+        get: |t, _| Value::Uint(t.moe_mmq_bm16_max_avg_rows as u64),
+        set: |t, _, v| t.moe_mmq_bm16_max_avg_rows = v.usize(),
+    },
+    Param {
+        family: "moe_mmq",
         name: "wide_bn_max_k",
         kind: Kind::Host,
         ty: uint(0, 65536),

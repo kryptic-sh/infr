@@ -182,7 +182,7 @@ pub(super) fn small_m_ffn(
     // AND tiny prefill chunks like `pp4`): the batched path (`batched`) pays a near-fixed
     // per-ACTIVE-expert cost — its tiled GEMM streams that expert's FULL weight bank no
     // matter how few rows use it (inherent to any approach — the weight has to be read
-    // once if the expert is used at all), but ALSO pays quant_q8_gather + bucket
+    // once if the expert is used at all), but ALSO pays the Q8 row quantize + gather + bucket
     // count/scan/scatter and a 64-row-tile GEMM that computes 60+ garbage rows when only
     // 1-8 are real. For a handful of tokens that overhead dominates. Instead: one dispatch
     // per stage computes ALL `rows*n_used` (token, expert) pairs' id-indexed GEMVs

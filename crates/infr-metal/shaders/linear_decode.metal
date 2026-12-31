@@ -751,14 +751,19 @@ constant uint kpow3_tq1[6] = {1u, 3u, 9u, 27u, 81u, 243u};
     }
 
 // NATIVE Q8_0 block (34 B / 32 elems): [f16 d][32 x i8]. 8.5 bpw streamed vs the factored
-// form's ~10.2 (codes + scm + dd) — the decode GEMV is bound on exactly this stream. 34 % 4 != 0,
-// so d assembles from bytes and the quants are char loads (same convention as Q6_K's byte loads).
+// form's ~10.2 (codes + scm + dd) — the decode GEMV is bound on exactly this stream. 34 % 4 != 0
+// but 34 % 2 == 0 (and buffer/row offsets are block-aligned), so d and the quants use 2-byte
+// aligned ushort loads unpacked via char2.
 // wk = d * q, the exact dequantize_q8_0 product.
 #define DEC16_Q8_0(wk)                                                                            \
-    device const uchar* blk = codes + (ulong)(bi >> 1) * 34ul;                                    \
-    float d = (float)as_type<half>((ushort)(blk[0] | ((ushort)blk[1] << 8)));                     \
-    device const char* qs = (device const char*)(blk + 2u + (bi & 1u) * 16u);                     \
-    for (uint k = 0; k < 16u; k++) wk[k] = d * (float)qs[k];
+    device const ushort* b16 = (device const ushort*)(codes + (ulong)(bi >> 1) * 34ul);           \
+    float d = (float)as_type<half>(b16[0]);                                                       \
+    device const ushort* qs16 = b16 + 1u + (bi & 1u) * 8u;                                        \
+    for (uint k = 0; k < 8u; k++) {                                                               \
+        char2 q = as_type<char2>(qs16[k]);                                                        \
+        wk[2u * k] = d * (float)q.x;                                                              \
+        wk[2u * k + 1u] = d * (float)q.y;                                                         \
+    }
 
 // NATIVE Q5_0 block (22 B / 32 elems): [f16 d][4 B qh][16 B nibbles]. 5.5 bpw streamed vs the
 // factored form's ~8.6 (5-bit codes land in the 6-bit packing + scm + dd) — gemma Q4_K_M ships
@@ -767,19 +772,25 @@ constant uint kpow3_tq1[6] = {1u, 3u, 9u, 27u, 81u, 243u};
 // qs[e-16] plus bit e of qh. Value = d * (q - 16) — every intermediate is exact in f32, so it
 // matches the dequant reference bit-for-bit.
 #define DEC16_Q5_0(wk)                                                                            \
-    device const uchar* blk = codes + (ulong)(bi >> 1) * 22ul;                                    \
-    float d = (float)as_type<half>((ushort)(blk[0] | ((ushort)blk[1] << 8)));                     \
-    uint qh = (uint)blk[2] | ((uint)blk[3] << 8) | ((uint)blk[4] << 16) | ((uint)blk[5] << 24);   \
-    device const uchar* qs = blk + 6u;                                                            \
+    device const ushort* b16 = (device const ushort*)(codes + (ulong)(bi >> 1) * 22ul);           \
+    float d = (float)as_type<half>(b16[0]);                                                       \
+    uint qh = (uint)b16[1] | ((uint)b16[2] << 16);                                                \
+    device const ushort* qs16 = b16 + 3u;                                                         \
     if ((bi & 1u) == 0u) {                                                                        \
-        for (uint k = 0; k < 16u; k++) {                                                          \
-            uint q = (uint)(qs[k] & 0x0Fu) | (((qh >> k) << 4) & 0x10u);                          \
-            wk[k] = d * ((float)q - 16.0f);                                                       \
+        for (uint k = 0; k < 8u; k++) {                                                           \
+            uchar2 qb = as_type<uchar2>(qs16[k]);                                                 \
+            uint q0 = (uint)(qb.x & 0x0Fu) | (((qh >> (2u * k)) << 4) & 0x10u);                   \
+            uint q1 = (uint)(qb.y & 0x0Fu) | (((qh >> (2u * k + 1u)) << 4) & 0x10u);              \
+            wk[2u * k] = d * ((float)q0 - 16.0f);                                                 \
+            wk[2u * k + 1u] = d * ((float)q1 - 16.0f);                                            \
         }                                                                                         \
     } else {                                                                                      \
-        for (uint k = 0; k < 16u; k++) {                                                          \
-            uint q = (uint)(qs[k] >> 4) | ((qh >> (k + 12u)) & 0x10u);                            \
-            wk[k] = d * ((float)q - 16.0f);                                                       \
+        for (uint k = 0; k < 8u; k++) {                                                           \
+            uchar2 qb = as_type<uchar2>(qs16[k]);                                                 \
+            uint q0 = (uint)(qb.x >> 4) | ((qh >> (2u * k + 12u)) & 0x10u);                       \
+            uint q1 = (uint)(qb.y >> 4) | ((qh >> (2u * k + 13u)) & 0x10u);                       \
+            wk[2u * k] = d * ((float)q0 - 16.0f);                                                 \
+            wk[2u * k + 1u] = d * ((float)q1 - 16.0f);                                            \
         }                                                                                         \
     }
 
@@ -789,19 +800,25 @@ constant uint kpow3_tq1[6] = {1u, 3u, 9u, 27u, 81u, 243u};
 // Bit-for-bit dequantize_row_q5_1 / vec_dot_q5_1_32_batch_scalar
 // (crates/infr-cpu/src/kernels/block32/q5_1.rs).
 #define DEC16_Q5_1(wk)                                                                            \
-    device const uchar* blk = codes + (ulong)(bi >> 1) * 24ul;                                    \
-    float d = (float)as_type<half>((ushort)(blk[0] | ((ushort)blk[1] << 8)));                     \
-    float mn = (float)as_type<half>((ushort)(blk[2] | ((ushort)blk[3] << 8)));                    \
-    uint qh = (uint)blk[4] | ((uint)blk[5] << 8) | ((uint)blk[6] << 16) | ((uint)blk[7] << 24);   \
-    device const uchar* qs = blk + 8u;                                                            \
+    device const ushort* b16 = (device const ushort*)(codes + (ulong)(bi >> 1) * 24ul);           \
+    float d = (float)as_type<half>(b16[0]);                                                       \
+    float mn = (float)as_type<half>(b16[1]);                                                      \
+    uint qh = (uint)b16[2] | ((uint)b16[3] << 16);                                                \
+    device const ushort* qs16 = b16 + 4u;                                                         \
     if ((bi & 1u) == 0u) {                                                                        \
-        for (uint k = 0; k < 16u; k++) {                                                          \
-            uint q = (uint)(qs[k] & 0x0Fu) | (((qh >> k) << 4) & 0x10u);                          \
-            wk[k] = d * (float)q + mn;                                                            \
+        for (uint k = 0; k < 8u; k++) {                                                           \
+            uchar2 qb = as_type<uchar2>(qs16[k]);                                                 \
+            uint q0 = (uint)(qb.x & 0x0Fu) | (((qh >> (2u * k)) << 4) & 0x10u);                   \
+            uint q1 = (uint)(qb.y & 0x0Fu) | (((qh >> (2u * k + 1u)) << 4) & 0x10u);              \
+            wk[2u * k] = d * (float)q0 + mn;                                                      \
+            wk[2u * k + 1u] = d * (float)q1 + mn;                                                 \
         }                                                                                         \
     } else {                                                                                      \
-        for (uint k = 0; k < 16u; k++) {                                                          \
-            uint q = (uint)(qs[k] >> 4) | ((qh >> (k + 12u)) & 0x10u);                            \
-            wk[k] = d * (float)q + mn;                                                            \
+        for (uint k = 0; k < 8u; k++) {                                                           \
+            uchar2 qb = as_type<uchar2>(qs16[k]);                                                 \
+            uint q0 = (uint)(qb.x >> 4) | ((qh >> (2u * k + 12u)) & 0x10u);                       \
+            uint q1 = (uint)(qb.y >> 4) | ((qh >> (2u * k + 13u)) & 0x10u);                       \
+            wk[2u * k] = d * (float)q0 + mn;                                                      \
+            wk[2u * k + 1u] = d * (float)q1 + mn;                                                 \
         }                                                                                         \
     }

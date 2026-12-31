@@ -192,6 +192,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [A paged MoE model could run its one replay plan statically](replay-only-static.md)
 - [The run decode is not fully checked off AMD Windows](run-decode-other-drivers.md)
 - [PRs 105 to 107 as tuning parameters: what is still open](rx580-pr-parameters-open.md)
+- [S9 device-resident step loop: parked experiment on `hrdr/s9-device-step-loop`](s9-device-step-loop-parked.md)
 - [The codebase audit's deferred findings](shader-audit-leftovers.md)
 - [Whether to replace GLSL as the shader language](shader-language-question.md)
 - [Loose ends of the shared `VkInstance`](shared-instance-loose-ends.md)
@@ -301,6 +302,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Metal's prefill levers, in order, once a Mac can measure them](metal-prefill-levers.md)
 - [Metal: what the slice written without a Mac left](metal-replay-leftovers.md)
 - [Metal's notice for untimed replays awaits macOS CI execution](metal-replay-notice.md)
+- [Metal S2 `dg_eb_sample` stats port: parked experiment on `hrdr/metal-s2-eb-sample-stats`](metal-s2-eb-sample-stats-parked.md)
 - [Measure what the MSL front end costs a real launch](metal-shader-front-end-cost.md)
 - [Metal shaders and tests: what the 2026-11-12 read left](metal-shader-read-leftovers.md)
 

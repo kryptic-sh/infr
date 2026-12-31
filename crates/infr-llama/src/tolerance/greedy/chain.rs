@@ -94,7 +94,8 @@ pub(super) fn chain_verdict(
         failures.push(format!(
             "the backend declined {} chains of the production generation: at the pace of its KV \
              cache no two steps fitted one submit (a step over 250 ms, one slowed by other work, or \
-             a cache more than twice as deep as when its last step was timed)",
+             a cache too deep for its last timed step to speak for: PACE_REACH and PACE_MIN_DEPTH in \
+             infr-vulkan's pacing.rs)",
             t.chain_declined
         ));
     }
@@ -289,7 +290,7 @@ mod tests {
         let fs = failures(chain_verdict(&t, true, GREEDY_STEPS, CHAIN, GREEDY_STEPS));
         assert_eq!(fs.len(), 1, "{fs:?}");
         assert!(fs[0].contains("declined 1 chains"), "{fs:?}");
-        for cause in ["250 ms", "other work", "twice as deep"] {
+        for cause in ["250 ms", "other work", "PACE_REACH"] {
             assert!(fs[0].contains(cause), "{cause}: {fs:?}");
         }
     }

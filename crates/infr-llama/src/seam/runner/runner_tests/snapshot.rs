@@ -290,7 +290,9 @@ fn a_greedy_tail_ends_on_a_single_step_after_its_chains_vulkan() {
     let t = model
         .greedy_tail_vulkan(|_| {}, &Q35_FIRST, 2 * asked + 1)
         .expect("the generation");
-    // The run's own bound, not a fresh backend's: a cap can arm on the generation's forwards.
+    // The run's own bound, not a fresh backend's: a cap can arm on the generation's forwards, and
+    // the pace of its KV cache can cut a chain to fewer steps. Where the pace allows no two steps
+    // the chain is declined, which leaves this bound alone and fails below.
     if let Some(allowed) = t.chain_allowed.filter(|&allowed| allowed < asked) {
         infr_testkit::note_skip(&format!(
             "the run allowed a decode chain of {allowed}, under the {asked} asked"

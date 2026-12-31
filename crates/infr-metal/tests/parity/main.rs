@@ -15,6 +15,7 @@ use infr_testkit::lcg_bytes;
 use std::sync::Arc;
 
 mod attention;
+mod attention_decode_split;
 mod attention_kv;
 mod compress_pool;
 mod decode_tape;

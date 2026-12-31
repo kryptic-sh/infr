@@ -21,7 +21,7 @@ use exec_source::{exec_files, exec_src};
 /// `max_total_threads_per_threadgroup()`. A new read
 /// site is a new cap check, which [`cap_checked_kernels`] must list: the count moving fails the
 /// test, so the list cannot silently fall behind the executor.
-const CAP_READ_SITES: usize = 37;
+const CAP_READ_SITES: usize = 39;
 
 /// The kernels whose pipeline cap the executor reads, each with the threads it needs. The need is
 /// what the executor compares against, so a `SHORT` kernel is one the executor refuses to launch,
@@ -75,6 +75,9 @@ fn cap_checked_kernels() -> Vec<(String, u64)> {
             add(format!("attnvec_dyn_{kv}_hd{hd}"), attn_threads(hd));
         }
     }
+    add("attnvec_split_f16kv_hd256".into(), 256);
+    add("attnvec_dyn_split_f16kv_hd256".into(), 256);
+    add("attnvec_split_reduce_f32".into(), 32);
     for hd in [64u32, 128, 256] {
         add(format!("attnflash2_f16kv_hd{hd}"), 128);
     }

@@ -1678,6 +1678,262 @@ template [[host_name("attnvec_dyn_f16kv_hd128")]] kernel attnvec_dyn_t attnvec_d
 template [[host_name("attnvec_f16kv_hd256")]]     kernel attnvec_t     attnvec_f16kv_t<256, 16>;
 template [[host_name("attnvec_dyn_f16kv_hd256")]] kernel attnvec_dyn_t attnvec_dyn_f16kv_t<256, 16>;
 
+// ---- Multi-threadgroup split-KV decode attention for under-subscribed f16 hd=256 launches.
+// Single-row models with few query heads (e.g. 4 or 8) launch too few threadgroups in
+// `attnvec_f16kv_hd256` to fill Apple Silicon GPUs. Splitting the live 32-key KV blocks across
+// `n_splits` threadgroups per head raises occupancy while keeping `o_reg` in registers inside the
+// KV loop (writing `so_m` only once at the end for the NSG merge). Empty splits write `(-inf, 0)`
+// to `partial_ml` and skip `partial_o`; `attnvec_split_reduce_f32` merges the non-empty splits.
+struct AttnVecSplitParams {
+    uint rows;
+    uint kv_len;
+    uint n_head;
+    uint n_kv;
+    uint head_dim;
+    float scale;
+    uint window;
+    uint pos;
+    uint cap_rows;
+    uint n_splits;
+};
+
+template<uint hd, uint NSG>
+inline void attnvec_split_body(device const float* q,
+                               device const half*  k,
+                               device const half*  v,
+                               device float*       partial_o,
+                               device float*       partial_ml,
+                               constant AttnVecSplitParams& p,
+                               uint abs, uint kvl,
+                               threadgroup float* sq,
+                               threadgroup float* ssc,
+                               threadgroup float* so_m,
+                               uint3  tgpig,
+                               ushort sgitg,
+                               ushort tiisg) {
+    constexpr uint C = 32u, NE = 4u, NL = 32u / NE;
+    constexpr uint hd4 = hd / 4u;
+    constexpr uint NI = hd4 / NL;
+
+    uint split = tgpig.x % p.n_splits;
+    uint h     = tgpig.x / p.n_splits;
+    uint kvh   = h / (p.n_head / p.n_kv);
+    uint lo    = (p.window > 0u && abs + 1u > p.window) ? (abs + 1u - p.window) : 0u;
+    uint first_blk  = lo / C;
+    uint last_blk   = abs / C;
+    uint total_blks = last_blk - first_blk + 1u;
+    uint b0 = first_blk + (uint)(((ulong)total_blks * split) / p.n_splits);
+    uint b1 = first_blk + (uint)(((ulong)total_blks * (split + 1u)) / p.n_splits);
+    if (b0 >= b1) {
+        if (sgitg == 0u && tiisg == 0u) {
+            ulong ml_idx = ((ulong)split * p.n_head + h) * 2u;
+            partial_ml[ml_idx + 0u] = -INFINITY;
+            partial_ml[ml_idx + 1u] = 0.0f;
+        }
+        return;
+    }
+
+    uint tx = tiisg % NL, ty = tiisg / NL;
+    {
+        device const float4* q4 = (device const float4*)(q + (ulong)h * hd);
+        threadgroup float4* sq4 = (threadgroup float4*)sq;
+        for (uint i = sgitg * 32u + tiisg; i < hd4; i += NSG * 32u) sq4[i] = q4[i];
+    }
+    threadgroup float* ss = ssc + sgitg * C;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Match attnvec_body's -MAXFLOAT/2 floor so a NaN in every valid score of a
+    // simdgroup's first live block stays in exp(s - M) instead of being dropped
+    // by simd_max while M stays -INFINITY.
+    float S = 0.0f, M = -MAXFLOAT / 2;
+    float4 o_reg[NI];
+    for (uint ii = 0u; ii < NI; ii++) o_reg[ii] = float4(0.0f);
+
+    device const half4* k4 = (device const half4*)k;
+    device const half4* v4 = (device const half4*)v;
+    threadgroup const float4* sq4 = (threadgroup const float4*)sq;
+    uint ic_end = b1 * C;
+
+    for (uint ic = (b0 + sgitg) * C; ic < ic_end; ic += NSG * C) {
+        {
+            float mqk[C / NE];
+            for (uint cc = 0u; cc < C / NE; cc++) {
+                uint rc = min(ic + NE * cc + ty, kvl - 1u);
+                uint rr = attn_kv_row(rc, p.cap_rows);
+                device const half4* pk = k4 + ((ulong)rr * p.n_kv + kvh) * hd4;
+                float acc = 0.0f;
+                for (uint ii = 0u; ii < NI; ii++)
+                    acc += dot(float4(pk[ii * NL + tx]), sq4[ii * NL + tx]);
+                acc += simd_shuffle_down(acc, 4);
+                acc += simd_shuffle_down(acc, 2);
+                acc += simd_shuffle_down(acc, 1);
+                mqk[cc] = simd_shuffle(acc, NL * ty);
+            }
+            ss[NE * tx + ty] = mqk[tx];
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+
+        {
+            float s = ss[tiisg] * p.scale;
+            uint jkv = ic + tiisg;
+            bool valid = (jkv >= lo) && (jkv <= abs);
+            float m = M;
+            M = simd_max(max(M, valid ? s : -MAXFLOAT / 2));
+            float ms = exp(m - M);
+            float vs = valid ? exp(s - M) : 0.0f;
+            S = S * ms + simd_sum(vs);
+            ss[tiisg] = vs;
+            if (ty == 0u) {
+                for (uint ii = 0u; ii < NI; ii++) o_reg[ii] *= ms;
+            }
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+
+        // Skip V loads when `pw == 0` so a non-finite V under a masked key never contaminates O.
+        {
+            float4 lov[NI];
+            for (uint ii = 0u; ii < NI; ii++) lov[ii] = float4(0.0f);
+            for (uint cc = 0u; cc < C / NE; cc++) {
+                float pw = ss[NE * cc + ty];
+                if (pw != 0.0f) {
+                    uint rc = min(ic + NE * cc + ty, kvl - 1u);
+                    uint rr = attn_kv_row(rc, p.cap_rows);
+                    device const half4* pv = v4 + ((ulong)rr * p.n_kv + kvh) * hd4;
+                    for (uint ii = 0u; ii < NI; ii++)
+                        lov[ii] += float4(pv[ii * NL + tx]) * pw;
+                }
+            }
+            for (uint ii = 0u; ii < NI; ii++) {
+                lov[ii] += simd_shuffle_down(lov[ii], 16);
+                lov[ii] += simd_shuffle_down(lov[ii], 8);
+                if (ty == 0u) o_reg[ii] += lov[ii];
+            }
+        }
+    }
+
+    if (tiisg == 0u) { ss[0] = S; ss[1] = M; }
+    if (ty == 0u) {
+        threadgroup float4* so4 = (threadgroup float4*)so_m + sgitg * hd4;
+        for (uint ii = 0u; ii < NI; ii++) so4[ii * NL + tx] = o_reg[ii];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (sgitg == 0u) {
+        float gm = -INFINITY;
+        for (uint sg = 0u; sg < NSG; sg++) {
+            float ls = ssc[sg * C + 0u];
+            float ms = ssc[sg * C + 1u];
+            if (ls != 0.0f) gm = max(gm, ms);
+        }
+        float gl = 0.0f;
+        float w[NSG];
+        for (uint sg = 0u; sg < NSG; sg++) {
+            float ls = ssc[sg * C + 0u];
+            float ms = ssc[sg * C + 1u];
+            w[sg] = (ls != 0.0f && gm > -INFINITY) ? exp(ms - gm) : 0.0f;
+            gl += ls * w[sg];
+        }
+        device float4* out4 = (device float4*)(partial_o + ((ulong)split * p.n_head + h) * hd);
+        for (uint i = tiisg; i < hd4; i += 32u) {
+            float4 acc = float4(0.0f);
+            for (uint sg = 0u; sg < NSG; sg++) {
+                float ws = w[sg];
+                if (ws != 0.0f) acc += ((threadgroup float4*)so_m)[sg * hd4 + i] * ws;
+            }
+            out4[i] = acc;
+        }
+        if (tiisg == 0u) {
+            ulong ml_idx = ((ulong)split * p.n_head + h) * 2u;
+            partial_ml[ml_idx + 0u] = (gl == 0.0f) ? -INFINITY : gm;
+            partial_ml[ml_idx + 1u] = gl;
+        }
+    }
+}
+
+template<uint hd, uint NSG>
+kernel void attnvec_split_f16kv_t(device const float* q          [[buffer(0)]],
+                                  device const half*  k          [[buffer(1)]],
+                                  device const half*  v          [[buffer(2)]],
+                                  device float*       partial_o  [[buffer(3)]],
+                                  device float*       partial_ml [[buffer(4)]],
+                                  constant AttnVecSplitParams& p [[buffer(5)]],
+                                  uint3  tgpig [[threadgroup_position_in_grid]],
+                                  ushort sgitg [[simdgroup_index_in_threadgroup]],
+                                  ushort tiisg [[thread_index_in_simdgroup]]) {
+    threadgroup float sq[hd];
+    threadgroup float ssc[NSG * 32u];
+    threadgroup float so_m[NSG * hd];
+    uint abs = p.pos;
+    attnvec_split_body<hd, NSG>(
+        q, k, v, partial_o, partial_ml, p, abs, p.kv_len, sq, ssc, so_m, tgpig, sgitg, tiisg);
+}
+
+template<uint hd, uint NSG>
+kernel void attnvec_dyn_split_f16kv_t(device const float* q          [[buffer(0)]],
+                                      device const half*  k          [[buffer(1)]],
+                                      device const half*  v          [[buffer(2)]],
+                                      device float*       partial_o  [[buffer(3)]],
+                                      device float*       partial_ml [[buffer(4)]],
+                                      device const int*   posb       [[buffer(5)]],
+                                      constant AttnVecSplitParams& p [[buffer(6)]],
+                                      uint3  tgpig [[threadgroup_position_in_grid]],
+                                      ushort sgitg [[simdgroup_index_in_threadgroup]],
+                                      ushort tiisg [[thread_index_in_simdgroup]]) {
+    threadgroup float sq[hd];
+    threadgroup float ssc[NSG * 32u];
+    threadgroup float so_m[NSG * hd];
+    uint abs = (uint)posb[0];
+    attnvec_split_body<hd, NSG>(
+        q, k, v, partial_o, partial_ml, p, abs, abs + 1u, sq, ssc, so_m, tgpig, sgitg, tiisg);
+}
+
+typedef decltype(attnvec_split_f16kv_t<256, 8>) attnvec_split_t;
+typedef decltype(attnvec_dyn_split_f16kv_t<256, 8>) attnvec_dyn_split_t;
+template [[host_name("attnvec_split_f16kv_hd256")]]     kernel attnvec_split_t     attnvec_split_f16kv_t<256, 8>;
+template [[host_name("attnvec_dyn_split_f16kv_hd256")]] kernel attnvec_dyn_split_t attnvec_dyn_split_f16kv_t<256, 8>;
+
+// Reduction pass for `attnvec_split_*` (one simdgroup per head, `n_splits <= 32`).
+kernel void attnvec_split_reduce_f32(device const float* partial_o  [[buffer(0)]],
+                                     device const float* partial_ml [[buffer(1)]],
+                                     device float*       dst        [[buffer(2)]],
+                                     constant AttnVecSplitParams& p [[buffer(3)]],
+                                     uint3 tgpig [[threadgroup_position_in_grid]],
+                                     uint  lane  [[thread_index_in_simdgroup]]) {
+    uint h = tgpig.x;
+    if (h >= p.n_head) return;
+    float lm = -INFINITY;
+    if (lane < p.n_splits) {
+        ulong ml_idx = ((ulong)lane * p.n_head + h) * 2u;
+        if (partial_ml[ml_idx + 1u] != 0.0f) lm = partial_ml[ml_idx + 0u];
+    }
+    float gm = simd_max(lm);
+    threadgroup float tg_w[32];
+    float ll = 0.0f;
+    if (lane < p.n_splits) {
+        ulong ml_idx = ((ulong)lane * p.n_head + h) * 2u;
+        float ms = partial_ml[ml_idx + 0u];
+        float ls = partial_ml[ml_idx + 1u];
+        float ws = (ls != 0.0f && gm > -INFINITY) ? exp(ms - gm) : 0.0f;
+        tg_w[lane] = ws;
+        ll = ls * ws;
+    }
+    float gl = simd_sum(ll);
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    float inv_gl = (gl == 0.0f) ? 0.0f : (1.0f / gl);
+    uint hd4 = p.head_dim / 4u;
+    device float4* out4 = (device float4*)(dst + (ulong)h * p.head_dim);
+    for (uint i = lane; i < hd4; i += 32u) {
+        float4 acc = float4(0.0f);
+        for (uint sp = 0u; sp < p.n_splits; sp++) {
+            float ws = tg_w[sp];
+            if (ws != 0.0f) {
+                acc += ((device const float4*)(partial_o + ((ulong)sp * p.n_head + h) * p.head_dim))[i] * ws;
+            }
+        }
+        out4[i] = acc * inv_gl;
+    }
+}
+
 // ---- MLA attention (DeepSeek V2/V3 absorbed form). One thread per (token, head): load the head's
 // q, absorb q_nope via wk_b[h]^T, rope q_pe internally, two-pass SDPA over the f16 KV cache, then
 // project the accumulated V through wv_b[h]. The KV cache holds ONE row per token (key_len =

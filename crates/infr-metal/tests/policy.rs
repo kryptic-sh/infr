@@ -1054,12 +1054,17 @@ fn every_dyn_replay_kernel_exists_in_the_msl_library() {
         "lightning_indexer_cand_src_f16kv_dyn",
         "lightning_indexer_cand_dst_f16kv_dyn",
         "index_pool_select_f32_dyn",
+        "attnvec_split_reduce_f32",
     ] {
         assert!(
             attn.contains(&format!("kernel void {kern}(")),
             "{kern} is missing from attention.metal"
         );
     }
+    assert!(
+        attn.contains("host_name(\"attnvec_dyn_split_f16kv_hd256\")"),
+        "attnvec_dyn_split_f16kv_hd256 is missing from attention.metal"
+    );
     for macro_call in [
         "MSA_INDEXER_DYN_KERNEL(msa_indexer_f32_dyn,",
         "MSA_INDEXER_DYN_KERNEL(msa_indexer_f16kv_dyn,",

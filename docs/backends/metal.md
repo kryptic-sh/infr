@@ -162,15 +162,27 @@ O(kv_len) chain:
   threadgroup tiles); zero staging is what makes these win. Tail blocks read
   rows past the causal limit and mask them, so a flash kernel runs only when the
   bound buffers hold every row it reads (`policy::flash_kv_reads_fit`).
-- **`attnvec_f16kv` (hd 64/128)** — the llama.cpp `kernel_flash_attn_ext_vec`
-  structure for long-context decode (kv_len ≥ 128; hd 64/128 at NSG=32, hd=256
-  at NSG=16 — its per-simdgroup O partials are NSG·hd·4 B and 32 simdgroups
-  would blow the threadgroup budget): NSG simdgroups per (query, head), each
-  owning interleaved 32-position KV blocks with a private online softmax — 4 KV
-  rows × 8-lane dots per pass, shuffle-tree reduce, ONE simd_max/simd_sum per
-  block (the split kernels below run that chain once per position and are
-  latency-bound on it) — merged once at the end by a log2 tree. Q stays f32
-  (parity 1e-4); tail rows clamp into the cache and mask in the softmax.
+- **`attnvec_f16kv` (hd 64/128/256)** — the llama.cpp
+  `kernel_flash_attn_ext_vec` structure for long-context decode (kv_len ≥ 128;
+  hd 64/128 at NSG=32, hd=256 at NSG=16 — its per-simdgroup O partials are
+  NSG·hd·4 B and 32 simdgroups would blow the threadgroup budget): NSG
+  simdgroups per (query, head), each owning interleaved 32-position KV blocks
+  with a private online softmax — 4 KV rows × 8-lane dots per pass, shuffle-tree
+  reduce, ONE simd_max/simd_sum per block (the split kernels below run that
+  chain once per position and are latency-bound on it) — merged once at the end
+  by a log2 tree. Q stays f32 (parity 1e-4); tail rows clamp into the cache and
+  mask in the softmax.
+- **`attnvec_split_f16kv_hd256` / `attnvec_dyn_split_f16kv_hd256` +
+  `attnvec_split_reduce_f32`** — multi-threadgroup split-KV decode for
+  under-subscribed single-row `f16` `head_dim = 256` launches
+  (`1 <= n_head <= 8`) with full causal context or a long sliding window
+  (`window >= 2048`, `policy::decode_split_splits`). Splits the live 32-key KV
+  blocks across `n_splits = (32 / n_head).clamp(2, 32)` threadgroups per head
+  (`NSG = 8`, 256 threads/TG), keeps `O` in registers inside the KV loop, skips
+  masked `pw == 0` V loads, and writes `(-inf, 0)` on empty splits so the
+  one-simdgroup reduction kernel never reads uninitialized `partial_o`. Shorter
+  sliding windows (`0 < window < 2048`) and wider head counts (`n_head >= 9`)
+  stay on `attnvec_f16kv_*`.
 - **`attnsplit32_*` / `attnsplit_*`** — narrow launches and long contexts on
   head sizes without a vec instantiation: NSG (32 or 8) simdgroups per (query,
   head), each owning a strided KV slice with a private online softmax, merged in

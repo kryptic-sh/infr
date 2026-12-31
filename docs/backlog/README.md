@@ -135,6 +135,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Deep-context performance: the model matrix is only partly measured](deep-context-model-matrix.md)
 - [DeepSeek attention has one subgroup tier now; the occupancy arm is still missing](deepseek-mla-occupancy-arm.md)
 - [Device-limit refusals are tested through overrides, not on such a device](device-limit-overrides-only.md)
+- [A shape rule for the BN=128 FMA-wide tile](dg-sc-embt-wide-tile-shape-rule.md)
 - [Dispatch-seam questions that were never measured](dispatch-seam-unknowns.md)
 - [Dma-buf sharing across Vulkan drivers: what is left](dmabuf-cross-driver.md)
 - [`dot_accelerated` ignores the feature bit](dot-accelerated-without-feature.md)

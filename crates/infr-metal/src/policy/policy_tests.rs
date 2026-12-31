@@ -1304,3 +1304,39 @@ fn decode_split_admits_only_undersubscribed_hd256_long_window_f16_decode() {
         assert_eq!(decode_split_splits(true, 1, 4, 256, window), None);
     }
 }
+
+#[test]
+fn quant_cmm_ksplit_splits_only_mid_m_within_scratch_budget() {
+    const MAX_PARTIAL_BYTES: usize = 160 * 32 * 64 * 4; // 1.25 MiB bound from TARGET_TGS=160
+    // Small/mid M with underfilled grid splits along K up to 8 ways.
+    for m in [1, 12, 24, 32, 48, 64] {
+        let (ks, kc) = quant_cmm_ksplit(m, 2048, 1024).expect("should split");
+        assert!((2..=8).contains(&ks), "m={m} ks={ks}");
+        assert_eq!(kc % 32, 0);
+        assert!(ks * kc >= 2048);
+        assert!(ks * m * 1024 * 4 <= MAX_PARTIAL_BYTES);
+    }
+    assert_eq!(quant_cmm_ksplit(12, 2048, 256), Some((8, 256)));
+    // Non-divisible K rounds kchunk up so ksplit * kchunk still covers in_f; the last split may
+    // cover fewer than 4 K-steps (or none).
+    let (ks, kc) = quant_cmm_ksplit(24, 1536, 1280).expect("should split");
+    assert_eq!(kc % 32, 0);
+    assert!(ks * kc >= 1536);
+    assert_eq!(quant_cmm_ksplit(32, 1152, 1152), Some((8, 160)));
+    let (ks, kc) = quant_cmm_ksplit(32, 1056, 1024).expect("should split");
+    assert_eq!(kc % 32, 0);
+    assert!(ks * kc >= 1056);
+
+    // Out-of-band M, zero dims, non-aligned shapes, and short K (< 8 steps = 256) stay on cmm.
+    assert_eq!(quant_cmm_ksplit(0, 2048, 256), None);
+    assert_eq!(quant_cmm_ksplit(65, 2048, 256), None);
+    assert_eq!(quant_cmm_ksplit(32, 2048, 0), None);
+    assert_eq!(quant_cmm_ksplit(32, 2047, 256), None);
+    assert_eq!(quant_cmm_ksplit(32, 2048, 120), None);
+    assert_eq!(quant_cmm_ksplit(32, 224, 256), None);
+    assert_eq!(quant_cmm_ksplit(32, 128, 256), None);
+
+    // Large out_f fills the 160-TG target without splitting.
+    assert_eq!(quant_cmm_ksplit(64, 2048, 131_072), None);
+    assert_eq!(quant_cmm_ksplit(64, 2048, 128_256), None);
+}

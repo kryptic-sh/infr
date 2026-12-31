@@ -582,32 +582,25 @@ impl MetalBackend {
             ..
         } = *args;
         let srow = self.row_scale_f16(r, bx.as_ref(), m, in_f, 27)?;
-        // Split-K for small-m deep-k (verify rows, short suffix prefills): the
-        // plain tile's out_f/64 threadgroups underfill the GPU and serialize
-        // the whole k loop. ksplit tiles share the k-dim into an f32 partial
-        // plane, reduced in fixed order. Gated to shapes where each split
-        // still gets >= 4 K-steps.
-        let nto = out_f / 64;
-        let ntm = m.div_ceil(32);
-        let ks_split = if m < 16 {
-            (160 / (nto * ntm).max(1)).min(8).min(in_f / 32 / 4).max(1)
-        } else {
-            1
+        // Split-K for small/mid-m deep-k (verify rows, short prefills): the
+        // plain tile's (out_f/64) * ceil(m/32) threadgroups underfill the GPU
+        // and serialize the whole k loop. ksplit tiles share the k-dim into an
+        // f32 partial plane, reduced in fixed order (`policy::quant_cmm_ksplit`).
+        let ks = crate::policy::quant_cmm_ksplit(m, in_f, out_f);
+        let ks_pso = match ks {
+            Some(_) => {
+                let pso = self.pipelines.get(kerns.cmm_ks)?;
+                (pso.max_total_threads_per_threadgroup() >= 128).then_some(pso)
+            }
+            None => None,
         };
-        if ks_split > 1 {
-            let ks_kern = kerns.cmm_ks;
-            let kchunk = (in_f / 32 / ks_split).max(1) * 32;
-            // ceil to cover the tail: ksplit*kchunk must reach in_f
-            let kchunk = if kchunk * ks_split < in_f {
-                kchunk + 32
-            } else {
-                kchunk
-            };
+        if let (Some((ks_split, kchunk)), Some(pso)) = (ks, ks_pso) {
+            let ntm = m.div_ceil(32);
+            let nto = out_f / 64;
             let parts = self.scratch_buf(ks_split * m * out_f, 8)?;
             let mut kp = p.clone();
             kp.extend_from_slice(&(ks_split as u32).to_ne_bytes());
             kp.extend_from_slice(&(kchunk as u32).to_ne_bytes());
-            let pso = self.pipelines.get(ks_kern)?;
             self.encode_tg_off(
                 r,
                 &pso,

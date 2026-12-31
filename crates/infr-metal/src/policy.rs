@@ -1061,6 +1061,38 @@ impl BackendId {
     }
 }
 
+/// Choose `(ksplit, kchunk)` for quantized split-K cooperative GEMM (`linear_*_cmm_ks` +
+/// `cmm_ks_reduce`) at small and mid row counts (`m <= 64`) where the plain 32x64 tile underfills
+/// the GPU.
+///
+/// Returns `Some((ksplit, kchunk))` with `ksplit >= 2`, `kchunk % 32 == 0`,
+/// `ksplit * kchunk >= in_f`, and each split covering at least 4 K-steps (`128` elements) on
+/// average (the last split may cover fewer, or none, when `kchunk` rounds up). The target grid
+/// cap `ksplit * nto * ntm <= TARGET_TGS` (`160`) bounds the partial plane scratch to at most
+/// `160 * 32 * 64 * 4 = 1.25 MiB`; returns `None` otherwise so the caller stays on single-pass
+/// `linear_*_cmm`.
+pub fn quant_cmm_ksplit(m: usize, in_f: usize, out_f: usize) -> Option<(usize, usize)> {
+    const MAX_M: usize = 64;
+    const TARGET_TGS: usize = 160;
+    const MAX_SPLITS: usize = 8;
+    const MIN_K_STEPS: usize = 4;
+
+    if m == 0 || m > MAX_M || out_f == 0 || !in_f.is_multiple_of(32) || !out_f.is_multiple_of(64) {
+        return None;
+    }
+    let nto = out_f / 64;
+    let ntm = m.div_ceil(32);
+    let base_tgs = nto.checked_mul(ntm)?;
+    let ksplit = (TARGET_TGS / base_tgs.max(1))
+        .min(MAX_SPLITS)
+        .min(in_f / 32 / MIN_K_STEPS);
+    if ksplit < 2 {
+        return None;
+    }
+    let kchunk = (in_f / 32).div_ceil(ksplit) * 32;
+    Some((ksplit, kchunk))
+}
+
 #[cfg(test)]
 #[path = "policy/policy_tests.rs"]
 mod tests;

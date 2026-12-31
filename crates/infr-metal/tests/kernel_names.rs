@@ -165,6 +165,22 @@ fn regular_cmm_unrolls_its_fixed_tile_loops() {
 }
 
 #[test]
+fn split_k_cmm_unrolls_its_fixed_tile_loops() {
+    let src = include_str!("../shaders/moe.metal");
+    let compact = despace(src);
+    let cmm_ks = compact
+        .split_once(&despace(
+            "#define CMMKS_KERNEL_TYPED(NAME, DEC, WTYPE, WMAT, XTYPE, XVEC, XMAT, SHWORDS, SBOFF)",
+        ))
+        .unwrap()
+        .1
+        .split_once(&despace("#define CMMKS_KERNEL(NAME, DEC)"))
+        .unwrap()
+        .0;
+    assert!(cmm_ks.matches("CMM_UNROLL").count() >= 8);
+}
+
+#[test]
 fn f16_linear_reads_the_bound_weight_directly() {
     let shader = include_str!("../shaders/linear.metal");
     asserts_token_seq(shader, "kernel void linear_f16");

@@ -1880,9 +1880,10 @@ fn counters_mode_gives_row_scale_and_the_following_cmm_their_own_device_rows() {
 
     const TEST: &str = "counters_mode_gives_row_scale_and_the_following_cmm_their_own_device_rows";
     // Q4_K block: 256 values in 144 bytes. All-zero blocks are valid (scale 0.0) and enough to
-    // route m=40 through `row_scale_f16` + `linear_q4k_cmm`; the values are not under test.
+    // route m=72 (above the m <= 64 split-K band) through `row_scale_f16` + `linear_q4k_cmm`; the
+    // values are not under test.
     const Q4K_BLOCK_BYTES: usize = 144;
-    let (m, in_f, out_f) = (40usize, 256usize, 128usize);
+    let (m, in_f, out_f) = (72usize, 256usize, 128usize);
 
     let mut cfg = Config::default();
     cfg.prof.ops = true;

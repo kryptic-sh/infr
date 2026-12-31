@@ -821,7 +821,7 @@ fn linear_large_activations_act_scale_row_on_vulkan() {
             } else {
                 "native_gemm_warp_q5_0_n128_ag_srow"
             };
-            if !kernels.iter().any(|k| *k == want) {
+            if !kernels.contains(&want) {
                 misses.push(format!("{label}: expected `{want}` (kernels: {kernels:?})"));
             }
         }

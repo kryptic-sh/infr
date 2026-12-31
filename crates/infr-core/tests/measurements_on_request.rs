@@ -107,6 +107,10 @@ const WHOLE: &[Listed] = &[
     ("infr-vulkan/tests/gemm_bench.rs", "bm16_crossover_bench"),
     (
         "infr-vulkan/tests/gemm_bench.rs",
+        "dense_m256_projection_bench",
+    ),
+    (
+        "infr-vulkan/tests/gemm_bench.rs",
         "moe_expert_row_tile_bench_real_skew",
     ),
     ("infr-vulkan/tests/kq_fma_gemv.rs", "kq_fma_gemv_bw"),

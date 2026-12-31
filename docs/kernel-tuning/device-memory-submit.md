@@ -461,3 +461,39 @@ has bounds 0.0013–0.188 over its 6 steps and produces the dense run's tokens;
 the bench's random canvases reach a bound of 2.44 (dropped mass 0.373), which is
 why the knob stays off. Details are in
 [`../plan/diffusion-gemma-beyond-vulkan.md`](../plan/diffusion-gemma-beyond-vulkan.md).
+
+## DiffusionGemma session start on the device (`embed_transpose`)
+
+`embed_transpose.comp` (`Backend::build_sc_embt`, picked where
+`Backend::embed_transpose(dtype, n_embd, vocab)` answers yes) builds the
+transposed f16 `sc_embT` weight (`[n_embd, vocab]`) straight from the resident
+`token_embd` table: `dst[e, v] = f16(table[v, e])`. One workgroup per (64-token
+tile, 32-element sub-block) — lane `l` decodes token `v = tile*64 + l`'s
+sub-block through `native_decode.glsl`'s `dqblk` (the same per-format decode
+`embed_gather` reads, `-DFMT_*` per table dtype, read from the arena by device
+address: the STREAMED build only) and writes its 32 f16 values down column `v`,
+so each of the 32 stores is coalesced across the 64 lanes. It is subgroup-free
+with a fixed 64-lane workgroup (`tuning/classes.rs` class C5a), so it carries no
+`params.glsl`.
+
+The f16 cast is `float16_t(x)` (`OpFConvert`, round-to-nearest-even) rather than
+`packHalf2x16`: RADV lowers `packHalf2x16` to the round-toward-zero pack
+instruction, which on a midpoint-heavy f32 table differed from the host
+`half::f16::from_f32` on 136 of 320 entries (truncating values below the
+midpoint, not only ties). With the cast, f16 and f32 tables are bitwise the host
+transpose, and a Q6_K table matches the GPU's own `embed_gather` decode bit for
+bit and the host dequant's f16 rounding except at exact zeros with a negative
+scale (`dsc · 0 = -0.0` against the host's `a + (-a) = +0.0`).
+
+On the RX 7900 XTX (RADV 26.3.3, `unsloth/diffusiongemma-26B-A4B-it-GGUF`
+`Q4_K_M`, `ne = 2816`, `vocab = 262144`) the single `embed_transpose_q6k`
+dispatch measures 7.49 ms in the op profile, and the build line
+(`built the SC soft-embedding weight (1476 MB) on device in 0.131 s`) includes
+the pipeline creation, the 1.48 GB allocation and the wait: the host path it
+replaces reads 1.008–1.035 s, and the session's `setup` line drops 1.27/1.23 →
+0.35/0.35 s. The canvas rows themselves come from `Op::EmbedGather` in the
+denoise graph on the same table (`sc::device_session_start`), so the 2.95 GB
+host f32 table is never materialized. The measurements and the gate list are in
+[`../plan/diffusion-gemma-beyond-vulkan.md`](../plan/diffusion-gemma-beyond-vulkan.md)
+(S1); Metal keeps the host session start
+([`../backlog/metal-device-session-start.md`](../backlog/metal-device-session-start.md)).

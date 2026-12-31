@@ -221,6 +221,57 @@ impl<'a> Recorder<'a> {
         Ok(())
     }
 
+    /// Dequantize and transpose a resident embedding table into DiffusionGemma's f16 `[ne, vocab]`
+    /// `sc_embT` weight (`Backend::build_sc_embt`): `dst[e, v] = f16(table[v, e])`. One workgroup
+    /// per (64-token tile, 32-element sub-block); the table is read from a `bufferDeviceAddress`
+    /// arena (the sole build — see `crate::kernels::embed_transpose_spv`). The cast is
+    /// `float16_t(x)`'s round-to-nearest-even, the host `half::f16::from_f32`'s (not
+    /// `packHalf2x16`'s: RADV lowers that one to its round-toward-zero pack).
+    pub fn embed_transpose(
+        &self,
+        dtype: infr_core::DType,
+        table: &dyn Buffer,
+        dst: &dyn Buffer,
+        ne: usize,
+        vocab: usize,
+    ) -> Result<()> {
+        let arena_addr = table
+            .device_addr()
+            .ok_or_else(|| be("embed_transpose: the table has no device address".to_string()))?;
+        let (block_elems, block_bytes) = infr_gguf::block_layout(dtype);
+        let table_numel = (table.len_bytes() / block_bytes.max(1)) * block_elems;
+        infr_core::graph::check_embed_transpose(
+            dtype,
+            table_numel,
+            infr_core::DType::F16,
+            dst.len_bytes() / 2,
+            ne,
+            vocab,
+        )
+        .map_err(|e| be(format!("embed_transpose: {e}")))?;
+        let (name, spv) = crate::kernels::embed_transpose_spv(dtype)
+            .ok_or_else(|| be(format!("embed_transpose: no kernel for a {dtype:?} table")))?;
+        let k = self.be.kernel(name, spv, 1, 16);
+        let mut push = [0u8; 16];
+        push[0..4].copy_from_slice(&(vocab as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(ne as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        // The destination is f16 (round to nearest even, as `half::f16::from_f32`).
+        self.rounds(Rounds::F16);
+        // x: one workgroup per 64-token tile; y: the 32-element sub-block within the row.
+        self.dispatch3(
+            k,
+            &[Self::vkb(dst)],
+            1,
+            &push,
+            (vocab as u32).div_ceil(64),
+            (ne / 32) as u32,
+            1,
+        );
+        Ok(())
+    }
+
     /// `-DSTREAMED` twin of [`Self::embed_gather`] (slice A5 build-variant: see
     /// `crate::kernels::embed_gather_spv`). The token-embedding table is read from a
     /// resident `bufferDeviceAddress` arena instead of a bound SSBO — binding 0 (the resident

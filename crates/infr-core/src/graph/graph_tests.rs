@@ -2270,6 +2270,57 @@ fn a_bad_softmax_linear_geometry_is_refused() {
     }
 }
 
+/// `check_embed_transpose` takes the geometries `embed_transpose` writes and refuses each bad one
+/// by name: an `ne` off the kernel's 32-element sub-block grid (`F32` included — its arm is tiled
+/// the same way), a quantized `ne` short of a whole dtype block, a table or destination too
+/// small, a destination that is not f16, and a dtype with no block layout (`Exl3`'s `(0, 0)`
+/// sentinel).
+#[test]
+fn a_bad_embed_transpose_geometry_is_refused() {
+    let check = |dtype, table_numel, dst_dtype, dst_numel, ne, vocab| {
+        check_embed_transpose(dtype, table_numel, dst_dtype, dst_numel, ne, vocab)
+    };
+    let ok = |dtype, ne, vocab| check(dtype, vocab * ne, DType::F16, vocab * ne, ne, vocab);
+    assert_eq!(ok(DType::F16, 64, 5), Ok(()));
+    assert_eq!(ok(DType::F32, 32, 3), Ok(()));
+    assert_eq!(ok(DType::Q6K, 256, 3), Ok(()));
+    for (bad, want) in [
+        (
+            check(DType::F32, 300, DType::F16, 300, 100, 3),
+            "not a nonzero multiple of 32",
+        ),
+        (
+            check(DType::F16, 96, DType::F16, 96, 48, 2),
+            "not a nonzero multiple of 32",
+        ),
+        (
+            check(DType::Q6K, 96, DType::F16, 96, 32, 3),
+            "not a whole number of Q6K blocks (256)",
+        ),
+        (check(DType::F16, 0, DType::F16, 0, 0, 4), "is empty"),
+        (check(DType::F16, 0, DType::F16, 0, 32, 0), "is empty"),
+        (
+            check(DType::F16, 127, DType::F16, 128, 32, 4),
+            "table holds 127 elements, short of",
+        ),
+        (
+            check(DType::F16, 128, DType::F32, 128, 32, 4),
+            "dst must be F16",
+        ),
+        (
+            check(DType::F16, 128, DType::F16, 127, 32, 4),
+            "dst holds 127 elements, short of",
+        ),
+        (
+            check(DType::Exl3, 128, DType::F16, 128, 32, 4),
+            "has no element block layout",
+        ),
+    ] {
+        let err = bad.expect_err(want);
+        assert!(err.contains(want), "{want:?} missing from: {err}");
+    }
+}
+
 /// `check_exp_sparse_soft` takes a good geometry and refuses each bad one by name: bad shapes or
 /// dtypes, an odd f16 table, a `k` outside `1..=min(vocab, EXP_SPARSE_SC_K)`.
 #[test]

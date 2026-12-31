@@ -351,6 +351,62 @@ pub fn check_exp_sparse_soft(g: &Graph, op: &Op) -> Result<(), String> {
     Ok(())
 }
 
+/// The geometry check the backends' `Backend::build_sc_embt` runs before transposing an embedding
+/// table into DiffusionGemma's f16 `sc_embT` weight: a `table` of `dtype` holding at least
+/// `vocab × ne` elements, an `F16` `dst` holding at least `ne × vocab`, and an `ne` that is a
+/// nonzero multiple of 32 — the kernel writes whole 32-element sub-blocks for every dtype, `F32`
+/// included — and, for a quantized table, of the dtype's own block too.
+pub fn check_embed_transpose(
+    dtype: DType,
+    table_numel: usize,
+    dst_dtype: DType,
+    dst_numel: usize,
+    ne: usize,
+    vocab: usize,
+) -> Result<(), String> {
+    if vocab == 0 || ne == 0 {
+        return Err(format!(
+            "embed_transpose: a {vocab}-row table of {ne} elements is empty"
+        ));
+    }
+    if !ne.is_multiple_of(32) {
+        return Err(format!(
+            "embed_transpose: ne {ne} is not a nonzero multiple of 32; the kernel writes whole \
+             32-element sub-blocks"
+        ));
+    }
+    let (block_elems, _) = crate::decode_spec::block_layout(dtype);
+    if block_elems == 0 {
+        return Err(format!(
+            "embed_transpose: {dtype:?} has no element block layout to decode"
+        ));
+    }
+    if !ne.is_multiple_of(block_elems) {
+        return Err(format!(
+            "embed_transpose: ne {ne} is not a whole number of {dtype:?} blocks ({block_elems})"
+        ));
+    }
+    let want = vocab
+        .checked_mul(ne)
+        .ok_or_else(|| format!("embed_transpose: {vocab}×{ne} overflows"))?;
+    if table_numel < want {
+        return Err(format!(
+            "embed_transpose: table holds {table_numel} elements, short of {vocab}×{ne} = {want}"
+        ));
+    }
+    if dst_dtype != DType::F16 {
+        return Err(format!(
+            "embed_transpose: dst must be F16, got {dst_dtype:?}"
+        ));
+    }
+    if dst_numel < want {
+        return Err(format!(
+            "embed_transpose: dst holds {dst_numel} elements, short of {ne}×{vocab} = {want}"
+        ));
+    }
+    Ok(())
+}
+
 /// The host-side geometry check every backend runs before an [`Op::Hadamard`] or
 /// [`Op::HadamardPerm`]: f32 operands, a power-of-two `block` of at most [`HADAMARD_MAX_BLOCK`]
 /// that divides `n`, `signs` holding `n` values, and `x` and `dst` holding `rows × n`. A permuted

@@ -318,6 +318,7 @@ fn fixed() -> Fixed {
                 canvas_in_graph: true,
                 sparse_sc: true,
                 sc_softmax_linear: true,
+                embed_transpose: true,
                 ubatch: Some(32),
             },
         },

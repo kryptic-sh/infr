@@ -152,20 +152,32 @@ pub struct GraphShape {
     /// `sc_embT` GEMM (`Backend::sc_softmax_linear`): the graph then holds one `Op::SoftmaxLinear`
     /// in place of `Op::Softmax` + `Op::Linear`, so an emulated reference has to build that graph.
     pub sc_softmax_linear: bool,
+    /// Whether the run's backend builds DiffusionGemma's `sc_embT` from the resident `token_embd`
+    /// table on the device (`Backend::embed_transpose`): the canvas denoise graph then gathers the
+    /// canvas rows in the graph (`Op::EmbedGather`) and the host f32 table is never
+    /// materialized, so an emulated reference has to build that canvas graph too.
+    pub embed_transpose: bool,
     /// The prefill chunk height; `None` leaves the backend's own.
     pub ubatch: Option<usize>,
 }
 
 impl GraphShape {
     /// The shape of the graphs a run on `be` over the model `cfg` under `ec` builds.
-    pub(crate) fn of(be: &dyn Backend, cfg: &Config, ec: &EngineConfig) -> Self {
+    pub(crate) fn of(be: &dyn Backend, g: &Gguf, cfg: &Config, ec: &EngineConfig) -> Self {
         let caps = be.capabilities();
+        let token_embd = g
+            .tensors()
+            .iter()
+            .find(|t| t.name == "token_embd.weight")
+            .map(|t| t.dtype);
         Self {
             combined_gu: caps.combined_gu,
             gated_rmsnorm: caps.gated_rmsnorm && ec.kernels.gated_rmsnorm,
             canvas_in_graph: runner::canvas_in_graph(be),
             sparse_sc: ec.kernels.exp_sparse_sc,
             sc_softmax_linear: be.sc_softmax_linear(cfg.canvas_length, cfg.vocab, cfg.n_embd),
+            embed_transpose: token_embd
+                .is_some_and(|dt| be.embed_transpose(dt, cfg.n_embd, cfg.vocab)),
             ubatch: Some(ubatch_rows(ec)),
         }
     }
@@ -192,6 +204,7 @@ impl GraphShape {
         )
         .with_canvas_in_graph(self.canvas_in_graph);
         let be = be.with_sc_softmax_linear(self.sc_softmax_linear);
+        let be = be.with_embed_transpose(self.embed_transpose);
         (ec, be)
     }
 }
@@ -533,7 +546,7 @@ pub fn forced_run_bound(
         routing,
         chunk_starts,
         precision: None,
-        shape: GraphShape::of(be, cfg, ec),
+        shape: GraphShape::of(be, g, cfg, ec),
     })
 }
 

@@ -202,6 +202,40 @@ pub trait Backend: Send + Sync {
         false
     }
 
+    /// Whether this backend builds DiffusionGemma's transposed f16 `sc_embT` weight from a
+    /// resident `token_embd` table of `dtype` on the device ([`Self::build_sc_embt`]). Where it
+    /// does, the session start gathers the canvas rows in its graph and builds that weight on the
+    /// device, so the host f32 table is never materialized; `false` (the default, Metal's today)
+    /// keeps the host build and the host gather, which give the same values. An emulated CPU
+    /// reference answers as the run it emulates did (`GraphShape::embed_transpose`), so the two
+    /// build the same graph.
+    fn embed_transpose(&self, dtype: crate::DType, ne: usize, vocab: usize) -> bool {
+        let _ = (dtype, ne, vocab);
+        false
+    }
+
+    /// Build [`Self::embed_transpose`]'s device path: dequantize the resident `table` (`[vocab,
+    /// ne]` elements of `dtype`) and transpose it into `dst` (`[ne, vocab]`, f16).
+    ///
+    /// # Errors
+    ///
+    /// When the table's geometry is refused
+    /// ([`check_embed_transpose`](crate::graph::check_embed_transpose)), the dtype has no kernel,
+    /// or the dispatch fails. Never called where [`Self::embed_transpose`] answered `false`.
+    fn build_sc_embt(
+        &self,
+        table: &dyn Buffer,
+        dtype: crate::DType,
+        dst: &dyn Buffer,
+        ne: usize,
+        vocab: usize,
+    ) -> crate::Result<()> {
+        let _ = (table, dtype, dst, ne, vocab);
+        Err(crate::Error::Backend(
+            "build_sc_embt: this backend has no device embed transpose".into(),
+        ))
+    }
+
     /// Whether this backend's batched and paged MoE expert GEMMs may run on the packed int8 dot —
     /// the Vulkan tuning parameter `moe.int8_experts`, which is on by default.
     ///

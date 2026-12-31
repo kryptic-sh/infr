@@ -530,6 +530,39 @@ impl Backend for VulkanBackend {
         adapter::sc_softmax_linear_plan(self, rows, vocab, ne).is_some()
     }
 
+    /// DiffusionGemma's `sc_embT` build (`embed_transpose.comp`): a table dtype with a build, a
+    /// geometry `check_embed_transpose` accepts, and a `[ne, vocab]` element count the kernel's
+    /// u32 `dst` indexing holds.
+    fn embed_transpose(&self, dtype: infr_core::DType, ne: usize, vocab: usize) -> bool {
+        let elems = (ne as u64).saturating_mul(vocab as u64);
+        elems <= u64::from(u32::MAX)
+            && kernels::embed_transpose_spv(dtype).is_some()
+            && infr_core::graph::check_embed_transpose(
+                dtype,
+                vocab.saturating_mul(ne),
+                infr_core::DType::F16,
+                vocab.saturating_mul(ne),
+                ne,
+                vocab,
+            )
+            .is_ok()
+    }
+
+    /// [`Self::embed_transpose`]'s build: one `embed_transpose_*` dispatch from the resident
+    /// table's arena address, submitted and waited on.
+    fn build_sc_embt(
+        &self,
+        table: &dyn Buffer,
+        dtype: infr_core::DType,
+        dst: &dyn Buffer,
+        ne: usize,
+        vocab: usize,
+    ) -> infr_core::Result<()> {
+        let rec = self.recorder()?;
+        rec.embed_transpose(dtype, table, dst, ne, vocab)?;
+        rec.finish()
+    }
+
     fn act_arena(&self) -> bool {
         self.tuning().memory_act_arena
     }

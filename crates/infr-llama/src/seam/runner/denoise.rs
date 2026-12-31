@@ -1,16 +1,21 @@
 //! The DiffusionGemma canvas-denoise forward over the session's prefilled prompt KV.
 use super::build::{BuildArgs, BuildCx, build_graph};
+use super::denoise_sc::{
+    ScMode, build_sc_embt_logged, build_sc_sparse_emb_logged, prepare_sc_ping, sc_mode,
+};
+pub(in crate::seam) use super::denoise_sc::{canvas_in_graph, prepare_denoise};
 use super::{SessionBufs, bind_layer_io, upload_step_inputs, validate_token_ids};
 use crate::seam::TokenEmbd;
 use crate::seam::routing::{RouteBufs, RouteTap};
 use crate::seam::sc::{
     DenoiseCache, DenoisePlan, DenoiseReq, EbBufs, EbReduced, ScLogits, ScSparseEmb,
-    SelfCondWeights, build_sc_embt, build_sc_sparse_emb, diffusion_self_cond, ensure_eb_bufs,
+    SelfCondWeights, device_session_start, diffusion_self_cond, ensure_eb_bufs,
 };
 use crate::{Config, EngineConfig, GenStats};
 use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
 use infr_core::precision::Phase;
+use infr_core::tensor::DType;
 use infr_gguf::Gguf;
 
 /// What one denoise call reads of the call and the slot, and the slot state it writes: the
@@ -21,6 +26,10 @@ pub(super) struct DenoiseCtx<'a, 'r, 't> {
     pub(super) ec: &'a EngineConfig,
     pub(super) g: &'a Gguf,
     pub(super) token_embd: TokenEmbd<'a>,
+    /// The resident `token_embd` table (its buffer and dtype) when this session uploaded the
+    /// table to the device, `None` when it stays host-only: what the device session start
+    /// transposes (`device_session_start`).
+    pub(super) token_table: Option<(&'a dyn Buffer, DType)>,
     pub(super) req: DenoiseReq<'r>,
     /// The routing tap: its positions are this call's canvas rows, from 0, so the selections of
     /// one tap assemble into a [`Routing`](crate::seam::Routing) that forces the same step of
@@ -83,13 +92,25 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
     // A call with host draws reduces on the device inside the denoise graph itself, so the
     // plan shape includes the folded `Op::EbSample`; CPU callers pass `u: None`.
     let reducer = cx.req.u.is_some();
+    // The DiffusionGemma session start on the device: the in-graph SC path on a backend that
+    // holds `token_embd` on the device (`gpu_embed`) and can transpose it there
+    // (`Backend::embed_transpose`). The denoise graph then gathers the canvas rows from the
+    // resident table and `sc_embT` is built on the device — the host f32 table is never
+    // materialized. Every other path gathers from the host table.
+    let device_start = device_session_start(
+        cx.be,
+        cx.c,
+        mode.in_graph(),
+        sparse_sc,
+        cx.build.gpu_embed,
+        cx.token_table,
+    );
     prepare_sc_ping(&mut cx, mode, cc, was_valid)?;
 
     let t_sc0 = std::time::Instant::now();
     let CanvasInputs {
-        token_embd,
         hidden: hidden_host,
-    } = canvas_inputs(&mut cx, mode, sparse_sc)?;
+    } = canvas_inputs(&mut cx, mode, sparse_sc, device_start)?;
     let sc_secs = t_sc0.elapsed().as_secs_f64();
     let dn_positions: Vec<i32> = (p as i32..(p + cc) as i32).collect();
 
@@ -120,7 +141,14 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
         .and_then(|c| c.plans[slot].as_ref())
     {
         Some(_) => None,
-        None => Some(build_denoise_plan(&cx, mode, cc, reducer, sparse_sc)?),
+        None => Some(build_denoise_plan(
+            &cx,
+            mode,
+            cc,
+            reducer,
+            sparse_sc,
+            device_start,
+        )?),
     };
     if let Some(dp) = built {
         cx.denoise_cache
@@ -148,6 +176,8 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
         sc_ping_valid,
         sc_temp_inv_buf,
         eb_bufs,
+        token_embd,
+        token_table,
         ..
     } = cx;
     let build_secs = t_build0.elapsed().as_secs_f64();
@@ -156,11 +186,19 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
     // session (shared across forked slots — see `SeamKv::sc_embt`) from the already-dequantized
     // `token_embd`, here on first use unless `prepare_denoise` already did. With the experimental
     // sparse SC knob on it builds the row-major gather table (`SeamKv::sc_sparse_emb`) instead.
+    // On the device session start the transpose reads the resident quantized table
+    // (`Backend::build_sc_embt`) and the host f32 table is never materialized.
     if plan_sc && sparse_sc && sc_sparse_emb.is_none() {
-        *sc_sparse_emb = Some(build_sc_sparse_emb_logged(be, token_embd, ne, c.vocab)?);
+        *sc_sparse_emb = Some(build_sc_sparse_emb_logged(
+            be,
+            token_embd.get()?,
+            ne,
+            c.vocab,
+        )?);
     }
     if plan_sc && !sparse_sc && sc_embt.is_none() {
-        *sc_embt = Some(build_sc_embt_logged(be, token_embd, ne, c.vocab)?);
+        let device = device_start.then_some(token_table).flatten();
+        *sc_embt = Some(build_sc_embt_logged(be, device, token_embd, ne, c.vocab)?);
     }
 
     let dcache = denoise_cache
@@ -231,16 +269,33 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
         }
     }
 
-    be.upload(
-        dcache.hidden_buf.as_ref(),
-        bytemuck::cast_slice(&hidden_host),
-    )
-    .map_err(|e| anyhow!("{e}"))?;
-    be.upload(dcache.pos_buf.as_ref(), bytemuck::cast_slice(&dn_positions))
-        .map_err(|e| anyhow!("{e}"))?;
     let step_bufs = upload_step_inputs(be, &dcache.dh)?;
     let mut db = Bindings::new();
-    db.bind(dcache.dh.hidden, dcache.hidden_buf.as_ref());
+    if let Some(hidden_buf) = &dcache.hidden_buf {
+        // The host-gather path: `hidden` holds the embedded canvas rows.
+        be.upload(hidden_buf.as_ref(), bytemuck::cast_slice(&hidden_host))
+            .map_err(|e| anyhow!("{e}"))?;
+        db.bind(dcache.dh.hidden, hidden_buf.as_ref());
+    } else {
+        // The device session start: the graph gathers the canvas rows from the resident
+        // `token_embd` table, so only the token ids go up.
+        let ids: Vec<i32> = canvas.iter().map(|&t| t as i32).collect();
+        let ids_buf = dcache
+            .ids_buf
+            .as_ref()
+            .expect("a device-start plan owns an ids buffer");
+        be.upload(ids_buf.as_ref(), bytemuck::cast_slice(&ids))
+            .map_err(|e| anyhow!("{e}"))?;
+        db.bind(
+            dcache
+                .dh
+                .tok_ids
+                .expect("a device-start plan declares tok_ids"),
+            ids_buf.as_ref(),
+        );
+    }
+    be.upload(dcache.pos_buf.as_ref(), bytemuck::cast_slice(&dn_positions))
+        .map_err(|e| anyhow!("{e}"))?;
     db.bind(dcache.dh.positions, dcache.pos_buf.as_ref());
     bind_layer_io(&mut db, &dcache.dh, 0..c.n_layer, &bufs, &step_bufs[..]);
     let route_bufs = match (route.as_deref(), &c.moe) {
@@ -478,258 +533,21 @@ impl Drop for DenoisePhase<'_> {
     }
 }
 
-/// Where this call's self-conditioning runs and reads its input. `sc` is whether this step
-/// self-conditions, which changes the graph only where the SC math runs in it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ScMode {
-    /// On the host (a plain CPU run): the graph never holds it.
-    Host,
-    /// In the graph, from the session's ping-pong pair (`SeamKv::sc_ping`), which the LM head
-    /// writes into (Vulkan, Metal, and an emulated CPU reference of a run that had it in its
-    /// graph). The previous call's output is ALREADY resident in one of the pair, so this call's
-    /// softmax reads it directly, scaled by a bound `temp_inv`, instead of the host premultiplying
-    /// and reuploading the whole `[cc, vocab]` array (docs/models/diffusion-gemma.md, and
-    /// `dyn_sc_scale`'s doc on `build_graph`).
-    Ping { sc: bool },
-}
-
-impl ScMode {
-    /// The SC add and the canvas norm run in the graph.
-    fn in_graph(self) -> bool {
-        !matches!(self, Self::Host)
-    }
-
-    /// What `BuildArgs::gpu_sc` takes: `None` on the host, else whether the plan holds the SC
-    /// subgraph.
-    fn graph_sc(self) -> Option<bool> {
-        match self {
-            Self::Host => None,
-            Self::Ping { sc } => Some(sc),
-        }
-    }
-
-    /// The plan holds the in-graph SC subgraph.
-    fn plan_sc(self) -> bool {
-        self.graph_sc() == Some(true)
-    }
-
-    /// The LM head writes into the ping pair, which also stands in for the plan's own logits
-    /// buffers.
-    fn use_ping(self) -> bool {
-        matches!(self, Self::Ping { .. })
-    }
-
-    /// The graph reads the previous logits out of the ping pair.
-    fn dyn_sc(self) -> bool {
-        matches!(self, Self::Ping { sc: true })
-    }
-}
-
-/// Whether a canvas step on `be` runs its norm and self-conditioning in the graph
-/// ([`GraphShape::canvas_in_graph`](crate::seam::GraphShape::canvas_in_graph)).
-pub(in crate::seam) fn canvas_in_graph(be: &dyn Backend) -> bool {
-    sc_mode(be, false).in_graph()
-}
-
-fn sc_mode(be: &dyn Backend, sc: bool) -> ScMode {
-    sc_mode_for(be.name(), be.asks_canvas_in_graph(), sc)
-}
-
-fn sc_mode_for(backend_name: &str, asks_canvas_in_graph: bool, sc: bool) -> ScMode {
-    // An emulated reference of a run that built them into its graph builds the GPU ping graph.
-    if asks_canvas_in_graph {
-        return ScMode::Ping { sc };
-    }
-    match backend_name {
-        // In-graph self-conditioning with GPU-resident ping-pong logits and dynamic `temp_inv`
-        // scale buffer (see docs/models/diffusion-gemma.md and the reference's
-        // `dg_canvas_embed`). Both Vulkan (`softmax.comp`) and Metal (`softmax_wide_f32`) support
-        // `Op::Softmax::scale_buf`.
-        "vulkan" | "metal" => ScMode::Ping { sc },
-        // CPU keeps the host path (`diffusion_self_cond` + host weightless norm) in
-        // `canvas_inputs`.
-        _ => ScMode::Host,
-    }
-}
-
-/// Make the ping pair and the `temp_inv` buffer ready for a `cc`-row canvas, where this call
-/// uses them. `was_valid` records whether the read half of `sc_ping` held the immediately
-/// preceding step's valid output on entry (before this step cleared `sc_ping_valid`).
-fn prepare_sc_ping(
-    cx: &mut DenoiseCtx<'_, '_, '_>,
-    mode: ScMode,
-    cc: usize,
-    was_valid: bool,
-) -> AResult<()> {
-    if !mode.use_ping() {
-        return Ok(());
-    }
-    let DenoiseCtx { be, c, ref req, .. } = *cx;
-    let (sc_ping, sc_ping_write) = (&mut *cx.sc_ping, &*cx.sc_ping_write);
-    let sc_temp_inv_buf = &mut *cx.sc_temp_inv_buf;
-    let ping_bytes = cc * c.vocab * 4;
-    // A canvas whose length changed has no previous step to self-condition on: the pair
-    // holds the old canvas's logits, in the old canvas's layout. Supplied logits overwrite the
-    // read slot after reallocation, so they do not depend on the old pair.
-    if matches!(req.sc_logits, ScLogits::Kept(_))
-        && sc_ping
-            .as_ref()
-            .is_some_and(|p| p[0].len_bytes() != ping_bytes)
-    {
-        return Err(anyhow!(
-            "denoise: the canvas length changed to {cc} while self-conditioning reads the \
-             previous step's logits"
-        ));
-    }
-    // When `sc_ping` does not hold the previous step's valid output (first call ever, after a
-    // failed step, or after a slot reset), `ScLogits::Kept` must carry full-length logits to
-    // seed from rather than silently reading zeros or stale logits. `ScLogits::Supplied` always
-    // uploads its own reference logits in `denoise_forward` and does not depend on `was_valid`.
-    let need_seed = match req.sc_logits {
-        ScLogits::Kept(seed) if !was_valid => {
-            if seed.len() != cc * c.vocab {
-                return Err(anyhow!(
-                    "denoise: self-conditioning with kept logits requires a valid previous step \
-                     or full-length seed logits (got {} != {cc}*{})",
-                    seed.len(),
-                    c.vocab
-                ));
-            }
-            Some(seed)
-        }
-        _ => None,
-    };
-    let mut seeded = false;
-    // The slot takes the pair and the `temp_inv` buffer only once both and the initial seed are
-    // made: a slot holding some of them would skip the rest on its next call.
-    crate::seam::sc::ensure_sc_ping(be, sc_ping, ping_bytes, |pair| {
-        let temp_inv = match sc_temp_inv_buf {
-            Some(_) => None,
-            None => Some(
-                be.alloc(4, BufferUsage::Staging)
-                    .map_err(|e| anyhow!("{e}"))?,
-            ),
-        };
-        if let Some(seed) = need_seed {
-            let read_idx = 1 - *sc_ping_write;
-            be.upload(pair[read_idx].as_ref(), bytemuck::cast_slice(seed))
-                .map_err(|e| anyhow!("{e}"))?;
-            seeded = true;
-        }
-        if temp_inv.is_some() {
-            *sc_temp_inv_buf = temp_inv;
-        }
-        Ok(())
-    })?;
-    if let Some(seed) = need_seed
-        && !seeded
-    {
-        // `sc_ping` already existed (so `ensure_sc_ping` kept it) while `was_valid` was false:
-        // seed the read slot explicitly so we never read zeros or stale logits from a failed step.
-        let ping = sc_ping.as_ref().expect("ensured present above");
-        let read_idx = 1 - *sc_ping_write;
-        be.upload(ping[read_idx].as_ref(), bytemuck::cast_slice(seed))
-            .map_err(|e| anyhow!("{e}"))?;
-        seeded = true;
-    }
-    if seeded {
-        // Seeded logits carry no sampler statistics (the fused self-conditioning softmax reads the
-        // previous step's row max and Z): forget any earlier step's, so a fused step refuses them.
-        if let Some(b) = cx.eb_bufs.as_mut() {
-            b.stats_temp_inv = None;
-        }
-    }
-    Ok(())
-}
-
-/// [`build_sc_sparse_emb`], logging its size, the embedding-row norm and its build time.
-fn build_sc_sparse_emb_logged(
-    be: &dyn Backend,
-    token_embd: &[f32],
-    ne: usize,
-    vocab: usize,
-) -> AResult<std::sync::Arc<ScSparseEmb>> {
-    let t0 = std::time::Instant::now();
-    let emb = build_sc_sparse_emb(be, token_embd, ne, vocab)?;
-    tracing::info!(
-        "[diffusion denoise] built the sparse SC embedding table ({:.0} MB, max row norm {:.4}) \
-         in {:.2}s",
-        (ne * vocab * 2) as f64 / 1e6,
-        emb.row_norm_max,
-        t0.elapsed().as_secs_f64()
-    );
-    Ok(std::sync::Arc::new(emb))
-}
-
-/// [`build_sc_embt`], logging its size and build time.
-fn build_sc_embt_logged(
-    be: &dyn Backend,
-    token_embd: &[f32],
-    ne: usize,
-    vocab: usize,
-) -> AResult<std::sync::Arc<dyn Buffer>> {
-    let t0 = std::time::Instant::now();
-    let embt = build_sc_embt(be, token_embd, ne, vocab)?;
-    tracing::info!(
-        "[diffusion denoise] built the SC soft-embedding weight ({:.0} MB) in {:.2}s",
-        (ne * vocab * 2) as f64 / 1e6,
-        t0.elapsed().as_secs_f64()
-    );
-    Ok(embt)
-}
-
-/// Build, ahead of the first denoise step, the per-session state that step would otherwise build
-/// on first use: the model's host f32 `token_embd` table (every backend gathers canvas rows from
-/// it), and the self-conditioning weights of `be`'s SC path — the device soft-embedding weight
-/// (`SeamKv::sc_embt`, or `SeamKv::sc_sparse_emb` with the experimental sparse knob on) where SC
-/// runs in the graph, the host MLP weights (`SeamKv::self_cond_w`) where it runs on the host.
-/// What is already built is kept, so calling this twice, or after a denoise step, builds nothing;
-/// the step's own lazy builds stay as the fallback for callers that never prepare. Built from the
-/// same inputs by the same functions as the lazy path, so the output does not depend on whether
-/// it ran.
-pub(in crate::seam) fn prepare_denoise(
-    be: &dyn Backend,
-    c: &Config,
-    ec: &EngineConfig,
-    g: &Gguf,
-    token_embd: TokenEmbd<'_>,
-    kv: &mut crate::seam::SeamKv,
-) -> AResult<()> {
-    if !c.diffusion_gemma {
-        return Err(anyhow!("denoise prepare: diffusion-gemma models only"));
-    }
-    let token_embd = token_embd.get()?;
-    let mode = sc_mode(be, true);
-    if mode.plan_sc() {
-        if ec.kernels.exp_sparse_sc {
-            if kv.sc_sparse_emb.is_none() {
-                kv.sc_sparse_emb = Some(build_sc_sparse_emb_logged(
-                    be, token_embd, c.n_embd, c.vocab,
-                )?);
-            }
-        } else if kv.sc_embt.is_none() {
-            kv.sc_embt = Some(build_sc_embt_logged(be, token_embd, c.n_embd, c.vocab)?);
-        }
-    } else if !mode.in_graph() && kv.self_cond_w.is_none() {
-        kv.self_cond_w = Some(std::sync::Arc::new(SelfCondWeights::load(g, token_embd)?));
-    }
-    Ok(())
-}
-
 /// The host side of one step's graph inputs.
-struct CanvasInputs<'a> {
-    /// The dequantized embedding table the rows were gathered from.
-    token_embd: &'a [f32],
-    /// `[cc, n_embd]` canvas rows.
+struct CanvasInputs {
+    /// `[cc, n_embd]` canvas rows, empty on the device session start.
     hidden: Vec<f32>,
 }
 
-/// Embed the canvas, and prepare or (on the host path) apply the self-conditioning.
-fn canvas_inputs<'a>(
-    cx: &mut DenoiseCtx<'a, '_, '_>,
+/// Embed the canvas, and prepare or (on the host path) apply the self-conditioning. With
+/// `device_start` the graph gathers the canvas rows from the resident table
+/// (`Op::EmbedGather`), so no row is gathered here and the host f32 table stays unmaterialized.
+fn canvas_inputs(
+    cx: &mut DenoiseCtx<'_, '_, '_>,
     mode: ScMode,
     sparse_sc: bool,
-) -> AResult<CanvasInputs<'a>> {
+    device_start: bool,
+) -> AResult<CanvasInputs> {
     let (gpu_sc, dyn_sc) = (mode.in_graph(), mode.dyn_sc());
     let DenoiseCtx {
         c,
@@ -750,11 +568,19 @@ fn canvas_inputs<'a>(
     // it's completed below on the host.
     let embed_scale = c.embed_scale();
     let mut hidden_host: Vec<f32> = Vec::with_capacity(cc * ne);
-    let token_embd = token_embd.get()?; // host embed gather → materialize the table
-    for &tok in canvas {
-        let base = tok as usize * ne;
-        hidden_host.extend(token_embd[base..base + ne].iter().map(|&x| x * embed_scale));
-    }
+    // The host gather → materialize the table. On the device session start neither happens: the
+    // denoise graph gathers the rows from the resident table, so the host f32 table is never
+    // built.
+    let token_embd = if device_start {
+        None
+    } else {
+        let table = token_embd.get()?;
+        for &tok in canvas {
+            let base = tok as usize * ne;
+            hidden_host.extend(table[base..base + ne].iter().map(|&x| x * embed_scale));
+        }
+        Some(table)
+    };
     if let Some(sc_logits) = req.sc_logits.slice() {
         // On the GPU `dyn_sc` ping path (Vulkan & Metal) with `ScLogits::Kept` the VALUES here are
         // never read (the previous step's raw logits are already GPU-resident in `sc_ping` — see
@@ -772,8 +598,9 @@ fn canvas_inputs<'a>(
         if !gpu_sc {
             // The host path (CPU only). Dequantize the self-cond MLP weights ONCE per session,
             // not once per call, unless `prepare_denoise` already did.
+            let table = token_embd.expect("the host self-conditioning path gathers from the table");
             if self_cond_w.is_none() {
-                *self_cond_w = Some(std::sync::Arc::new(SelfCondWeights::load(g, token_embd)?));
+                *self_cond_w = Some(std::sync::Arc::new(SelfCondWeights::load(g, table)?));
             }
             let scw = self_cond_w.as_ref().expect("just populated above");
             let sparse_k = sparse_sc.then(|| infr_core::sparse_sc::sparse_sc_k(c.vocab));
@@ -804,19 +631,21 @@ fn canvas_inputs<'a>(
         }
     }
     Ok(CanvasInputs {
-        token_embd,
         hidden: hidden_host,
     })
 }
 
 /// Build and compile the denoise graph of a `cc`-row canvas at the call's prompt length, and
-/// allocate the buffers it keeps.
+/// allocate the buffers it keeps. `device_start` builds the graph to gather the canvas rows on
+/// the device (`use_ids`: `Op::EmbedGather` from the resident `token_embd` table) instead of
+/// uploading the host-gathered rows into `hidden`.
 fn build_denoise_plan(
     cx: &DenoiseCtx<'_, '_, '_>,
     mode: ScMode,
     cc: usize,
     reducer: bool,
     sparse_sc: bool,
+    device_start: bool,
 ) -> AResult<DenoisePlan> {
     let (use_ping, dyn_sc) = (mode.use_ping(), mode.dyn_sc());
     let DenoiseCtx {
@@ -853,7 +682,10 @@ fn build_denoise_plan(
             gpu_sample: false, // same
             gpu_penalties: false, // same
             copy_logits_to_host: false, // denoise binds sc_ping or direct Readback directly
-            use_ids: false,    // the canvas rows are soft-embeds, not token ids
+            // The device session start gathers the canvas rows from the resident `token_embd`
+            // table (`Op::EmbedGather`, scale == √n_embd); every other path uploads the
+            // host-gathered rows into `hidden`.
+            use_ids: device_start,
             replay_only: false,
             mtp_verify: false, // DG denoise is never an MTP-verify batch
             span: None,        // the whole model in one graph
@@ -866,9 +698,24 @@ fn build_denoise_plan(
         },
     );
     let plan = be.compile(&dg).map_err(|e| anyhow!("{e}"))?;
-    let hidden_buf = be
-        .alloc(cc * ne * 4, BufferUsage::Staging)
-        .map_err(|e| anyhow!("{e}"))?;
+    // `hidden` holds the host-gathered canvas rows on every path but the device session start,
+    // where the graph gathers them from the resident table and only the token ids are uploaded.
+    let hidden_buf = if device_start {
+        None
+    } else {
+        Some(
+            be.alloc(cc * ne * 4, BufferUsage::Staging)
+                .map_err(|e| anyhow!("{e}"))?,
+        )
+    };
+    let ids_buf = if device_start {
+        Some(
+            be.alloc(cc * 4, BufferUsage::Staging)
+                .map_err(|e| anyhow!("{e}"))?,
+        )
+    } else {
+        None
+    };
     let pos_buf = be
         .alloc(cc * 4, BufferUsage::Staging)
         .map_err(|e| anyhow!("{e}"))?;
@@ -896,27 +743,9 @@ fn build_denoise_plan(
         plan,
         dh,
         hidden_buf,
+        ids_buf,
         pos_buf,
         logits_buf,
         dropped_buf,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{ScMode, sc_mode, sc_mode_for};
-
-    #[test]
-    fn metal_and_vulkan_use_ping_self_conditioning() {
-        for backend in ["metal", "vulkan"] {
-            assert_eq!(
-                sc_mode_for(backend, false, false),
-                ScMode::Ping { sc: false }
-            );
-            assert_eq!(sc_mode_for(backend, false, true), ScMode::Ping { sc: true });
-        }
-        assert_eq!(sc_mode_for("cpu", false, true), ScMode::Host);
-        assert_eq!(sc_mode_for("cpu", true, true), ScMode::Ping { sc: true });
-        assert_eq!(sc_mode(&infr_cpu::CpuBackend::new(), true), ScMode::Host);
-    }
 }

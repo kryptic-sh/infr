@@ -67,6 +67,44 @@ embed_gather_tq2_0
 exp_sparse_sc
   1 call unpackHalf2x16
 
+embed_transpose_bf16
+embed_transpose_f16
+embed_transpose_iq1m
+embed_transpose_iq1s
+embed_transpose_iq2s
+embed_transpose_iq2xs
+embed_transpose_iq2xxs
+embed_transpose_iq3s
+embed_transpose_iq3xxs
+embed_transpose_iq4nl
+embed_transpose_iq4xs
+embed_transpose_mxfp4
+embed_transpose_nvfp4
+embed_transpose_pq1_0
+embed_transpose_pq2_0
+embed_transpose_ptq1_0
+embed_transpose_q1_0
+embed_transpose_q2_0
+embed_transpose_q2k
+embed_transpose_q3k
+embed_transpose_q4_0
+embed_transpose_q4_1
+embed_transpose_q4k
+embed_transpose_q5_0
+embed_transpose_q5_1
+embed_transpose_q5k
+embed_transpose_q6k
+embed_transpose_q8_0
+embed_transpose_tq1_0
+embed_transpose_tq2_0
+  1 call unpackHalf2x16
+  1 ctor float16_t
+  1 type float16_t
+
+embed_transpose_f32
+  1 ctor float16_t
+  1 type float16_t
+
 index_pool
   3 call unpackHalf2x16
 

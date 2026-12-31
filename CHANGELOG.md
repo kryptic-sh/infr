@@ -1120,6 +1120,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **DiffusionGemma session start on the GPU (`embed_transpose`)**: the first
+  step builds `sc_embT` from the resident Q6_K `token_embd` on the card through
+  a dequant-and-transpose kernel, and the canvas rows are gathered in the
+  denoise graph instead of the host, so Vulkan no longer materialises the 2.95
+  GB f32 table; the build line drops from 1.01 s to 0.131 s (7.49 ms dispatch)
+  and bench setup from 1.27 to 0.35 s on the RX 7900 XTX. Metal keeps the host
+  session start (DiffusionGemma S1, #224).
 - **Fused DiffusionGemma self-conditioning softmax (`Op::SoftmaxLinear`,
   `native_gemm_fma_wide_f16_t64_sc`/`_t128_sc`)** — the next step's
   self-conditioning softmax is computed inside the `sc_embT` GEMM, normalised by

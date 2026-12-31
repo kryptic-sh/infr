@@ -1,0 +1,49 @@
+#version 460
+// Dequantize and transpose an embedding table (DiffusionGemma's `sc_embT` build):
+//   dst[e, v] = f16(table[v, e])   for `vocab` rows of `ne` elements, dst row-major [ne, vocab] f16.
+// One workgroup per (64-token tile, 32-element sub-block): lane `l` decodes token `v = tile*64 + l`'s
+// sub-block `s` through the shared native_decode dqblk (`-DFMT_*` selects the format; `-DFMT_F32`
+// copies raw f32 elements) and writes the 32 f16 values down dst's column `v`, so each of its 32
+// stores is coalesced across the 64 lanes. The f16 cast is `float16_t(x)`'s round-to-nearest-even
+// (`OpFConvert`), the host `half::f16::from_f32`'s: `packHalf2x16` would be wrong here — RADV
+// lowers it to the round-toward-zero pack instruction, which differs from the host at rounding
+// ties and below them (measured: 136 of 320 entries on a midpoint-heavy f32 table).
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+// Resident-BDA (STREAMED is the only weight build), the convention embed_gather.comp uses: the table
+// is read from the arena by 64-bit device address; `vocab`/`ne` are the table's shape and the
+// destination's [ne, vocab] order; the destination is a plain f16 SSBO.
+layout(push_constant) uniform PC {
+    uint vocab; uint ne; uint arena_lo; uint arena_hi;
+} pc;
+layout(binding = 0) writeonly buffer OB { float16_t dst[]; };
+
+#include "native_weight_addr.glsl"
+#define NW(i) arena_word(i)
+
+#ifndef FMT_F32
+#include "native_decode.glsl"
+#endif
+
+void main() {
+#ifndef FMT_F32
+    GRID_INIT; // barrier inside — must precede the (workgroup-uniform) early return below
+#endif
+    uint v = gl_WorkGroupID.x * 64u + gl_LocalInvocationID.x;
+    uint s = gl_WorkGroupID.y; // the 32-element sub-block within the row
+    if (v >= pc.vocab) { return; }
+    w_addr = arena_base(pc.arena_lo, pc.arena_hi);
+    uint base = v * pc.ne + s * 32u;
+#ifdef FMT_F32
+    for (uint w = 0u; w < 32u; w++) {
+        dst[(s * 32u + w) * pc.vocab + v] = float16_t(uintBitsToFloat(NW(base + w)));
+    }
+#else
+    float vals[32];
+    dqblk(base, vals);
+    for (uint w = 0u; w < 32u; w++) {
+        dst[(s * 32u + w) * pc.vocab + v] = float16_t(vals[w]);
+    }
+#endif
+}

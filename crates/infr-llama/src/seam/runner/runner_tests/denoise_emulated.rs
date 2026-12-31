@@ -226,6 +226,19 @@ impl Backend for Recording {
     fn sc_softmax_linear(&self, rows: usize, vocab: usize, ne: usize) -> bool {
         self.cpu.sc_softmax_linear(rows, vocab, ne)
     }
+    fn embed_transpose(&self, dtype: DType, ne: usize, vocab: usize) -> bool {
+        self.cpu.embed_transpose(dtype, ne, vocab)
+    }
+    fn build_sc_embt(
+        &self,
+        table: &dyn Buffer,
+        dtype: DType,
+        dst: &dyn Buffer,
+        ne: usize,
+        vocab: usize,
+    ) -> infr_core::Result<()> {
+        self.cpu.build_sc_embt(table, dtype, dst, ne, vocab)
+    }
     fn memory(&self) -> Option<&dyn DeviceMemory> {
         None
     }
@@ -427,7 +440,7 @@ fn an_emulated_canvas_run_takes_its_own_report_and_no_other() {
     const STEPS: usize = 3;
     let (g, cfg) = open_synthetic("denoise-emulated-report", &batched_prefill_gguf());
     let vulkan_named = || Recording::new(CpuBackend::new(), "vulkan");
-    let shape = GraphShape::of(&vulkan_named(), &cfg, &EngineConfig::default());
+    let shape = GraphShape::of(&vulkan_named(), &g, &cfg, &EngineConfig::default());
     assert!(shape.canvas_in_graph);
     let report = recorded(vulkan_named(), &g, &cfg, STEPS);
     for phase in [Phase::Prefill, Phase::Decode, Phase::Denoise] {
@@ -501,7 +514,7 @@ fn an_emulated_canvas_step_writes_what_the_card_wrote_op_by_op() {
         return;
     };
     let ec = Arc::new(probe_vk.vk.cfg().clone());
-    let shape = GraphShape::of(&probe_vk.vk, &cfg, &ec);
+    let shape = GraphShape::of(&probe_vk.vk, &g, &cfg, &ec);
     assert!(shape.canvas_in_graph);
     let f32_cpu = CpuBackend::reference_with(ec.clone()).with_canvas_in_graph(true);
     let mut plain =

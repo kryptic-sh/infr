@@ -1198,6 +1198,7 @@ const NARROW: &[(&str, Narrow)] = &[
     ("dequant_kv_f16", Narrow::Methods(&["dequant_kv_f16"])),
     ("dequant_q8_f16", Narrow::Methods(&["dequant_q8_f16"])),
     ("dequant_turbo_f16", Narrow::Methods(&["dequant_turbo_f16"])),
+    ("embed_transpose", Narrow::Methods(&["embed_transpose"])),
     ("exl3_dequant", Narrow::Exact),
     ("head_gate", Narrow::Methods(&["head_gate_q8"])),
     ("gelu", Narrow::Methods(&["gelu_q8", "gelu_erf_q8"])),

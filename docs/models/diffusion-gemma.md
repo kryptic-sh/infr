@@ -137,6 +137,34 @@ The measurements are in
 S4 entry; the LM-head `softcap` is still a dispatch of its own
 ([`backlog/dg-lmhead-softcap-epilogue.md`](../backlog/dg-lmhead-softcap-epilogue.md)).
 
+### Session start on the device (Vulkan)
+
+`sc::device_session_start` runs the DiffusionGemma session start on the card
+where the backend can: the in-graph SC path, dense (not sparse) SC, the table
+resident on the device (`gpu_embed`) and
+`Backend::embed_transpose(dtype, n_embd, vocab)` answering yes. Vulkan answers
+yes for every `embed_gather` format: `embed_transpose.comp`
+(`Recorder::embed_transpose`, `Backend::build_sc_embt`) dequantizes the resident
+`token_embd` table and writes the transposed f16 `[n_embd, vocab]` `sc_embT` —
+one workgroup per (64-token tile, 32-element sub-block), `float16_t(x)` for the
+round-to-nearest-even cast (RADV's `packHalf2x16` truncates) — and the denoise
+graph builds with `use_ids`, an `Op::EmbedGather` in its prologue over the same
+table with scale √n_embd bound to a per-plan `[cc]` i32 ids buffer.
+`canvas_inputs` then gathers nothing and the host f32 table and the 1.48 GB host
+f16 build buffer are never allocated (26B `Q4_K_M`: `setup` 1.27/1.23 →
+0.35/0.35 s, the build line 1.01 s → 0.131 s wall with the dispatch itself 7.49
+ms). Every other path — the CPU's host SC, the sparse SC knob, the multi-GPU
+Vulkan wrappers, Metal — keeps the host gather and the host transpose, which
+give the same values; an emulated CPU reference pins the shape through
+`GraphShape::embed_transpose` and runs the transpose through
+`dequant::sc_embt_from_bytes`, so it builds the same canvas graph as the card.
+Measurements and the kernel details are in
+[`plan/diffusion-gemma-beyond-vulkan.md`](../plan/diffusion-gemma-beyond-vulkan.md)'s
+S1 entry and
+[`kernel-tuning/device-memory-submit.md`](../kernel-tuning/device-memory-submit.md#diffusiongemma-session-start-on-the-device-embed_transpose);
+Metal's port is open in
+[`backlog/metal-device-session-start.md`](../backlog/metal-device-session-start.md).
+
 The 256-row LM head runs the Q6_K warp tile at `m = 256` and writes its f32
 logits straight into the ping-pong slot: `padded_dst_direct` takes the direct
 path for an Output whose rows are a whole 64-row pad, so the 268 MB copy out of
@@ -308,14 +336,16 @@ first and clap consumes the model as its value.)
 `infr bench` builds the session's one-time DiffusionGemma state before it starts
 the clock: after an untimed prefill at the timed prompt length,
 `DiffusionGemmaSession::prepare` builds everything the first denoise step would
-otherwise build lazily — the host f32 `token_embd` table, the self-conditioning
-weights (`sc_embT` on the in-graph path, the host self-cond MLP on CPU), both
-denoise plans where the graph varies with self-conditioning, the ping-pong
-logits pair on the in-graph SC backends, the entropy-bound sampler's buffers and
-the sampler op folded into the denoise plans where the backend reduces on device
-— then resets the session's KV slots (`reset`). The lazy builds inside the
-denoise step stay as the fallback for `infr run`/`serve`, so generated output
-does not depend on whether the session was prepared.
+otherwise build lazily — the host f32 `token_embd` table (on every path but
+Vulkan's device session start, which never materializes it: see "Session start
+on the device" below), the self-conditioning weights (`sc_embT` on the in-graph
+path, the host self-cond MLP on CPU), both denoise plans where the graph varies
+with self-conditioning, the ping-pong logits pair on the in-graph SC backends,
+the entropy-bound sampler's buffers and the sampler op folded into the denoise
+plans where the backend reduces on device — then resets the session's KV slots
+(`reset`). The lazy builds inside the denoise step stay as the fallback for
+`infr run`/`serve`, so generated output does not depend on whether the session
+was prepared.
 
 The preparation is timed separately and printed as `setup <secs>` beside pp/gen
 (`"setup_secs"` in `--json`, and in `infr compare`'s `dg-e2e` JSON and markdown

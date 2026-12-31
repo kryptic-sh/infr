@@ -295,6 +295,9 @@ fn wants_streamed_twin(src_stem: &str, defines: &[String]) -> bool {
         // Token-embedding gather (Op::EmbedGather): reads the GGUF table via the shared NW()
         // chokepoint, same as native_gemv. Every format variant gets a twin.
         "embed_gather" => true,
+        // The transposed `sc_embT` build (`Backend::build_sc_embt`): reads the resident table
+        // through the same NW() chokepoint, so every format variant takes the STREAMED build.
+        "embed_transpose" => true,
         // The int8 dp4a GEMV family. Same additive reasoning as the dequant GEMVs above
         // (including -DUSE_RES: production dispatches fused-residual int8 GEMVs on resident
         // weights too — the recorder's `linear_add_mmv`/`linear_mmv_mrow`); these carry their own

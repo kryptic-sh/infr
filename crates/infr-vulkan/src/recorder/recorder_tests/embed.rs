@@ -34,6 +34,141 @@ fn embed_gather_folds_on_either_addressing_cap() {
     assert!(!embed_gather_folds(1000, ne, q4_stride, caps));
 }
 
+/// `embed_transpose` writes the transposed f16 table (`dst[e, v] = f16(table[v, e])`): bit for
+/// bit the host build's for an f16 and an f32 table (the f32 one carrying exact f16 midpoints, so
+/// a cast that truncates as `packHalf2x16` does on RADV fails), and for a Q6_K table (the real
+/// 26B model's format) bit for bit the GPU gather decode's transposition — the host dequant's f16
+/// rounding except at exact zeros with a negative scale, where the kernel's `dsc * 0` is `-0.0`
+/// and the host's `a + (-a)` is `+0.0`.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn embed_transpose_writes_the_transposed_f16_table() {
+    use infr_core::DType;
+    use infr_core::backend::BufferUsage;
+    let be = be_with(|_| {});
+    let run = |dtype: DType, bytes: &[u8], ne: usize, vocab: usize| -> Vec<u16> {
+        let t = be.alloc(bytes.len(), BufferUsage::Weights).unwrap();
+        be.upload(t.as_ref(), bytes).unwrap();
+        let d = be.alloc(ne * vocab * 2, BufferUsage::Weights).unwrap();
+        let rec = be.recorder().unwrap();
+        rec.embed_transpose(dtype, t.as_ref(), d.as_ref(), ne, vocab)
+            .unwrap();
+        rec.finish().unwrap();
+        let mut out = vec![0u8; ne * vocab * 2];
+        be.download(d.as_ref(), &mut out).unwrap();
+        out.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_le_bytes(*c))
+            .collect()
+    };
+    let transpose = |decoded: &[f32], ne: usize, vocab: usize| -> Vec<u16> {
+        (0..ne * vocab)
+            .map(|i| {
+                let (e, v) = (i / vocab, i % vocab);
+                half::f16::from_f32(decoded[v * ne + e]).to_bits()
+            })
+            .collect()
+    };
+    // F16 table: values with a sign and a fraction, so the transpose cannot be a copy.
+    let (ne, vocab) = (64usize, 5usize);
+    let f16_vals: Vec<f32> = (0..vocab * ne)
+        .map(|i| ((i * 7) % 53) as f32 * 0.25 - 6.5)
+        .collect();
+    let f16_bytes: Vec<u8> = f16_vals
+        .iter()
+        .flat_map(|v| half::f16::from_f32(*v).to_le_bytes())
+        .collect();
+    assert_eq!(
+        run(DType::F16, &f16_bytes, ne, vocab),
+        transpose(&f16_vals, ne, vocab),
+        "an f16 table"
+    );
+    // F32 table: exact f16 midpoints (round-to-nearest-even decides each) and plain values.
+    let f32_vals: Vec<f32> = (0..vocab * ne)
+        .map(|i| match i % 4 {
+            0 => 1.0 + 2f32.powi(-11) + 2f32.powi(-10) * (i % 3) as f32, // exact midway values
+            1 => -(2.0 + 2f32.powi(-10) * (i % 5) as f32 + 2f32.powi(-11)),
+            2 => ((i * 13) % 97) as f32 / 37.0,
+            _ => 1e-6 * i as f32,
+        })
+        .collect();
+    let f32_bytes: Vec<u8> = f32_vals.iter().flat_map(|v| v.to_le_bytes()).collect();
+    assert_eq!(
+        run(DType::F32, &f32_bytes, ne, vocab),
+        transpose(&f32_vals, ne, vocab),
+        "an f32 table at f16 midpoints"
+    );
+    // Q6_K table (the real 26B model's table format): 210-byte blocks of 256 elements, d = 1.0,
+    // deterministic payload bytes. The transpose is held to the GPU's own gather decode
+    // (`embed_gather`, the same `dqblk`) bit for bit, and to the host dequant's f16 rounding
+    // except where the two decoders' f32 product order rounds an f16 differently.
+    let (ne, vocab) = (256usize, 3usize);
+    let (block_elems, block_bytes) = infr_gguf::block_layout(DType::Q6K);
+    assert_eq!((block_elems, block_bytes), (256, 210));
+    let mut q6 = vec![0u8; vocab * ne / block_elems * block_bytes];
+    for (i, b) in q6.iter_mut().enumerate() {
+        *b = ((i * 37 + 11) % 251) as u8;
+    }
+    for v in 0..vocab {
+        q6[v * block_bytes + 208..v * block_bytes + 210].copy_from_slice(&0x3c00u16.to_le_bytes());
+    }
+    let got = run(DType::Q6K, &q6, ne, vocab);
+    // `embed_gather` over the same table with every row's id: the GPU's f32 decode,
+    // f16-rounded by the host, transposed.
+    let t = be.alloc(q6.len(), BufferUsage::Weights).unwrap();
+    be.upload(t.as_ref(), &q6).unwrap();
+    let ids: Vec<i32> = (0..vocab as i32).collect();
+    let id_buf = be.alloc(ids.len() * 4, BufferUsage::Activations).unwrap();
+    be.upload(id_buf.as_ref(), bytemuck::cast_slice(&ids))
+        .unwrap();
+    let y = be.alloc(vocab * ne * 4, BufferUsage::Activations).unwrap();
+    let rec = be.recorder().unwrap();
+    rec.embed_gather(
+        DType::Q6K,
+        t.as_ref(),
+        id_buf.as_ref(),
+        y.as_ref(),
+        vocab,
+        ne,
+        1.0,
+    )
+    .unwrap();
+    rec.finish().unwrap();
+    let mut decoded = vec![0f32; vocab * ne];
+    be.download(y.as_ref(), bytemuck::cast_slice_mut(&mut decoded))
+        .unwrap();
+    assert_eq!(
+        got,
+        transpose(&decoded, ne, vocab),
+        "the Q6_K transpose is not the GPU gather decode's transposition"
+    );
+    let host_decode: Vec<f32> = q6
+        .as_chunks::<210>()
+        .0
+        .iter()
+        .flat_map(|b| infr_gguf::dequant::dequant_block(DType::Q6K, b).unwrap())
+        .collect();
+    let host = transpose(&host_decode, ne, vocab);
+    let apart: Vec<(usize, u16, u16, f32)> = got
+        .iter()
+        .zip(&host)
+        .enumerate()
+        .filter(|(_, (a, b))| a != b)
+        .map(|(i, (a, b))| {
+            let (e, v) = (i / vocab, i % vocab);
+            (i, *a, *b, host_decode[v * ne + e])
+        })
+        .collect();
+    for &(i, a, b, v) in &apart {
+        assert_eq!(
+            (a, b, v),
+            (0x8000, 0x0000, 0.0),
+            "entry {i}: the Q6_K decode differs from the host's beyond the sign of zero"
+        );
+    }
+}
+
 /// The 64-bit row fold an f16 table takes at the BYTE cap gathers the same rows as the u32
 /// element path. The byte cap is lowered under the table's size (elements left at the real
 /// cap), so the small table takes the fold `embed_gather_folds` now routes byte-capped tables

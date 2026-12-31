@@ -43,7 +43,8 @@ mod simd;
 pub use buffer::CpuBuffer;
 use buffer::{Bank, CpuStore, check_relock, cpu_buf, next_buffer_uid, try_cpu_buf};
 pub(crate) use dequant::{
-    bytes_to_f32, dequant_cache_prefix, dequant_prefix_q8_0, f32_row, tensor_slice,
+    bytes_to_f32, dequant_cache_prefix, dequant_prefix_q8_0, f32_row, sc_embt_from_bytes,
+    sc_embt_supported, tensor_slice,
 };
 use emulation::LinearEmu;
 pub use exec::CpuPlan;
@@ -233,6 +234,11 @@ pub struct CpuBackend {
     /// it to whether the run it is a reference of fused the self-conditioning softmax into its
     /// `sc_embT` GEMM, so the two build the same graph.
     sc_softmax_linear: bool,
+    /// [`Backend::embed_transpose`]: [`Self::with_embed_transpose`]. Never true on a plain CPU
+    /// run (its canvas step runs self-conditioning on the host); an emulated reference pins it to
+    /// whether the run it is a reference of built `sc_embT` on the device, so the two build the
+    /// same canvas graph.
+    embed_transpose: bool,
     /// The forwards an emulated reference has executed of each graph ([`precision::graph_id`])
     /// in each phase, which number its forwards as the GPU's precision log numbered the run's:
     /// the table can hold an op forward by forward.
@@ -321,6 +327,7 @@ impl CpuBackend {
             phase: Mutex::new(infr_core::precision::Phase::Prefill),
             canvas_in_graph: false,
             sc_softmax_linear: false,
+            embed_transpose: false,
             emulated_forwards: Mutex::default(),
             #[cfg(test)]
             double_whole_bank_stride: std::sync::atomic::AtomicBool::new(false),
@@ -409,6 +416,15 @@ impl CpuBackend {
     /// separate `Op::Softmax` and `Op::Linear` pair. The op's CPU execution is its reference.
     pub fn with_sc_softmax_linear(mut self, fused: bool) -> Self {
         self.sc_softmax_linear = fused;
+        self
+    }
+
+    /// Build DiffusionGemma's `sc_embT` from the resident `token_embd` table on the device as the
+    /// run this backend is a reference of did ([`Backend::embed_transpose`]): the canvas rows are
+    /// then gathered in the graph ([`Op::EmbedGather`]) instead of on the host. The transposition
+    /// itself is this backend's reference implementation ([`Backend::build_sc_embt`]).
+    pub fn with_embed_transpose(mut self, on_device: bool) -> Self {
+        self.embed_transpose = on_device;
         self
     }
 
@@ -755,6 +771,32 @@ impl Backend for CpuBackend {
 
     fn sc_softmax_linear(&self, _rows: usize, _vocab: usize, _ne: usize) -> bool {
         self.sc_softmax_linear
+    }
+
+    /// The reference: the table's bytes decoded row by row and transposed to f16 — what the card's
+    /// `embed_transpose` kernel computes. Never asked on a plain CPU run, whose canvas step
+    /// self-conditions on the host.
+    fn embed_transpose(&self, dtype: DType, ne: usize, vocab: usize) -> bool {
+        self.embed_transpose && sc_embt_supported(dtype, ne, vocab)
+    }
+
+    /// [`Self::embed_transpose`]'s build: decode `table`'s bytes and write the transposed f16
+    /// values into `dst`.
+    fn build_sc_embt(
+        &self,
+        table: &dyn Buffer,
+        dtype: DType,
+        dst: &dyn Buffer,
+        ne: usize,
+        vocab: usize,
+    ) -> Result<()> {
+        let tb = try_cpu_buf(table)
+            .ok_or_else(|| copy_error("build_sc_embt: the table is not a CPU buffer"))?;
+        let bytes = tb
+            .try_read()
+            .ok_or_else(|| copy_error("build_sc_embt: the table is paged, and not resident"))?;
+        let out = sc_embt_from_bytes(&bytes, dtype, ne, vocab)?;
+        self.upload(dst, &out)
     }
 
     /// Kept for the emulated reference, whose table is keyed by phase.

@@ -2393,6 +2393,7 @@ pub static TABLE: &[Row] = &[
             Stem::Prefix("dg_"),
             Stem::Exact("exp_sparse_sc"),
             Stem::Exact("embed_gather_f32"),
+            Stem::Prefix("embed_transpose_"),
             Stem::Exact("embed_gather_iq1m"),
             Stem::Exact("embed_gather_iq1s"),
             Stem::Exact("embed_gather_iq2s"),
@@ -2432,7 +2433,7 @@ pub static TABLE: &[Row] = &[
         orders: &[],
         case: None,
         reason: Some(
-            "no per-kernel case yet: argmax with its softmax probability, the samplers and top-k mask, DiffusionGemma's sampler and experimental sparse self-conditioning (`exp_sparse_sc`), and the quantized embedding gathers (docs/backlog/per-kernel-elementwise-cases.md)",
+            "no per-kernel case yet: argmax with its softmax probability, the samplers and top-k mask, DiffusionGemma's sampler and experimental sparse self-conditioning (`exp_sparse_sc`), the quantized embedding gathers and the `embed_transpose_*` builds (docs/backlog/per-kernel-elementwise-cases.md)",
         ),
     },
     Row {

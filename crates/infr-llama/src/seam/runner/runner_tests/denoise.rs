@@ -161,6 +161,19 @@ impl Backend for FailingCpu {
     fn eb_sample_stats(&self) -> bool {
         self.eb_stats.unwrap_or_else(|| self.cpu.eb_sample_stats())
     }
+    fn embed_transpose(&self, dtype: infr_core::DType, ne: usize, vocab: usize) -> bool {
+        self.cpu.embed_transpose(dtype, ne, vocab)
+    }
+    fn build_sc_embt(
+        &self,
+        table: &dyn Buffer,
+        dtype: infr_core::DType,
+        dst: &dyn Buffer,
+        ne: usize,
+        vocab: usize,
+    ) -> infr_core::Result<()> {
+        self.cpu.build_sc_embt(table, dtype, dst, ne, vocab)
+    }
     fn capabilities(&self) -> Capabilities {
         self.cpu.capabilities()
     }
@@ -918,6 +931,108 @@ impl<'m> VulkanSlot<'m> {
         tapped_step(cfg, forced, |route| {
             canvas_step(None, TEMP_INV, Some(route), |job| self.forward(&[], 0, job))
         })
+    }
+}
+
+/// [`diffusion_gguf`] with a quantized `token_embd` table (`Q8_0`: `NE = 64` is two 32-element
+/// blocks a row) — the dtype class, and the same `dqblk` decode path, the real 26B model's Q6_K
+/// table takes through `embed_gather` and `embed_transpose`.
+#[cfg(vulkan_backend)]
+fn quantized_token_embd_gguf() -> SyntheticModel {
+    let mut model = diffusion_gguf();
+    for t in &mut model.tensors {
+        if t.name == "token_embd.weight" {
+            t.fill = Fill::Quant(infr_core::DType::Q8_0);
+        }
+    }
+    model
+}
+
+/// The DiffusionGemma session start on the card builds `sc_embT` from the resident `token_embd`
+/// table (`Backend::build_sc_embt`) and gathers the canvas rows in the denoise graph
+/// (`Op::EmbedGather`), so the host f32 table is never materialized — and what the kernel writes
+/// is the host build's transpose bit for bit, for an f16 table and for a quantized (Q8_0) one
+/// (the rounding at f16 midpoints and the Q6_K-specific decode are pinned by
+/// `embed_transpose_writes_the_transposed_f16_table` in `infr-vulkan`; a Q6_K synthetic table
+/// here would need `NE >= 256`, which the canvas fixture does not carry).
+#[cfg(vulkan_backend)]
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn the_device_session_start_builds_sc_embt_bit_for_bit() {
+    for (tag, model, dtype) in [
+        (
+            "sc-embt-device-vulkan",
+            diffusion_gguf(),
+            infr_core::DType::F16,
+        ),
+        (
+            "sc-embt-device-q8-0-vulkan",
+            quantized_token_embd_gguf(),
+            infr_core::DType::Q8_0,
+        ),
+    ] {
+        let (g, cfg) = open_synthetic(tag, &model);
+        let Some(mut vk) = VulkanSlot::new(&g, &cfg) else {
+            return;
+        };
+        assert!(
+            vk.vk.embed_transpose(dtype, NE, VOCAB),
+            "the card takes the device session start on the {dtype:?} synthetic table"
+        );
+        // Step 0 (SC off) and the first self-conditioned step build the SC plan and `sc_embT`.
+        canvas_step(None, TEMP_INV, None, |job| vk.forward(&[], 0, job)).expect("step 0");
+        let seed = previous_logits();
+        canvas_step(Some(&seed), TEMP_INV, None, |job| vk.forward(&[], 0, job))
+            .expect("self-conditioned step");
+        assert!(
+            vk.embd.get().is_none(),
+            "{tag}: the device session start materialized the host f32 token_embd table"
+        );
+        let device = std::sync::Arc::clone(
+            vk.state
+                .as_ref()
+                .expect("session state")
+                .sc_embt
+                .as_ref()
+                .expect("sc_embT built"),
+        );
+        // The host build (reading the host f32 table, which it materializes) is the reference.
+        let host = crate::seam::sc::build_sc_embt(
+            &vk.vk,
+            None,
+            TokenEmbd::new(&vk.embd, &g, &cfg),
+            NE,
+            VOCAB,
+        )
+        .expect("host build");
+        let read = |buf: &dyn Buffer| -> Vec<u8> {
+            let mut bytes = vec![0u8; NE * VOCAB * 2];
+            vk.vk.download(buf, &mut bytes).expect("download sc_embT");
+            bytes
+        };
+        let (got, want) = (read(device.as_ref()), read(host.as_ref()));
+        let f16_at = |bytes: &[u8], i: usize| u16::from_le_bytes([bytes[2 * i], bytes[2 * i + 1]]);
+        let same = |a: u16, b: u16| a == b || (a & 0x7FFF == 0 && b & 0x7FFF == 0);
+        for i in 0..NE * VOCAB {
+            let (a, b) = (f16_at(&got, i), f16_at(&want, i));
+            assert!(
+                same(a, b),
+                "{tag}: entry {i} of the device build ({a:#06x}) differs from the host's ({b:#06x})"
+            );
+        }
+        // The table is a transpose, not a copy: the table's row 0 column 1 lands at (1, 0).
+        let host_table = vk.embd.get().expect("the host build filled the table");
+        for (e, v) in [(0usize, 1usize), (1, 0), (NE - 1, VOCAB - 1)] {
+            let (got, table) = (
+                f16_at(&got, e * VOCAB + v),
+                half::f16::from_f32(host_table[v * NE + e]).to_bits(),
+            );
+            assert!(
+                same(got, table),
+                "{tag}: dst[{e}, {v}] is not the transposed f16 table entry \
+                 ({got:#06x} against {table:#06x})"
+            );
+        }
     }
 }
 

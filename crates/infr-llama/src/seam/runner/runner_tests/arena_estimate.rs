@@ -554,6 +554,7 @@ fn weight_layout(spec: &ModelSpec, gpu_embed: bool) -> (usize, crate::seam::weig
             weight_scales: std::collections::HashMap::new(),
             layer_has_in_scale: vec![false; c.n_layer],
             layer_has_down_scale: vec![false; c.n_layer],
+            token_embd: None,
         },
     )
 }
@@ -768,7 +769,11 @@ fn build_model_graph_for_kv(
         gpu_sample: false,
         gpu_penalties: false,
         copy_logits_to_host: false,
-        use_ids: gpu_embed && !denoise,
+        // The denoise plan takes the `use_ids` build too where the backend holds the canvas
+        // gather on the device (`Backend::embed_transpose` on the resident table — Vulkan): its
+        // prologue `Op::EmbedGather` writes the `hidden` Internal, instead of the caller
+        // uploading host-gathered rows into a bound `hidden` Input.
+        use_ids: gpu_embed,
         replay_only: false,
         mtp_verify: false,
         span,

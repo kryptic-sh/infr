@@ -60,6 +60,7 @@ fn run(seed: u32) -> ForcedLogits {
             canvas_in_graph: !seed.is_multiple_of(2),
             sparse_sc: seed.is_multiple_of(3),
             sc_softmax_linear: seed.is_multiple_of(5),
+            embed_transpose: seed.is_multiple_of(7),
             ubatch: (!seed.is_multiple_of(3)).then_some(512 + seed as usize),
         },
     }

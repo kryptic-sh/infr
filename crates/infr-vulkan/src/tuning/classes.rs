@@ -91,6 +91,7 @@ pub static SHADER_CLASSES: &[(&str, ShaderClass)] = &[
     ("e2b_gate", C5b),
     ("e2b_gate_debug", C5b),
     ("embed_gather", C5a),
+    ("embed_transpose", C5a),
     ("exl3_dequant", C5a),
     ("exl3_mmv", C1),
     ("exl3_reduce_had", C5b),

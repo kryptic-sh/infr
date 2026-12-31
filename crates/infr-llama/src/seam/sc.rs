@@ -1,10 +1,13 @@
 //! DiffusionGemma self-conditioning: the host self-cond MLP, the in-graph soft-embedding weight
 //! builder, and the canvas-denoise request and plan-cache types.
 use super::runner::DecodeHandles;
+use super::weights::SeamWeights;
 use crate::Config;
+use crate::seam::TokenEmbd;
 use anyhow::{Result as AResult, anyhow};
 use infr_core::backend::{Backend, Buffer, BufferUsage, Plan};
 use infr_core::sparse_sc::exp_sparse_sc_row;
+use infr_core::tensor::DType;
 use infr_gguf::Gguf;
 
 /// The compiled denoise graphs of ONE `(cc, p, route)` shape — one per self-conditioning shape
@@ -42,7 +45,13 @@ pub(super) struct DenoiseCache {
 pub(super) struct DenoisePlan {
     pub(super) plan: Box<dyn Plan>,
     pub(super) dh: DecodeHandles,
-    pub(super) hidden_buf: Box<dyn Buffer>,
+    /// The host-gathered canvas rows `[cc, n_embd]` f32 (the `hidden` Input). `None` on the
+    /// device session start, where the graph gathers the rows from the resident table and this
+    /// plan owns `ids_buf` instead.
+    pub(super) hidden_buf: Option<Box<dyn Buffer>>,
+    /// The canvas token ids `[cc]` i32 (the `tok_ids` Input) the graph's `Op::EmbedGather` reads
+    /// on the device session start: `Some` exactly when `hidden_buf` is `None`.
+    pub(super) ids_buf: Option<Box<dyn Buffer>>,
     pub(super) pos_buf: Box<dyn Buffer>,
     /// `None` on Vulkan, Metal, and on a CPU backend that asked for the canvas in its graph
     /// (docs/models/diffusion-gemma.md), which bind `dh.logits` to `SeamKv::sc_ping` (a
@@ -440,22 +449,35 @@ pub(super) fn diffusion_self_cond(
 }
 
 /// Build the in-graph SC soft-embedding weight ONCE (see `SeamKv::sc_embt`) —
-/// `token_embd` (already dequantized to f32 host-side, row-major `[vocab, ne]`) TRANSPOSED to f16
-/// `[ne, vocab]` row-major (row `e` holds embedding dim `e` across every vocab token), matching
-/// `Op::Linear`'s `weight: [out_f, in_f]` convention exactly like the reference's `sc_embT` /
-/// `dg_ensure_sc_embT` — the difference being the reference dequantizes `tok_embd` FROM the GGUF
-/// dtype on the host, while this runner already has it in f32 (`token_embd`), so this is a plain
-/// transpose+cast. Threaded over embedding rows (each row's inner loop reads `token_embd` with a
-/// `ne`-element stride — cache-unfriendly, but this runs ONCE per session).
+/// `token_embd` TRANSPOSED to f16 `[ne, vocab]` row-major (row `e` holds embedding dim `e` across
+/// every vocab token), matching `Op::Linear`'s `weight: [out_f, in_f]` convention exactly like the
+/// reference's `sc_embT` / `dg_ensure_sc_embT`.
+///
+/// `device` is the resident `token_embd` table (`[vocab, ne]`, its own dtype) where this session
+/// takes the device path ([`device_session_start`]): the transpose then runs ON the device
+/// (`Backend::build_sc_embt`, one `embed_transpose` dispatch) and the host f32 table is never
+/// materialized. `None` transposes the host f32 table (`token_embd`), threaded over embedding
+/// rows (each row's inner loop reads `token_embd` with an `ne`-element stride — cache-unfriendly,
+/// but this runs ONCE per session).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(super) fn build_sc_embt(
     be: &dyn Backend,
-    token_embd: &[f32],
+    device: Option<(&dyn Buffer, DType)>,
+    token_embd: TokenEmbd<'_>,
     ne: usize,
     vocab: usize,
 ) -> AResult<std::sync::Arc<dyn Buffer>> {
     use half::f16;
     use rayon::prelude::*;
+    if let Some((table, dtype)) = device {
+        let dst = be
+            .alloc(ne * vocab * 2, BufferUsage::Weights)
+            .map_err(|e| anyhow!("{e}"))?;
+        be.build_sc_embt(table, dtype, dst.as_ref(), ne, vocab)
+            .map_err(|e| anyhow!("{e}"))?;
+        return Ok(std::sync::Arc::from(dst));
+    }
+    let token_embd = token_embd.get()?;
     let mut dst = vec![0u16; ne * vocab]; // f16 bits, row-major [ne, vocab]
     dst.par_chunks_mut(vocab).enumerate().for_each(|(e, row)| {
         for (v, out_v) in row.iter_mut().enumerate() {
@@ -468,6 +490,39 @@ pub(super) fn build_sc_embt(
     be.upload(buf.as_ref(), bytemuck::cast_slice(&dst))
         .map_err(|e| anyhow!("{e}"))?;
     Ok(std::sync::Arc::from(buf))
+}
+
+/// The resident `token_embd` table's buffer and dtype, when this session's weight upload holds it
+/// on the device: the `token_embd.weight` slot the upload recorded (the tied LM head's, or the
+/// untied `gpu_embed` table's).
+pub(super) fn resident_token_table(weights: &SeamWeights) -> Option<(&dyn Buffer, DType)> {
+    let slot = weights.layout.token_embd?;
+    Some((
+        weights.wbufs.get(slot)?.as_ref(),
+        weights.wspecs.get(slot)?.0,
+    ))
+}
+
+/// Whether the DiffusionGemma session start runs on the device: the denoise graph gathers the
+/// canvas rows from the resident `token_embd` table (`Op::EmbedGather`) and `sc_embT` is built
+/// from that table on the device ([`build_sc_embt`]), so the host f32 `token_embd` table is never
+/// materialized. Requires the in-graph SC path, the dense (not sparse) SC, the device-resident
+/// gather table (`gpu_embed`) and a backend whose `Backend::embed_transpose` accepts the table's
+/// dtype; every other path (the CPU's host SC, the experimental sparse SC, Metal, a table with no
+/// `embed_transpose` kernel) keeps the host gather and the host transpose, which give the same
+/// values.
+pub(super) fn device_session_start(
+    be: &dyn Backend,
+    c: &Config,
+    in_graph_sc: bool,
+    sparse_sc: bool,
+    gpu_embed: bool,
+    table: Option<(&dyn Buffer, DType)>,
+) -> bool {
+    in_graph_sc
+        && !sparse_sc
+        && gpu_embed
+        && table.is_some_and(|(_, dtype)| be.embed_transpose(dtype, c.n_embd, c.vocab))
 }
 
 /// How a denoise step obtains its previous canvas logits for self-conditioning.

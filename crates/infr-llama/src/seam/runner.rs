@@ -82,6 +82,7 @@ mod build;
 mod decode;
 mod deltanet;
 mod denoise;
+mod denoise_sc;
 mod drafter;
 mod dsv4;
 mod embed;
@@ -952,6 +953,7 @@ pub fn generate_dense_backend_bound(
             ec,
             g,
             token_embd,
+            token_table: crate::seam::sc::resident_token_table(weights),
             req,
             route,
             denoise_p,

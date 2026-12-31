@@ -125,6 +125,115 @@ with the LM-head softcap epilogue open.
 
 ### S1 — Session start on the GPU: `sc_embT` and the canvas embedding
 
+- **Status:** implemented 2026-12-31 on the RX 7900 XTX (RADV 26.3.3,
+  `d413e9e4f` plus this change, #224). On Vulkan the DiffusionGemma session
+  start now runs on the card: `sc_embT` is built by a dequant-and-transpose
+  kernel (`embed_transpose_q6k`) from the resident `token_embd` weight, and the
+  denoise graph gathers the canvas rows from that table (`Op::EmbedGather`,
+  scale √n_embd, the `use_ids` build) instead of the host gathering them.
+  Neither the 2.95 GB host f32 table nor the 1.48 GB host f16 buffer is
+  materialized (the new test asserts the host table is still empty after a
+  self-conditioned step).
+  - **What was added.** `Backend::embed_transpose` (whether this backend builds
+    the weight on the device) and `Backend::build_sc_embt` (the dispatch), with
+    `check_embed_transpose` holding the geometry the kernel writes: `ne` a
+    nonzero multiple of 32 for every dtype (`F32` included — its arm writes
+    whole 32-element sub-blocks too), of the dtype's own block for a quantized
+    table, and a refusal for a dtype with no block layout (`Exl3`'s zero-block
+    sentinel). Vulkan lowers it through `Recorder::embed_transpose` and
+    `shaders/embed_transpose.comp`: one workgroup per (64-token tile, 32-element
+    sub-block), each lane decoding one token's sub-block through
+    `native_decode.glsl`'s `dqblk` and writing 32 f16 entries down `dst`'s
+    column, so every store is coalesced across the 64 lanes. The full
+    `embed_gather` format roster is built (`embed_transpose_f32`,
+    `embed_transpose_f16`, … `embed_transpose_q6k`, …), read from the arena by
+    device address (the STREAMED build only). `WeightLayout::token_embd` records
+    the resident table's slot; `sc::device_session_start` gates the device path
+    on the in-graph SC mode, dense (not sparse) SC, `gpu_embed` (table resident)
+    and `Backend::embed_transpose(dtype, n_embd, vocab)`. On that path
+    `canvas_inputs` does not materialize the host table and the denoise plan
+    binds a per-plan `[cc]` i32 ids buffer to `tok_ids`. The CPU backend
+    implements the op's reference (`dequant::sc_embt_from_bytes`, the host
+    transpose through `bytes_to_f32`) and pins the shape through
+    `GraphShape::embed_transpose` (and the oracle codec), so an emulated
+    reference builds the same canvas graph; every other path keeps the host
+    gather and the host transpose unchanged (the CPU's host SC, the sparse SC
+    knob, multi-GPU wrappers, Metal). The canvas step's SC mode and one-time SC
+    state (the ping pair, `sc_embT`, the sparse table, `prepare_denoise`) moved
+    to `runner/denoise_sc.rs`, so `runner/denoise.rs` stays the step driver.
+  - **Rounding is `float16_t(x)`'s, not `packHalf2x16`'s:** the first version
+    cast with `packHalf2x16` and the recorder test caught it — RADV lowers
+    `packHalf2x16` to the round-toward-zero pack instruction, which differed
+    from `half::f16::from_f32` on 136 of 320 entries of a midpoint-heavy f32
+    table (truncating every value below the midpoint, not only ties). The kernel
+    now stores `float16_t(x)` (`OpFConvert`, round-to-nearest-even) and is
+    bitwise the host build for f16 and f32 tables. The same `packHalf2x16`
+    lowering is in `cast_half.comp`'s F16 build (`cast_f32_to_f16`), the only
+    other f32→f16 pack site in the shader tree, unmeasured and untouched here:
+    [radv-packhalf2x16-truncates](../backlog/radv-packhalf2x16-truncates.md).
+  - **Measured**
+    (`INFR_PROF_STAGES=1 infr bench --dev Vulkan0 unsloth/diffusiongemma-26B-A4B-it-GGUF -p 0 -n 128 -r 1`,
+    ABBA ON/OFF/OFF/ON, where OFF is the same binary with `INFR_GPU_EMBED=0` —
+    the host gather and the host `sc_embT` build, i.e. the pre-slice session
+    start): the build line reads
+    `built the SC soft-embedding weight (1476 MB) on device in 0.131 s` against
+    `on host in 1.008/1.035 s`; the op profile puts the `embed_transpose_q6k`
+    dispatch itself at 7.49 ms (1 dispatch), so the rest of the 0.131 s is
+    pipeline creation, the 1.48 GB allocation and the wait. `setup` 0.35/0.35 s
+    ON against 1.27/1.23 s OFF (−0.90 s: the host build's 1.01 s less the device
+    build's 0.13 s, and the host f32 table's dequant happens in the OFF arm
+    only). Gen128 reads 29.5/29.4 t/s ON against 29.7/29.7 t/s OFF and in-step
+    parallel 2828.6/2825.4 against 2854.4/2854.3 t/s — 0.9% lower in both ON
+    arms, which two runs an arm cannot call noise. Op profiles of the two arms
+    put the steady step one dispatch apart (1299 ON against 1298 OFF: the
+    prologue canvas `Op::EmbedGather`) with overlapping per-step device totals
+    (88.0–90.0 ms ON against 86.0–89.2 ms OFF in their respective runs), so the
+    ~0.8 ms/step is unexplained and sits inside the spread seen between steps of
+    one run; no kernel inside the step changed, and the bench's `prepare` keeps
+    the session start off the clock (`eeb294dba`, which the plan's +27.5% at
+    `-r 1` predates).
+    `infr run --dev Vulkan0 --temp 0 --seed 42 --max-new 64 "What is the capital of France?"`
+    answers the same final sentence in both arms; the intermediate thought text
+    differs, and the `INFR_PROF_DIFFUSION_TRACE` step-0 entropy is 0.486138 ON
+    against 0.497460 OFF (both accept 147/256) — the OFF arm also moves the
+    prompt prefill's embedding to the host table, and the device path's `dqblk`
+    product order (`(d·sc)·(q−32)`) differs from the host dequant's
+    (`(d·sc)·q + d·(−32·sc)`) in the last f32 bit, which the entropy-bound loop
+    amplifies as the model doc describes. The real 26B
+    `gpu_seam_matches_cpu_diffusion_gemma` and `_denoise` (GPU against the CPU
+    oracle's logits) pass.
+  - **Verified by:** `the_device_session_start_builds_sc_embt_bit_for_bit`
+    (Vulkan0: for f16 and Q8_0 tables, the device-built `sc_embT` is bitwise the
+    host build's, the host table is never materialized, and three transposed
+    entries are checked individually);
+    `embed_transpose_writes_the_transposed_f16_table` (`infr-vulkan`, Vulkan0:
+    f16 and f32 tables bitwise the host transpose, the f32 one carrying exact
+    f16 midpoints, Q6_K bitwise the GPU's `embed_gather` decode and the host
+    dequant except the sign of exact zeros with a negative scale,
+    `dsc·0 = −0.0`); the CPU reference
+    `sc_embt_from_bytes_transposes_a_dense_and_a_quantized_table`;
+    `an_emulated_canvas_step_writes_what_the_card_wrote_op_by_op` (321 outputs
+    compared, `EmbedGather` worst 0); `gpu_seam_matches_cpu_diffusion_gemma` and
+    `_denoise`; `gpu_seam_tolerance_synthetic_diffusion_gemma` and
+    `_exp_sparse_sc` (refcache on). Gates: `cargo fmt --all -- --check`,
+    workspace clippy (host and `aarch64-apple-darwin`), the three-crate and
+    workspace rustdoc checks, `cargo nextest run -p infr-vulkan`,
+    `-p infr-metal --test kernel_names`, `-p infr-core`, `-p infr-cpu`,
+    `-p infr-llama --lib`, `cargo build --release --workspace`, the release
+    `cpu_backend` suite (36 passed, 90 ignored) and the new precision table /
+    token snapshot entries.
+  - **Expected gain not seen on gen128:** the one-time saving is real in `setup`
+    (−0.90 s measured) and the host RAM (~4.4 GB less: the 262144×2816 f32
+    table, 2.95 GB, and the host f16 build buffer, 1.48 GB — arithmetic, not
+    measured), but the bench clock no longer includes setup since `eeb294dba`,
+    so no gain from this slice is expected in gen128 or the step time. What the
+    measured runs show instead is the 0.9% in-step drift the **Measured** bullet
+    records (0.7–1.0% lower gen128 in the same two ON arms), unexplained and
+    with no step kernel changed.
+  - **Portability:** Metal keeps the host session start (`embed_transpose`
+    defaults to `false`): its `sc_embT` build and canvas gather are unchanged,
+    which is correct and slow,
+    [metal-device-session-start](../backlog/metal-device-session-start.md).
 - **Code:** build `sc_embT` (`build_sc_embt` in `seam/sc.rs`) with a GPU
   dequant-and-transpose kernel from the resident `token_embd` (Q6_K) into the
   F16 `[n_embd, vocab]` buffer, instead of converting the host f32 table and
@@ -139,9 +248,13 @@ with the LM-head softcap epilogue open.
   (`half::f16::from_f32`, round to nearest even); a bitwise compare of the two
   builds is the test.
 - **Verified by:** a new test that the GPU-built `sc_embT` is bitwise equal to
-  the host build on the synthetic model;
-  `gpu_seam_matches_cpu_diffusion_gemma*`; stage timing showing the build line
-  under 10 ms.
+  the host build on the synthetic model (f16 and Q8_0 tables; the f16-midpoint
+  rounding and the Q6_K decode are pinned by the recorder test, above);
+  `gpu_seam_matches_cpu_diffusion_gemma*`; stage timing showing the build line —
+  met on the card but not on the wall clock: the `embed_transpose_q6k` dispatch
+  is 7.49 ms, while the build line the stage timing prints reads 0.131 s with
+  the pipeline creation and the 1.48 GB allocation inside it (against 1.01 s on
+  the host; see **Measured** above).
 - **Portability:** Metal pays the same 0.9–1.0 s on #224; the kernel is a plain
   dequant + transpose, backend-agnostic.
 
@@ -661,14 +774,14 @@ with the LM-head softcap epilogue open.
 
 S3 closed at no gain (measured, see S3), so it is not listed.
 
-| Slice | Gain per step                                                                                        |
-| ----- | ---------------------------------------------------------------------------------------------------- |
-| S5    | ~12 ms                                                                                               |
-| S6    | ~2 ms measured (Q5_0 A_GLOBAL; BM=128 and int8 declined)                                             |
-| S2    | ~5.4 ms measured (0.60 ms shader, folded into the step submit)                                       |
-| S10   | ~20 ms measured (experimental, off by default)                                                       |
-| S7    | ~1.7 ms measured (grid swizzle + direct `sc_ping` write; wide tile and int8 declined)                |
-| S8    | ~0.1 ms measured at kv 257, ~0.6 ms at kv 1025 (hd512 `_r32`; hd256 64-row tile declined)            |
-| S4    | ~1.7 ms measured (SC softmax fused into the GEMM; LM-head softcap epilogue open, ~0.55 ms/step left) |
-| S9    | ~1.3 ms gross, ~0 net (wasted step)                                                                  |
-| S1    | −1.43 s per session (+27.5%)                                                                         |
+| Slice | Gain per step                                                                                                                                                                                                                             |
+| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S5    | ~12 ms                                                                                                                                                                                                                                    |
+| S6    | ~2 ms measured (Q5_0 A_GLOBAL; BM=128 and int8 declined)                                                                                                                                                                                  |
+| S2    | ~5.4 ms measured (0.60 ms shader, folded into the step submit)                                                                                                                                                                            |
+| S10   | ~20 ms measured (experimental, off by default)                                                                                                                                                                                            |
+| S7    | ~1.7 ms measured (grid swizzle + direct `sc_ping` write; wide tile and int8 declined)                                                                                                                                                     |
+| S8    | ~0.1 ms measured at kv 257, ~0.6 ms at kv 1025 (hd512 `_r32`; hd256 64-row tile declined)                                                                                                                                                 |
+| S4    | ~1.7 ms measured (SC softmax fused into the GEMM; LM-head softcap epilogue open, ~0.55 ms/step left)                                                                                                                                      |
+| S9    | ~1.3 ms gross, ~0 net (wasted step)                                                                                                                                                                                                       |
+| S1    | −0.90 s per session (setup 1.27/1.23 → 0.35/0.35 s; build 1.01 → 0.13 s wall, 7.5 ms on the card), ~4.4 GB less host RAM; gen128 and the step time: no gain expected since `eeb294dba` (measured 0.9% in-step drift, unexplained; see S1) |

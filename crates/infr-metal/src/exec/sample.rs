@@ -6,6 +6,13 @@ const ARGMAX_SPLIT_CHUNK: usize = 4096;
 
 const SAMPLE_SPLIT_CHUNK: usize = 4096;
 
+/// Scratch pool tags for `dg_eb_sample`'s row `max` and `Z` outputs when the graph declares
+/// neither (`MetalBackend::scratch_buf` keys one pooled buffer per tag; tags 28 and 29 are used
+/// by no other caller).
+const EB_MAX_SCRATCH: u8 = 28;
+
+const EB_Z_SCRATCH: u8 = 29;
+
 pub(super) fn argmax_split_groups(n: usize) -> Option<usize> {
     (n > 8192).then(|| n.div_ceil(ARGMAX_SPLIT_CHUNK))
 }
@@ -28,21 +35,77 @@ pub(super) fn sample_split_shape(n: usize, top_k: usize) -> Option<(usize, usize
 }
 
 /// Which `Op::EbSample` path a device can run. `dg_eb_sample` needs its full 256-lane threadgroup
-/// for the strided argmax tree reduction, the 8-simdgroup entropy sum, and the 256-chunk forward
-/// CDF scan; `encode_tg_w` clamps launches to the pipeline cap, so on a capacity-capped device the
-/// kernel would reduce over uninitialized threadgroup slots. Fall back to the host row function
-/// when 256 threads do not fit.
+/// AND a 32-lane simdgroup: the chunk scan maps `c = iter * EB_WARPS + sg` with 32-lane strides
+/// and reduces each chunk with simdgroup ops (`simd_max`/`simd_min`/`simd_sum`), so a wider
+/// simdgroup would leave half the chunk slots unread, and `encode_tg_w` clamps launches to the
+/// pipeline cap, so a capacity-capped device would reduce over uninitialized slots. Fall back to
+/// the host row function otherwise.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum EbSampleTier {
     Gpu,
     HostFallback,
 }
 
-pub(super) fn eb_sample_tier(cap: usize) -> EbSampleTier {
-    if cap >= 256 {
+pub(super) fn eb_sample_tier(cap: usize, simd_width: usize) -> EbSampleTier {
+    if cap >= 256 && simd_width == 32 {
         EbSampleTier::Gpu
     } else {
         EbSampleTier::HostFallback
+    }
+}
+
+/// What the host fallback of [`MetalBackend::eb_sample`] writes for one `Op::EbSample`: the
+/// `[rows]` argmax and sampled token ids, the entropy, and the optional row `max`/`Z` statistics
+/// when the graph declares them.
+pub(super) struct EbSampleHost {
+    pub(super) argmax: Vec<u32>,
+    pub(super) entropy: Vec<f32>,
+    pub(super) sampled: Vec<u32>,
+    pub(super) stats: Option<(Vec<f32>, Vec<f32>)>,
+}
+
+/// The host-row fallback for `Op::EbSample`, used when `dg_eb_sample` cannot run on the device
+/// (no pipeline, or an [`EbSampleTier::HostFallback`] cap or simdgroup width): runs
+/// [`infr_core::sampling::eb_sample_row`] per row and, when `want_stats`, also
+/// [`infr_core::sampling::eb_sample_row_stats`] for the row `max` and `Z` (which `eb_sample_row`
+/// discards, so the reference reduction runs twice on this path).
+pub(super) fn eb_sample_host_rows(
+    logits: &[f32],
+    draws: &[f32],
+    rows: usize,
+    n: usize,
+    want_stats: bool,
+) -> EbSampleHost {
+    let temp_inv = draws[rows];
+    let mut scratch = vec![0f32; n];
+    let mut argmax = Vec::with_capacity(rows);
+    let mut entropy = Vec::with_capacity(rows);
+    let mut sampled = Vec::with_capacity(rows);
+    for row in 0..rows {
+        let row_logits = &logits[row * n..(row + 1) * n];
+        let (a, h, s) =
+            infr_core::sampling::eb_sample_row(row_logits, temp_inv, draws[row], &mut scratch);
+        argmax.push(a);
+        entropy.push(h);
+        sampled.push(s);
+    }
+    let stats = want_stats.then(|| {
+        let mut maxs = Vec::with_capacity(rows);
+        let mut zs = Vec::with_capacity(rows);
+        for row in 0..rows {
+            let row_logits = &logits[row * n..(row + 1) * n];
+            let (_, m, z_sum) =
+                infr_core::sampling::eb_sample_row_stats(row_logits, temp_inv, &mut scratch);
+            maxs.push(m);
+            zs.push(z_sum);
+        }
+        (maxs, zs)
+    });
+    EbSampleHost {
+        argmax,
+        entropy,
+        sampled,
+        stats,
     }
 }
 
@@ -156,8 +219,11 @@ impl MetalBackend {
         Ok(())
     }
 
-    /// `Op::EbSample`: dispatches `dg_eb_sample` on the GPU when the pipeline supports 256 threads
-    /// per threadgroup, keeping the host row-function fallback only when that cap does not fit.
+    /// `Op::EbSample`: dispatches `dg_eb_sample` on the GPU when the pipeline supports a
+    /// 256-thread threadgroup of 32-lane simdgroups ([`eb_sample_tier`]), keeping the host
+    /// row-function fallback only when that does not fit. Both paths write the optional
+    /// `dst_max`/`dst_z` row `max` and `Z` statistics ([`infr_core::sampling::eb_sample_row_stats`])
+    /// where the graph declares them.
     pub(super) fn eb_sample(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
         let RunCtx { g, r, .. } = cx;
         infr_core::graph::check_eb_sample(g, op)
@@ -176,22 +242,30 @@ impl MetalBackend {
         else {
             unreachable!("`run_op` sends only `Op::EbSample` here");
         };
-        if dst_max.is_some() || dst_z.is_some() {
-            return Err(Error::Unsupported(
-                "metal Op::EbSample: dst_max/dst_z are not written by the Metal shader".into(),
-            ));
-        }
         let (rows_usize, n_usize) = (rows as usize, n as usize);
         let pso = self.pipelines.get("dg_eb_sample").ok();
-        let cap = pso
-            .as_ref()
-            .map_or(0, |pl| pl.max_total_threads_per_threadgroup() as usize);
-        if let (EbSampleTier::Gpu, Some(pso)) = (eb_sample_tier(cap), &pso) {
+        let (cap, simd_width) = pso.as_ref().map_or((0, 0), |pl| {
+            (
+                pl.max_total_threads_per_threadgroup() as usize,
+                pl.thread_execution_width() as usize,
+            )
+        });
+        if let (EbSampleTier::Gpu, Some(pso)) = (eb_sample_tier(cap, simd_width), &pso) {
             let bx = self.ensure_device(r, x)?;
             let bd = self.ensure_device(r, draws)?;
             let ba = self.dev_dst(r, dst_argmax, rows_usize)?;
             let be = self.dev_dst(r, dst_entropy, rows_usize)?;
             let bs = self.dev_dst(r, dst_sampled, rows_usize)?;
+            // The kernel writes `max_z`/`z_sum` on every launch, so a graph that declares neither
+            // output binds scratch the launch overwrites and nothing reads.
+            let bm = match dst_max {
+                Some(id) => self.dev_dst(r, id, rows_usize)?,
+                None => self.scratch_buf(rows_usize, EB_MAX_SCRATCH)?,
+            };
+            let bz = match dst_z {
+                Some(id) => self.dev_dst(r, id, rows_usize)?,
+                None => self.scratch_buf(rows_usize, EB_Z_SCRATCH)?,
+            };
             let mut p = Vec::with_capacity(8);
             p.extend_from_slice(&rows.to_ne_bytes());
             p.extend_from_slice(&n.to_ne_bytes());
@@ -204,42 +278,57 @@ impl MetalBackend {
                     ba.as_ref(),
                     be.as_ref(),
                     bs.as_ref(),
+                    bm.as_ref(),
+                    bz.as_ref(),
                 ],
-                (1 << 2) | (1 << 3) | (1 << 4),
+                (1 << 2) | (1 << 3) | (1 << 4) | (1 << 5) | (1 << 6),
                 &p,
                 rows_usize * 256,
                 256,
             );
-            r.loc[dst_argmax.0 as usize] = Loc::Device;
-            r.loc[dst_entropy.0 as usize] = Loc::Device;
-            r.loc[dst_sampled.0 as usize] = Loc::Device;
+            for id in [dst_argmax, dst_entropy, dst_sampled]
+                .into_iter()
+                .chain([dst_max, dst_z].into_iter().flatten())
+            {
+                r.loc[id.0 as usize] = Loc::Device;
+            }
             return Ok(());
         }
         self.ensure_host(r, g, x)?;
         self.ensure_host(r, g, draws)?;
-        let logits = &r.vals[x.0 as usize];
-        let draws = &r.vals[draws.0 as usize];
-        let temp_inv = draws[rows_usize];
-        let mut scratch = vec![0f32; n_usize];
-        let per_row: Vec<(u32, f32, u32)> = (0..rows_usize)
-            .map(|row| {
-                let logits = &logits[row * n_usize..(row + 1) * n_usize];
-                infr_core::sampling::eb_sample_row(logits, temp_inv, draws[row], &mut scratch)
-            })
-            .collect();
+        let EbSampleHost {
+            argmax,
+            entropy,
+            sampled,
+            stats,
+        } = eb_sample_host_rows(
+            &r.vals[x.0 as usize],
+            &r.vals[draws.0 as usize],
+            rows_usize,
+            n_usize,
+            dst_max.is_some() || dst_z.is_some(),
+        );
         for (dst, values) in [
             (
                 dst_argmax,
-                per_row.iter().map(|v| f32::from_bits(v.0)).collect(),
+                argmax.iter().map(|&v| f32::from_bits(v)).collect(),
             ),
-            (dst_entropy, per_row.iter().map(|v| v.1).collect()),
+            (dst_entropy, entropy),
             (
                 dst_sampled,
-                per_row.iter().map(|v| f32::from_bits(v.2)).collect(),
+                sampled.iter().map(|&v| f32::from_bits(v)).collect(),
             ),
         ] {
             r.vals[dst.0 as usize] = values;
             r.loc[dst.0 as usize] = Loc::Host;
+        }
+        if let Some((maxs, zs)) = stats {
+            for (dst, values) in [(dst_max, maxs), (dst_z, zs)] {
+                if let Some(dst) = dst {
+                    r.vals[dst.0 as usize] = values;
+                    r.loc[dst.0 as usize] = Loc::Host;
+                }
+            }
         }
         Ok(())
     }

@@ -84,6 +84,8 @@ table.
   - Wire `crates/infr-metal/src/exec/sample.rs` (`eb_sample`) to dispatch
     `dg_eb_sample` on GPU (keeping host fallback only when the 256-thread
     threadgroup cap does not fit).
+  - The three-pass kernel landed here was replaced in S5 by the one-read kernel
+    and the row `max`/`Z` statistics ported from Vulkan's S2.
 - **Verified by:** `eb_sample_matches_cpu` in
   `crates/infr-metal/tests/parity/resident_decode.rs`, `eb_sample_parity` in
   `crates/infr-llama/tests/seam_op_parity/eb_sample.rs`, and Linux
@@ -255,3 +257,74 @@ table.
   `attention_prefill_flash_masked_nonfinite_v` — and the existing causal flash
   parity tests run only in `ci.yml`'s macOS job (`--include-ignored`); not yet
   observed. M3 Max confirmation pending on `#224`.
+
+### S5 — One-read `dg_eb_sample` and row `max`/`Z` statistics (Vulkan S2 port) _(implemented)_
+
+- **Code:**
+  - Rewrite `dg_eb_sample` in
+    `crates/infr-metal/shaders/elementwise_norms.metal` as the one-read kernel
+    `crates/infr-vulkan/shaders/dg_eb_sample.comp` is: one coalesced pass over
+    the row's 256 contiguous chunks, each of the 8 simdgroups owning
+    `EB_SG = 32` chunks with its 32 lanes striding a chunk by the simdgroup
+    width and `simd_max`/`simd_min`/`simd_sum` reducing the chunk's online
+    `(max, sum_e, sum_ez)` and lowest-index argmax, then the combine
+    (`Z = sum exp(m_c - m)*z_c`, `S = sum exp(m_c - m)*(s_c + (m_c - m)*z_c)`,
+    `entropy = ln(Z) - S/Z`) and a rescan of only the chunk the CDF draw lands
+    in. The kernel writes the optional `dst_max`/`dst_z` statistics
+    (`m = max_v logits[v] * temp_inv`, `Z = sum_v exp(z - m)` — the
+    `infr_core::sampling::eb_sample_row_stats` definition) on every launch.
+  - `crates/infr-metal/src/exec/sample.rs` binds `max_z`/`z_sum` (buffers 5/6,
+    ahead of the param block at 7) to the declared outputs or unused pooled
+    scratch (tags 28/29) on the GPU path, gates that path on a 256-thread
+    threadgroup of 32-lane simdgroups (`eb_sample_tier`, reading
+    `Pso::thread_execution_width`), and runs `eb_sample_host_rows` (the
+    `eb_sample_row` / `eb_sample_row_stats` row loop) on the host fallback; the
+    refusal of the optional stats outputs is gone. The fallback is reached only
+    when the pipeline is missing, its threadgroup cap is under 256, or its
+    simdgroup width is not 32.
+  - `MetalBackend::eb_sample_stats()` returns `true`
+    (`crates/infr-metal/src/lib.rs`). Metal does not fuse the self-conditioning
+    softmax (`Backend::sc_softmax_linear` stays `false`), so the denoise plan
+    (`crates/infr-llama/src/seam/runner/denoise.rs`) declares and writes the
+    statistics while keeping the split `Op::Softmax` + `Op::Linear` and never an
+    `Op::SoftmaxLinear`; the written `max`/`Z` wait in `EbBufs` for Metal's
+    fused-softmax port.
+- **Verified by:** locally on Linux on 2027-01-01: `cargo fmt --all -- --check`;
+  host and `aarch64-apple-darwin` workspace clippy (`-D warnings`);
+  `cargo doc -D warnings` for `infr-vulkan`/`infr-llama`/`infr-cpu` and the
+  workspace with broken/private intra-doc link lints plus `infr-metal`'s docs on
+  the `aarch64-apple-darwin` target (where its crate compiles);
+  `cargo nextest run -p infr-metal --locked` (105 passed: `msl_shader_lint`,
+  `kernel_names`, `policy`, and `device_facts`'s two source-scan tests);
+  `cargo nextest run -p infr-vulkan --locked` (1018 passed);
+  `cargo nextest run --workspace --locked -E 'rdeps(infr-vulkan)'` (3227 passed
+  with the external-`llama-embedding` test excluded: that test fails on this
+  host's installed `llama-embedding` binary, which exits 0 with empty stdout for
+  one synthetic model, and is unrelated to this change);
+  `cargo nextest run -p infr-llama --locked --lib` for
+  `a_backend_without_sampler_stats_gets_no_stats_outputs` and
+  `a_stats_backend_without_the_fused_softmax_keeps_the_split_plan` (2 passed);
+  `cargo nextest run -p infr-core --locked --test measurements_on_request` and
+  `--test no_local_file_citations` (2 and 6 passed);
+  `cargo build --release --workspace --locked`;
+  `cargo test --release -p infr-llama --test cpu_backend --locked -- --test-threads=1 --color never`
+  (36 passed, 90 ignored);
+  `cargo test -p infr-llama --lib --locked tolerance::known_defects::tests` (24
+  passed, the backlog list matches its files); and on `INFR_DEV=Vulkan0` the
+  Vulkan `dg_eb_sample` tests (3 passed), `eb_sample_parity` (1 passed) and the
+  synthetic DiffusionGemma tolerance tests
+  (`gpu_seam_tolerance_synthetic_diffusion_gemma`,
+  `gpu_seam_tolerance_synthetic_diffusion_gemma_exp_sparse_sc`,
+  `synthetic_diffusion_gemma_emulated_gate_and_refcache_query`: 3 passed). The
+  MSL compile and GPU paths run only on macOS CI and are not yet observed here:
+  `eb_sample_matches_cpu`, `dg_eb_sample_holds_near_ties_and_chunk_boundaries`,
+  `eb_sample_writes_the_row_max_and_z_statistics`, the unit tests
+  `dg_eb_sample_msl_entrypoint_present`,
+  `eb_sample_tier_requires_256_threads_and_32_lane_simdgroups` and
+  `eb_sample_host_fallback_writes_the_stats_too` (in a
+  `#![cfg(target_os = "macos")]` crate) and `device_facts`'s one GPU test. The
+  host-fallback branch otherwise runs only when the pipeline is missing, its cap
+  is under 256 or its simdgroup width is not 32; its row loop is exercised
+  through `eb_sample_host_rows` by
+  `eb_sample_host_fallback_writes_the_stats_too` (macOS unit test, not yet
+  observed here). M3 Max confirmation pending on `#224`.

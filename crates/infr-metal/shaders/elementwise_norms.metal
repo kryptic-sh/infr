@@ -1056,109 +1056,174 @@ kernel void sample_f32_stage2_dyn(device const float* values    [[buffer(0)]],
 
 // DiffusionGemma entropy-bound sampler reduction (`Op::EbSample`), mirroring
 // `infr-vulkan/shaders/dg_eb_sample.comp`: one 256-thread (8-simdgroup) threadgroup per canvas
-// row runs three passes over that row's `dim` logits on device so only `[rows]`-sized argmax,
-// entropy, and sampled-id outputs read back instead of `[rows, dim]` logits.
-// `draws` holds `u[0..rows]` followed by `temp_inv` at `draws[rows]`.
+// row makes ONE coalesced pass over the row's `dim` logits plus a short rescan of only the chunk
+// the CDF draw lands on, so only `[rows]`-sized argmax, entropy, sampled-id and row `max`/`Z`
+// outputs read back instead of `[rows, dim]` logits. `draws` holds `u[0..rows]` followed by
+// `temp_inv` at `draws[rows]`.
+//
+// Mirrors `eb_sample_row`'s math:
+//   1. chunk scan: each simdgroup owns `EB_SG` chunks; the 32 lanes stride a chunk by the
+//      simdgroup width (coalesced) and keep a running `(max, sum_e, sum_ez)` online, rescaling
+//      when a larger logit arrives, plus the chunk's lowest-index argmax; `simd_max`, `simd_min`
+//      and `simd_sum` reduce the chunk to `(m_c, z_c, s_c, argmax_c)`.
+//   2. combine: `m = max_c m_c`, lowest-index argmax across chunks, then
+//      `Z = sum exp(m_c - m)*z_c` and `S = sum exp(m_c - m)*(s_c + (m_c - m)*z_c)`;
+//      `entropy = ln(Z) - S/Z`, the host's `-sum p*ln p` rearranged (see
+//      docs/models/diffusion-gemma.md). The row's `max` and `Z` are written out too (`max_z`,
+//      `z_sum`) — the statistics `infr_core::sampling::eb_sample_row_stats` defines for
+//      `Op::EbSample`'s optional outputs and the fused-softmax op reads.
+//   3. CDF walk in fixed chunk order: `target = u[row]*Z`, thread 0 finds the first chunk whose
+//      rescaled chunk sum reaches `target` (the cumsum order matches the host's serial walk over
+//      the 256 chunks); the threadgroup then rescans that chunk in index order (contiguous
+//      sub-blocks summed, thread 0 picks the crossing sub-block, its owner pins the exact
+//      element).
+//
+// The rescale-by-`exp(m_c - m)` step changes the rounding of `Z` and of the per-chunk cumsums
+// relative to the old three-pass scan (which summed each chunk's `exp(z - m)` directly at the
+// global max), so a draw landing within a rounding error of a CDF boundary can move. `Z` agrees
+// with the host's serial index-order f32 sum to a rounding error, not bit for bit; `m` is
+// bit-identical to the host's only while every scaled logit is above the `-1e30` lane-max
+// sentinel (the host seeds its max with `NEG_INFINITY`).
+constant constexpr uint EB_WG_X = 256u;
+// Apple's simdgroup width = the chunks each simdgroup owns, so EB_WARPS simdgroups cover the row;
+// the executor's `eb_sample_tier` refuses this kernel on a pipeline whose `threadExecutionWidth`
+// is not 32.
+constant constexpr uint EB_SG = 32u;
+constant constexpr uint EB_WARPS = EB_WG_X / EB_SG;
+
 struct EbSampleParams { uint rows; uint dim; };
 kernel void dg_eb_sample(device const float* logits     [[buffer(0)]],
                          device const float* draws      [[buffer(1)]],
                          device uint*        argmax_id  [[buffer(2)]],
                          device float*       entropy    [[buffer(3)]],
                          device uint*        sampled_id [[buffer(4)]],
-                         constant EbSampleParams& p     [[buffer(5)]],
-                         uint t   [[thread_position_in_threadgroup]],
-                         uint row [[threadgroup_position_in_grid]],
-                         uint sg  [[simdgroup_index_in_threadgroup]]) {
+                         device float*       max_z      [[buffer(5)]],
+                         device float*       z_sum      [[buffer(6)]],
+                         constant EbSampleParams& p     [[buffer(7)]],
+                         uint t    [[thread_position_in_threadgroup]],
+                         uint row  [[threadgroup_position_in_grid]],
+                         uint sg   [[simdgroup_index_in_threadgroup]],
+                         uint lane [[thread_index_in_simdgroup]]) {
     if (row >= p.rows || p.dim == 0u) return;
     uint dim = p.dim;
     device const float* row_logits = logits + (ulong)row * dim;
     float temp_inv = draws[p.rows];
 
-    threadgroup float sval[256];
-    threadgroup uint  sidx[256];
-    threadgroup float part[8];
+    threadgroup float chunk_m[EB_WG_X];
+    threadgroup float chunk_z[EB_WG_X];
+    threadgroup float chunk_s[EB_WG_X];
+    threadgroup uint  chunk_i[EB_WG_X];
     threadgroup float sh_m;
-    threadgroup float sh_zsum;
+    threadgroup float sh_target;
     threadgroup uint  sh_sel;
     threadgroup float sh_running;
 
-    // Pass 1: strided argmax over z = logits[row, i] * temp_inv with lowest-index tie-breaking.
-    float best = -INFINITY;
-    uint bi = 0xFFFFFFFFu;
-    for (uint i = t; i < dim; i += 256u) {
-        float z = row_logits[i] * temp_inv;
-        if (z > best || (z == best && i < bi)) { best = z; bi = i; }
-    }
-    sval[t] = best;
-    sidx[t] = bi;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    for (uint s = 128u; s > 0u; s >>= 1u) {
-        if (t < s) {
-            float v = sval[t + s];
-            uint idx = sidx[t + s];
-            if (v > sval[t] || (v == sval[t] && idx < sidx[t])) {
-                sval[t] = v;
-                sidx[t] = idx;
+    uint csz = (dim + EB_WG_X - 1u) / EB_WG_X;
+
+    // ── Pass 1: one coalesced scan over the EB_WG_X contiguous chunks ────────────────────────
+    // Each simdgroup owns EB_SG chunks: lane `lane` strides a chunk by the simdgroup width, so the
+    // loads are contiguous and coalesced, and the chunk's online (max, sum_e, sum_ez) and
+    // lowest-index argmax are reduced across the simdgroup. Chunk index `c = iter*EB_WARPS + sg`
+    // keeps the threadgroup arrays in vocab (chunk) order for the CDF walk below.
+    for (uint iter = 0u; iter < EB_SG; iter++) {
+        uint c = iter * EB_WARPS + sg;
+        uint cc0 = min(c * csz, dim);
+        uint cc1 = min(cc0 + csz, dim);
+        uint start = cc0 + lane;
+        float lmc = -1e30f; // sentinel below any real logit (matches the Vulkan kernel)
+        float lzc = 0.0f;
+        float lsz = 0.0f;
+        uint lci = (start < cc1) ? start : dim;
+        for (uint i = start; i < cc1; i += EB_SG) {
+            float z = row_logits[i] * temp_inv;
+            if (z > lmc) {
+                float d = lmc - z; // shift from the old lane max to this one; <= 0
+                float scale = exp(d); // 0 on the first logit; rescales the old sums
+                float zold = lzc;
+                lzc = zold * scale + 1.0f;
+                lsz = scale * (lsz + d * zold);
+                lmc = z;
+                lci = i;
+            } else {
+                float e = exp(z - lmc);
+                lzc += e;
+                lsz += e * (z - lmc);
             }
         }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float M = simd_max(lmc);
+        uint cand = (lmc == M) ? lci : 0xFFFFFFFFu;
+        uint best = simd_min(cand);
+        float zs = 0.0f;
+        float ss = 0.0f;
+        if (lzc > 0.0f) {
+            float d = lmc - M;
+            float scale = exp(d);
+            zs = scale * lzc;
+            ss = scale * (lsz + d * lzc);
+        }
+        float cz = simd_sum(zs);
+        float cs = simd_sum(ss);
+        if (lane == 0u) {
+            chunk_m[c] = M;
+            chunk_i[c] = best;
+            chunk_z[c] = cz;
+            chunk_s[c] = cs;
+        }
     }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // ── Combine: row max + lowest-index argmax over the chunks ───────────────────────────────
     if (t == 0u) {
-        sh_m = sval[0];
-        argmax_id[row] = (sidx[0] == 0xFFFFFFFFu) ? 0u : sidx[0];
+        float m = -1e30f;
+        uint ai = dim;
+        for (uint c = 0u; c < EB_WG_X; c++) {
+            float cm = chunk_m[c];
+            uint ci = chunk_i[c];
+            if (cm > m || (cm == m && ci < ai)) {
+                m = cm;
+                ai = ci;
+            }
+        }
+        sh_m = m;
+        argmax_id[row] = ai;
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     float m = sh_m;
 
-    // Pass 2: simdgroup-reduced Z = sum(exp(z - m)) and S = sum(exp(z - m) * (z - m)),
-    // writing entropy[row] = log(Z) - S / Z.
-    float sum_e = 0.0f;
-    float sum_ez = 0.0f;
-    for (uint i = t; i < dim; i += 256u) {
-        float z = row_logits[i] * temp_inv;
-        float e = exp(z - m);
-        sum_e += e;
-        sum_ez += e * (z - m);
+    // Rescale each chunk's sums to the row max; an empty chunk contributes nothing (zc == 0).
+    float cz = 0.0f;
+    float cs = 0.0f;
+    {
+        float zc = chunk_z[t];
+        if (zc > 0.0f) {
+            float d = chunk_m[t] - m;
+            float scale = exp(d);
+            cz = scale * zc;
+            cs = scale * (chunk_s[t] + d * zc);
+        }
     }
-    sum_e = simd_sum(sum_e);
-    if (simd_is_first()) { part[sg] = sum_e; }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    float tot_e = 0.0f;
-    for (uint s = 0u; s < 8u; s++) { tot_e += part[s]; }
+    chunk_z[t] = cz; // reused as the scaled chunk contribution to Z (the CDF walk's chunk sum)
+    chunk_s[t] = cs; // scaled chunk contribution to S
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    sum_ez = simd_sum(sum_ez);
-    if (simd_is_first()) { part[sg] = sum_ez; }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    float tot_ez = 0.0f;
-    for (uint s = 0u; s < 8u; s++) { tot_ez += part[s]; }
-
+    // ── Row totals + CDF chunk choice (fixed chunk order) ───────────────────────────────────
     if (t == 0u) {
-        sh_zsum = tot_e;
-        entropy[row] = log(tot_e) - tot_ez / tot_e;
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-    float zs = sh_zsum;
-
-    // Pass 3: deterministic forward CDF inversion over 256 contiguous vocab chunks in thread order.
-    uint csz = (dim + 255u) / 256u;
-    uint c0 = min(t * csz, dim);
-    uint c1 = min(c0 + csz, dim);
-    float local_sum = 0.0f;
-    for (uint i = c0; i < c1; i++) {
-        float z = row_logits[i] * temp_inv;
-        local_sum += exp(z - m);
-    }
-    sval[t] = local_sum;
-    threadgroup_barrier(mem_flags::mem_threadgroup);
-
-    float target = draws[row] * zs;
-    if (t == 0u) {
+        float ztot = 0.0f;
+        float stot = 0.0f;
+        for (uint b = 0u; b < EB_WG_X; b++) {
+            ztot += chunk_z[b];
+            stot += chunk_s[b];
+        }
+        entropy[row] = log(ztot) - stot / ztot;
+        max_z[row] = m;
+        z_sum[row] = ztot;
+        float target = draws[row] * ztot;
+        sh_target = target;
         float running = 0.0f;
-        uint sel = 256u;
+        uint sel = EB_WG_X; // sentinel: no chunk reached target -> fall back to dim - 1u
         float sel_running = 0.0f;
-        for (uint b = 0u; b < 256u; b++) {
-            float nxt = running + sval[b];
+        for (uint b = 0u; b < EB_WG_X; b++) {
+            float nxt = running + chunk_z[b];
             if (nxt >= target) {
                 sel = b;
                 sel_running = running;
@@ -1168,34 +1233,94 @@ kernel void dg_eb_sample(device const float* logits     [[buffer(0)]],
         }
         sh_sel = sel;
         sh_running = sel_running;
-        if (sel == 256u) {
+        if (sel == EB_WG_X) {
             sampled_id[row] = dim - 1u;
         }
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
     uint sel = sh_sel;
     float base_cum = sh_running;
+    if (sel == EB_WG_X) {
+        return;
+    }
 
-    if (t == sel) {
-        if (c0 < c1) {
-            float cum = 0.0f;
-            uint chosen = c0;
-            for (uint i = c0; i < c1; i++) {
-                float z = row_logits[i] * temp_inv;
-                float e = exp(z - m);
-                cum += e;
-                if (e > 0.0f) {
-                    chosen = i;
-                }
-                if (base_cum + cum >= target) {
-                    chosen = i;
-                    break;
-                }
+    // ── Pass 2: rescan ONLY the selected chunk, in index order, across all threads ───────────
+    // Thread t sums its contiguous sub-block of the chunk; thread 0 walks the sub-block sums to
+    // find the crossing sub-block, then its owner thread pins the exact element.
+    uint c0 = sel * csz;
+    uint c1 = min(c0 + csz, dim);
+    uint bs = (csz + EB_WG_X - 1u) / EB_WG_X;
+    uint b0 = min(c0 + t * bs, c1);
+    uint b1 = min(b0 + bs, c1);
+    float local = 0.0f;
+    for (uint i = b0; i < b1; i++) {
+        float z = row_logits[i] * temp_inv;
+        local += exp(z - m);
+    }
+    chunk_z[t] = local; // reuse the chunk array for the sub-block sums
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (t == 0u) {
+        float target = sh_target;
+        float run = 0.0f;
+        uint sub = EB_WG_X;
+        float sub_base = base_cum;
+        uint last = EB_WG_X;
+        float last_base = base_cum;
+        for (uint b = 0u; b < EB_WG_X; b++) {
+            float nxt = run + chunk_z[b];
+            if (chunk_z[b] > 0.0f) {
+                last = b;
+                last_base = base_cum + run;
             }
-            sampled_id[row] = chosen;
-        } else {
+            if (base_cum + nxt >= target) {
+                sub = b;
+                sub_base = base_cum + run;
+                break;
+            }
+            run = nxt;
+        }
+        if (sub == EB_WG_X && last != EB_WG_X) {
+            // The sub-block sums are re-summed directly while the chunk total came from the
+            // rescaled online reduction, so rounding can leave `target` just past the last
+            // sub-block; fall back inside the selected chunk to its last nonzero sub-block so the
+            // owner lands on the chunk's last nonzero-probability token.
+            sub = last;
+            sub_base = last_base;
+        }
+        sh_sel = sub;
+        sh_running = sub_base;
+        if (sub == EB_WG_X) {
             sampled_id[row] = dim - 1u;
         }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint sub = sh_sel;
+    if (sub == EB_WG_X) {
+        return;
+    }
+    float sub_base = sh_running;
+    if (t == sub) {
+        uint sb0 = min(c0 + sub * bs, c1);
+        uint sb1 = min(sb0 + bs, c1);
+        float target = sh_target;
+        float cum = 0.0f;
+        // Fallback within the sub-block: if a driver ever reassociates `cum` below the
+        // sub-block's sum, land on its last nonzero-probability token rather than `dim - 1u`.
+        uint chosen = sb0;
+        for (uint i = sb0; i < sb1; i++) {
+            float z = row_logits[i] * temp_inv;
+            float e = exp(z - m);
+            cum += e;
+            if (e > 0.0f) {
+                chosen = i;
+            }
+            if (sub_base + cum >= target) {
+                chosen = i;
+                break;
+            }
+        }
+        sampled_id[row] = chosen;
     }
 }
 

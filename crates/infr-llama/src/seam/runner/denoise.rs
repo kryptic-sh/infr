@@ -667,6 +667,13 @@ fn build_denoise_plan(
     // a backend that fuses the softmax into the `sc_embT` GEMM for this shape.
     let sc_fused =
         mode.plan_sc() && !sparse_sc && eb_stats && be.sc_softmax_linear(cc, c.vocab, ne);
+    // `eb_stats` and `sc_fused` are separate on purpose. A backend whose sampler writes the row
+    // statistics but does not fuse the self-conditioning softmax into its `sc_embT` GEMM (Metal
+    // today: `eb_sample_stats()` true, `sc_softmax_linear` false) declares and writes
+    // `dst_max`/`dst_z` — its sampler kernel computes `m` and `Z` as part of its reduction — while
+    // the plan keeps the split `Op::Softmax` + `Op::Linear` and nothing reads the buffers yet; they
+    // are in place for that backend's fused-softmax port. No plan holds an `Op::SoftmaxLinear`
+    // the backend did not answer `sc_softmax_linear` true for.
     let (dg, dh) = build_graph(
         build,
         BuildArgs {

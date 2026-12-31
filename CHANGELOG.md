@@ -1120,6 +1120,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Metal's `dg_eb_sample` reads the logits once and writes the row `max`/`Z`
+  statistics**: the shader is now the one-read simdgroup kernel (a rescan of
+  only the drawn chunk for the sample) and writes `Op::EbSample`'s optional
+  `dst_max`/`dst_z`, so `MetalBackend::eb_sample_stats()` is true; Metal's
+  denoise plan keeps the split `Op::Softmax` + `Op::Linear` until its fused
+  self-conditioning port lands (#224).
 - **Metal split-KV decode attention for `f16` `head_dim = 256`**
   (`attnvec_split_f16kv_hd256`, `attnvec_dyn_split_f16kv_hd256`,
   `attnvec_split_reduce_f32`): splits 32-key blocks across

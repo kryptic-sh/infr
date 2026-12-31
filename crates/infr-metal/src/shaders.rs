@@ -54,6 +54,11 @@ impl Pso {
         self.state.maxTotalThreadsPerThreadgroup() as u64
     }
 
+    /// The pipeline's `threadExecutionWidth` (the simdgroup width its dispatches run at).
+    pub fn thread_execution_width(&self) -> u64 {
+        self.state.threadExecutionWidth() as u64
+    }
+
     pub(crate) fn as_metal(&self) -> &ProtocolObject<dyn MTLComputePipelineState> {
         &self.state
     }

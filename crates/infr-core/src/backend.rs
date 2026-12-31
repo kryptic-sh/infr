@@ -184,8 +184,8 @@ pub trait Backend: Send + Sync {
     }
 
     /// Whether this backend's `Op::EbSample` writes the optional `dst_max`/`dst_z` outputs.
-    /// Defaults to `true` — a stats-less backend (Metal's shader) overrides it to `false`, and
-    /// wrappers forward their inner backend's answer.
+    /// Defaults to `true` — a backend whose sampler writes no statistics overrides it to `false`,
+    /// and wrappers forward their inner backend's answer.
     fn eb_sample_stats(&self) -> bool {
         true
     }

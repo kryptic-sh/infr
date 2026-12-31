@@ -443,56 +443,185 @@ fn embed_gather_grid_iquant_matches_cpu() {
     }
 }
 
+/// `Z` allowance matching `eb_sample_parity`'s: absolute `1e-4` or `1e-3` relative, since the
+/// one-read kernel's chunked f32 sum and the host's serial f32 sum round differently at large
+/// vocab.
+fn assert_close_z(cpu: &[f32], mtl: &[f32], what: &str) {
+    assert_eq!(cpu.len(), mtl.len(), "{what}: length");
+    for (i, (&want, &got)) in cpu.iter().zip(mtl).enumerate() {
+        let err = (got - want).abs();
+        assert!(
+            err < 1e-4 || err < 1e-3 * want.abs(),
+            "{what} elem {i}: cpu={want} metal={got} err={err}"
+        );
+    }
+}
+
 // `Op::EbSample` on Metal dispatches `dg_eb_sample` on GPU (with host fallback only if the
-// device cannot fit a 256-thread threadgroup): argmax and sampled token ids match CPU bit-for-bit
-// (including lowest-index tie-breaking), and entropy matches within 1e-4.
+// device cannot fit a 256-thread threadgroup of 32-lane simdgroups): argmax and sampled token ids
+// match CPU bit-for-bit (including lowest-index tie-breaking), entropy matches within 1e-4, and
+// the optional row `max` and `Z` statistics (`dst_max`/`dst_z`) match the CPU's: `max`
+// bit-for-bit, `Z` within `assert_close_z`'s allowance (the one-read kernel sums `exp(z - max)`
+// over 256 rescaled chunks where the host sums it serially in index order, so the two round
+// differently). The graph runs once with both statistics declared and once with neither (the
+// launch then writes scratch the caller never reads).
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn eb_sample_matches_cpu() {
     const TEST: &str = "eb_sample_matches_cpu";
     let (rows, n) = (3usize, 4099usize);
-    let mut g = Graph::new();
-    let x = g.input(TensorDesc::new(vec![rows, n], DType::F32));
-    let draws = g.input(TensorDesc::new(vec![rows + 1], DType::F32));
-    let [argmax, entropy, sampled] =
-        [(); 3].map(|()| g.output(TensorDesc::new(vec![rows], DType::F32)));
-    g.push(Op::EbSample {
-        x,
-        draws,
-        dst_argmax: argmax,
-        dst_entropy: entropy,
-        dst_sampled: sampled,
-        dst_max: None,
-        dst_z: None,
-        rows: rows as u32,
-        n: n as u32,
-    });
     let mut logits: Vec<f32> = rand_f32(rows * n, 11).iter().map(|v| v * 8.0).collect();
-    // Row 1: tied maxima both within the same lane (17, 273) and across different lanes (17, 145)
-    // — lowest index must win in both the per-lane scan and the threadgroup tree reduction.
+    // Row 1: tied maxima in three different chunks (17, 145, 273; `n = 4099` gives chunk size 17,
+    // so chunks 1, 8 and 16) — lowest index must win in the combine over chunks. A tie inside one
+    // chunk's per-simdgroup reduction is pinned by
+    // `dg_eb_sample_holds_near_ties_and_chunk_boundaries` row 2.
     logits[n + 17] = 20.0;
     logits[n + 145] = 20.0;
     logits[n + 273] = 20.0;
-    let bound = [
-        (x, f32_bytes(&logits)),
-        (draws, f32_bytes(&[0.125, 0.5, 0.875, 1.3])),
+    let draws_data = f32_bytes(&[0.125, 0.5, 0.875, 1.3]);
+    let metal = MetalBackend::new().expect("metal backend");
+    for stats in [true, false] {
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![rows, n], DType::F32));
+        let draws = g.input(TensorDesc::new(vec![rows + 1], DType::F32));
+        let [argmax, entropy, sampled] =
+            [(); 3].map(|()| g.output(TensorDesc::new(vec![rows], DType::F32)));
+        let (max, z) = if stats {
+            (
+                Some(g.output(TensorDesc::new(vec![rows], DType::F32))),
+                Some(g.output(TensorDesc::new(vec![rows], DType::F32))),
+            )
+        } else {
+            (None, None)
+        };
+        g.push(Op::EbSample {
+            x,
+            draws,
+            dst_argmax: argmax,
+            dst_entropy: entropy,
+            dst_sampled: sampled,
+            dst_max: max,
+            dst_z: z,
+            rows: rows as u32,
+            n: n as u32,
+        });
+        let bound = [(x, f32_bytes(&logits)), (draws, draws_data.clone())];
+        let mut reads = vec![(argmax, rows), (entropy, rows), (sampled, rows)];
+        reads.extend(max.map(|id| (id, rows)));
+        reads.extend(z.map(|id| (id, rows)));
+        let cpu = run_multi(&CpuBackend::new(), &g, &bound, &reads);
+        metal.observe_dispatches(true);
+        let mtl = run_multi(&metal, &g, &bound, &reads);
+        // 256 threads per threadgroup: below that cap the executor takes its host fallback, which
+        // matches the CPU too, so the run is reported rather than counted as kernel coverage.
+        match metal.kernel_fits("dg_eb_sample", 256) {
+            Ok(()) => metal.assert_kernel_dispatched("dg_eb_sample"),
+            Err(why) => infr_testkit::not_exercised(TEST, &why),
+        }
+        let bits = |vals: &[f32]| -> Vec<u32> { vals.iter().map(|v| v.to_bits()).collect() };
+        assert_eq!(bits(&mtl[0]), bits(&cpu[0]), "eb_sample argmax");
+        assert_eq!(mtl[0][1].to_bits(), 17, "eb_sample lowest tied argmax");
+        assert_close(&cpu[1], &mtl[1], 1e-4, "eb_sample entropy");
+        assert_eq!(bits(&mtl[2]), bits(&cpu[2]), "eb_sample sampled");
+        if stats {
+            assert_eq!(bits(&mtl[3]), bits(&cpu[3]), "eb_sample row max");
+            assert_close_z(&cpu[4], &mtl[4], "eb_sample Z");
+        }
+    }
+}
+
+// The one-read kernel's chunk order, lowest-index tie-break and drawn-chunk rescan, ported from
+// the Vulkan `dg_eb_sample_holds_near_ties_and_chunk_boundaries` case: `vocab = 2048` is split
+// into the kernel's 256 contiguous chunks of 8 logits. Tied maxima inside one chunk and across
+// the chunk 0/1 seam keep the lowest index, and draws landing exactly on a chunk boundary pick
+// the chunk's last element — both against the CPU's serial CDF walk, bit-exact on the ids.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn dg_eb_sample_holds_near_ties_and_chunk_boundaries() {
+    const TEST: &str = "dg_eb_sample_holds_near_ties_and_chunk_boundaries";
+    let vocab = 2048usize;
+    let chunk = vocab / 256;
+    let mut logits = vec![-1000.0f32; 7 * vocab];
+    // Row 0: equal maxima in two different chunks -> lowest index wins; u = 0.25 lands on 5.
+    logits[5] = 5.0;
+    logits[1500] = 5.0;
+    // Row 1: a near tie across chunks (two ULPs below 5.0): argmax is 7, and u = 0.75 reaches 1500.
+    logits[vocab + 7] = 5.0;
+    logits[vocab + 1500] = 5.0 - f32::EPSILON * 8.0;
+    // Row 2: tied maxima within one chunk (indices 10, 11) -> argmax 10, draw past the first hits 11.
+    logits[2 * vocab + 10] = 5.0;
+    logits[2 * vocab + 11] = 5.0;
+    // Row 3: tied maxima straddling the chunk 0/1 seam (indices 7, 8) -> argmax 7; draw 0.75 -> 8.
+    logits[3 * vocab + chunk - 1] = 5.0;
+    logits[3 * vocab + chunk] = 5.0;
+    // Rows 4-6: flat rows with draws exactly on chunk boundaries (landing on the last element of
+    // the chunk before the boundary).
+    for r in 4..7 {
+        for v in 0..vocab {
+            logits[r * vocab + v] = 0.25;
+        }
+    }
+    let u = vec![
+        0.25,                                // row 0 -> 5
+        0.75,                                // row 1 -> 1500
+        0.6,                                 // row 2 -> 11
+        0.75,                                // row 3 -> 8
+        (3 * chunk) as f32 / vocab as f32,   // row 4: target 24 -> index 23
+        (100 * chunk) as f32 / vocab as f32, // row 5: target 800 -> index 799
+        (7 * chunk) as f32 / vocab as f32,   // row 6: target 56 -> index 55 (chunk 6 last)
     ];
-    let reads = [(argmax, rows), (entropy, rows), (sampled, rows)];
+    let want_sampled = [5u32, 1500, 11, 8, 23, 799, 55];
+    let rows = u.len();
+    let mut draws = u;
+    draws.push(1.0f32);
+    let f32d = |n| TensorDesc::new(vec![n], DType::F32);
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![rows, vocab], DType::F32));
+    let draws_id = g.input(f32d(rows + 1));
+    let [argmax, entropy, sampled, max, z] = [(); 5].map(|()| g.output(f32d(rows)));
+    g.push(Op::EbSample {
+        x,
+        draws: draws_id,
+        dst_argmax: argmax,
+        dst_entropy: entropy,
+        dst_sampled: sampled,
+        dst_max: Some(max),
+        dst_z: Some(z),
+        rows: rows as u32,
+        n: vocab as u32,
+    });
+    let bound = [(x, f32_bytes(&logits)), (draws_id, f32_bytes(&draws))];
+    let reads = [
+        (argmax, rows),
+        (entropy, rows),
+        (sampled, rows),
+        (max, rows),
+        (z, rows),
+    ];
     let cpu = run_multi(&CpuBackend::new(), &g, &bound, &reads);
     let metal = MetalBackend::new().expect("metal backend");
     metal.observe_dispatches(true);
     let mtl = run_multi(&metal, &g, &bound, &reads);
-    // 256 threads per threadgroup: below that cap the executor takes its host fallback, which
-    // matches the CPU too, so the run is reported rather than counted as kernel coverage.
     match metal.kernel_fits("dg_eb_sample", 256) {
         Ok(()) => metal.assert_kernel_dispatched("dg_eb_sample"),
         Err(why) => infr_testkit::not_exercised(TEST, &why),
     }
     let bits = |vals: &[f32]| -> Vec<u32> { vals.iter().map(|v| v.to_bits()).collect() };
-    assert_eq!(bits(&mtl[0]), bits(&cpu[0]), "eb_sample argmax");
-    assert_eq!(mtl[0][1].to_bits(), 17, "eb_sample lowest tied argmax");
-    assert_close(&cpu[1], &mtl[1], 1e-4, "eb_sample entropy");
-    assert_eq!(bits(&mtl[2]), bits(&cpu[2]), "eb_sample sampled");
+    assert_eq!(bits(&mtl[0]), bits(&cpu[0]), "near-tie argmax");
+    assert_eq!(
+        bits(&mtl[0]),
+        vec![5u32, 7, 10, 7, 0, 0, 0],
+        "near-tie lowest-index argmax"
+    );
+    assert_eq!(bits(&mtl[2]), bits(&cpu[2]), "near-tie sampled vs CPU");
+    assert_eq!(
+        bits(&mtl[2]),
+        want_sampled.to_vec(),
+        "near-tie and chunk-boundary sampled ids"
+    );
+    assert_close(&cpu[1], &mtl[1], 1e-4, "near-tie entropy");
+    assert_eq!(bits(&mtl[3]), bits(&cpu[3]), "near-tie row max");
+    assert_close_z(&cpu[4], &mtl[4], "near-tie Z");
 }
 
 /// Multi-row `Op::Argmax` (`rows > 1`, MTP verify accept) matches CPU on both the single-stage

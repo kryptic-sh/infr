@@ -315,14 +315,20 @@ with the LM-head softcap epilogue open.
   `gpu_seam_matches_cpu_diffusion_gemma` and
   `gpu_seam_matches_cpu_diffusion_gemma_denoise` pass; the full non-ignored
   `infr-vulkan` run passed 997 tests and the release `cpu_backend` suite passed
-  36 (90 ignored). The Metal refusal test `eb_sample_refuses_the_stats_outputs`
-  is macOS-GPU-only (cross-clippy clean here, runs on macOS CI).
+  36 (90 ignored). The Metal GPU tests for the port (`eb_sample_matches_cpu`,
+  `dg_eb_sample_holds_near_ties_and_chunk_boundaries`,
+  `eb_sample_writes_the_row_max_and_z_statistics`) are macOS-GPU-only
+  (cross-clippy clean here, run on macOS CI).
 - **Portability:** Metal's `dg_eb_sample` mirrors the Vulkan shader; the same
   rewrite applies with simdgroup reductions. Metal already pools `dev_dst`
   buffers (`dev_pool`, S4c), so only part of the per-step allocation cost
   applies there. The folded `Op::EbSample` already runs in Metal's denoise plan,
-  but its shader is still the three-pass version and it does not write
-  `dst_max`/`dst_z` (the Metal executor refuses those optional outputs).
+  and Metal's port of this slice landed in
+  [metal-diffusion-gemma-perf.md](metal-diffusion-gemma-perf.md)'s S5
+  (2027-01-01): `dg_eb_sample` is the one-read simdgroup kernel, writes
+  `dst_max`/`dst_z`, and `MetalBackend::eb_sample_stats()` is `true`. Metal's
+  plan still keeps the split `Op::Softmax` + `Op::Linear`, because
+  `Backend::sc_softmax_linear` stays `false` (S4's Metal port is still open).
 
 ### S3 — `sc_embT` split-K tuning and an underflow-safe operand
 

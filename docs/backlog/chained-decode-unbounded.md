@@ -12,5 +12,5 @@ decode has a cap of its own cuts its chains by time (`pacing::chain_steps`);
 these cards could take the same rule.
 
 - **Evidence:** read, not run; the 150 ms step is a hypothetical.
-- **Needs:** a slow-class card to measure on, and the test
-  `a_chain_is_bounded_by_the_pace_of_its_own_cache` on it.
+- **Needs:** a slow-class card to measure on, and a test of the rule there: the
+  existing one skips on a card whose decode has no cap of its own.

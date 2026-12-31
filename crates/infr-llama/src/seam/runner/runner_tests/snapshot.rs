@@ -281,23 +281,22 @@ fn a_chained_generation_ended_by_an_end_token_resumes_at_the_boundary_vulkan() {
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn a_greedy_tail_ends_on_a_single_step_after_its_chains_vulkan() {
-    let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
-        return;
-    };
-    let chain = infr_core::backend::Backend::max_decode_chain(&vk);
-    drop(vk);
-    let asked = EngineConfig::default().spec.decode_chain;
-    if chain < asked {
-        infr_testkit::note_skip(&format!(
-            "a decode chain of {chain}, under the {asked} asked"
-        ));
+    if infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()).is_none() {
         return;
     }
+    let asked = EngineConfig::default().spec.decode_chain;
     // No end token: the generation runs its whole length.
     let (_file, model) = q35_seam_model(None);
     let t = model
         .greedy_tail_vulkan(|_| {}, &Q35_FIRST, 2 * asked + 1)
         .expect("the generation");
+    // The run's own bound, not a fresh backend's: a cap can arm on the generation's forwards.
+    if let Some(allowed) = t.chain_allowed.filter(|&allowed| allowed < asked) {
+        infr_testkit::note_skip(&format!(
+            "the run allowed a decode chain of {allowed}, under the {asked} asked"
+        ));
+        return;
+    }
     assert_eq!(
         (t.chained, t.chain_declined, t.recordings),
         (2 * asked, 0, 1),

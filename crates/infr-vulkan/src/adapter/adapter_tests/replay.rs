@@ -920,6 +920,14 @@ fn a_chain_is_bounded_by_the_pace_of_its_own_cache() {
                 "two steps of 200 ms fit in half a second"
             );
             assert_eq!(chain(Some(300), 3).0, None);
+            // One row held of three: three steps would run past the cache, the two that fit the
+            // time do not.
+            let plan = be_.compile(g).unwrap();
+            at(0);
+            be_.execute(plan.as_ref(), b).unwrap();
+            set(200);
+            let ids = be_.execute_chain(plan.as_ref(), b, SHORT_ROWS).unwrap();
+            assert_eq!(ids.map(|ids| ids.len()), Some(SHORT_ROWS - 1));
             assert_eq!(be_.max_decode_chain(), usize::MAX, "a pace is no cap");
             // Another session's cache on the same backend: no pace of its own, and it moves only its.
             set(7);

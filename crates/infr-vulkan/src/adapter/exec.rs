@@ -383,7 +383,6 @@ pub fn execute_chain(
     // The chunk decodes positions p0+1 ..= p0+n (params[0] = the last decoded position).
     let p0 = read_pos0(be_, replay.params.as_ref())?;
     let held = held_in_params(p0)?;
-    check_replay_depth(held + n, replay.depth)?;
     // Cut to what the cache's pace allows in one submit; a single step needs no pace. Where it
     // allows no chain, the caller's per-token `execute` runs one step, which measures it.
     let n = match (n, replay.chain_length(be_, bindings, held, n)) {
@@ -396,6 +395,8 @@ pub fn execute_chain(
         }
         (_, fits) => fits,
     };
+    // After the cut: the steps that run must fit the cache, not the ones asked for.
+    check_replay_depth(held + n, replay.depth)?;
     if let Some(t) = &replay.tap {
         let ops: Vec<usize> = (0..plan.graph.ops.len()).collect();
         t.skipped(

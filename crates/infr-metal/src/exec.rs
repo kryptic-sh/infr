@@ -314,8 +314,13 @@ fn direct_bind_f32_output(
 /// What recording needs beyond a plain walk (`replay_shape` held): the tape must read and write
 /// the BOUND buffers, not per-execute host-mirror copies — the engine mutates the bound
 /// hidden/positions buffers between replays and reads logits from its bound buffer. So f32
-/// Inputs and Outputs are direct-bound as the tensor's device buffer, and the positions buffer
-/// (i32, named by the graph's QkNormRope) is stashed for the dynamic-pos kernels.
+/// Inputs and Outputs are direct-bound as the tensor's device buffer, both `Loc::Device` where
+/// the bound buffer holds the tensor and `Loc::Host` otherwise, so `ensure_device` reallocates a
+/// host-mirror copy rather than writing past a short buffer: a destination an op fetches with
+/// `ensure_device` (such as `Op::Copy`) must reuse the binding instead of replacing it with a
+/// host-mirror copy the tape would then keep writing instead of the caller's buffer. The
+/// positions buffer (i32, named by the graph's QkNormRope) is stashed for the dynamic-pos
+/// kernels.
 fn bind_for_record(g: &infr_core::graph::Graph, bindings: &Bindings, r: &mut Resident) {
     let direct = g.in_place_inputs();
     for (i, decl) in g.tensors.iter().enumerate() {
@@ -330,8 +335,16 @@ fn bind_for_record(g: &infr_core::graph::Graph, bindings: &Bindings, r: &mut Res
         };
         if bound {
             let buf = metal_buf(bindings.get(id).expect("replay_shape checked bindings"));
+            let fits = decl
+                .desc
+                .dtype
+                .dense_bytes(decl.desc.numel())
+                .is_some_and(|need| buf.raw.length() as usize >= need);
             r.dev[i] = Some(Arc::new(buf.raw.clone()));
-            if decl.kind == TensorKind::Input {
+            // `ensure_device` returns `r.dev[i]` without a size check, so a buffer too short
+            // for the tensor must stay `Loc::Host` for the host-mirror copy to reallocate it,
+            // as it did before, rather than letting a kernel write past the caller's buffer.
+            if fits {
                 r.loc[i] = Loc::Device;
             }
         }

@@ -126,6 +126,8 @@ fn shape(f16: bool, rows: usize, nh: usize, kv_len: usize, hd: usize) -> AttnSha
         kv_len,
         head_dim: hd,
         pos: kv_len - rows,
+        window: 0,
+        cap_rows: 0,
         kv_cap_rows: kv_len.next_multiple_of(KV_ROW_ALIGN),
     }
 }
@@ -190,6 +192,109 @@ fn flash_needs_the_rows_it_reads() {
         pick(exact(shape(true, 129, 8, 129, 256)), any),
         AttnKernel::Vec
     );
+}
+
+#[test]
+fn wrapped_swa_ring_takes_cooperative_flash_when_aligned_and_wide_enough() {
+    let wrapped = |rows, nh, hd, pos, window, cap_rows| AttnShape {
+        f16: true,
+        rows,
+        n_head: nh,
+        kv_len: pos + rows,
+        head_dim: hd,
+        pos,
+        window,
+        cap_rows,
+        kv_cap_rows: cap_rows,
+    };
+    // Aligned to 64 and wide enough for the live key span (512 + 512 - 1 = 1023 <= 1024).
+    for hd in [64, 128, 256] {
+        assert_eq!(
+            pick(wrapped(512, 4, hd, 16384, 512, 1024), any),
+            AttnKernel::Flash2,
+            "hd {hd}"
+        );
+    }
+    // C128 four-row prefill requires rows * n_head >= 256 on wrapped rings; it takes Flash2C128
+    // when aligned to 128, and falls back to Flash2 (C=64) when aligned only to 64.
+    assert_eq!(
+        pick(wrapped(4, 64, 128, 16384, 512, 1024), any),
+        AttnKernel::Flash2C128
+    );
+    assert_eq!(
+        pick(wrapped(4, 64, 128, 16384, 512, 576), any),
+        AttnKernel::Flash2
+    );
+    // Wrapped 4-row launches below 256 rows*heads stay on Vec across all head sizes.
+    for hd in [64, 128, 256] {
+        assert_eq!(
+            pick(wrapped(4, 16, hd, 16384, 512, 1024), any),
+            AttnKernel::Vec,
+            "wrapped 4x16 hd {hd}"
+        );
+    }
+    // Exact-capacity slot reuse: lo_call = 162, live_span = 289 - 162 = 127 <= 128.
+    assert_eq!(
+        pick(wrapped(32, 8, 256, 257, 96, 128), any),
+        AttnKernel::Flash2
+    );
+    // Wrapped rings require rows * n_head >= 256; narrower wrapped launches stay on Vec while
+    // the same shape unwrapped still takes Flash2. Use cap_rows=1024 so live_span fits for both.
+    assert!(flash_coop_ring_fits(4096, 32, 512, 64, 1024, 1024));
+    assert_eq!(
+        pick(wrapped(32, 4, 256, 4096, 512, 1024), any),
+        AttnKernel::Vec
+    );
+    assert_eq!(
+        pick(wrapped(64, 4, 256, 4096, 512, 1024), any),
+        AttnKernel::Flash2
+    );
+    assert_eq!(
+        pick(wrapped(32, 4, 256, 64, 512, 1024), any),
+        AttnKernel::Flash2
+    );
+    // Non-cooperative head dim (72) never uses a wrapped ring on single-simdgroup flash.
+    assert_eq!(
+        pick(wrapped(32, 8, 72, 16384, 512, 1024), any),
+        AttnKernel::Split32
+    );
+}
+
+#[test]
+fn wrapped_ring_refuses_flash_when_causal_unaligned_or_too_small() {
+    let wrapped = |rows, nh, hd, pos, window, cap_rows, buf_rows| AttnShape {
+        f16: true,
+        rows,
+        n_head: nh,
+        kv_len: pos + rows,
+        head_dim: hd,
+        pos,
+        window,
+        cap_rows,
+        kv_cap_rows: buf_rows,
+    };
+    // Full causal (window = 0): live_span > cap_rows.
+    assert_eq!(
+        pick(wrapped(17, 16, 256, 520, 0, 256, 256), any),
+        AttnKernel::Vec
+    );
+    // Unaligned capacity (200 % 64 != 0).
+    assert_eq!(
+        pick(wrapped(17, 16, 256, 520, 64, 200, 200), any),
+        AttnKernel::Vec
+    );
+    // Too small for live key span: lo_call = 258 - 96 = 162, live_span = 291 - 162 = 129 > 128.
+    assert_eq!(
+        pick(wrapped(34, 8, 256, 257, 96, 128, 128), any),
+        AttnKernel::Vec
+    );
+    // Bound buffer smaller than logical ring capacity.
+    assert_eq!(
+        pick(wrapped(32, 8, 256, 257, 96, 128, 127), any),
+        AttnKernel::Vec
+    );
+    // Direct helper check for zero kv_block.
+    assert!(!flash_coop_ring_fits(520, 17, 64, 0, 256, 256));
 }
 
 #[test]
@@ -284,6 +389,8 @@ fn an_ordinary_prefill_runs_on_flash_with_the_padding() {
                     kv_len: p,
                     head_dim: hd,
                     pos: 0,
+                    window: 0,
+                    cap_rows: 0,
                     kv_cap_rows: (p + max_new + 1).next_multiple_of(KV_ROW_ALIGN),
                 };
                 assert_eq!(pick(s, any), want, "prompt {p}, max_new {max_new}, hd {hd}");

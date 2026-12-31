@@ -1048,14 +1048,16 @@ impl MetalBackend {
         // The flash kernels load whole KV blocks, reading past the newest key to the next
         // block boundary, so the rows the bound buffers (the cache, or the dequant scratch
         // above) hold decide whether they may run; see `policy::select_attention`. On a
-        // wrapped ring cache (`cap_rows < kv_len.max(pos + rows)`), report `cap_rows` so
-        // `flash_kv_reads_fit` declines flash and routes to the ring-aware split/vec/plain
-        // kernels.
+        // wrapped ring cache (`cap_rows < kv_len.max(pos + rows)`), cooperative flash runs only
+        // when `policy::flash_coop_ring_fits` proves `cap_rows` is block-aligned and covers the
+        // live key span; single-simdgroup flash always refuses wrapped rings through
+        // `kv_cap_rows`.
         let cap_rows = a.cap_rows as usize;
+        let buf_rows = (k_raw.length().min(v_raw.length()) / (nkv * hd * 2) as u64) as usize;
         let kv_cap_rows = if cap_rows > 0 && cap_rows < kv_len.max(pos as usize + rows) {
-            cap_rows
+            cap_rows.min(buf_rows)
         } else {
-            (k_raw.length().min(v_raw.length()) / (nkv * hd * 2) as u64) as usize
+            buf_rows
         };
         let shape = policy::AttnShape {
             f16,
@@ -1064,6 +1066,8 @@ impl MetalBackend {
             kv_len,
             head_dim: hd,
             pos: pos as usize,
+            window: a.window as usize,
+            cap_rows,
             kv_cap_rows,
         };
         let split_kern = match (f16, hd > 256) {

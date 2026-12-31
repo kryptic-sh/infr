@@ -58,6 +58,36 @@ pub fn flash_kv_reads_fit(kernel: FlashKernel, pos: usize, rows: usize, cap_rows
     flash_kv_rows_read(kernel, pos, rows) <= cap_rows
 }
 
+/// Can a causal cooperative flash kernel with KV block width `kv_block` (`64` or `128`) run
+/// `rows` queries at `pos` over a buffer holding `buf_rows` rows with logical ring capacity
+/// `cap_rows` (`0` when unwrapped)?
+///
+/// Unwrapped calls (`cap_rows == 0 || cap_rows >= pos + rows`) delegate to
+/// [`flash_kv_reads_fit`]. Wrapped calls require a sliding window (`window > 0`), a non-zero
+/// `kv_block` dividing `cap_rows` (so every `kv_block`-row chunk starting at `ic % cap_rows`
+/// stays contiguous in `[0, cap_rows)` without splitting across the ring wrap), `cap_rows` rows
+/// present in the bound buffer, and `cap_rows` wide enough to hold the entire live key span of
+/// the call without overwriting a live key.
+pub fn flash_coop_ring_fits(
+    pos: usize,
+    rows: usize,
+    window: usize,
+    kv_block: usize,
+    cap_rows: usize,
+    buf_rows: usize,
+) -> bool {
+    let end = pos + rows;
+    if cap_rows == 0 || cap_rows >= end {
+        return flash_kv_reads_fit(FlashKernel::Coop, pos, rows, buf_rows);
+    }
+    if window == 0 || kv_block == 0 || cap_rows > buf_rows || !cap_rows.is_multiple_of(kv_block) {
+        return false;
+    }
+    let lo_call = (pos + 1).saturating_sub(window);
+    let live_span = end.saturating_sub(lo_call);
+    live_span <= cap_rows
+}
+
 /// The EXL3 weight mode [`MetalBackend::capabilities`](crate::MetalBackend) advertises: dense
 /// unpadded F16 weights dequantized once at load by `seam/exl3.rs` and run on Metal's native F16
 /// linear kernels.
@@ -111,43 +141,56 @@ pub struct AttnShape {
     pub(crate) head_dim: usize,
     /// Position of the first query row.
     pub(crate) pos: usize,
+    /// Sliding-window size (`0` for full causal attention).
+    pub(crate) window: usize,
+    /// Logical ring capacity in rows (`0` when unwrapped or unbounded).
+    pub(crate) cap_rows: usize,
     /// Rows the bound K and V buffers both hold.
     pub(crate) kv_cap_rows: usize,
 }
 
 /// The attention kernel family for `s`. `usable` answers whether a pipeline can run; it is asked
-/// in routing order. The four-row cooperative pipeline is asked about only once its shape
-/// conditions hold; the standard cooperative one is asked about for every head size it is
-/// instantiated for, whatever the launch.
+/// in routing order. The four-row cooperative pipeline is asked about only once its shape and
+/// ring/read-fit conditions hold; the standard cooperative one is asked about for every head size
+/// it is instantiated for whose ring/read-fit conditions hold, whatever the launch.
 ///
-/// Wide launches on an f16 cache take flash: cooperative where its head size is instantiated and
-/// its pipeline fits, else single-simdgroup (which tops out at hd 128) — each only when the bound
-/// buffers hold every row it reads ([`flash_kv_reads_fit`]). Otherwise the split-KV family serves
-/// short-launch or long-context shapes (vector flash first on f16, then 32-way, then 8-way, each
-/// gated on its pipeline) and the plain kernel the rest.
+/// Wide launches on an f16 cache take flash: cooperative where its head size is instantiated,
+/// its ring/read-fit check passes ([`flash_coop_ring_fits`]), and its pipeline fits, else
+/// single-simdgroup (which tops out at hd 128) — only when unwrapped and the bound buffers hold
+/// every row it reads ([`flash_kv_reads_fit`]). Wrapped sliding-window rings require
+/// `rows * n_head >= 256` (including 4-row launches) because narrower wrapped launches under-fill
+/// the GPU and pay extra `cast_f32_f16` dispatches instead of reading `f32` `Q` directly in the
+/// vector kernel. Otherwise the split-KV family serves short-launch or
+/// long-context shapes (vector flash first on f16, then 32-way, then 8-way, each gated on its
+/// pipeline) and the plain kernel the rest.
 pub fn select_attention<E>(
     s: &AttnShape,
     mut usable: impl FnMut(AttnPipe) -> Result<bool, E>,
 ) -> Result<AttnKernel, E> {
     let (rows, nh, kv_len, hd) = (s.rows, s.n_head, s.kv_len, s.head_dim);
     let fits = |k| flash_kv_reads_fit(k, s.pos, rows, s.kv_cap_rows);
+    let coop_fits = |c| flash_coop_ring_fits(s.pos, rows, s.window, c, s.cap_rows, s.kv_cap_rows);
     let instantiated = matches!(hd, 64 | 128 | 256);
     let flash2 = if s.f16
         && rows == 4
         && nh >= 16
         && kv_len >= 64
         && hd == 128
+        && coop_fits(128)
         && usable(AttnPipe::Flash2C128)?
     {
         Some(AttnKernel::Flash2C128)
-    } else if instantiated && usable(AttnPipe::Flash2)? {
+    } else if instantiated && coop_fits(64) && usable(AttnPipe::Flash2)? {
         Some(AttnKernel::Flash2)
     } else {
         None
     };
-    let flash2 = flash2.filter(|_| fits(FlashKernel::Coop));
-    let launch_wide = rows * nh >= 128;
-    let launch_four = rows == 4 && rows * nh >= 64 && flash2.is_some();
+    let wrapped = s.cap_rows > 0 && s.cap_rows < s.pos + rows;
+    // Below 256 rows*heads on a wrapped ring, cooperative flash launches fewer than 32
+    // threadgroups and pays extra `cast_f32_f16` dispatches while `attnvec_f16kv_*` reads f32 Q
+    // directly.
+    let launch_wide = rows * nh >= if wrapped { 256 } else { 128 };
+    let launch_four = !wrapped && rows == 4 && rows * nh >= 64 && flash2.is_some();
     let prefer_flash = s.f16
         && (launch_wide || launch_four)
         && kv_len >= 64

@@ -691,6 +691,258 @@ fn attention_flash2_sliding_window_parity() {
     assert_parity(&g, &bound, dst, rows * nh * hd, 5e-3);
 }
 
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_flash2_wrapped_swa_ring_parity() {
+    struct RingCase {
+        what: &'static str,
+        kernel: &'static str,
+        not_kernel: &'static str,
+        rows: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        pos: usize,
+        window: usize,
+        cap_rows: usize,
+        seed: u64,
+    }
+    let cases = [
+        RingCase {
+            what: "hd256 wrapped partial tile",
+            kernel: "attnflash2_f16kv_hd256",
+            not_kernel: "attnvec_f16kv_hd256",
+            rows: 37,
+            nh: 8,
+            nkv: 2,
+            hd: 256,
+            pos: 520,
+            window: 128,
+            cap_rows: 256,
+            seed: 701,
+        },
+        RingCase {
+            what: "hd128 wrapped",
+            kernel: "attnflash2_f16kv_hd128",
+            not_kernel: "attnvec_f16kv_hd128",
+            rows: 17,
+            nh: 16,
+            nkv: 4,
+            hd: 128,
+            pos: 520,
+            window: 128,
+            cap_rows: 256,
+            seed: 702,
+        },
+        RingCase {
+            what: "c128 wrapped 4-row",
+            kernel: "attnflash2_c128_f16kv_hd128",
+            not_kernel: "attnflash2_f16kv_hd128",
+            rows: 4,
+            nh: 64,
+            nkv: 16,
+            hd: 128,
+            pos: 520,
+            window: 128,
+            cap_rows: 256,
+            seed: 703,
+        },
+        RingCase {
+            what: "hd64 wrapped",
+            kernel: "attnflash2_f16kv_hd64",
+            not_kernel: "attnvec_f16kv_hd64",
+            rows: 17,
+            nh: 16,
+            nkv: 4,
+            hd: 64,
+            pos: 520,
+            window: 128,
+            cap_rows: 256,
+            seed: 704,
+        },
+        RingCase {
+            what: "hd256 exact-capacity slot reuse",
+            kernel: "attnflash2_f16kv_hd256",
+            not_kernel: "attnvec_f16kv_hd256",
+            rows: 32,
+            nh: 8,
+            nkv: 2,
+            hd: 256,
+            pos: 257,
+            window: 96,
+            cap_rows: 128,
+            seed: 705,
+        },
+        RingCase {
+            what: "hd256 unaligned ring fallback",
+            kernel: "attnvec_f16kv_hd256",
+            not_kernel: "attnflash2_f16kv_hd256",
+            rows: 17,
+            nh: 16,
+            nkv: 4,
+            hd: 256,
+            pos: 210,
+            window: 64,
+            cap_rows: 200,
+            seed: 706,
+        },
+    ];
+    let mtl = MetalBackend::new().expect("metal backend");
+    let cpu = CpuBackend::new();
+    for c in &cases {
+        let kv_len = c.pos + c.rows;
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(vec![c.rows, c.nh, c.hd], DType::F32));
+        let kc = g.input(TensorDesc::new(vec![c.cap_rows, c.nkv, c.hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![c.cap_rows, c.nkv, c.hd], DType::F16));
+        let dst = g.output(TensorDesc::new(vec![c.rows, c.nh, c.hd], DType::F32));
+        g.push(Op::Attention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: c.rows as u32,
+            kv_len: kv_len as u32,
+            n_head: c.nh as u32,
+            n_kv: c.nkv as u32,
+            head_dim: c.hd as u32,
+            scale: 1.0 / (c.hd as f32).sqrt(),
+            mask: AttnMask::SlidingWindow(c.window),
+            pos: c.pos as u32,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        let bound = vec![
+            (q, f32_bytes(&rand_f32(c.rows * c.nh * c.hd, c.seed))),
+            (
+                kc,
+                f16_bytes(&rand_f32(c.cap_rows * c.nkv * c.hd, c.seed + 1)),
+            ),
+            (
+                vc,
+                f16_bytes(&rand_f32(c.cap_rows * c.nkv * c.hd, c.seed + 2)),
+            ),
+        ];
+        mtl.observe_dispatches(true);
+        let got = run(&mtl, &g, &bound, dst, c.rows * c.nh * c.hd);
+        mtl.assert_kernel_dispatched(c.kernel);
+        let dispatched = mtl.dispatched_kernel_names();
+        assert!(
+            !dispatched.contains(&c.not_kernel),
+            "{}: routing also dispatched {}",
+            c.what,
+            c.not_kernel
+        );
+        mtl.observe_dispatches(false);
+        let want = run(&cpu, &g, &bound, dst, c.rows * c.nh * c.hd);
+        for (i, (w, m)) in want.iter().zip(&got).enumerate() {
+            let err = (w - m).abs() / w.abs().max(1.0);
+            assert!(
+                err <= 1.5e-4,
+                "{}: elem {i}: cpu={w} metal={m} rel_err={err} > 1.5e-4",
+                c.what
+            );
+        }
+    }
+
+    // Wrapped ring non-finite masked V + finite neutrality checks on hd=256 and hd=64.
+    // pos=300, rows=17, window=96, cap_rows=256: live logical keys are 205..317 -> physical
+    // slots 205..256 and 0..61. Physical slots 192..205 sit in the wrapped window-floor edge
+    // block (ic=192, ic_row=192) and 61..64 sit past the wrapped causal tail (ic=256, ic_row=0).
+    for (hd, nh, nkv, kernel, not_kernel, seed) in [
+        (
+            256usize,
+            16usize,
+            4usize,
+            "attnflash2_f16kv_hd256",
+            "attnvec_f16kv_hd256",
+            707u64,
+        ),
+        (
+            64usize,
+            16usize,
+            4usize,
+            "attnflash2_f16kv_hd64",
+            "attnvec_f16kv_hd64",
+            708u64,
+        ),
+    ] {
+        let (rows, pos, window, cap_rows) = (17usize, 300usize, 96usize, 256usize);
+        let kv_len = pos + rows;
+        let row_elems = nkv * hd;
+        let dead: Vec<usize> = (192..205).chain(61..64).collect();
+        let make_run = |plant: f32| {
+            let mut g = Graph::new();
+            let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+            let kc = g.input(TensorDesc::new(vec![cap_rows, nkv, hd], DType::F16));
+            let vc = g.input(TensorDesc::new(vec![cap_rows, nkv, hd], DType::F16));
+            let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+            g.push(Op::Attention {
+                q,
+                k_cache: kc,
+                v_cache: vc,
+                dst,
+                rows: rows as u32,
+                kv_len: kv_len as u32,
+                n_head: nh as u32,
+                n_kv: nkv as u32,
+                head_dim: hd as u32,
+                scale: 1.0 / (hd as f32).sqrt(),
+                mask: AttnMask::SlidingWindow(window),
+                pos: pos as u32,
+                sinks: None,
+                key_bias: None,
+                comp: None,
+            });
+            let mut v = rand_f32(cap_rows * row_elems, seed + 2);
+            for &j in &dead {
+                v[j * row_elems..(j + 1) * row_elems].fill(plant);
+            }
+            let bound = vec![
+                (q, f32_bytes(&rand_f32(rows * nh * hd, seed))),
+                (kc, f16_bytes(&rand_f32(cap_rows * row_elems, seed + 1))),
+                (vc, f16_bytes(&v)),
+            ];
+            (g, bound, dst)
+        };
+        for plant in [f32::INFINITY, f32::NAN] {
+            let (g, bound, dst) = make_run(plant);
+            mtl.observe_dispatches(true);
+            let got = run(&mtl, &g, &bound, dst, rows * nh * hd);
+            mtl.assert_kernel_dispatched(kernel);
+            let dispatched = mtl.dispatched_kernel_names();
+            assert!(
+                !dispatched.contains(&not_kernel),
+                "wrapped masked-V hd{hd}: routing also dispatched {not_kernel}"
+            );
+            mtl.observe_dispatches(false);
+            let want = run(&cpu, &g, &bound, dst, rows * nh * hd);
+            for (i, (w, m)) in want.iter().zip(&got).enumerate() {
+                assert!(
+                    m.is_finite(),
+                    "wrapped masked-V hd{hd} plant {plant} elem {i}: got {m}"
+                );
+                let err = (w - m).abs() / w.abs().max(1.0);
+                assert!(
+                    err <= 1.5e-4,
+                    "wrapped masked-V hd{hd} plant {plant} elem {i}: cpu={w} metal={m} err={err} > 1.5e-4"
+                );
+            }
+        }
+        let (ga, ba, da) = make_run(0.5);
+        let (gb, bb, db) = make_run(-0.25);
+        let a = run(&mtl, &ga, &ba, da, rows * nh * hd);
+        let b = run(&mtl, &gb, &bb, db, rows * nh * hd);
+        for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+            assert!(
+                x.is_finite() && y.is_finite() && x.to_bits() == y.to_bits(),
+                "wrapped masked-V hd{hd} neutrality elem {i}: {x} vs {y}"
+            );
+        }
+    }
+}
+
 // ── docs/backlog/masked-v-nan-left.md, Metal flash & vector masked-V guards ──────────────────
 // A flash or vector attention kernel's P*V step skips `pw == 0` on edge/diagonal blocks and in
 // `attnvec_body` / `attnvec_q_body`, so a non-finite V (`Inf` or `NaN`) under a masked key —

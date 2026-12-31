@@ -262,11 +262,11 @@ the clock: after an untimed prefill at the timed prompt length,
 otherwise build lazily — the host f32 `token_embd` table, the self-conditioning
 weights (`sc_embT` on the in-graph path, the host self-cond MLP on CPU), both
 denoise plans where the graph varies with self-conditioning, the ping-pong
-logits pair on the in-graph SC backends and the entropy-bound reducer plan where
-the backend reduces on device — then resets the session's KV slots (`reset`).
-The lazy builds inside the denoise step stay as the fallback for
-`infr run`/`serve`, so generated output does not depend on whether the session
-was prepared.
+logits pair on the in-graph SC backends, the entropy-bound sampler's buffers and
+the sampler op folded into the denoise plans where the backend reduces on device
+— then resets the session's KV slots (`reset`). The lazy builds inside the
+denoise step stay as the fallback for `infr run`/`serve`, so generated output
+does not depend on whether the session was prepared.
 
 The preparation is timed separately and printed as `setup <secs>` beside pp/gen
 (`"setup_secs"` in `--json`, and in `infr compare`'s `dg-e2e` JSON and markdown

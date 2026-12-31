@@ -1100,6 +1100,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **One-read `dg_eb_sample` folded into the denoise step (DiffusionGemma S2)** —
+  `Op::EbSample` now runs inside the denoise graph (one submit and one small
+  readback per step, sampler buffers allocated once per session) and gained
+  optional `dst_max`/`dst_z` row statistics outputs (CPU and Vulkan; Metal
+  refuses them for now). The Vulkan shader makes one coalesced pass over its
+  chunks plus a short second pass over only the drawn chunk. On the RX 7900 XTX
+  `dg_eb_sample` drops from 5.9 ms to 0.60 ms a call and the host `dl` from 6.0
+  ms to 0 (gen128 27.1 → 28.3 t/s, whole-run device 4.78 → 4.62 s) (#224).
 - **Q5_0 A_GLOBAL warp family (`gemm_warp.q5_0_ag`,
   `radv-rdna3-dense-q5-0-ag`)** — Q5_0 dense GEMMs gain the A_GLOBAL warp tile
   that Q8_0 already had, gated on by the new row for discrete RDNA3 RADV only

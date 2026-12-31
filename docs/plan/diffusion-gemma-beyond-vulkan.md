@@ -146,6 +146,31 @@ Expected gains are per steady step (104 ms) unless stated. Together S1–S9 targ
 
 ### S2 — One-read `dg_eb_sample`, folded into the step's submit
 
+- **Status:** implemented 2026-12-31 on the RX 7900 XTX (RADV 26.3.3,
+  `84be4fb54` plus this change, #224): `dg_eb_sample.comp` is a single coalesced
+  pass over the `WG_X` contiguous chunks (256 on a device that admits a
+  256-thread workgroup; each warp owns `P_SG` chunks, lanes stride a chunk by
+  the subgroup width, online chunk `(max, sum_e, sum_ez)` and lowest-index
+  argmax reduced across the subgroup), followed by a rescan of only the drawn
+  chunk in index order. It also writes the row `max` and `Z` to new optional
+  `Op::EbSample::dst_max`/`dst_z` outputs (Vulkan and the CPU reference).
+  `Op::EbSample` is folded into the denoise graph (`build_graph`'s `eb_sample`):
+  the separate `EbPlan` graph and submit are gone, and the
+  draw/argmax/entropy/sampled (plus `max`/`Z`) buffers are allocated once per
+  session (`SeamKv::eb_bufs`). Measured with
+  `INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 ... -p 0 -n 128 -r 1`: `dg_eb_sample`
+  293.7 ms over 50 dispatches (5.9 ms/call) → 30.0 ms over 50 (0.60 ms/call),
+  gen128 27.1 → 28.3 t/s, in-step parallel 2604.9 → 2716.7 t/s, whole-run device
+  total 4.78 → 4.62 s. Stage run (`INFR_PROF_STAGES=1`): steady `exec` 91.1 ms +
+  `dl` 6.0 ms (97.1 ms) → `exec` 94.3 ms + `dl` 0.000 s (94.3 ms); the after run
+  ran under heavy host I/O/CPU load and its forward ops were ~1–2% slower
+  overall. The baseline `dl` was 6.0 ms, almost all of it the 5.8 ms shader, so
+  the ~5.4 ms device+submit saving is the achievable part of the planned ~8 ms.
+  Both `dg_eb_sample_matches_host_reference` (exact sampled ids, unchanged) and
+  the new near-tie/chunk-boundary test pass. **Declined:** one-thread-per-chunk
+  contiguous scanning for the one-pass loop measured 11.2 ms/step (2× the old
+  three-pass kernel); details and measurements are in
+  [`../kernel-tuning/device-memory-submit.md`](../kernel-tuning/device-memory-submit.md#diffusiongemma-sampler-reduction-layout).
 - **Code:** rewrite `dg_eb_sample.comp` as one pass that keeps a running
   `(max, Z, S)` per row and per-chunk `(max, sum)` for 256 fixed chunks, then a
   short second pass that scans only the chunk the CDF draw lands in. Write the
@@ -161,12 +186,29 @@ Expected gains are per steady step (104 ms) unless stated. Together S1–S9 targ
   draw near a CDF boundary can move. `dg_eb_sample_matches_host_reference`
   asserts the sampled ids exactly (`run_case` in `tests/dg_eb_sample.rs`), and
   the new near-tie/boundary test is judged against that exact assert.
-- **Verified by:** `dg_eb_sample_matches_host_reference`, `eb_sample_parity`, a
-  new test with near-tie rows and a draw at a chunk boundary.
+- **Verified by (run 2026-12-31 on the RX 7900 XTX, RADV 26.3.3, `84be4fb54`
+  plus this change):** `dg_eb_sample_matches_host_reference`,
+  `dg_eb_sample_holds_near_ties_and_chunk_boundaries` and
+  `dg_eb_sample_without_stats_matches_host_reference` pass on Vulkan0
+  (`cargo nextest run -p infr-vulkan --locked --run-ignored all -E 'test(dg_eb_sample)'`);
+  `eb_sample_parity` passes
+  (`cargo nextest run -p infr-llama --locked --run-ignored all -E 'test(eb_sample_parity)'`:
+  1 passed); `params_wave_parity`'s eb-sample wave32/wave64 case passes;
+  `the_denoise_step_reduces_in_its_own_submit` and
+  `a_backend_without_sampler_stats_gets_no_stats_outputs` pass on the CPU
+  emulation; the DG gates `gpu_seam_tolerance_synthetic_diffusion_gemma`,
+  `synthetic_diffusion_gemma_emulated_gate_and_refcache_query`,
+  `gpu_seam_matches_cpu_diffusion_gemma` and
+  `gpu_seam_matches_cpu_diffusion_gemma_denoise` pass; the full non-ignored
+  `infr-vulkan` run passed 997 tests and the release `cpu_backend` suite passed
+  36 (90 ignored). The Metal refusal test `eb_sample_refuses_the_stats_outputs`
+  is macOS-GPU-only (cross-clippy clean here, runs on macOS CI).
 - **Portability:** Metal's `dg_eb_sample` mirrors the Vulkan shader; the same
   rewrite applies with simdgroup reductions. Metal already pools `dev_dst`
   buffers (`dev_pool`, S4c), so only part of the per-step allocation cost
-  applies there.
+  applies there. The folded `Op::EbSample` already runs in Metal's denoise plan,
+  but its shader is still the three-pass version and it does not write
+  `dst_max`/`dst_z` (the Metal executor refuses those optional outputs).
 
 ### S3 — `sc_embT` split-K tuning and an underflow-safe operand
 
@@ -418,14 +460,14 @@ Expected gains are per steady step (104 ms) unless stated. Together S1–S9 targ
 
 S3 closed at no gain (measured, see S3), so it is not listed.
 
-| Slice | Gain per step                                            |
-| ----- | -------------------------------------------------------- |
-| S5    | ~12 ms                                                   |
-| S6    | ~2 ms measured (Q5_0 A_GLOBAL; BM=128 and int8 declined) |
-| S2    | ~8 ms                                                    |
-| S10   | ~4 ms (experimental)                                     |
-| S7    | ~3.5 ms                                                  |
-| S8    | ~3 ms (more at depth)                                    |
-| S4    | ~2.4 ms                                                  |
-| S9    | ~1.3 ms gross, ~0 net (wasted step)                      |
-| S1    | −1.43 s per session (+27.5%)                             |
+| Slice | Gain per step                                                  |
+| ----- | -------------------------------------------------------------- |
+| S5    | ~12 ms                                                         |
+| S6    | ~2 ms measured (Q5_0 A_GLOBAL; BM=128 and int8 declined)       |
+| S2    | ~5.4 ms measured (0.60 ms shader, folded into the step submit) |
+| S10   | ~4 ms (experimental)                                           |
+| S7    | ~3.5 ms                                                        |
+| S8    | ~3 ms (more at depth)                                          |
+| S4    | ~2.4 ms                                                        |
+| S9    | ~1.3 ms gross, ~0 net (wasted step)                            |
+| S1    | −1.43 s per session (+27.5%)                                   |

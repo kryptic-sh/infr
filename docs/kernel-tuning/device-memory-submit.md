@@ -410,3 +410,24 @@ watchdog.
 Default prefill chunk height (rows per forward) when `device.ubatch` /
 `INFR_UBATCH` / `--ubatch` is unset; adaptive VRAM placement and multi-GPU
 merging may still clamp lower.
+
+## DiffusionGemma sampler reduction layout
+
+DiffusionGemma's `Op::EbSample` (`dg_eb_sample.comp`) is folded into the denoise
+graph since the one-read rewrite, so the sampler reduction runs in the same
+submit as the forward (`build_graph`'s `eb_sample`); its draw upload and small
+readbacks are session buffers (`SeamKv::eb_bufs`), not per-step allocations.
+
+The one-pass loop over the row's `WG_X` contiguous chunks (256 on a device that
+admits a 256-thread workgroup) is written warp-cooperatively: a warp owns `P_SG`
+chunks and its lanes stride one chunk by the subgroup width (coalesced loads),
+reducing the chunk's online `(max, sum_e, sum_ez)` and lowest-index argmax with
+subgroup ops. The earlier one-thread-per-chunk layout (thread `t` sequentially
+scanning `[t*csz, (t+1)*csz)`) was tried and declined: its 4 KB-strided
+per-thread streams plus the max-dependent branch are latency-bound and measured
+11.2 ms/step on the RX 7900 XTX (RADV 26.3.3), 2× the old three-pass kernel. The
+warp-cooperative layout measures 0.60 ms/step (one 268 MB read, 30.0 ms over 50
+calls against 293.7 ms for the three-pass version); the selected chunk's rescan
+is staged over contiguous sub-blocks summed in index order so the draw stays
+deterministic. Measurements and the rest of the slice are in
+[`../plan/diffusion-gemma-beyond-vulkan.md`](../plan/diffusion-gemma-beyond-vulkan.md#s2--one-read-dg_eb_sample-folded-into-the-steps-submit).

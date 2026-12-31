@@ -96,12 +96,14 @@ table.
     (`crates/infr-llama/src/seam/runner/denoise.rs`) from `ScMode::Uploaded` to
     `ScMode::Ping` so `[canvas, vocab]` logits stay GPU-resident in `sc_ping`
     across steps and `Op::Softmax` reads `temp_inv` from `scale_buf`.
-  - Enable GPU `EbPlan` (`req.u = Some(...)`) for Metal sessions in
+  - Enable GPU `Op::EbSample` (`req.u = Some(...)`) for Metal sessions in
     `crates/infr-llama/src/seam/model/diffusion_gemma.rs` /
     `crates/infr-llama/src/diffusion.rs` so only `[canvas]` argmax/entropy/id
-    scalars are read back each step.
-- **Verified by:** unit/synthetic parity tests confirming `ScMode::Ping` +
-  `EbPlan` match CPU reference logits/tokens on Metal, and real-hardware
+    scalars are read back each step. The sampler op now runs folded into the
+    denoise graph (the separate reducer graph was removed by the Vulkan-first
+    beyond-Vulkan plan).
+- **Verified by:** unit/synthetic parity tests confirming `ScMode::Ping` + GPU
+  `Op::EbSample` match CPU reference logits/tokens on Metal, and real-hardware
   `INFR_PROF_STAGES=1` showing `sc` and `dl` drop to ~0 ms.
 
 ### S3 — Native F16 `sc_embT` linear check & persistent bench session reuse _(implemented)_
@@ -171,9 +173,10 @@ table.
     `policy::pick_pooled_buf_index`, `policy::POOL_IDLE_FORWARDS_MAX`),
     re-tagging each forward's checkouts after `flush` and evicting entries idle
     for more than `POOL_IDLE_FORWARDS_MAX` forwards (preserving reuse across
-    interleaved graphs like `denoise` + `EbPlan` while bounding growth on
-    monotonically growing intermediates), and skipping release-build CPU
-    zero-fills on `dev_dst` allocations (debug builds poison with `0xFF`).
+    interleaved graphs (e.g. a `denoise` graph with a standalone sampler graph)
+    while bounding growth on monotonically growing intermediates), and skipping
+    release-build CPU zero-fills on `dev_dst` allocations (debug builds poison
+    with `0xFF`).
 - **Verified by:** Linux host + `aarch64-apple-darwin` cross-clippy
   (`-D warnings`), `cargo doc -D warnings`, and local unit/policy tests
   (`crates/infr-metal/src/policy/policy_tests.rs`, `kernel_names`, `pcache`,

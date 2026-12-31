@@ -82,7 +82,10 @@ the unified runner's phase 4.
   - **Pass 2 (per denoise step)**: forward ONLY the C canvas rows with decoder
     scalars; `WriteKv` overwrites cache rows `P..P+C` each step;
     `Attention { rows: C, kv_len: P+C, mask: Canvas{..} }` — the one new seam
-    piece.
+    piece. On Vulkan the canvas mask takes the bidirectional non-coopmat flash
+    kernel (`attn_nc_fa_bidir`); the hd=512 global layers take its 32-row tiled
+    build behind `radv-rdna3-canvas-attn-tile` (`attn_nc_fa.canvas_tile`), in
+    [`kernel-tuning/attention.md`](../kernel-tuning/attention.md).
   - **Self-conditioning is ON by default for canvas models**
     (`diffusion-cli.cpp:273 diff_params.self_conditioning = true`; the cli
     enables it before context creation). Step 0 gates it to zero (`sc_use=0`,

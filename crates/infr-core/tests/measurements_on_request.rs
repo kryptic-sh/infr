@@ -56,6 +56,10 @@ const WHOLE: &[Listed] = &[
         "infr-vulkan/src/recorder/recorder_tests/attention_nc_fa.rs",
         "attention_prefill_nc_fa_bench",
     ),
+    (
+        "infr-vulkan/src/recorder/recorder_tests/attention_nc_fa.rs",
+        "attention_prefill_nc_fa_bidir_bench",
+    ),
     ("infr-vulkan/tests/attn_dsplit_probe.rs", "dsplit_bench"),
     ("infr-vulkan/tests/attn_ktile_probe.rs", "ktile_bench"),
     ("infr-vulkan/tests/bandwidth_probe.rs", "bandwidth_probe"),

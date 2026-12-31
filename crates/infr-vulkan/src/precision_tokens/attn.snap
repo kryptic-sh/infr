@@ -863,6 +863,7 @@ attn_kv_vq8_sinks_bda
 
 attn_nc_fa_bidir_hd128
 attn_nc_fa_bidir_hd256
+attn_nc_fa_bidir_hd512_r32
 attn_nc_fa_hd128
 attn_nc_fa_hd128_g2
 attn_nc_fa_hd128_g4

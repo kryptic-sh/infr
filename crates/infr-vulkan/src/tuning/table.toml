@@ -276,6 +276,20 @@ command = "ABBA (ON/OFF/OFF/ON) with INFR_TUNE_DISABLE=radv-rdna3-dense-q5-0-ag 
 evidence = "DiffusionGemma-26B-A4B-it Q4_K_M on RX 7900 XTX RADV (2026-12-31): the Q5_0 2112x2816 calls (m=256, k=2112, n=2816, 17 steady-step calls = 16 dense FFN down + the fused self-conditioning down) moved from the staged native_gemm_warp_q5_0_n128 197.6 us average a call (3.36 ms/step) to the split-K A_GLOBAL native_gemm_warp_q5_0_sk_ag 72.1 us plus splitk_reduce 5.8 us (1.33 ms/step), -2.0 ms/step; the steady op profile's dense q/k/v/o+FFN rows fall from 18.89 to 17.01 ms/step and the whole-run device total from 4.81 to 4.76 s. ABBA (ON/OFF/OFF/ON) INFR_PROF_OPS=1 runs: in-step parallel 2606.1/2596.4 vs 2570.7/2561.6 t/s, gen128 27.1/27.0 vs 26.8/26.7 t/s, device total 4.76/4.76 vs 4.81/4.81 s (66,517 dispatches off vs 68,213 on, the extra being splitk_reduce); INFR_PROF_STAGES=1 runs: in-step parallel 2626.2/2618.1 vs 2597.8/2584.1 t/s, gen128 27.4/27.3 vs 27.1/26.9 t/s, steady step exec 92 ms + dl 6 ms. gemm_bench dense_m256_projection_bench at m=256, Q5_0 2112x2816: staged 202.0 us vs A_GLOBAL n128_ag 82.9 us and sk_ag 82.4 us (Q8_0 same shape 56.5/82.8 us). warp_q5_0_ag_matches_the_staged_tile_and_host passes on Vulkan0 (A_GLOBAL n128_ag bitwise equal to the staged tile, both tiles inside host L2 1e-3). The A_GLOBAL family is gated behind this row: discrete RDNA3 under Mesa RADV only, every other device keeps the staged tile and is unmeasured"
 
 [[row]]
+id = "radv-rdna3-canvas-attn-tile"
+match = { vendor = "amd", arch = "AmdRdna3", driver = "MESA_RADV", integrated = false }
+verified = "maintainer"
+params = { "attn_nc_fa.canvas_tile" = true }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 7900 XTX (RADV NAVI31, 96 CUs)"
+driver = "Mesa 26.3.3 RADV (MESA_RADV)"
+date = "2026-12-31"
+command = "ABBA (ON/OFF/OFF/ON) with INFR_TUNE=attn_nc_fa.canvas_tile=true|false under gatr perf, release build: INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr bench --dev Vulkan0 unsloth/diffusiongemma-26B-A4B-it-GGUF -p 0 -n 128 -r 1, and with -d 768 (kv 1025); attention_prefill_nc_fa_bidir_tiled_is_bit_identical and diffusion_gemma_canvas_attention_vulkan_parity on Vulkan0"
+evidence = "DiffusionGemma-26B-A4B-it Q4_K_M on RX 7900 XTX RADV (2026-12-31): the Canvas-mask attention's hd=512 global layers (5 calls/step, 256 canvas rows, kv 257 at -p 0) ran the base attn_nc_fa_bidir_hd512 (BM=16) at 325.2/325.5 us a call (81.3/81.4 ms per 250 calls) and the tiled _r32 build (BM=32, one staged K/V stream over 32 canvas rows) at 300.3/302.6 us (75.1/75.7 ms): 1.63 -> 1.51 ms/step (-0.12 ms/step); at depth -d 768 (kv 1025) 1091 -> 971.5/972.3 us a call, 5.45 -> 4.86 ms/step (-0.59 ms/step); the hd=256 layers are unchanged (154.4/154.7 vs 153.6/155.5 us at kv 257, 492.5/492.8 vs 491.7/493.7 us at depth). gen128 28.6/28.7 vs 28.7/28.7 t/s at kv 257 and 29.9/29.7 vs 29.7/29.7 t/s at kv 1025; whole-run device total 4.52/4.55 vs 4.54/4.54 s and 4.69/4.68 vs 4.71/4.71 s (noise). The isolated kernel bench (attention_prefill_nc_fa_bidir_bench, one dispatch per submit, recorder segment GPU time) has bimodal clocks on an idle run and only resolves kv 264 there: _r32 0.591/0.591 vs base 0.598/0.629 ms. The 64-row hd=256 tile (attn_nc_fa_bidir_hd256_r64) was measured and declined: DG profile 25 calls a step 155.6 -> 185.8 us, +0.75 ms/step, the isolated bench 15-30% slower at every kv, because its grid drops to 64 workgroups on 96 CUs. The tiled build is bit-identical to the base tile (attention_prefill_nc_fa_bidir_tiled_is_bit_identical) and within 1.4e-6 of the CPU reference at kv 264/1024/4096 (diffusion_gemma_canvas_attention_vulkan_parity). Gated behind this row: discrete RDNA3 under Mesa RADV only, every other device keeps the base tile and is unmeasured; the hd>256 tile needs 23680 bytes of shared memory, within the 32 KB guarantee"
+
+[[row]]
 id = "radv-rdna3-rmsnorm-fuse-q8-max-rows"
 match = { vendor = "amd", arch = "AmdRdna3", driver = "MESA_RADV", integrated = false }
 verified = "maintainer"

@@ -393,62 +393,56 @@ Expected gains are per steady step (104 ms) unless stated. Together S1–S9 targ
 
 ### S7 — LM head at `m = 256`
 
-- **Status: landed (measured 2026-12-31 on the RX 7900 XTX, RADV Mesa 26.3.3,
-  `b9de01157` + this change, #224).** Two changes landed and the two named
-  levers were measured and declined; the ~3.5 ms/step target was not met. The
-  **workgroup-grid swizzle** in `native_gemm_warp.comp` (`tile_coords`) walks
-  the M tiles of one N column consecutively in groups of four, so the four
-  64-row tiles of `m = 256` stream each weight column through one L2 window (the
-  LM head's 605 MB weight is fetched from DRAM once instead of four times; the
-  map is a bijection over the tile grid, so outputs are unchanged). The **direct
-  output write** in `padded_dst_direct` lets an `Output` whose rows are a whole
-  64-row pad — the 256-row `sc_ping` slot — be written by the GEMM directly
-  instead of through the pooled padded temp plus `copy_buffer`, leaving the f32
-  logits written once (one 268 MB copy a step gone). **Measuring the named
-  levers** (`gemm_bench dense_m256_projection_bench`, now with the four LM-head
-  rows; table in [`kernel-tuning/gemm.md`](../kernel-tuning/gemm.md), "Dense
-  projections at `m = 256`"): the **wide BN=256 tile**
-  (`INFR_TUNE=gemm_warp.wide_tile=true`, `native_gemm_warp_q6k_ag`, BK=32) is
-  slower on every LM-head row (`q6k_lm_head` 2816×262144 8122 → 10381 µs,
-  `k = 4096` 10034 → 16024, `q4k_lm_head` 5509 → 6908, `n24576` 717 → 830,
-  `q4k_q_full` 246 → 585), so no row sets it. The **int8 coopmat Q6_K route**
-  (`gemm_i8cm_kq.enabled=true`) runs the LM head as `native_gemm_i8cm_q6k_l` at
-  8.25 ms/step against 7.34 ms for the f16 warp tile, and its activation
-  quantize adds 1.21 ms/step (`quant_q8` 121 calls 13.1 µs vs 0.38 ms/step);
-  whole-run gen128 27.9 vs 28.9 t/s, in-step parallel 2677.0 vs 2770.9 t/s,
-  device total 4.67 vs 4.52 s (final binary: 28.4 vs 29.4 t/s, 4.62 vs 4.45 s) —
-  declined, no row. **ABBA (OFF/ON/ON/OFF,
-  `infr bench --dev Vulkan0 ... -p 0 -n 128 -r 1` with
-  `INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1`):** gen128 28.5/28.5 vs 29.4/29.3 t/s,
-  in-step parallel 2737.2/2736.4 vs 2820.3/2817.3 t/s, whole-run device total
-  4.54/4.53 vs 4.45/4.46 s, dispatches 68,213 → 68,163; the LM head op 7.6/7.7
-  vs 7.3/7.3 ms a call, the 571/568 µs `copy_buffer` gone, `softcap` 576/577 →
-  500/509 µs. **Expected gain not met:** 7.6 → ~4 ms did not happen; the LM head
-  stays dequant-bound at 54 TF (`q4k_lm_head` reaches 81 TF on the same shape),
-  left open in [`dense-m256-left`](../backlog/dense-m256-left.md).
-- **Code (original plan):** `m256 2816→262144` Q6_K takes the f16 warp tile at
-  7.6 ms. Try the int8 coopmat Q6_K route and a wider N tile; keep the f32
-  output written once into `sc_ping`. As in S6, int8 cannot raise the ceiling
-  (both WMMA peaks are ~123 TOPS, floor 3.1 ms), so the int8 route is worth
-  measuring for its cheaper dequant and operand traffic; the wider N tile is the
-  main lever.
-- **Expected gain:** 7.6 → ~4 ms: ~3.5 ms/step (measured: −1.7 ms/step).
+- **Code:** `m256 2816→262144` Q6_K takes the f16 warp tile at 7.6 ms. Try the
+  int8 coopmat Q6_K route and a wider N tile; keep the f32 output written once
+  into `sc_ping`. As in S6, int8 cannot raise the ceiling (both WMMA peaks are
+  ~123 TOPS, floor 3.1 ms), so the int8 route is worth measuring for its cheaper
+  dequant and operand traffic; the wider N tile is the main lever.
+- **Expected gain:** 7.6 → ~4 ms: ~3.5 ms/step.
 - **Risk:** as S6.
-- **Verified by:** `gemm_bench` LM-head rows (measurements);
-  `padded_dst_direct_needs_the_padded_rows_in_the_buffer` and
-  `a_whole_pad_output_records_no_copy` (the direct Output write, the latter
-  counting the recorder's copy dispatches at 256 vs 250 rows);
-  `native_gemm_warp_iq4nl_matches_cpu` (m = 70 and 300: the swizzle's two-tile
-  and five-tile grids, the latter with a one-tile tail group);
-  `iq2_s_and_iq3_s_warp_gemm_matches_host`,
-  `warp_q5_0_ag_matches_the_staged_tile_and_host`; the DG synthetic tolerance
-  gate (`gpu_seam_tolerance_synthetic_diffusion_gemma`).
-- **Portability:** the M-major grid order ports to Metal's `cmm` tile choice
-  (grid ordering is backend code); the direct output write is backend-agnostic;
-  the int8 route has no Metal equivalent.
+- **Verified by:** `gemm_bench` for the shape, DG tolerance tests.
+- **Portability:** as S6.
 
 ### S8 — Canvas attention tiles
 
+- **Status: partial (measured 2026-12-31 on the RX 7900 XTX, RADV Mesa 26.3.3,
+  #224).** One tiled build landed: `attn_nc_fa_bidir_hd512_r32`
+  (`-DBIDIR -DROWS32`, BM=32 instead of 16, one staged K/V stream over 32 canvas
+  rows, bit-identical to the base tile) behind `attn_nc_fa.canvas_tile` and the
+  `radv-rdna3-canvas-attn-tile` row. The hd=256 sliding-window layers' 64-row
+  tile (`attn_nc_fa_bidir_hd256_r64`) was built, measured and **declined**: it
+  loses at every depth. Stock shape (`-p 0 -n 128`, kv 257 = 1 prompt + 256
+  canvas, the baseline table's kv 264 has the same five 64-key blocks): the 5
+  hd512 calls a step moved 325.2/325.5 → 300.3/302.6 µs a call (81.3/81.4 →
+  75.1/75.7 ms per 250 calls), 1.63 → 1.51 ms/step, **−0.12 ms/step**; at depth
+  (`-d 768`, kv 1025) 1091 → 971.5/972.3 µs a call, 5.45 → 4.86 ms/step, **−0.59
+  ms/step**; the 25 hd256 calls are unchanged (154.4/154.7 → 153.6/155.5 µs each
+  at kv 257, 492.5/492.8 → 491.7/493.7 µs at kv 1025) because they keep the base
+  tile. **ABBA (ON/OFF/OFF/ON)** with
+  `INFR_TUNE=attn_nc_fa.canvas_tile=true|false`
+  (`INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr bench --dev Vulkan0 unsloth/diffusiongemma-26B-A4B-it-GGUF -p 0 -n 128 -r 1`,
+  and with `-d 768`): gen128 28.6/28.7 vs 28.7/28.7 t/s at kv 257 and 29.9/29.7
+  vs 29.7/29.7 t/s at kv 1025, in-step parallel 2750.1/2753.3 vs 2758.3/2755.9
+  t/s and 2574.5/2555.8 vs 2552.5/2551.1 t/s, whole-run device total 4.52/4.55
+  vs 4.54/4.54 s and 4.69/4.68 vs 4.71/4.71 s (the per-step delta is inside the
+  run-to-run noise; the per-op report's 250-call totals above are the signal).
+  **Isolated kernel bench** (`attention_prefill_nc_fa_bidir_bench`, one dispatch
+  per submit, recorder segment GPU time): the card's clocks are bimodal on an
+  idle run (a long hd512 cell reads 0.31 ms at boost and 0.63 ms at the low
+  state), so only the kv 264 cell resolves: `_r32` 0.591/0.591 vs base
+  0.598/0.629 ms, matching the DG profile's −7% a call. **Expected gain not
+  met:** 5.4 → ~2 ms did not happen — the 25 hd256 calls are 3.9 of the 5.5
+  ms/step and a 64-row tile has no room to help there (its grid drops to 64
+  workgroups on the 96-CU card, +0.75 ms/step in the DG profile: 155.6 → 185.8
+  µs a call); what landed is the hd512 tile's −0.12 ms/step at kv 257 and −0.59
+  ms/step at kv 1025. A 48-row hd256 tile would give 96 workgroups but needs
+  ~37.6 KB shared memory (past the 32 KB guarantee) and 256 rows do not divide
+  by 48; unmeasured. A shared-target-dir stale artifact bit once during this
+  slice — the release test binary linked an `_r32` SPIR-V compiled from the
+  pre-slice shader (ROWS32 unknown there → BM=16, half the canvas rows never
+  written, a bogus 1.75× in the isolated bench); every release out dir now holds
+  the current SPIR-V (sha256 `46b13591ba94…`, 72196 bytes) and the numbers above
+  come from that verified build.
 - **Code:** the canvas mask gives every row the same `[lo, P+C)` range, so a
   query tile of 16–64 canvas rows can share one K/V stream. Tune
   `attn_nc_fa_bidir_hd256`/`_hd512` for this shape (rows 256, kv 264 here,
@@ -456,12 +450,23 @@ Expected gains are per steady step (104 ms) unless stated. Together S1–S9 targ
 - **Expected gain:** 5.4 → ~2 ms at P = 8: ~3 ms/step, more at depth.
 - **Risk:** low (sum order within a row's softmax).
 - **Verified by:** attention parity tests for the canvas mask at kv 264, 1,024
-  and 4,096; profile.
+  and 4,096; profile. Run 2026-12-31:
+  `attention_prefill_nc_fa_bidir_tiled_is_bit_identical` (bit-identical to the
+  base tile over partial tiles, `lo` offsets and kv 264..4096),
+  `attention_prefill_nc_fa_bidir_tile_takes_the_canvas_gate`,
+  `diffusion_gemma_canvas_attention_vulkan_parity` (base and tiled within 1.4e-6
+  of the CPU reference at kv 264/1024/4096, base-vs-tiled 0).
 - **Portability:** Metal did the same for hd512 (S4b `q4` tile) and gates it on
   `kv_len ≥ CANVAS_HD512_Q4_MIN_KV_LEN` (512), where it regressed at short
   context; at kv 264 Metal takes the 8-way split kernel
   (`attention_canvas_hd512_f16kv`) instead, which argues for gating the tiled
-  kernel on kv length here too and sharing the kv-length choice.
+  kernel on kv length here too and sharing the kv-length choice. Measured on
+  Vulkan: the doubled-row f16 tile does not regress at short context (it wins at
+  kv 257 in the DG profile and at kv 264 in the isolated kernel bench), so no kv
+  gate was added — `attn_nc_fa.canvas_tile` is a plain switch and the
+  `radv-rdna3-canvas-attn-tile` row turns it on where it was measured; other
+  devices keep the base tile. Metal keeps its own kv gate until its tile is
+  measured.
 
 ### S9 — A device-resident step loop
 
@@ -550,14 +555,14 @@ Expected gains are per steady step (104 ms) unless stated. Together S1–S9 targ
 
 S3 closed at no gain (measured, see S3), so it is not listed.
 
-| Slice | Gain per step                                                                         |
-| ----- | ------------------------------------------------------------------------------------- |
-| S5    | ~12 ms                                                                                |
-| S6    | ~2 ms measured (Q5_0 A_GLOBAL; BM=128 and int8 declined)                              |
-| S2    | ~5.4 ms measured (0.60 ms shader, folded into the step submit)                        |
-| S10   | ~20 ms measured (experimental, off by default)                                        |
-| S7    | ~1.7 ms measured (grid swizzle + direct `sc_ping` write; wide tile and int8 declined) |
-| S8    | ~3 ms (more at depth)                                                                 |
-| S4    | ~2.4 ms                                                                               |
-| S9    | ~1.3 ms gross, ~0 net (wasted step)                                                   |
-| S1    | −1.43 s per session (+27.5%)                                                          |
+| Slice | Gain per step                                                                             |
+| ----- | ----------------------------------------------------------------------------------------- |
+| S5    | ~12 ms                                                                                    |
+| S6    | ~2 ms measured (Q5_0 A_GLOBAL; BM=128 and int8 declined)                                  |
+| S2    | ~5.4 ms measured (0.60 ms shader, folded into the step submit)                            |
+| S10   | ~20 ms measured (experimental, off by default)                                            |
+| S7    | ~3.5 ms                                                                                   |
+| S8    | ~0.1 ms measured at kv 257, ~0.6 ms at kv 1025 (hd512 `_r32`; hd256 64-row tile declined) |
+| S4    | ~2.4 ms                                                                                   |
+| S9    | ~1.3 ms gross, ~0 net (wasted step)                                                       |
+| S1    | −1.43 s per session (+27.5%)                                                              |

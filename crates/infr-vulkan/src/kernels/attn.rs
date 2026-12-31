@@ -89,7 +89,7 @@ pub fn attn_nc_fa_hd576_512_spv(
 
 /// Shared memory, in bytes, of the 576/512 `attn_nc_fa` builds (`BM=16`, `Q_ONCE` off, `QS_PITCH =
 /// QP4 = 9`, `SM_T = 16`): `15,936` B, fitting every 32 KiB Vulkan device.
-pub const MLA_NC_FA_SHARED_BYTES: u32 = nc_fa_shared_bytes(16, 576) as u32;
+pub const MLA_NC_FA_SHARED_BYTES: u32 = nc_fa_shared_bytes(16, 576, false) as u32;
 
 /// SPIR-V for the `-DSINKS` build of `attn_nc_fa` (one-head tile, `pv_unroll8 = true`).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -110,9 +110,15 @@ pub fn attn_nc_fa_sinks_spv(hd: usize) -> Option<(&'static str, &'static [u32], 
 }
 
 /// SPIR-V for the `-DBIDIR` build of `attn_nc_fa` (bidirectional Canvas / SWA / ALiBi,
-/// one-head tile, `pv_unroll8 = true`).
+/// one-head tile, `pv_unroll8 = true`). `tiled` (from [`attn_nc_fa_bidir_tiled`]) takes the
+/// wider Canvas tile where one is built: `_r32` (32 rows) over hd 257..=512; `hd` up to 256 has
+/// no tiled build (a 64-row hd=256 tile loses, see `attn_nc_fa.canvas_tile`) and always takes its
+/// base tile. Returns `(kernel_cache_name, spv, BM row tile)`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn attn_nc_fa_bidir_spv(hd: usize) -> Option<(&'static str, &'static [u32], usize)> {
+pub fn attn_nc_fa_bidir_spv(
+    hd: usize,
+    tiled: bool,
+) -> Option<(&'static str, &'static [u32], usize)> {
     macro_rules! spv {
         ($name:literal, $bm:literal) => {{
             const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"));
@@ -120,10 +126,11 @@ pub fn attn_nc_fa_bidir_spv(hd: usize) -> Option<(&'static str, &'static [u32], 
             ($name, S.get_or_init(|| spv_words(BYTES)).as_slice(), $bm)
         }};
     }
-    Some(match hd {
-        ..=128 => spv!("attn_nc_fa_bidir_hd128", 32),
-        129..=256 => spv!("attn_nc_fa_bidir_hd256", 32),
-        257..=512 => spv!("attn_nc_fa_bidir_hd512", 16),
+    Some(match (hd, tiled) {
+        (257..=512, true) => spv!("attn_nc_fa_bidir_hd512_r32", 32),
+        (..=128, _) => spv!("attn_nc_fa_bidir_hd128", 32),
+        (129..=256, _) => spv!("attn_nc_fa_bidir_hd256", 32),
+        (257..=512, false) => spv!("attn_nc_fa_bidir_hd512", 16),
         _ => return None,
     })
 }
@@ -172,12 +179,36 @@ pub fn flash_cm8_admits(hd: usize, max_shared: u32) -> bool {
     flash_cm8_shared_bytes(hd).is_some_and(|need| max_shared >= need)
 }
 
-/// Shared memory, in bytes, of the `attn_nc_fa` build with a `bm`-row tile and head-dim ceiling
-/// `hd_max`: the query tile (`Qs`: the whole tile where the shader defines `Q_ONCE`, else a chunk
-/// of it), the f16 K/V block (`KVs`), the score tile (`Ss`), the softmax partials (`redm`, `reds`)
-/// and the per-row state (`mrow`, `lrow`, `corr`).
+/// Shared memory, in bytes, of the tiled bidirectional `attn_nc_fa_bidir_hd512_r32` build
+/// (`BM=32`, no `Q_ONCE`): within the 32 KiB every Vulkan device guarantees.
+pub const NC_FA_BIDIR_R32_SHARED_BYTES: u32 = nc_fa_shared_bytes(32, 512, false) as u32;
+
+/// Whether a bidirectional `attn_nc_fa` launch takes the wider Canvas tile build
+/// ([`attn_nc_fa_bidir_spv`]'s `tiled`): the host asks for it (`want`, the tuning's
+/// `attn_nc_fa.canvas_tile`), the mask is Canvas (`canvas`), a tiled build exists for `hd`
+/// (257..=512), the launch has a whole tiled tile's rows (`rows`), and the device's shared
+/// memory (`max_shared`) holds the build. The Canvas mask gives every row the same key range, so
+/// the tile's rows share one staged K/V stream and fold at the same blocks as the base tile;
+/// other bidirectional masks keep the base tile.
+pub fn attn_nc_fa_bidir_tiled(
+    want: bool,
+    canvas: bool,
+    hd: usize,
+    rows: usize,
+    max_shared: u32,
+) -> bool {
+    if !(257..=512).contains(&hd) {
+        return false;
+    }
+    want && canvas && rows >= 32 && max_shared >= NC_FA_BIDIR_R32_SHARED_BYTES
+}
+
+/// Shared memory, in bytes, of the `attn_nc_fa` build with a `bm`-row tile, head-dim ceiling
+/// `hd_max` and `q_once` (the shader's `Q_ONCE`, which stages the whole query tile instead of
+/// a `KC`-dim chunk per block): the query tile, the f16 K/V block (`KVs`), the score tile
+/// (`Ss`), the softmax partials (`redm`, `reds`) and the per-row state (`mrow`, `lrow`, `corr`).
 /// `nc_fa_rows64_shared_matches_shader` reads the declarations back out of the shader.
-pub(super) const fn nc_fa_shared_bytes(bm: usize, hd_max: usize) -> usize {
+pub(super) const fn nc_fa_shared_bytes(bm: usize, hd_max: usize, q_once: bool) -> usize {
     const BN: usize = 64;
     const UVEC2: usize = 2 * std::mem::size_of::<u32>(); // 4 f16 values
     const QP4: usize = 32 / 4 + 1; // `QP4` of attn_nc_fa.comp: KC / 4 + 1
@@ -185,11 +216,7 @@ pub(super) const fn nc_fa_shared_bytes(bm: usize, hd_max: usize) -> usize {
     const SP: usize = BN + 4; // `SP`
 
     // `Q_ONCE`, and so `QS_PITCH`, of attn_nc_fa.comp.
-    let qs = if hd_max == 128 || hd_max == 512 {
-        hd_max / 4
-    } else {
-        QP4
-    };
+    let qs = if q_once { hd_max / 4 } else { QP4 };
     // `BM_ONE`, and `SM_T`: THREADS / BM_ONE.
     let sm_t = 256 / if hd_max > 256 { 16 } else { 32 };
     (bm * qs + BN * VP4) * UVEC2 + (bm * SP + 2 * bm * sm_t + 3 * bm) * std::mem::size_of::<f32>()
@@ -199,7 +226,10 @@ pub(super) const fn nc_fa_shared_bytes(bm: usize, hd_max: usize) -> usize {
 /// only head dims it is built for). A device whose `maxComputeSharedMemorySize` is below it cannot
 /// build them.
 pub const NC_FA_ROWS64_SHARED_BYTES: u32 = {
-    let (a, b) = (nc_fa_shared_bytes(64, 128), nc_fa_shared_bytes(64, 256));
+    let (a, b) = (
+        nc_fa_shared_bytes(64, 128, true),
+        nc_fa_shared_bytes(64, 256, false),
+    );
     (if a > b { a } else { b }) as u32
 };
 

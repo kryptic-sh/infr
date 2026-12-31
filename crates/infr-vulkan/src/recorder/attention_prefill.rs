@@ -976,8 +976,10 @@ impl<'a> Recorder<'a> {
 
     /// Bidirectional non-causal FlashAttention (`attn_nc_fa.comp -DBIDIR`): handles
     /// `AttnMask::Canvas` (`mask_type = 0`, `param = lo`), `AttnMask::BidirectionalSwa`
-    /// (`mask_type = 1`, `param = window`), and `AttnMask::BidirectionalAlibi`
-    /// (`mask_type = 2`, `param = max_bias_bits`).
+    /// (`mask_type = 1`, `param = window`), `AttnMask::BidirectionalAlibi` (`mask_type = 2`,
+    /// `param = max_bias_bits`), and `AttnMask::BidirectionalLeftWindow` (`mask_type = 3`,
+    /// `param = window`). A Canvas launch over hd 257..=512 takes the wider tile build where
+    /// `attn_nc_fa.canvas_tile` asks for it (`kernels::attn_nc_fa_bidir_tiled`).
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant"
@@ -999,7 +1001,14 @@ impl<'a> Recorder<'a> {
         scale: f32,
         cap: usize,
     ) {
-        let (name, spv, bm) = crate::kernels::attn_nc_fa_bidir_spv(hd)
+        let tiled = crate::kernels::attn_nc_fa_bidir_tiled(
+            self.tuning().attn_nc_fa_canvas_tile,
+            mask_type == 0,
+            hd,
+            rows,
+            self.be.max_shared_memory_bytes(),
+        );
+        let (name, spv, bm) = crate::kernels::attn_nc_fa_bidir_spv(hd, tiled)
             .expect("attention_prefill_nc_fa_bidir: hd gated <= 512");
         let k = self.be.kernel(name, spv, 4, 40);
         let mut p = [0u8; 40];

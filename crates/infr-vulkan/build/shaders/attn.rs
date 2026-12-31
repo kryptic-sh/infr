@@ -1548,10 +1548,11 @@ pub(super) const NC_FA: &[Entry] = &[
     // Non-coopmat shared-memory fma flash-attention prefill (adapter/lower/attention/route.rs
     // `nc_fa_ok`, see attn_nc_fa.comp): the attention companion of the fma GEMM tier above. No
     // subgroup ops. One build per head-dim ceiling (hd<=128, hd<=256, hd<=512), the recorder
-    // picking the smallest that fits the layer. Shared memory depends on `HD_MAX` (because
-    // `Q_ONCE` stages the whole query tile for hd<=128 and hd<=512): every non-`_r64` build
-    // stays within the 32 KB every device guarantees (hd<=128 BM=32: 27520 B, hd<=256 BM=32:
-    // 21632 B, hd<=512 BM=16: 31168 B), while the BM=64 (`_r64`) builds use more
+    // picking the smallest that fits the layer. Shared memory depends on `HD_MAX` and on
+    // `Q_ONCE` (which stages the whole query tile for hd<=128 and the base hd<=512 build, and is
+    // off for hd<=256 and the `_r32` tile): every non-`_r64` build stays within the 32 KB every
+    // device guarantees (hd<=128 BM=32: 27520 B, hd<=256 BM=32: 21632 B, hd<=512 BM=16: 31168 B,
+    // the tiled hd<=512 BM=32 `_r32`: 23680 B), while the BM=64 (`_r64`) builds use more
     // (`kernels::NC_FA_ROWS64_SHARED_BYTES`, up to 46848 B).
     ("attn_nc_fa", "attn_nc_fa_hd128", &[]),
     ("attn_nc_fa", "attn_nc_fa_hd256", &["-DHD_MAX=256"]),
@@ -1567,6 +1568,15 @@ pub(super) const NC_FA: &[Entry] = &[
         "attn_nc_fa",
         "attn_nc_fa_bidir_hd512",
         &["-DHD_MAX=512", "-DBIDIR"],
+    ),
+    // Tiled bidirectional build for the Canvas mask at head dim > 256 (host:
+    // `kernels::attn_nc_fa_bidir_tiled`): the base `_hd512` tile's 16 rows doubled to 32 without
+    // `Q_ONCE`, so one staged K/V stream serves twice the canvas rows. Output bit-identical to the
+    // base bidirectional build on Canvas.
+    (
+        "attn_nc_fa",
+        "attn_nc_fa_bidir_hd512_r32",
+        &["-DHD_MAX=512", "-DBIDIR", "-DROWS32"],
     ),
     ("attn_nc_fa", "attn_nc_fa_hd128_sinks", &["-DSINKS"]),
     (

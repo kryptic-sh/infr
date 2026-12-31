@@ -276,6 +276,36 @@ _(On `attn_nc_fa.comp` staging: `e3157fa9` staged `Qs`/`K`/`V` in `f16vec4` to
 fit ~27.5 KB shared memory; remaining `BN=32`/register-blocking ideas are
 tracked in [`xe1-mx550-beat-llama`](../backlog/xe1-mx550-beat-llama.md).)_
 
+### `attn_nc_fa.canvas_tile`
+
+- **Type / default:** `bool`, default `false` on every device;
+  `radv-rdna3-canvas-attn-tile` sets `true` on discrete AMD RDNA3 under Mesa
+  RADV.
+
+A Canvas-mask (DiffusionGemma) bidirectional `attn_nc_fa` launch over head dim
+257..=512 takes the wider row tile (`attn_nc_fa_bidir_hd512_r32`,
+`-DBIDIR -DROWS32`, 32 rows instead of the base hd=512 tile's 16, no `Q_ONCE`),
+so one staged K/V stream serves twice the canvas rows. The Canvas mask gives
+every row the same `[lo, kv_len)` range, so the tile's rows fold at the same
+blocks and the output is bit-identical to the base tile (verified over partial
+tiles, `lo` offsets and kv 264..4096). Needs a whole tiled tile's rows (32) and
+`maxComputeSharedMemorySize >= 23680` (`NC_FA_BIDIR_R32_SHARED_BYTES`, within
+the 32 KB every device guarantees); other bidirectional masks and hd <= 256 keep
+the base tile, and hd > 512 never enters the bidir tier (`nc_fa_bidir_ok` gates
+it at hd <= 512, and `attn_nc_fa_bidir_spv` has no build above it). Measured on
+the RX 7900 XTX (RADV 26.3.3, 2026-12-31): DiffusionGemma's 5 hd=512
+global-layer calls a step (256 canvas rows) went 325.2/325.5 -> 300.3/302.6 µs a
+call at kv 257 (1.63 -> 1.51 ms/step) and 1091 -> 971.5/972.3 µs at kv 1025
+(5.45 -> 4.86 ms/step); the isolated kernel bench
+(`attention_prefill_nc_fa_bidir_bench`) has bimodal clocks on an idle run and
+only resolves the kv 264 cell there (0.591 vs 0.598/0.629 ms one dispatch, GPU
+segment time). The hd=256 layers keep their 32-row tile: a 64-row `_r64` build
+was measured and declined (DG profile 25 calls a step 155.6 -> 185.8 µs, +0.75
+ms/step; the isolated bench had it 15–30% slower at every kv) because its grid
+drops to 64 workgroups on the 96-CU card. No kv-length gate was added: unlike
+Metal's S4b `q4` tile the doubled-row f16 tile does not regress at short
+context.
+
 ### `attn_nc_fa.min_head_rows`
 
 - **Type / default:** `0..=usize::MAX`, default `24`; lowered to `16` on

@@ -1120,6 +1120,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Tiled canvas attention for `hd512` on RDNA3 RADV (`attn_nc_fa.canvas_tile`,
+  `radv-rdna3-canvas-attn-tile`)** — an `attn_nc_fa_bidir_hd512_r32` build
+  (BM=32) takes the Canvas mask at hd 257..=512 and rows ≥ 32. On the RX 7900
+  XTX the hd512 calls drop from 325 to 300 µs at kv 257 (−0.12 ms/step) and from
+  1091 to 972 µs at kv 1025 (−0.59 ms/step), with bit-identical output
+  (DiffusionGemma S8) (#224).
 - **`attn_flash.cm8` is on by default on discrete Intel Xe1 (Arc A750/A770,
   `intel-xe1-discrete-attn-flash-cm8`)** — prefill attention of head dims 128
   and 256 now runs on the cards' 8x8x16 f16 XMX units under Mesa ANV, every

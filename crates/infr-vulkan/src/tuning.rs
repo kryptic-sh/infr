@@ -946,6 +946,10 @@ pub(crate) struct Tuning {
     /// `attn_nc_fa.rows`: the query rows of a non-coopmat flash prefill workgroup, 32 or 64 (the
     /// `_r64` GQA builds, `crate::kernels::attn_nc_fa_rows` says where they are taken).
     pub attn_nc_fa_rows: usize,
+    /// `attn_nc_fa.canvas_tile`: a Canvas-mask bidirectional non-coopmat flash prefill launch
+    /// over hd 257..=512 takes the wider row tile (`_r32`; `crate::kernels::attn_nc_fa_bidir_tiled`
+    /// says where).
+    pub attn_nc_fa_canvas_tile: bool,
     /// `attn_nc_fa.min_head_rows`: the fewest `rows * nkv` tiles below 64 rows that take the
     /// non-coopmat flash prefill (the adapter's `nc_fa_admits`).
     pub attn_nc_fa_min_head_rows: usize,

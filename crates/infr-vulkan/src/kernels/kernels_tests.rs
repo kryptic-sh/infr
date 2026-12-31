@@ -187,9 +187,9 @@ fn attn_nc_fa_rows_takes_64_only_where_built_and_fitting() {
 }
 
 /// The shared memory each `attn_nc_fa` module declares, read back from its SPIR-V, is what
-/// [`nc_fa_shared_bytes`] computes, so the formula behind [`NC_FA_ROWS64_SHARED_BYTES`] cannot
-/// drift from the shader. Every build but the gated `_r64` ones stays within the 32 KB every
-/// Vulkan device guarantees.
+/// [`nc_fa_shared_bytes`] computes, so the formula behind [`NC_FA_ROWS64_SHARED_BYTES`] and
+/// [`attn_nc_fa_bidir_spv`]'s tiled tile cannot drift from the shader. Every build but the
+/// gated 64-row causal `_r64` builds stays within the 32 KB every Vulkan device guarantees.
 #[test]
 fn nc_fa_builds_fit_their_shared_memory_budget() {
     const GUARANTEED: usize = 32768; // `maxComputeSharedMemorySize` floor in the Vulkan spec
@@ -202,9 +202,11 @@ fn nc_fa_builds_fit_their_shared_memory_budget() {
                         continue;
                     };
                     let bytes = spirv_workgroup_bytes(words);
+                    // `Q_ONCE` is on for the hd=128 and hd=512 builds of this family; the hd=256
+                    // ceiling and the `_r64` builds above 128 stage a KC-dim query chunk per block.
                     assert_eq!(
                         bytes,
-                        nc_fa_shared_bytes(bm, hd.next_power_of_two().max(128)),
+                        nc_fa_shared_bytes(bm, hd.next_power_of_two().max(128), hd != 256),
                         "{name}: the module's shared memory is not the formula's"
                     );
                     // The `_r64` builds are gated by `NC_FA_ROWS64_SHARED_BYTES`, the formula's
@@ -220,6 +222,32 @@ fn nc_fa_builds_fit_their_shared_memory_budget() {
     // The loop ran over the builds there are: 6 one-head and GQA shapes per ceiling, and the
     // `_r64` ones.
     assert_eq!(seen, 6 * 3 + 8, "the build matrix changed");
+    for (hd, tiled) in [
+        (64, false),
+        (128, false),
+        (256, true),
+        (512, false),
+        (512, true),
+    ] {
+        let (name, words, bm) = attn_nc_fa_bidir_spv(hd, tiled).expect("bidir build");
+        let ceil = hd.next_power_of_two().max(128);
+        let bytes = spirv_workgroup_bytes(words);
+        // The base bidirectional builds keep `Q_ONCE`'s rule (hd <= 128 and hd = 512 stage the
+        // whole query tile); the tiled `_r32` build stages a chunk per block. The hd=256 request
+        // resolves to its base tile, whose `Q_ONCE` is off either way.
+        let q_once = name != "attn_nc_fa_bidir_hd512_r32" && (ceil == 128 || ceil == 512);
+        assert_eq!(
+            bytes,
+            nc_fa_shared_bytes(bm, ceil, q_once),
+            "{name}: the module's shared memory is not the formula's"
+        );
+        if name == "attn_nc_fa_bidir_hd512_r32" {
+            assert_eq!(bytes, NC_FA_BIDIR_R32_SHARED_BYTES as usize, "{name}");
+        }
+        assert!(bytes <= GUARANTEED, "{name} needs {bytes} bytes");
+        seen += 1;
+    }
+    assert_eq!(seen, 6 * 3 + 8 + 5, "the build matrix changed");
 }
 
 /// The `attn_nc_fa` modules read f16 K/V/Q as raw `uvec2` words, so they need neither the
@@ -253,6 +281,24 @@ fn nc_fa_builds_declare_no_f16_capability() {
         }
     }
     assert_eq!(seen, 6 * 3 + 8, "the build matrix changed");
+    for (hd, tiled) in [
+        (64, false),
+        (128, false),
+        (256, true),
+        (512, false),
+        (512, true),
+    ] {
+        let (name, words, _) = attn_nc_fa_bidir_spv(hd, tiled).expect("bidir build");
+        let caps = spirv_capabilities(words);
+        assert!(caps.contains(&SHADER), "{name}: {caps:?}");
+        assert!(!caps.contains(&FLOAT16), "{name} declares Float16");
+        assert!(
+            !caps.contains(&STORAGE_BUFFER_16BIT_ACCESS),
+            "{name} declares StorageBuffer16BitAccess"
+        );
+        seen += 1;
+    }
+    assert_eq!(seen, 6 * 3 + 8 + 5, "the build matrix changed");
 }
 
 /// [`NC_FA_ROWS64_SHARED_BYTES`] is what decides whether a device can take the 64-row
@@ -269,7 +315,7 @@ fn nc_fa_rows64_shared_matches_shader() {
         "const uint QP4 = KC / 4u + 1u;",
         "const uint QS_PITCH = uint(HD_K_MAX) / 4u;",
         "const uint QS_PITCH = QP4;",
-        "#if (HD_K_MAX == 128 || HD_K_MAX == 512) && !defined(UNEQUAL_KV)",
+        "#if (HD_K_MAX == 128 || HD_K_MAX == 512) && !defined(UNEQUAL_KV) && !defined(ROWS32)",
         "#define Q_ONCE",
         "const uint VP4 = VC / 4u;",
         "const uint SP = BN + 4u;",
@@ -308,6 +354,57 @@ fn nc_fa_rows64_shared_matches_shader() {
             }
         }
     }
+    for (hd, flags) in [(512, ["\"-DHD_MAX=512\"", "\"-DBIDIR\"", "\"-DROWS32\""])] {
+        let (name, _, _) = attn_nc_fa_bidir_spv(hd, true).expect("tiled bidir build");
+        let at = build
+            .find(&format!("\"{name}\""))
+            .unwrap_or_else(|| panic!("{name} not in build/shaders/attn.rs"));
+        let entry = &build[at..at + build[at..].find(')').expect("entry end")];
+        for want in flags {
+            assert!(entry.contains(want), "{name}: {entry} lacks {want}");
+        }
+    }
+}
+
+/// The wider Canvas tile is gated on the tuning switch, the Canvas mask, hd 257..=512, a whole
+/// tiled tile's rows and the device's shared memory, and selects the `_r32` build; a head dim
+/// without a tiled build and every other bidirectional mask keeps the base tile.
+#[test]
+fn attn_nc_fa_bidir_tiled_is_gated_on_the_canvas_tile_and_rows() {
+    let r32 = NC_FA_BIDIR_R32_SHARED_BYTES;
+    assert!(r32 <= 32768, "{r32}");
+    for (want, canvas, hd, rows, shared, tiled) in [
+        (true, true, 512, 256, 65536, true),
+        (true, true, 512, 32, r32, true),
+        // Not asked for, not Canvas, or a head dim with no tiled build.
+        (false, true, 512, 256, 65536, false),
+        (true, false, 512, 256, 65536, false),
+        (true, true, 128, 256, 65536, false),
+        (true, true, 256, 256, 65536, false),
+        (true, true, 576, 256, 65536, false),
+        // Fewer rows than a tiled tile, or shared memory below the tile.
+        (true, true, 512, 31, 65536, false),
+        (true, true, 512, 256, r32 - 1, false),
+    ] {
+        assert_eq!(
+            attn_nc_fa_bidir_tiled(want, canvas, hd, rows, shared),
+            tiled,
+            "want {want} canvas {canvas} hd {hd} rows {rows} shared {shared}"
+        );
+    }
+    for (hd, tiled, name, bm) in [
+        (64, false, "attn_nc_fa_bidir_hd128", 32),
+        (128, true, "attn_nc_fa_bidir_hd128", 32),
+        (256, false, "attn_nc_fa_bidir_hd256", 32),
+        (256, true, "attn_nc_fa_bidir_hd256", 32),
+        (512, false, "attn_nc_fa_bidir_hd512", 16),
+        (512, true, "attn_nc_fa_bidir_hd512_r32", 32),
+    ] {
+        let (got, _, bm_got) = attn_nc_fa_bidir_spv(hd, tiled).expect("bidir build");
+        assert_eq!((got, bm_got), (name, bm), "hd {hd} tiled {tiled}");
+    }
+    assert!(attn_nc_fa_bidir_spv(513, false).is_none());
+    assert!(attn_nc_fa_bidir_spv(513, true).is_none());
 }
 
 /// The shared-memory bytes the host counts for the rows-batched builds are the ones the shader

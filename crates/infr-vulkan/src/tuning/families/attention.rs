@@ -503,6 +503,22 @@ pub(super) const PARAMS: &[Param] = &[
     },
     Param {
         family: "attn_nc_fa",
+        name: "canvas_tile",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "a Canvas-mask bidirectional non-coopmat flash prefill (attn_nc_fa) launch over head \
+              dim 257..=512 takes the wider row tile (the _r32 build, 32 rows instead of 16), so \
+              one staged K/V stream serves twice the canvas rows: requires a whole tiled tile's \
+              rows and a device whose shared memory holds the tile, and the output is \
+              bit-identical to the base tile; every other bidirectional mask keeps the base tile",
+        rule: "false (a row turns it on where it is measured faster)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.attn_nc_fa_canvas_tile),
+        set: |t, _, v| t.attn_nc_fa_canvas_tile = v.flag(),
+    },
+    Param {
+        family: "attn_nc_fa",
         name: "min_head_rows",
         kind: Kind::Host,
         ty: uint(0, USIZE),

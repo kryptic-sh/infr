@@ -356,6 +356,8 @@ fn swiglu_clamp_post_ref(gate: f64, up: f64, limit: Option<f64>) -> f64 {
 }
 
 mod attention;
+#[cfg(vulkan_backend)]
+mod attention_canvas;
 mod compress_pool;
 mod eb_sample;
 mod elementwise;

@@ -2,6 +2,7 @@
 //! limit, and the refusals and descriptor behaviour of the recorder's core.
 
 use super::*;
+use crate::spec::Shape;
 
 /// `Recorder::vkb` refuses to bind a resident-BDA sub-tensor whose range passes the device's
 /// `maxStorageBufferRange` — a VUID violation whose consequence is whatever the driver does
@@ -36,19 +37,14 @@ fn a_refused_kernel_is_not_cached() {
         workgroup_size: [128, 128, 64],
         ..be.shared.kernel_limits
     };
-    let wide = || {
-        be.kernel_sg(
-            "rmsnorm_wide",
-            crate::kernels::rmsnorm_wide_spv(),
-            3,
-            12,
-            32,
-        )
+    let norm = |name, spv: &[u32]| {
+        be.kernel_params(name, spv, 3, 12, Recorder::declared_params_of(&be, spv))
     };
+    let wide = || norm("rmsnorm_wide", crate::kernels::rmsnorm_wide_spv());
     crate::TEST_KERNEL_LIMITS.with(|l| l.set(Some(floor)));
     let refused = wide();
     crate::TEST_KERNEL_LIMITS.with(|l| l.set(None));
-    let narrow = be.kernel_sg("rmsnorm", crate::kernels::rmsnorm_spv(), 3, 12, 32);
+    let narrow = norm("rmsnorm", crate::kernels::rmsnorm_spv());
     assert!(
         refused.is_unbuilt(),
         "a 1024-wide kernel on a 128-wide device must be refused"
@@ -146,14 +142,15 @@ fn a_workgroup_past_the_device_limit_is_refused_by_name() {
         workgroup_size: [128, 128, 64],
         ..be.shared.kernel_limits
     };
+    let spv = crate::kernels::rmsnorm_wide_spv();
     let err = crate::compute_kernel::try_make_compute_kernel(
         &be.shared.device,
         be.shared.pipeline_cache,
         "rmsnorm_wide",
-        crate::kernels::rmsnorm_wide_spv(),
+        spv,
         3,
         12,
-        Some(32),
+        Shape::Params(Recorder::declared_params_of(&be, spv)),
         be.shared.push_descriptor.is_some(),
         floor,
         false,
@@ -176,16 +173,18 @@ fn a_workgroup_past_the_device_limit_is_refused_by_name() {
 #[ignore = "requires a Vulkan GPU"]
 fn no_size_is_required_of_a_device_that_cannot_require_one() {
     let be = be_with(|_| {});
-    let width = if be.shared.wave64 { 64 } else { 32 };
+    let spv = crate::kernels::rmsnorm_spv();
+    let params = Recorder::declared_params_of(&be, spv);
+    let width = params.sg;
     let required = |limits| {
         let k = crate::compute_kernel::try_make_compute_kernel(
             &be.shared.device,
             be.shared.pipeline_cache,
             "rmsnorm",
-            crate::kernels::rmsnorm_spv(),
+            spv,
             3,
             12,
-            Some(32),
+            Shape::Params(params),
             be.shared.push_descriptor.is_some(),
             limits,
             false,

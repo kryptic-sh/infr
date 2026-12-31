@@ -457,6 +457,16 @@ impl<'a> Recorder<'a> {
         Self::native_sg_of(self.be)
     }
 
+    /// The parameters that run a multi-subgroup `params.glsl` module at the workgroup width it
+    /// declares, in subgroups of [`Self::native_sg_of`] lanes: for tests that build one of the
+    /// row reductions, or an edited copy, without going through its dispatcher.
+    #[cfg(test)]
+    pub(crate) fn declared_params_of(be: &VulkanBackend, spv: &[u32]) -> crate::spec::KernelParams {
+        let sg = Self::native_sg_of(be);
+        let [threads, _, _] = crate::spirv::local_size(spv).expect("a compute module's width");
+        crate::spec::KernelParams::multi(sg, threads / sg)
+    }
+
     /// Subgroups per workgroup for a `params.glsl` kernel aiming at `target_wg` invocations at
     /// subgroup width `sg`, capped to `maxComputeWorkGroupInvocations`, `maxComputeWorkGroupSize[0]`,
     /// and (when reported) `maxComputeWorkgroupSubgroups`.

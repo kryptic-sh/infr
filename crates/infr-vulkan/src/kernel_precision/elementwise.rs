@@ -164,7 +164,7 @@ pub(super) const CASE_IDS: [&str; 7] = [
 /// `safe_tanh.glsl`'s clamp, which `the_softcap_clamp_is_the_shaders` reads back.
 const SAFE_TANH_MAX_ARG: f32 = 10.0;
 
-/// The lanes of the subgroups every reducing kernel here pins (`kernel_sg(.., 32)`).
+/// The lanes of the subgroups the order model of the reducing kernels here assumes.
 const SUBGROUP: usize = 32;
 
 /// The sum of one row's per-element f32 `terms` as a workgroup of `threads` threads in

@@ -583,9 +583,9 @@ What binds the emit and every later change:
   `j < len` is visible to row `t` iff `j < (pos+t+1)/ratio`) requires
   `key_bias: None` and a causal or sliding-window mask (`check_attention`).
   Vulkan runs it through `-DCOMP` builds of `attn_kv.comp` (f16 caches, head dim
-  up to 512, static recording only); Metal refuses it. CPU-vs-Vulkan op parity
-  runs at head dim 48 and 512. Declined: copying both segments into one scratch
-  cache.
+  up to 512, static recording only); Metal runs it (`attention_comp`).
+  CPU-vs-Vulkan op parity runs at head dim 48 and 512. Declined: copying both
+  segments into one scratch cache.
 - **`Op::LightningIndexer`'s `block_ratio`** (1 keeps V3.2 bit for bit); the V4
   emit passes the LID cache as `k_cache`, `kv_len = n_visible_max` and
   `top_k = min(kv_len, 512)`. The Hadamard rotation of the LID compressor and

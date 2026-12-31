@@ -136,8 +136,10 @@ The canvas step also takes the routing tap of the tolerance comparison
 (`RouteTap`, on CPU and Vulkan): its positions are the canvas rows from 0, so
 one step's selections force the same step of another run, and a selection of
 another shape is refused. Vulkan takes a forced selection only with resident
-experts: its paged MoE path refuses one. Metal has no `Op::MoeRoute` and refuses
-a tapped step.
+experts: its paged MoE path refuses one. Metal has `Op::MoeRoute` and handles a
+forced `expert_ids` selection on `Op::MoeFfn`, but a tapped canvas step has not
+been run on Metal yet; that check is recorded in
+[metal-new-models](../plan/metal-new-models.md).
 
 ## FFN block wiring (exact, from `gemma4_build_ffn_moe`)
 

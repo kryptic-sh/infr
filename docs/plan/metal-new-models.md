@@ -113,3 +113,19 @@ Unlocks `minimax-m3`, `deepseek41`, and `deepseek4` compressed layers on Metal:
 - `Op::MsaIndexer` and `Op::MsaAttention`
 - `Op::LightningIndexerCand`, `Op::GatherI32`, and
   `Op::Attention { comp: Some(_), .. }`
+
+## Remaining doc sync
+
+Known-false "Metal refuses" statements still in docs outside the synced model
+matrix:
+
+- `docs/backlog/tolerance-gate-blind-spots.md` — says Metal refuses
+  `Op::MoeRoute`; `Op::MoeRoute` is implemented in `infr-metal`.
+- `docs/plan/gpu-shaders-for-new-models.md` — the past refusal-lift entries for
+  `step35`, `qwen3next`, `mistral-large4`, `qwen4exp`/`deepseek41`/`glm5-next`,
+  `kimi-linear`, `hy_v4_flash`, `minimax-m3`, and `kimi-k3`/`kimi-k31` still say
+  Metal stays or remains refused.
+- `docs/backlog/metal-replay-leftovers.md` — the S11 "DeepSeek MoE layer on
+  Metal" note; the router gating variants it names are implemented on Metal.
+- `docs/models/diffusion-gemma.md` points here for a macOS check of a tapped
+  canvas step on Metal, which has not been run yet.

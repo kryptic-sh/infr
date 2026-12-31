@@ -997,6 +997,10 @@ kernel void attnflash_f16kv(device const half*  q   [[buffer(0)]],
 // `[lo, hi)` grows with the query position, so the first row of a tile bounds it below and its
 // last live row above, exactly as in the causal case; reads end at the 8-row boundary past the
 // last key, `kv_len - 1` (host-checked like the causal contract).
+// On a wrapped causal sliding-window ring cache (`cap_rows > 0`, host-checked to satisfy
+// `cap_rows % C == 0` and `cap_rows >= live_span`), each `C`-row KV block starts at
+// `ic_row = ic % cap_rows` and stays contiguous within `[0, cap_rows)`, while bounds, masks, the
+// interior check, and `nkeys` keep logical positions `ic`.
 
 // Per-row KV range `[lo, hi)` of the cooperative flash kernels at query position `qpos`: causal
 // with an optional sliding window, or any bidirectional `mask_type` through `bidir_kv_range`.
@@ -1010,7 +1014,8 @@ static inline uint2 flash2_kv_range(uint mask_type, uint window, uint kv_len, ui
 }
 
 // What one cooperative flash dispatch reads from `AttnParams` (causal) or `AttnBidirParams`
-// (bidirectional). The causal kernels leave `kv_len`, `mask_type` and `has_sinks` unread.
+// (bidirectional). The causal kernels leave `kv_len`, `mask_type` and `has_sinks` unread; the
+// bidirectional kernel leaves `cap_rows` unused (`0u`).
 struct Flash2Args {
     uint rows;
     uint kv_len;
@@ -1021,6 +1026,7 @@ struct Flash2Args {
     uint pos;
     uint mask_type;
     uint has_sinks;
+    uint cap_rows;
 };
 
 // Shared Q-row staging (zeroing rows past `rows`, and optionally zeroing `so`) for both
@@ -1158,11 +1164,17 @@ inline void attnflash2_body(device const half*  q,
     float M[NQ];
     for (uint jj = 0; jj < NQ; jj++) { S[jj] = 0.0f; M[jj] = -MAXFLOAT / 2; }
 
-    for (uint ic = lo_min & ~(C - 1u); ic < hi_max; ic += C) {
+    uint ic_start = lo_min & ~(C - 1u);
+    // On a wrapped ring (`cap_rows % C == 0`), map only the buffer base address modulo
+    // `cap_rows` once before the loop and wrap by increment; every bound, mask, interior check,
+    // and `nkeys` stays on logical `ic`.
+    uint ic_row =
+        (!BIDIR && p.cap_rows > 0u && ic_start >= p.cap_rows) ? (ic_start % p.cap_rows) : ic_start;
+    for (uint ic = ic_start; ic < hi_max; ic += C) {
         // Q*K^T — C / 8 score fragments split across simdgroups (fragment f covers KV rows
         // ic+8f, columns interleaved so each simdgroup's fragments are NSG apart)
         {
-            device const half* pk = k + ((ulong)(ic + 8u * sgitg) * p.n_kv + kvh) * hd;
+            device const half* pk = k + ((ulong)(ic_row + 8u * sgitg) * p.n_kv + kvh) * hd;
             threadgroup float* ps = ss + 8u * sgitg;
             for (uint cc = 0; cc < NC; cc++) {
                 simdgroup_float8x8 mqk = simdgroup_float8x8(0.0f);
@@ -1194,7 +1206,7 @@ inline void attnflash2_body(device const half*  q,
             simdgroup_float8x8 lo[no];
             threadgroup float* sot = so + 8u * sgitg;
             for (uint ii = 0; ii < no; ii++) simdgroup_load(lo[ii], sot + 8u * NSG * ii, hd);
-            device const half* pv = v + ((ulong)ic * p.n_kv + kvh) * hd + 8u * sgitg;
+            device const half* pv = v + ((ulong)ic_row * p.n_kv + kvh) * hd + 8u * sgitg;
             flash_pv<no, NSG>(lo, ss, SH, pv, kvstride, C / 8u);
             for (uint ii = 0; ii < no; ii++) simdgroup_store(lo[ii], sot + 8u * NSG * ii, hd);
         } else {
@@ -1208,7 +1220,7 @@ inline void attnflash2_body(device const half*  q,
                     float pw = ps[kk];
                     if (pw != 0.0f) {
                         device const half4* pv4 =
-                            (device const half4*)(v + ((ulong)(ic + kk) * p.n_kv + kvh) * hd);
+                            (device const half4*)(v + ((ulong)(ic_row + kk) * p.n_kv + kvh) * hd);
                         for (uint i = tiisg; i < hd4; i += 32u) {
                             so4[i] += float4(pv4[i]) * pw;
                         }
@@ -1216,6 +1228,8 @@ inline void attnflash2_body(device const half*  q,
                 }
             }
         }
+        ic_row += C;
+        if (!BIDIR && p.cap_rows > 0u && ic_row == p.cap_rows) ic_row = 0u;
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 
@@ -1250,7 +1264,7 @@ kernel void attnflash2_f16kv_t(device const half*  q   [[buffer(0)]],
     threadgroup half  sq[8u * hd];
     threadgroup float so[8u * hd];
     threadgroup float ss[8u * C];
-    Flash2Args a = {p.rows, p.kv_len, p.n_head, p.n_kv, p.scale, p.window, p.pos, 0u, 0u};
+    Flash2Args a = {p.rows, p.kv_len, p.n_head, p.n_kv, p.scale, p.window, p.pos, 0u, 0u, p.cap_rows};
     attnflash2_body<hd, NSG, C, false>(q, k, v, nullptr, dst, a, sq, so, ss, tgpig, sgitg, tiisg);
 }
 
@@ -1268,7 +1282,7 @@ kernel void attnflash2_canvas_f16kv_t(device const half*  q     [[buffer(0)]],
     threadgroup float so[8u * hd];
     threadgroup float ss[8u * C];
     Flash2Args a = {p.rows, p.kv_len, p.n_head, p.n_kv, p.scale,
-                    p.window, p.pos, p.mask_type, p.has_sinks};
+                    p.window, p.pos, p.mask_type, p.has_sinks, 0u};
     attnflash2_body<hd, NSG, C, true>(q, k, v, sinks, dst, a, sq, so, ss, tgpig, sgitg, tiisg);
 }
 
@@ -1326,10 +1340,16 @@ inline void attnflash2_body_rego(device const half*  q,
     float M[NQ];
     for (uint jj = 0; jj < NQ; jj++) { S[jj] = 0.0f; M[jj] = -MAXFLOAT / 2; }
 
-    for (uint ic = lo_min & ~(C - 1u); ic < hi_max; ic += C) {
+    uint ic_start = lo_min & ~(C - 1u);
+    // On a wrapped ring (`cap_rows % C == 0`), map only the buffer base address modulo
+    // `cap_rows` once before the loop and wrap by increment; every bound, mask, interior check,
+    // and `nkeys` stays on logical `ic`.
+    uint ic_row =
+        (p.cap_rows > 0u && ic_start >= p.cap_rows) ? (ic_start % p.cap_rows) : ic_start;
+    for (uint ic = ic_start; ic < hi_max; ic += C) {
         // Phase 1: Q*K^T — pair (cc, cc+1) when both are live so `sq` loads once per pair.
         {
-            device const half* pk = k + ((ulong)(ic + 8u * sgitg) * p.n_kv + kvh) * hd;
+            device const half* pk = k + ((ulong)(ic_row + 8u * sgitg) * p.n_kv + kvh) * hd;
             threadgroup float* ps = ss + 8u * sgitg;
             for (uint cc = 0; cc < NC; cc += 2u) {
                 bool live0 = ic + 8u * (sgitg + cc * NSG) < hi_max;
@@ -1384,7 +1404,7 @@ inline void attnflash2_body_rego(device const half*  q,
             lo[ii].thread_elements()[1] *= ms_r;
         }
         if (ic >= lo_max && ic + C <= hi_min) {
-            device const half* pv = v + ((ulong)ic * p.n_kv + kvh) * hd + 8u * sgitg;
+            device const half* pv = v + ((ulong)ic_row * p.n_kv + kvh) * hd + 8u * sgitg;
             flash_pv<no, NSG>(lo, sp, SH, pv, kvstride, C / 8u);
         } else {
             uint nkeys = min(C, hi_max - ic);
@@ -1394,7 +1414,7 @@ inline void attnflash2_body_rego(device const half*  q,
                     float pw = ps_row[kk];
                     if (pw != 0.0f) {
                         device const half* vr =
-                            v + ((ulong)(ic + kk) * p.n_kv + kvh) * hd + 8u * sgitg + c_lane;
+                            v + ((ulong)(ic_row + kk) * p.n_kv + kvh) * hd + 8u * sgitg + c_lane;
                         for (uint ii = 0; ii < no; ii++) {
                             lo[ii].thread_elements()[0] += (float)vr[8u * NSG * ii + 0u] * pw;
                             lo[ii].thread_elements()[1] += (float)vr[8u * NSG * ii + 1u] * pw;
@@ -1403,6 +1423,8 @@ inline void attnflash2_body_rego(device const half*  q,
                 }
             }
         }
+        ic_row += C;
+        if (p.cap_rows > 0u && ic_row == p.cap_rows) ic_row = 0u;
     }
 
     // Publish per-row 1 / S into `sscale` (distinct from `sms`, so no pre-write barrier).
@@ -1438,7 +1460,7 @@ kernel void attnflash2_f16kv_rego_t(device const half*  q   [[buffer(0)]],
     threadgroup float sp[8u * C];
     threadgroup float sms[8];
     threadgroup float sscale[8];
-    Flash2Args a = {p.rows, p.kv_len, p.n_head, p.n_kv, p.scale, p.window, p.pos, 0u, 0u};
+    Flash2Args a = {p.rows, p.kv_len, p.n_head, p.n_kv, p.scale, p.window, p.pos, 0u, 0u, p.cap_rows};
     attnflash2_body_rego<hd, NSG, C>(
         q, k, v, dst, a, sq, ss, sp, sms, sscale, tgpig, sgitg, tiisg);
 }

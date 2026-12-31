@@ -373,8 +373,9 @@ fn embed_gather_matches_cpu() {
 #[ignore = "requires a Metal GPU"]
 fn embed_gather_grid_iquant_matches_cpu() {
     let (vocab, ne) = (8usize, 512usize);
-    // Out-of-order ids plus an out-of-range id (8 >= vocab) to exercise the zero-fill branch.
-    let ids: Vec<i32> = vec![6, 1, 8, 3];
+    // Out-of-order ids, all inside the table: the CPU backend refuses an index past it, so the
+    // Metal kernel's zero-fill for one is checked on its own at the end of each case.
+    let ids: Vec<i32> = vec![6, 1, 3];
     let rows = ids.len();
     let cases = [
         (DType::Iq1S, "embed_gather_iq1s", 41u32),
@@ -398,12 +399,11 @@ fn embed_gather_grid_iquant_matches_cpu() {
             ne: ne as u32,
             scale: 1.25,
         });
-        let bound = vec![
-            (id, i32_bytes(&ids)),
-            (table, synth_weight(dt, vocab * ne, seed)),
-        ];
+        let weight = synth_weight(dt, vocab * ne, seed);
+        let bound = vec![(id, i32_bytes(&ids)), (table, weight.clone())];
         let cpu = run(&CpuBackend::new(), &g, &bound, dst, rows * ne);
         let be = MetalBackend::new().expect("metal backend");
+        be.observe_dispatches(true);
         let mtl = run(&be, &g, &bound, dst, rows * ne);
         let names = be.dispatched_kernel_names();
         assert!(
@@ -411,6 +411,35 @@ fn embed_gather_grid_iquant_matches_cpu() {
             "{dt:?}: expected `{expect_kern}` to dispatch; saw {names:?}"
         );
         assert_close(&cpu, &mtl, 1e-4, &format!("embed_gather {dt:?}"));
+
+        // An id past the table zeroes its row and leaves the in-range rows as they were.
+        let oob_ids: Vec<i32> = vec![6, 1, 8, 3];
+        let oob_rows = oob_ids.len();
+        let mut g = Graph::new();
+        let id = g.input(TensorDesc::new(vec![oob_rows], DType::I32));
+        let table = g.weight(TensorDesc::new(vec![vocab, ne], dt));
+        let dst = g.output(TensorDesc::new(vec![oob_rows, ne], DType::F32));
+        g.push(Op::EmbedGather {
+            ids: id,
+            table,
+            dst,
+            rows: oob_rows as u32,
+            ne: ne as u32,
+            scale: 1.25,
+        });
+        let bound = vec![(id, i32_bytes(&oob_ids)), (table, weight)];
+        let oob = run(&be, &g, &bound, dst, oob_rows * ne);
+        assert!(
+            oob[2 * ne..3 * ne].iter().all(|&v| v == 0.0),
+            "{dt:?}: out-of-range id row is not zeroed"
+        );
+        for (oob_row, in_row) in [(0usize, 0usize), (1, 1), (3, 2)] {
+            assert_eq!(
+                &oob[oob_row * ne..(oob_row + 1) * ne],
+                &mtl[in_row * ne..(in_row + 1) * ne],
+                "{dt:?}: row {oob_row} differs from the in-range run"
+            );
+        }
     }
 }
 
@@ -420,6 +449,7 @@ fn embed_gather_grid_iquant_matches_cpu() {
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn eb_sample_matches_cpu() {
+    const TEST: &str = "eb_sample_matches_cpu";
     let (rows, n) = (3usize, 4099usize);
     let mut g = Graph::new();
     let x = g.input(TensorDesc::new(vec![rows, n], DType::F32));
@@ -448,12 +478,14 @@ fn eb_sample_matches_cpu() {
     let reads = [(argmax, rows), (entropy, rows), (sampled, rows)];
     let cpu = run_multi(&CpuBackend::new(), &g, &bound, &reads);
     let metal = MetalBackend::new().expect("metal backend");
+    metal.observe_dispatches(true);
     let mtl = run_multi(&metal, &g, &bound, &reads);
-    let names = metal.dispatched_kernel_names();
-    assert!(
-        names.contains(&"dg_eb_sample"),
-        "expected `dg_eb_sample` to dispatch; saw {names:?}"
-    );
+    // 256 threads per threadgroup: below that cap the executor takes its host fallback, which
+    // matches the CPU too, so the run is reported rather than counted as kernel coverage.
+    match metal.kernel_fits("dg_eb_sample", 256) {
+        Ok(()) => metal.assert_kernel_dispatched("dg_eb_sample"),
+        Err(why) => infr_testkit::not_exercised(TEST, &why),
+    }
     let bits = |vals: &[f32]| -> Vec<u32> { vals.iter().map(|v| v.to_bits()).collect() };
     assert_eq!(bits(&mtl[0]), bits(&cpu[0]), "eb_sample argmax");
     assert_eq!(mtl[0][1].to_bits(), 17, "eb_sample lowest tied argmax");
@@ -498,6 +530,7 @@ fn argmax_multirow_matches_cpu() {
 
         let bound = vec![(x, f32_bytes(&xs))];
         let cpu = run(&cpu_be, &g, &bound, dst, rows);
+        mtl_be.observe_dispatches(true);
         let mtl = run(&mtl_be, &g, &bound, dst, rows);
         let names = mtl_be.dispatched_kernel_names();
         assert!(
@@ -544,6 +577,7 @@ fn argmax_prob_matches_cpu() {
         let bound = vec![(x, f32_bytes(&xs))];
         let reads = [(dst_id, 1), (dst_prob, 1)];
         let cpu = run_multi(&cpu_be, &g, &bound, &reads);
+        mtl_be.observe_dispatches(true);
         let mtl = run_multi(&mtl_be, &g, &bound, &reads);
         let names = mtl_be.dispatched_kernel_names();
         assert!(

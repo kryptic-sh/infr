@@ -3,7 +3,7 @@
 use super::linear::{
     check_linear_add_fusion, check_linear_woff, check_quant_linear_parity,
     check_quant_linear_parity_impl, check_quant_linear_parity_no_smm,
-    check_quant_linear_parity_tol,
+    check_quant_linear_parity_no_smm_kernel, check_quant_linear_parity_tol,
 };
 use super::quant_synth::{
     synth_iq_block, synth_iq1m, synth_iq1s, synth_iq2xxs, synth_iq3xxs, synth_iq4nl, synth_iq4xs,
@@ -34,8 +34,9 @@ fn linear_iq4nl_small_multirow_matches_dequant_reference() {
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn linear_iq4nl_split_k_matches_dequant_reference() {
-    let (m, in_f, out_f) = (5usize, 256usize, 64usize);
-    check_quant_linear_parity_impl(
+    // m=9 keeps clear of the 2..=8 `_mrv` band and, with SMM off, lands on `cmm_ks` (m < 16).
+    let (m, in_f, out_f) = (9usize, 256usize, 64usize);
+    check_quant_linear_parity_no_smm_kernel(
         DType::Iq4Nl,
         synth_iq4nl(out_f * in_f, 124),
         m,
@@ -43,6 +44,7 @@ fn linear_iq4nl_split_k_matches_dequant_reference() {
         out_f,
         1e-3,
         true,
+        "linear_iq4nl_cmm_ks",
     );
 }
 
@@ -63,8 +65,9 @@ fn linear_iq4xs_matches_dequant_reference() {
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn linear_iq4xs_split_k_matches_dequant_reference() {
-    let (m, in_f, out_f) = (2usize, 256usize, 64usize);
-    check_quant_linear_parity_impl(
+    // m=9 keeps clear of the 2..=8 `_mrv` band and, with SMM off, lands on `cmm_ks` (m < 16).
+    let (m, in_f, out_f) = (9usize, 256usize, 64usize);
+    check_quant_linear_parity_no_smm_kernel(
         DType::Iq4Xs,
         synth_iq4xs(out_f * in_f, 125),
         m,
@@ -72,6 +75,7 @@ fn linear_iq4xs_split_k_matches_dequant_reference() {
         out_f,
         1e-3,
         true,
+        "linear_iq4xs_cmm_ks",
     );
 }
 

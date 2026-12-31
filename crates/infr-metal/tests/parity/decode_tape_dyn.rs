@@ -638,7 +638,7 @@ fn lightning_indexer_cand_topk_mask_and_index_pool_replay_at_live_position() {
         &g_ref,
         &cbound,
         &[
-            (mask_r, 14),
+            (mask_r, cache_rows),
             (lidx_cs_r, top_k as usize),
             (ips_r, cache_rows),
         ],

@@ -134,6 +134,7 @@ pub fn check_quant_linear_parity_impl(
         tol,
         half_ops,
         Config::default(),
+        None,
     );
 }
 
@@ -148,7 +149,36 @@ pub fn check_quant_linear_parity_no_smm(
 ) {
     let mut cfg = Config::default();
     cfg.kernels.metal.smm = false;
-    check_quant_linear_parity_cfg(dtype, wbytes, (m, in_f, out_f), tol, half_ops, cfg);
+    check_quant_linear_parity_cfg(dtype, wbytes, (m, in_f, out_f), tol, half_ops, cfg, None);
+}
+
+/// As [`check_quant_linear_parity_no_smm`], and assert `expect_kern` was the kernel dispatched:
+/// the route this shape is meant to take, so a later policy change cannot move it silently.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per part of the parity case"
+)]
+pub fn check_quant_linear_parity_no_smm_kernel(
+    dtype: DType,
+    wbytes: Vec<u8>,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+    tol: f32,
+    half_ops: bool,
+    expect_kern: &'static str,
+) {
+    let mut cfg = Config::default();
+    cfg.kernels.metal.smm = false;
+    check_quant_linear_parity_cfg(
+        dtype,
+        wbytes,
+        (m, in_f, out_f),
+        tol,
+        half_ops,
+        cfg,
+        Some(expect_kern),
+    );
 }
 
 fn check_quant_linear_parity_cfg(
@@ -158,6 +188,7 @@ fn check_quant_linear_parity_cfg(
     tol: f32,
     half_ops: bool,
     cfg: Config,
+    expect_kern: Option<&'static str>,
 ) {
     use infr_gguf::dequant::dequant_block;
     let mut xs = rand_f32(m * in_f, 24);
@@ -185,13 +216,14 @@ fn check_quant_linear_parity_cfg(
         w_off: 0,
     });
     let bound = vec![(x, f32_bytes(&xs)), (w, wbytes)];
-    let mtl = run(
-        &MetalBackend::new_with(Arc::new(cfg)).expect("metal backend"),
-        &g,
-        &bound,
-        dst,
-        m * out_f,
-    );
+    let be = MetalBackend::new_with(Arc::new(cfg)).expect("metal backend");
+    if expect_kern.is_some() {
+        be.observe_dispatches(true);
+    }
+    let mtl = run(&be, &g, &bound, dst, m * out_f);
+    if let Some(kern) = expect_kern {
+        be.assert_kernel_dispatched(kern);
+    }
     for (i, (r, mm)) in reference.iter().zip(mtl.iter()).enumerate() {
         let err = (r - mm).abs() / r.abs().max(1.0);
         assert!(
@@ -567,8 +599,10 @@ fn weighty_values(n: usize, seed: u32) -> Vec<f32> {
 }
 
 // The float `_cmm` kernels need a row width that is a multiple of 32 and the `_rt` ones of 16; at
-// another width they read the wrong weights. 64 takes either, 80 only `_rt`, 100 neither. `out_f`
-// suits the cooperative tile throughout, so the width and the row count alone decide.
+// another width they read the wrong weights, while `_mrv` and the plain GEMV take any width.
+// `out_f` suits the cooperative tile throughout, so the width and the row count alone decide:
+// m = 1 is plain, m = 4 and 8 are `_mrv` unless the cooperative tile's width and row count hold,
+// and m = 10 is `_rt` only at width 80 — 64 takes the cooperative tile, 100 neither tiled kernel.
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn linear_float_row_widths_match_the_cpu_on_the_kernels_that_take_them() {
@@ -576,18 +610,31 @@ fn linear_float_row_widths_match_the_cpu_on_the_kernels_that_take_them() {
     let out_f = 64usize;
     // Default switches, whatever the environment says: the kernels asserted below are theirs.
     let be = MetalBackend::new_with(Arc::new(Config::default())).expect("metal backend");
-    for (dtype, plain, rt, cmm) in [
-        (DType::F16, "linear_f16", "linear_f16_rt", "linear_f16_cmm"),
+    for (dtype, plain, rt, mrv, cmm) in [
+        (
+            DType::F16,
+            "linear_f16",
+            "linear_f16_rt",
+            "linear_f16_mrv",
+            "linear_f16_cmm",
+        ),
         (
             DType::Bf16,
             "linear_bf16",
             "linear_bf16_rt",
+            "linear_bf16_mrv",
             "linear_bf16_cmm",
         ),
-        (DType::F32, "linear_f32", "linear_f32_rt", "linear_f32_cmm"),
+        (
+            DType::F32,
+            "linear_f32",
+            "linear_f32_rt",
+            "linear_f32_mrv",
+            "linear_f32_cmm",
+        ),
     ] {
         for in_f in [64usize, 80, 100] {
-            for m in [1usize, 4, 8] {
+            for m in [1usize, 4, 8, 10] {
                 let mut g = Graph::new();
                 let x = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
                 let w = g.weight(TensorDesc::new(vec![out_f, in_f], dtype));
@@ -617,9 +664,10 @@ fn linear_float_row_widths_match_the_cpu_on_the_kernels_that_take_them() {
                 let what = format!("{dtype:?} m={m} in_f={in_f}");
                 assert_close(&cpu, &mtl, 1e-3, &what);
                 let expected = match (m, in_f) {
-                    (1, _) | (_, 100) => plain,
-                    (8, 64) => cmm,
-                    _ => rt,
+                    (1, _) | (10, 100) => plain,
+                    (8, 64) | (10, 64) => cmm,
+                    (10, 80) => rt,
+                    _ => mrv,
                 };
                 match (expected == cmm).then(|| be.kernel_fits(cmm, 128)) {
                     Some(Err(why)) => infr_testkit::not_exercised(TEST, &why),
@@ -1526,10 +1574,38 @@ fn linear_q6k_gemm_matches_dequant_reference() {
     );
 }
 
+/// `xs` as the half-cast GEMMs see it: each row scaled by the power of two `row_scale_f16`
+/// picks, rounded to f16, and scaled back. Scaling by a power of two is exact, so this is f16's
+/// rounding at the row's own exponent — including rows whose magnitudes are past f16 max, which
+/// a bare f16 cast would round to infinity.
+pub fn f16_row_rounded(xs: &[f32], m: usize, k: usize) -> Vec<f32> {
+    let mut out = Vec::with_capacity(m * k);
+    for r in 0..m {
+        let row = &xs[r * k..(r + 1) * k];
+        let rmax = row.iter().fold(0.0f32, |a, &v| a.max(v.abs()));
+        let scale = if rmax <= 65504.0 {
+            1.0
+        } else {
+            let biased = (rmax.to_bits() >> 23) & 0xFF;
+            f32::from_bits((biased - 14) << 23)
+        };
+        out.extend(
+            row.iter()
+                .map(|&v| half::f16::from_f32(v / scale).to_f32() * scale),
+        );
+    }
+    out
+}
+
 /// Helper for large-activation (`> 65504.0`) half-cast prefill GEMM parity tests.
 /// Mixes normal-range rows with loud rows (`~1e5`, past f16 max `65504.0`) so both scaled and
 /// unscaled rows are exercised in the same dispatch, and verifies every output is finite and
-/// matches the f32 reference within `tol` relative error.
+/// matches the reference within `tol` relative error. The reference mirrors the kernel's f16
+/// operand rounding — each activation row after its power-of-two scale, and the dequantized
+/// weights — as the other half-fragment GEMM tests do, so a cancelling dot product is not
+/// charged for f16's rounding that the kernel and the reference would otherwise disagree on.
+/// The bound activation stays the raw loud values: the kernel's own scaling and cast are what
+/// the test exercises.
 fn check_large_activation_gemm_parity(
     dtype: DType,
     wbytes: Vec<u8>,
@@ -1568,7 +1644,12 @@ fn check_large_activation_gemm_parity_cfg(
         }
     }
     let wref = dequant_block(dtype, &wbytes).unwrap();
-    let reference = ref_linear(&xs, &wref, m, in_f, out_f);
+    let xs_ref = f16_row_rounded(&xs, m, in_f);
+    let wref: Vec<f32> = wref
+        .into_iter()
+        .map(|v| half::f16::from_f32(v).to_f32())
+        .collect();
+    let reference = ref_linear(&xs_ref, &wref, m, in_f, out_f);
 
     let mut g = Graph::new();
     let x = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
@@ -1850,6 +1931,7 @@ fn linear_float_mrv_matches_reference() {
         });
         let bound = vec![(x, f32_bytes(&xs)), (w, wbytes.clone())];
         let be = MetalBackend::new().expect("metal backend");
+        be.observe_dispatches(true);
         let mtl = run(&be, &g, &bound, dst, m * out_f);
         let names = be.dispatched_kernel_names();
         assert!(

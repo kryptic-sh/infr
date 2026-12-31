@@ -39,9 +39,13 @@ pub(super) const REMOVAL_PAUSE: Duration = Duration::from_millis(10);
 
 /// Whether `e` can mean that another process is removing what was looked at. Windows answers
 /// "access denied" for a file or directory until its removal is through, and for good where
-/// access is really denied: so it is tried again only [`REMOVAL_TRIES`] times.
-pub(super) fn being_removed(e: &io::Error) -> bool {
-    e.kind() == ErrorKind::NotFound || (cfg!(windows) && e.kind() == ErrorKind::PermissionDenied)
+/// access is really denied: so it is tried again only [`REMOVAL_TRIES`] times. macOS answers
+/// "invalid argument" from a `mkdir` racing the removal of its parent, an error its man page does
+/// not list, so it is tried again the same bounded number of times.
+pub fn being_removed(e: &io::Error) -> bool {
+    e.kind() == ErrorKind::NotFound
+        || (cfg!(windows) && e.kind() == ErrorKind::PermissionDenied)
+        || (cfg!(target_os = "macos") && e.kind() == ErrorKind::InvalidInput)
 }
 
 // Another process may be saving or removing another case of the same store, so whatever is

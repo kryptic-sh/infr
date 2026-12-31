@@ -27,9 +27,10 @@ use answer::{
 #[path = "saved/cleanup.rs"]
 mod cleanup;
 pub use super::forced::step::{NAME_MAX_BYTES, check_name};
+pub use cleanup::being_removed;
 use cleanup::{
-    EXT, FAILED, MANIFEST, REMOVAL_PAUSE, REMOVAL_TRIES, being_removed, bytes_under,
-    refuse_unless_dir, remove_case, stored_dirs,
+    EXT, FAILED, MANIFEST, REMOVAL_PAUSE, REMOVAL_TRIES, bytes_under, refuse_unless_dir,
+    remove_case, stored_dirs,
 };
 pub use cleanup::{FAILED_KEEP, sweep};
 #[path = "saved/identity.rs"]

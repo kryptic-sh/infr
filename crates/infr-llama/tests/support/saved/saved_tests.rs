@@ -19,6 +19,7 @@ use infr_llama::tolerance::gate::{
 };
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -724,6 +725,25 @@ fn cases_of_one_run_are_saved_and_removed_beside_each_other() {
             result.expect("a saver");
         }
     });
+}
+
+/// A removal race is answered with a "not there" kind on Unix, but Windows says "access denied"
+/// and macOS "invalid argument" from a `mkdir` whose parent is going: each is retried, and
+/// anything else is reported at once.
+#[test]
+fn the_kinds_a_removal_race_answers_with_are_retried() {
+    for (kind, retried) in [
+        (ErrorKind::NotFound, true),
+        (ErrorKind::PermissionDenied, cfg!(windows)),
+        (ErrorKind::InvalidInput, cfg!(target_os = "macos")),
+        (ErrorKind::AlreadyExists, false),
+    ] {
+        assert_eq!(
+            being_removed(&std::io::Error::from(kind)),
+            retried,
+            "{kind:?}"
+        );
+    }
 }
 
 /// A store whose run or case directory is a link out of it, to a directory that holds a file

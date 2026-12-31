@@ -1100,6 +1100,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Q5_0 A_GLOBAL warp family (`gemm_warp.q5_0_ag`,
+  `radv-rdna3-dense-q5-0-ag`)** — Q5_0 dense GEMMs gain the A_GLOBAL warp tile
+  that Q8_0 already had, gated on by the new row for discrete RDNA3 RADV only
+  (other devices keep the staged tile). The Q5_0 dense FFN-down calls drop from
+  197.6 µs to 72.1 µs plus a 5.8 µs reduce (3.36 → 1.33 ms/step; steady-step
+  gen128 27.1 → 27.4 t/s on the RX 7900 XTX) (#224).
 - **MoE Q8 activation quantize hoisted and a 16-row expert tile on RDNA3 RADV
   (`moe_mmq.bm16_max_avg_rows`, `radv-rdna3-moe-xp16`)** — the resident batched
   MoE arm quantizes each input row once and gathers the packed slots instead of

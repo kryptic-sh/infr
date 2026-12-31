@@ -345,6 +345,31 @@ Fewest rows (`m`) that take the 8-warp `BN=256` f16 projection GEMM
 - **`gemm_warp.direct_a`:** `bool`, default `false`. Fuses the `store_f16` pass
   into the coopmat warp GEMM by reading f32 activations directly and casting to
   f16 in shared memory.
+- **`gemm_warp.q5_0_ag`:** `bool`, default `false`; built-in row
+  `radv-rdna3-dense-q5-0-ag` turns it on for discrete RDNA3 under Mesa RADV.
+  Enables the Q5_0 A_GLOBAL warp tiles (`native_gemm_warp_q5_0_ag`, `_n128_ag`,
+  `_sk_ag`) for Q5_0-weight prefill Linears; off keeps the staged narrow tile
+  (`native_gemm_warp_q5_0` / `_n128`, f32 A staged in shared memory). The
+  A_GLOBAL narrow and split-K tiles are bit-identical to the staged narrow tile
+  (same BK=64 and MMA order, the activations already rounded to f16 in both;
+  `warp_q5_0_ag_matches_the_staged_tile_and_host` asserts `_n128_ag` bitwise
+  against `_n128` at `m = 256`, `k = 512`, `n = 256`, and `_sk_ag` against the
+  host L2 bound; the wide `_ag`, BN=256 / BK=32, is not compared). A_GLOBAL
+  drops the As stage and its LDS/occupancy cost, as for the Q4_K/Q6_K/Q8_0
+  A_GLOBAL family. Measured at DiffusionGemma's dense FFN-down shape (`m = 256`,
+  `k = 2112`, `n = 2816`, 17 steady-step calls = 16 dense FFN down + the fused
+  self-conditioning down): staged `native_gemm_warp_q5_0_n128` 197.6 µs average
+  a call (3.36 ms/step) against the split-K A_GLOBAL `_sk_ag` 72.1 µs plus
+  `splitk_reduce` 5.8 µs (1.33 ms a step). End-to-end ABBA on the 26B Q4_K_M
+  (2026-12-31, RX 7900 XTX RADV 26.3.3,
+  `INFR_TUNE_DISABLE=radv-rdna3-dense-q5-0-ag`): in-step parallel 2606.1/2596.4
+  vs 2570.7/2561.6 t/s (ops runs) and 2626.2/2618.1 vs 2597.8/2584.1 t/s (stage
+  runs), gen128 27.1/27.0 vs 26.8/26.7 t/s, whole-run device total 4.76/4.76 vs
+  4.81/4.81 s; dense q/k/v/o + FFN rows 18.89 → 17.01 ms/step. Parity:
+  `warp_q5_0_ag_matches_the_staged_tile_and_host` (and
+  `q5_0_ag_switch_gates_the_fused_split_k_fallback` for the routing switch).
+  Measured on that card and driver only; other devices keep the staged tile
+  through the row gate.
 - **`split_k.fixed_grid`:** `0..=usize::MAX`, default `128`. Coopmat prefill
   GEMM splits K when the plain tile grid has fewer than this many workgroups
   (the window's floor).
@@ -357,6 +382,59 @@ Fewest rows (`m`) that take the 8-warp `BN=256` f16 projection GEMM
   eligible for coopmat prefill GEMM split-K.
 - **`split_k.max_splits`:** `1..=32`, default `8`. Maximum K splits for the
   coopmat prefill GEMM (`1` disables split-K).
+
+### Dense projections at `m = 256` (DiffusionGemma 26B, measured 2026-12-31)
+
+`gemm_bench dense_m256_projection_bench` on the RX 7900 XTX (RADV, Mesa 26.3.3)
+gives one row per profiled DiffusionGemma dense shape. It drives the recorder
+arms directly — `matmul_native_f16a` (the A_GLOBAL narrow tile, Q5_0's included)
+and `matmul_native_splitk` with the device's `split_k_splits` — which pins the
+kernel each arm measures, not the adapter's tuning gate: on a device whose row
+keeps Q5_0 staged, the `q5_0_ffn_down` direct arm still measures the A_GLOBAL
+build while production takes the staged tile. Numbers are µs a call, two warm
+runs; the second column is the split-K arm where the plan splits (`splits` > 1):
+
+| Shape (`k × n`, dtype)           | N    | direct A_GLOBAL | split-K (splits) |
+| -------------------------------- | ---- | --------------: | ---------------: |
+| `q4k_kv` 2816×2048 Q4_K          | 2048 |           159.6 |  130.0–136.5 (4) |
+| `q6k_kv` 2816×2048 Q6_K          | 2048 |           178.3 |  122.4–123.5 (4) |
+| `q4k_q_swa` 2816×4096 Q4_K       | 4096 |           187.0 | — (`splits` = 1) |
+| `q4k_ffn_gate_up` 2816×4224 Q4_K | 4224 |           170.7 | — (`splits` = 1) |
+| `q4k_q_full` 2816×8192 Q4_K      | 8192 |           224.4 | — (`splits` = 1) |
+| `q4k_o_swa` 4096×2816 Q4_K       | 2816 |           135.2 |  120.0–122.2 (2) |
+| `q4k_o_full` 8192×2816 Q4_K      | 2816 |           237.5 |  233.3–235.5 (2) |
+| `q5_0_ffn_down` 2112×2816 Q5_0   | 2816 |            77.2 |    80.9–81.4 (2) |
+| `q8_0_ffn_down` 2112×2816 Q8_0   | 2816 |            60.9 |         66.2 (2) |
+
+The split-K plan splits on the plain narrow grid alone (`split_k_plan`), so at
+`m = 256` it takes 88-workgroup `n = 2816` shapes too: split-K wins on
+`k = 4096` (o_swa) and loses on the shallow `k = 2112` down shapes and slightly
+on `k = 8192`; it is a big win on the 64-workgroup `n = 2048` shapes. A k-aware
+or 64-workgroup split threshold is left open in
+[`split-k-plan-ignores-k`](../backlog/split-k-plan-ignores-k.md).
+
+**BM=128 row tile (declined):** `native_gemm_warp -DBM128` (`WM 64`, 4×2
+accumulator fragments a warp) was built for Q4_K/Q5_K/Q6_K/Q8_0 A_GLOBAL and
+Q5_0 staged and measured bitwise equal to BM=64, but slower nearly everywhere:
+at the same shapes, BM=64 → BM=128 µs a call: `q4k_kv` 161.5 → 234.8, `q6k_kv`
+153.2 → 206.4, `q5_0_ffn_down` 202.0 → 331.6, `q8_0_ffn_down` 56.5 → 142.4,
+`q4k_o_swa` 114.7 → 168.7, `q4k_o_full` 206.1 → 339.1, `q4k_q_full` 196.4 →
+221.1; only `q4k_q_swa` (161.5 → 155.9) and `q4k_ffn_gate_up` (148.7 → 144.0)
+edged ahead by 3%. The doubled row tile halves the workgroup grid (32 workgroups
+at `n = 2048` on 48 WGPs) and doubles the accumulator fragments per warp, the
+same occupancy cost the wide BN=256 tile pays. No BM=128 build is kept.
+
+**Int8 coopmat route on the dense projections (declined):** with
+`INFR_TUNE=gemm_i8cm_kq.enabled=true` on the same card, the 26B Q4_K_M's dense
+FFN-down Q5_0 gained (196 → 127 µs a call) but the route's activation
+quantization cost 121 `quant_q8` and 60 `gelu_mul_fused_q8` dispatches (about 1
+ms a step, replacing 104 `store_f16`), and the int8 tiles lost on the Q4_K/Q8_0
+split-K shapes (`4096×2816` 102 → 131 µs, `2112×2816` Q8_0 57 → 125 µs,
+`2816×8192` 209 → 286 µs); whole-run end to end it was flat to worse: gen128
+26.5 vs 27.0 t/s, in-step parallel 2540.0 vs 2587.3 t/s. Its Q5_0 win is
+superseded by the Q5_0 A_GLOBAL build above, which keeps f16 activations. No
+RADV row sets `gemm_i8cm_kq.enabled` (see that section for the earlier Qwen3
+measurement).
 
 ## Int8, BF16, and FP8 cooperative-matrix prefill GEMMs
 

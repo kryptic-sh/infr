@@ -300,6 +300,39 @@ Expected gains are per steady step (104 ms) unless stated. Together S1–S9 targ
 
 ### S6 — Dense projections at `m = 256`
 
+- **Status: partial (measured 2026-12-31 on the RX 7900 XTX, RADV Mesa 26.3.3,
+  `c60dc0682` + this change, #224).** Both named levers were measured at
+  `m = 256` and declined; one build landed: the **Q5_0 A_GLOBAL warp family**
+  (`native_gemm_warp_q5_0_ag` / `_n128_ag` / `_sk_ag`, behind the
+  `radv-rdna3-dense-q5-0-ag` row, `gemm_warp.q5_0_ag`). DiffusionGemma's 16 Q5_0
+  dense FFN-down calls a step plus its Q5_0 self-conditioning down (fused
+  residual) — 17 calls at `m = 256`, `k = 2112`, `n = 2816` — ran the staged
+  narrow tile (`native_gemm_warp_q5_0_n128` / `_n128_res`, f32 A in LDS): 197.6
+  µs average a call → 72.1 µs `_sk_ag` + 5.8 µs `splitk_reduce`, 3.36 → 1.33
+  ms/step, **-2.0 ms/step**; steady op-profile dense q/k/v/o+FFN rows 18.89 →
+  17.01 ms/step. **ABBA (ON/OFF/OFF/ON)** with
+  `INFR_TUNE_DISABLE=radv-rdna3-dense-q5-0-ag`: ops runs in-step parallel
+  2606.1/2596.4 vs 2570.7/2561.6 t/s, gen128 27.1/27.0 vs 26.8/26.7 t/s,
+  whole-run device total 4.76/4.76 vs 4.81/4.81 s; stage runs 2626.2/2618.1 vs
+  2597.8/2584.1 t/s, gen128 27.4/27.3 vs 27.1/26.9 t/s, steady step `exec` 92
+  ms + `dl` 6 ms (setup 1.48 s). **Measuring the named levers**
+  (`gemm_bench dense_m256_projection_bench`, 9 shapes across
+  `N = 2048/2816/4096/4224/8192`; table in
+  [`kernel-tuning/gemm.md`](../kernel-tuning/gemm.md), "Dense projections at
+  `m = 256`"): the **BM=128** warptile built for Q4_K/Q5_K/Q6_K/Q8_0 A_GLOBAL
+  and Q5_0 staged was bitwise equal to BM=64, yet slower on 7 of 9 shapes
+  (`q4k_kv` 161.5 → 234.8 µs, `q8_0_ffn_down` 56.5 → 142.4, `q4k_o_full` 206.1 →
+  339.1; only `q4k_q_swa` 161.5 → 155.9 and `q4k_ffn_gate_up` 148.7 → 144.0
+  ahead by 3%), so no build is kept. The **int8 coopmat route**
+  (`gemm_i8cm_kq.enabled=true`) quantized activations (~1 ms/step of
+  `quant_q8`/`gelu_mul_fused_q8` replacing `store_f16`) and lost on the
+  Q4_K/Q8_0 split-K shapes; end to end gen128 26.5 vs 27.0 t/s, in-step 2540.0
+  vs 2587.3 t/s — declined, no RADV row. **Expected gain not met:** 18.2 → ~9 ms
+  did not happen; the dense tiles remain dequant-bound (18–53 TF direct), and
+  what is left is in [`dense-m256-left`](../backlog/dense-m256-left.md) and
+  [`split-k-plan-ignores-k`](../backlog/split-k-plan-ignores-k.md) (~0.14
+  ms/step measured on the `n = 2816`, shallow-k shapes where the plan splits 2
+  ways against a direct A_GLOBAL tile; unmeasured on other models).
 - **Code:** the q/k/v/o and dense-FFN GEMMs run `native_gemm_warp_*` (f16
   coopmat, in-shader dequant) at 2.8× off the f16 floor. Measure the int8
   coopmat route (`native_gemm_i8cm_kq`) and a BM=128 warptile at `m = 256`,
@@ -385,14 +418,14 @@ Expected gains are per steady step (104 ms) unless stated. Together S1–S9 targ
 
 S3 closed at no gain (measured, see S3), so it is not listed.
 
-| Slice | Gain per step                       |
-| ----- | ----------------------------------- |
-| S5    | ~12 ms                              |
-| S6    | ~9 ms                               |
-| S2    | ~8 ms                               |
-| S10   | ~4 ms (experimental)                |
-| S7    | ~3.5 ms                             |
-| S8    | ~3 ms (more at depth)               |
-| S4    | ~2.4 ms                             |
-| S9    | ~1.3 ms gross, ~0 net (wasted step) |
-| S1    | −1.43 s per session (+27.5%)        |
+| Slice | Gain per step                                            |
+| ----- | -------------------------------------------------------- |
+| S5    | ~12 ms                                                   |
+| S6    | ~2 ms measured (Q5_0 A_GLOBAL; BM=128 and int8 declined) |
+| S2    | ~8 ms                                                    |
+| S10   | ~4 ms (experimental)                                     |
+| S7    | ~3.5 ms                                                  |
+| S8    | ~3 ms (more at depth)                                    |
+| S4    | ~2.4 ms                                                  |
+| S9    | ~1.3 ms gross, ~0 net (wasted step)                      |
+| S1    | −1.43 s per session (+27.5%)                             |

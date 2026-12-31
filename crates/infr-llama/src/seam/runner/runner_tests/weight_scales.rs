@@ -218,6 +218,8 @@ fn build_decode_scale_stats(be: &infr_cpu::CpuBackend, g: &Gguf, cfg: &Config) -
             span: None,
             layer_taps: Vec::new(),
             shared_kv_tap: Vec::new(),
+            eb_sample: false,
+            eb_stats: false,
         },
     );
     let n_scale = graph

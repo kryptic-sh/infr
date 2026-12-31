@@ -168,12 +168,19 @@ impl MetalBackend {
             dst_argmax,
             dst_entropy,
             dst_sampled,
+            dst_max,
+            dst_z,
             rows,
             n,
         } = *op
         else {
             unreachable!("`run_op` sends only `Op::EbSample` here");
         };
+        if dst_max.is_some() || dst_z.is_some() {
+            return Err(Error::Unsupported(
+                "metal Op::EbSample: dst_max/dst_z are not written by the Metal shader".into(),
+            ));
+        }
         let (rows_usize, n_usize) = (rows as usize, n as usize);
         let pso = self.pipelines.get("dg_eb_sample").ok();
         let cap = pso

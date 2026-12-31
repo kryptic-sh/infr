@@ -183,6 +183,13 @@ pub trait Backend: Send + Sync {
         false
     }
 
+    /// Whether this backend's `Op::EbSample` writes the optional `dst_max`/`dst_z` outputs.
+    /// Defaults to `true` — a stats-less backend (Metal's shader) overrides it to `false`, and
+    /// wrappers forward their inner backend's answer.
+    fn eb_sample_stats(&self) -> bool {
+        true
+    }
+
     /// Whether this backend's batched and paged MoE expert GEMMs may run on the packed int8 dot —
     /// the Vulkan tuning parameter `moe.int8_experts`, which is on by default.
     ///

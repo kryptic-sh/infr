@@ -260,8 +260,8 @@ pub struct MetalBackend {
     /// checked out during a non-recording forward are re-tagged on return after `flush`, and
     /// entries idle for more than [`policy::POOL_IDLE_FORWARDS_MAX`] forwards are evicted. Keeps
     /// large intermediates (e.g. DiffusionGemma's 134 MiB `[128, 262144]` Softmax output) alive
-    /// across interleaved graphs (`denoise` + `EbPlan`) while bounding growth on monotonically
-    /// growing intermediates (e.g. MLA `TopkMask`).
+    /// across interleaved graphs (e.g. a `denoise` step and a standalone sampler graph) while
+    /// bounding growth on monotonically growing intermediates (e.g. MLA `TopkMask`).
     pub(crate) dev_pool: std::sync::Mutex<DevPool>,
     /// Cached host [`infr_core::math::rope_freqs`] tables in device buffers, keyed by
     /// `(theta.to_bits(), rope_dim)`. Kept for the backend's life so recorded decode-replay
@@ -450,6 +450,12 @@ impl Drop for MetalBackend {
 impl Backend for MetalBackend {
     fn name(&self) -> &str {
         "metal"
+    }
+
+    /// The Metal `dg_eb_sample` shader writes only argmax/entropy/sampled; the executor refuses
+    /// the optional `dst_max`/`dst_z` outputs rather than leaving them unwritten.
+    fn eb_sample_stats(&self) -> bool {
+        false
     }
 
     fn weight_progress(

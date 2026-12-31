@@ -774,6 +774,8 @@ fn build_model_graph_for_kv(
         span,
         layer_taps: Vec::new(),
         shared_kv_tap: Vec::new(),
+        eb_sample: false,
+        eb_stats: false,
     };
     build_graph(&bx, args)
 }

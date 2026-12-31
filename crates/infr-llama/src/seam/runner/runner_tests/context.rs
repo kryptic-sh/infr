@@ -689,6 +689,9 @@ fn cold_init_reclamp_trims_reply_instead_of_spurious_context_overflow() {
         fn name(&self) -> &str {
             self.inner.name()
         }
+        fn eb_sample_stats(&self) -> bool {
+            self.inner.eb_sample_stats()
+        }
         fn capabilities(&self) -> Capabilities {
             self.inner.capabilities()
         }

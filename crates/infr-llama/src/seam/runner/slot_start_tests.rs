@@ -15,6 +15,9 @@ impl Backend for GateSpy {
     fn name(&self) -> &str {
         self.cpu.name()
     }
+    fn eb_sample_stats(&self) -> bool {
+        self.cpu.eb_sample_stats()
+    }
     fn capabilities(&self) -> Capabilities {
         self.cpu.capabilities()
     }

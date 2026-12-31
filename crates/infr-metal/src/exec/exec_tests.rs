@@ -820,6 +820,8 @@ fn replay_refuses_graphs_with_host_computed_ops() {
         dst_argmax,
         dst_entropy,
         dst_sampled,
+        dst_max: None,
+        dst_z: None,
         rows: 1,
         n: 64,
     });
@@ -2189,7 +2191,8 @@ fn interleaved_direct_bound_graph_preserves_pooled_internal_buffers() {
         s: 3.0,
     });
 
-    // Graph B has only direct-bound inputs/outputs and zero internals (like EbPlan's EbSample).
+    // Graph B has only direct-bound inputs/outputs and zero internals (like a single-op
+    // EbSample graph).
     let mut gb = Graph::new();
     let xb = gb.input(TensorDesc::new(vec![16], DType::F32));
     let dstb = gb.output(TensorDesc::new(vec![16], DType::F32));
@@ -2240,4 +2243,55 @@ fn interleaved_direct_bound_graph_preserves_pooled_internal_buffers() {
         "Graph A's second forward must reuse the same pooled Arc<MtlBuffer> across Graph B"
     );
     assert_eq!(first_buf.contents(), second_buf.contents());
+}
+
+/// The Metal shader writes only argmax/entropy/sampled, so an `Op::EbSample` asking for the
+/// optional `dst_max`/`dst_z` outputs is refused rather than silently leaving them unwritten.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn eb_sample_refuses_the_stats_outputs() {
+    let be = MetalBackend::new().expect("Metal backend");
+    let mut g = Graph::new();
+    let f32d = |n| TensorDesc::new(vec![n], DType::F32);
+    let x = g.input(f32d(4));
+    let draws = g.input(f32d(2));
+    let [argmax, entropy, sampled] = [(); 3].map(|()| g.output(f32d(1)));
+    let max = g.output(f32d(1));
+    let z = g.output(f32d(1));
+    g.push(Op::EbSample {
+        x,
+        draws,
+        dst_argmax: argmax,
+        dst_entropy: entropy,
+        dst_sampled: sampled,
+        dst_max: Some(max),
+        dst_z: Some(z),
+        rows: 1,
+        n: 4,
+    });
+    let alloc = |data: &[f32]| {
+        let buf = be
+            .alloc(data.len() * 4, BufferUsage::Activations)
+            .expect("alloc");
+        be.upload(buf.as_ref(), bytemuck::cast_slice(data))
+            .expect("upload");
+        buf
+    };
+    let xb = alloc(&[0.0, 1.0, 2.0, 3.0]);
+    let db = alloc(&[0.5, 1.0]);
+    let outs = [argmax, entropy, sampled, max, z].map(|id| (id, alloc(&[0.0])));
+    let mut binds = Bindings::new();
+    binds.bind(x, xb.as_ref());
+    binds.bind(draws, db.as_ref());
+    for (id, buf) in &outs {
+        binds.bind(*id, buf.as_ref());
+    }
+    let plan = be.compile(&g).expect("compile");
+    let err = be
+        .execute(plan.as_ref(), &binds)
+        .expect_err("Metal must refuse the stats outputs");
+    assert!(
+        err.to_string().contains("dst_max/dst_z are not written"),
+        "unexpected error: {err}"
+    );
 }

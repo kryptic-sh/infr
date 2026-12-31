@@ -62,6 +62,9 @@ mod tests {
         fn name(&self) -> &str {
             self.inner.name()
         }
+        fn eb_sample_stats(&self) -> bool {
+            self.inner.eb_sample_stats()
+        }
         fn capabilities(&self) -> Capabilities {
             let mut caps = self.inner.capabilities();
             caps.decode_replay = self.replay;

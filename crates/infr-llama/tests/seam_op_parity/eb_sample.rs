@@ -83,6 +83,35 @@ fn cases() -> Vec<(Case, Sampled)> {
         ));
     }
 
+    // Near ties and draws exactly on chunk boundaries: tied maxima in different chunks and
+    // inside one chunk, plus flat rows whose draw lands on the last element of a chunk.
+    let n = 2048;
+    let chunk = n / 256;
+    let mut logits = vec![-1000.0f32; 4 * n];
+    logits[5] = 5.0;
+    logits[1500] = 5.0;
+    logits[n + 7] = 5.0;
+    logits[n + 1500] = 5.0 - f32::EPSILON * 8.0;
+    for r in 2..4 {
+        for v in 0..n {
+            logits[r * n + v] = 0.25;
+        }
+    }
+    let picks = [
+        (3 * chunk) as f32 / n as f32,
+        (100 * chunk) as f32 / n as f32,
+    ];
+    v.push((
+        Case {
+            name: "near ties and draws on chunk boundaries",
+            n,
+            logits,
+            u: vec![0.25, 0.75, picks[0], picks[1]],
+            temp_inv: 1.0,
+        },
+        vec![5, 1500, 23, 799],
+    ));
+
     // One logit far above the rest: every other exponential underflows to zero.
     let n = 777;
     v.push((
@@ -122,8 +151,8 @@ fn cases() -> Vec<(Case, Sampled)> {
     v
 }
 
-/// The op's definition in f64: `(argmax, entropy, sampled)` of one row.
-fn definition(row: &[f32], temp_inv: f32, u: f32) -> (u32, f64, u32) {
+/// The op's definition in f64: `(argmax, entropy, sampled, max z, Z)` of one row.
+fn definition(row: &[f32], temp_inv: f32, u: f32) -> (u32, f64, u32, f64, f64) {
     let z: Vec<f64> = row
         .iter()
         .map(|&x| f64::from(x) * f64::from(temp_inv))
@@ -147,7 +176,7 @@ fn definition(row: &[f32], temp_inv: f32, u: f32) -> (u32, f64, u32) {
             cum >= target
         })
         .unwrap_or_else(|| row.len() - 1) as u32;
-    (argmax, entropy, sampled)
+    (argmax, entropy, sampled, m, total)
 }
 
 /// Run the case as one `Op::EbSample` graph on `be` and hold each row to the definition: ids
@@ -158,13 +187,15 @@ fn check(be: &dyn Backend, case: &Case, want_sampled: &[u32]) {
     let mut g = Graph::new();
     let x = g.input(TensorDesc::new(vec![rows, n], DType::F32));
     let draws = g.input(f32d(rows + 1));
-    let [argmax, entropy, sampled] = [(); 3].map(|()| g.output(f32d(rows)));
+    let [argmax, entropy, sampled, max, z] = [(); 5].map(|()| g.output(f32d(rows)));
     g.push(Op::EbSample {
         x,
         draws,
         dst_argmax: argmax,
         dst_entropy: entropy,
         dst_sampled: sampled,
+        dst_max: Some(max),
+        dst_z: Some(z),
         rows: rows as u32,
         n: n as u32,
     });
@@ -179,7 +210,7 @@ fn check(be: &dyn Backend, case: &Case, want_sampled: &[u32]) {
         buf
     };
     let (xb, db) = (upload(&case.logits), upload(&drawn));
-    let outs = [argmax, entropy, sampled].map(|id| {
+    let outs = [argmax, entropy, sampled, max, z].map(|id| {
         let buf = be
             .alloc(rows * 4, BufferUsage::Readback)
             .expect("alloc out");
@@ -193,7 +224,7 @@ fn check(be: &dyn Backend, case: &Case, want_sampled: &[u32]) {
     }
     let plan = be.compile(&g).expect("compile");
     be.execute(plan.as_ref(), &b).expect("execute");
-    let [argmax, entropy, sampled] = outs.map(|(_, buf)| {
+    let [argmax, entropy, sampled, max, z] = outs.map(|(_, buf)| {
         let mut words = vec![0u32; rows];
         be.download(buf.as_ref(), bytemuck::cast_slice_mut(&mut words))
             .unwrap();
@@ -202,7 +233,8 @@ fn check(be: &dyn Backend, case: &Case, want_sampled: &[u32]) {
 
     for r in 0..rows {
         let row = &case.logits[r * n..(r + 1) * n];
-        let (want_argmax, want_entropy, want) = definition(row, case.temp_inv, case.u[r]);
+        let (want_argmax, want_entropy, want, want_max, want_z) =
+            definition(row, case.temp_inv, case.u[r]);
         let what = format!("{} {}, n={n}, row {r}", be.name(), case.name);
         assert_eq!(want, want_sampled[r], "{what}: the case is not as stated");
         assert_eq!(argmax[r], want_argmax, "{what}: argmax");
@@ -212,6 +244,14 @@ fn check(be: &dyn Backend, case: &Case, want_sampled: &[u32]) {
         assert!(
             err < 1e-4 || err < 1e-3 * want_entropy.abs(),
             "{what}: entropy {got}, want {want_entropy}"
+        );
+        let got_max = f64::from(f32::from_bits(max[r]));
+        assert_eq!(got_max, f64::from(want_max as f32), "{what}: max z");
+        let got_z = f64::from(f32::from_bits(z[r]));
+        let zerr = (got_z - want_z).abs();
+        assert!(
+            zerr < 1e-4 || zerr < 1e-3 * want_z.abs(),
+            "{what}: Z {got_z}, want {want_z}"
         );
     }
 }

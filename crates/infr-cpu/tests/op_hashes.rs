@@ -1872,6 +1872,8 @@ fn elementwise_cases() -> Vec<Case> {
         dst_argmax,
         dst_entropy,
         dst_sampled,
+        dst_max: None,
+        dst_z: None,
         rows: rows as u32,
         n: n as u32,
     }));

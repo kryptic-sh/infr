@@ -96,6 +96,8 @@ pub(super) fn embed_non_causal(cx: EmbedNonCausalCtx<'_>) -> AResult<(Vec<u32>, 
             span: None,
             layer_taps: Vec::new(),
             shared_kv_tap: Vec::new(),
+            eb_sample: false,
+            eb_stats: false,
         },
     );
     let plan = be.compile(&eg).map_err(|e| anyhow!("{e}"))?;

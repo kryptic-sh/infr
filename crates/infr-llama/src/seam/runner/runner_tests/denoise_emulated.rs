@@ -209,6 +209,9 @@ impl Backend for Recording {
     fn asks_canvas_in_graph(&self) -> bool {
         self.cpu.asks_canvas_in_graph()
     }
+    fn eb_sample_stats(&self) -> bool {
+        self.cpu.eb_sample_stats()
+    }
     fn memory(&self) -> Option<&dyn DeviceMemory> {
         None
     }

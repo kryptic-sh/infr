@@ -301,6 +301,10 @@ impl Backend for TensorParallelBackend {
         "vulkan-tensor-parallel"
     }
 
+    fn eb_sample_stats(&self) -> bool {
+        self.ranks.iter().all(|b| b.eb_sample_stats())
+    }
+
     fn capabilities(&self) -> Capabilities {
         // The ranks' most conservative caps (see `crate::multi::conservative_capabilities`) with
         // the GPU-resident decode fast paths (decode_replay, embed_gather, gpu_sample,

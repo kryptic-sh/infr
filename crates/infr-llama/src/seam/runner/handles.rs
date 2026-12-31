@@ -130,6 +130,19 @@ pub(super) fn bind_layer_io<'a>(
     }
 }
 
+/// The entropy-bound sampler op a denoise graph folds in (`BuildArgs::eb_sample`): the per-step
+/// `draws` Input and the `[rows]` outputs the driver binds its session buffers to. `max`/`z` are
+/// the row's `max z` and `Z` outputs (`BuildArgs::eb_stats`), present where the backend writes
+/// them (Vulkan; the CPU reference too).
+pub(super) struct EbSampleHandles {
+    pub(super) draws: TensorId,
+    pub(super) argmax: TensorId,
+    pub(super) entropy: TensorId,
+    pub(super) sampled: TensorId,
+    pub(super) max: Option<TensorId>,
+    pub(super) z: Option<TensorId>,
+}
+
 /// Handles into one freshly-built decode graph that the driver re-binds each step.
 pub struct DecodeHandles {
     pub(super) hidden: TensorId,
@@ -216,6 +229,9 @@ pub struct DecodeHandles {
     // The teacher-forced harness's routing handles (`RouteTap`), one per router-selected layer
     // the graph holds, in layer order. Empty on every other build.
     pub(super) route: Vec<RouteHandles>,
+    /// The folded entropy-bound sampler op (`BuildArgs::eb_sample`) on a DiffusionGemma denoise
+    /// graph, `None` on every other build.
+    pub(super) eb: Option<EbSampleHandles>,
     /// The declared weight handles, in declaration order.
     pub(super) weights: Vec<TensorId>,
     /// The `wbufs` slot each handle in `weights` binds.

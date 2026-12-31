@@ -829,6 +829,9 @@ impl Backend for RecordingHeadBackend {
     fn name(&self) -> &str {
         self.cpu.name()
     }
+    fn eb_sample_stats(&self) -> bool {
+        self.cpu.eb_sample_stats()
+    }
     fn capabilities(&self) -> infr_core::backend::Capabilities {
         self.cpu.capabilities()
     }

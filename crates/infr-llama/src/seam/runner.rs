@@ -771,7 +771,7 @@ pub fn generate_dense_backend_bound(
         sc_ping_write,
         sc_ping_valid,
         sc_temp_inv_buf,
-        eb_plan,
+        eb_bufs,
         mtp_delta_ckpt,
         delta_snapshot_refused,
         // The env-derived local `kv_ring` above is this same value on every call (stable env),
@@ -967,7 +967,7 @@ pub fn generate_dense_backend_bound(
             sc_ping_write,
             sc_ping_valid,
             sc_temp_inv_buf,
-            eb_plan,
+            eb_bufs,
             build: &build,
         });
     }

@@ -219,7 +219,8 @@ impl<B: infr_core::backend::Backend> DiffusionGemmaSession<B> {
     /// (the device soft-embedding weight `sc_embt` where SC runs in the graph, the host
     /// self-cond MLP weights where it runs on the host), both denoise plans where the graph
     /// varies with self-conditioning, the ping-pong logits pair on the in-graph SC backends, and
-    /// the entropy-bound reducer plan where the backend reduces on device.
+    /// the entropy-bound sampler's buffers (and the sampler op folded into the plans) where the
+    /// backend reduces on device.
     ///
     /// The session must already be prefilled (`prefill`) with the prompt the timed steps will
     /// run at: the denoise plans are keyed by that prompt length. Runs one self-conditioning-off
@@ -245,7 +246,8 @@ impl<B: infr_core::backend::Backend> DiffusionGemmaSession<B> {
         }
         // The two step shapes a block starts with — step 0 with self-conditioning off, then the
         // first self-conditioned step — the same pair `denoise_block` runs, so the denoise
-        // plans, ping pair and reducer plan (where the backend has them) are built here instead
+        // plans (with the entropy-bound sampler folded in where the backend reduces on device),
+        // ping pair and reducer buffers are built here instead
         // of on the clock.
         let u = vec![0.5f32; canvas_tokens.len()];
         let temp_inv = 1.0f32;

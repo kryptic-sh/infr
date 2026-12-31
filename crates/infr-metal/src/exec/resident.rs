@@ -388,9 +388,9 @@ impl MetalBackend {
     /// Advance the pool's forward generation, evict entries idle for more than
     /// [`policy::POOL_IDLE_FORWARDS_MAX`] forwards, and return this forward's pooled buffers
     /// tagged with the new generation (once the trailing `flush` has completed and no GPU work
-    /// references them). Preserves reuse across interleaved graphs (e.g. DiffusionGemma's
-    /// `denoise` + `EbPlan`) while bounding growth on monotonically growing intermediates (e.g.
-    /// MLA `TopkMask`).
+    /// references them). Preserves reuse across interleaved graphs (e.g. a DiffusionGemma
+    /// `denoise` step and a standalone sampler graph) while bounding growth on monotonically
+    /// growing intermediates (e.g. MLA `TopkMask`).
     pub(super) fn return_pooled_bufs(&self, r: &mut Resident) {
         let mut pool = self.dev_pool.lock().unwrap();
         pool.forward_gen = pool.forward_gen.saturating_add(1);

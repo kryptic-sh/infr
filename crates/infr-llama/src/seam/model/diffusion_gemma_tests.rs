@@ -509,8 +509,9 @@ impl Binding<CpuBackend> for ReducingCpuBinding {
     }
 }
 
-/// On a backend that reduces on device, `prepare` also compiles the entropy-bound reducer plan
-/// (`SeamKv::eb_plan`), and the timed run compiles no denoise plan afterwards.
+/// On a backend that reduces on device, `prepare` builds the denoise plans with the
+/// entropy-bound sampler folded in (`SeamKv::eb_bufs` allocated with the plans), and the timed
+/// run compiles no denoise plan afterwards.
 #[test]
 fn prepare_builds_the_reducer_plan_on_a_reducing_backend() {
     use crate::EngineConfig;
@@ -531,7 +532,7 @@ fn prepare_builds_the_reducer_plan_on_a_reducing_backend() {
     sess.prefill(&model, &prompt).expect("prefill");
     {
         let kv = sess.state.as_ref().expect("kv initialized");
-        assert!(kv.eb_plan.is_none(), "prefill builds no reducer plan");
+        assert!(kv.eb_bufs.is_none(), "prefill builds no reducer buffers");
         assert!(kv.sc_embt.is_none(), "prefill builds no SC weight");
     }
 
@@ -541,8 +542,8 @@ fn prepare_builds_the_reducer_plan_on_a_reducing_backend() {
         assert!(kv.sc_embt.is_some());
         assert!(kv.sc_ping.is_some());
         assert!(
-            kv.eb_plan.is_some(),
-            "prepare compiles the device reducer plan"
+            kv.eb_bufs.is_some(),
+            "prepare allocates the reducer buffers"
         );
         assert_eq!(kv.denoise_plan_builds, 2);
         assert_eq!(kv.cached_len(), 0, "prepare resets the session's KV slots");

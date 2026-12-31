@@ -1,7 +1,7 @@
 //! Token selection.
 
 use super::*;
-use infr_core::sampling::eb_sample_row;
+use infr_core::sampling::{eb_sample_row, eb_sample_row_stats};
 use rayon::prelude::*;
 
 /// Device-side stochastic sampling reference (see `Op::Sample`): the bounded top-k core the host
@@ -217,6 +217,8 @@ impl CpuBackend {
             dst_argmax,
             dst_entropy,
             dst_sampled,
+            dst_max,
+            dst_z,
             rows,
             n,
         } = *op
@@ -226,13 +228,36 @@ impl CpuBackend {
         let (rows, n) = (rows as usize, n as usize);
         let logits = &vals[x.0 as usize];
         let draws = &vals[draws.0 as usize];
-        let per_row = eb_sample_rows(logits, n, &draws[..rows], draws[rows]);
+        let temp_inv = draws[rows];
+        let per_row = eb_sample_rows(logits, n, &draws[..rows], temp_inv);
         let argmax = per_row.iter().map(|r| f32::from_bits(r.0)).collect();
         let entropy = per_row.iter().map(|r| r.1).collect();
         let sampled = per_row.iter().map(|r| f32::from_bits(r.2)).collect();
+        // The reference's `m` and `Z` from the same helper `eb_sample_row` uses, computed while
+        // `logits` is borrowed.
+        let stats = (dst_max.is_some() || dst_z.is_some()).then(|| {
+            let mut scratch = vec![0f32; n];
+            let mut maxs = Vec::with_capacity(rows);
+            let mut zs = Vec::with_capacity(rows);
+            for r in 0..rows {
+                let row = &logits[r * n..(r + 1) * n];
+                let (_, m, z_sum) = eb_sample_row_stats(row, temp_inv, &mut scratch);
+                maxs.push(m);
+                zs.push(z_sum);
+            }
+            (maxs, zs)
+        });
         rc.set(vals, dst_argmax.0 as usize, argmax);
         rc.set(vals, dst_entropy.0 as usize, entropy);
         rc.set(vals, dst_sampled.0 as usize, sampled);
+        if let Some((maxs, zs)) = stats {
+            if let Some(dst) = dst_max {
+                rc.set(vals, dst.0 as usize, maxs);
+            }
+            if let Some(dst) = dst_z {
+                rc.set(vals, dst.0 as usize, zs);
+            }
+        }
         Ok(())
     }
 

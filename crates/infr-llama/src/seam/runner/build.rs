@@ -1,4 +1,5 @@
 //! One call's graph builder: what each build is asked for.
+use super::handles::EbSampleHandles;
 use super::layer::{LayerCtx, emit_layer};
 use super::prologue::{PrologueCtx, emit_prologue};
 use super::scratch::declare_scratch;
@@ -56,6 +57,12 @@ pub(super) struct BuildArgs {
     // Target attention layers whose post-RoPE/post-norm K and V rows are exported for
     // `gemma4-assistant` shared KV: empty for all ordinary callers (zero overhead).
     pub(super) shared_kv_tap: Vec<usize>,
+    // Append a folded `Op::EbSample` over the graph's `logits` (DiffusionGemma denoise): reads a
+    // new `draws` Input and writes the argmax/entropy/sampled outputs (`DecodeHandles::eb`), so
+    // the sampler reduction runs in the step's own submit.
+    pub(super) eb_sample: bool,
+    // Also write the sampler's per-row `max z` and `Z` (`DecodeHandles::eb.max/z`).
+    pub(super) eb_stats: bool,
 }
 
 /// What every build of one call reads: the model, the session's formats and sizes, and the
@@ -233,6 +240,8 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         gpu_sample,
         gpu_penalties,
         copy_logits_to_host,
+        eb_sample,
+        eb_stats,
         ref layer_taps,
         ref shared_kv_tap,
         ..
@@ -587,6 +596,45 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
     emit_hc_head(&mut g, &tail);
     let (h_out, logits_host, tok_id, u_in, pen_hist, pen_state) =
         emit_lm_head(&mut g, &tail, &mut step_f32);
+    // DiffusionGemma: fold the entropy-bound sampler reduction into the denoise graph so it runs
+    // in the same submit as the forward. Reads the final logits the LM head just wrote.
+    let eb = if eb_sample {
+        assert!(
+            logits_rows > 0,
+            "eb_sample requires a logits build (logits_rows > 0)"
+        );
+        let rows = logits_rows;
+        let draws = g.input(f32d(rows + 1));
+        let argmax = g.output(f32d(rows));
+        let entropy = g.output(f32d(rows));
+        let sampled = g.output(f32d(rows));
+        let (max, z) = if eb_stats {
+            (Some(g.output(f32d(rows))), Some(g.output(f32d(rows))))
+        } else {
+            (None, None)
+        };
+        g.push(Op::EbSample {
+            x: logits.expect("eb_sample requires a logits build"),
+            draws,
+            dst_argmax: argmax,
+            dst_entropy: entropy,
+            dst_sampled: sampled,
+            dst_max: max,
+            dst_z: z,
+            rows: rows as u32,
+            n: out_vocab as u32,
+        });
+        Some(EbSampleHandles {
+            draws,
+            argmax,
+            entropy,
+            sampled,
+            max,
+            z,
+        })
+    } else {
+        None
+    };
     #[cfg(feature = "mutations")]
     crate::mutation::drop_last_mla_key(c, &mut g, start_pos, &mut step_i32);
     apply_weight_scales(&mut g, &weight_scales);
@@ -623,6 +671,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
             step_i32,
             step_f32,
             route: route_h,
+            eb,
             weights,
             weight_bufs,
         },

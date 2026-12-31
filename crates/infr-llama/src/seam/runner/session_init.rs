@@ -268,7 +268,7 @@ pub(super) fn init_session(
         sc_ping_write: 0,
         sc_ping_valid: false,
         sc_temp_inv_buf: None,
-        eb_plan: None,
+        eb_bufs: None,
         mtp_delta_ckpt: None,
         moe_promotion: crate::seam::MoePromotion::load(be, ec),
     });

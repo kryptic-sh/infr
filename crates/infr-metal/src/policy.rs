@@ -221,8 +221,8 @@ pub fn prefer_canvas_flash2(
 pub const POOL_SMALL_REQUEST_MAX_BYTES: usize = 4096;
 
 /// Maximum number of forwards an unused `dev_dst` pool entry may remain cached before eviction.
-/// Covers interleaved graphs (such as DiffusionGemma alternating the denoise graph with
-/// `EbPlan`'s single-`Op::EbSample` graph, whose outputs are all direct-bound and use no pooled
+/// Covers interleaved graphs (such as DiffusionGemma alternating the denoise graph with a
+/// single-`Op::EbSample` graph, whose outputs are all direct-bound and use no pooled
 /// internals) while bounding pool growth on monotonically growing intermediates (such as MLA
 /// `TopkMask`) to at most `POOL_IDLE_FORWARDS_MAX + 1` working sets.
 pub const POOL_IDLE_FORWARDS_MAX: u64 = 4;

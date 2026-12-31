@@ -981,6 +981,9 @@ fn shared_expert_gate_up_fuses_into_one_weight_and_linear() {
         fn name(&self) -> &str {
             self.inner.name()
         }
+        fn eb_sample_stats(&self) -> bool {
+            self.inner.eb_sample_stats()
+        }
         fn capabilities(&self) -> Capabilities {
             let mut caps = self.inner.capabilities();
             caps.combined_gu = self.combined_gu;
@@ -1206,6 +1209,9 @@ fn moe_graph_emission_classifies_router_ops_across_architectures() {
     impl Backend for SpyCpu {
         fn name(&self) -> &str {
             self.inner.name()
+        }
+        fn eb_sample_stats(&self) -> bool {
+            self.inner.eb_sample_stats()
         }
         fn capabilities(&self) -> Capabilities {
             self.inner.capabilities()
@@ -1606,6 +1612,9 @@ fn mla_absorbed_weights_upload_and_pricing_match_route() {
     impl Backend for RouteBackend {
         fn name(&self) -> &str {
             "route-test"
+        }
+        fn eb_sample_stats(&self) -> bool {
+            self.cpu.eb_sample_stats()
         }
         fn capabilities(&self) -> Capabilities {
             let mut c = self.cpu.capabilities();

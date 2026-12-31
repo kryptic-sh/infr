@@ -3,9 +3,7 @@
 use super::runner::DecodeHandles;
 use crate::Config;
 use anyhow::{Result as AResult, anyhow};
-use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Plan};
-use infr_core::graph::{Graph, Op};
-use infr_core::tensor::{DType, TensorDesc, TensorId};
+use infr_core::backend::{Backend, Buffer, BufferUsage, Plan};
 use infr_gguf::Gguf;
 
 /// The compiled denoise graphs of ONE `(cc, p, route)` shape — one per self-conditioning shape
@@ -16,16 +14,20 @@ use infr_gguf::Gguf;
 /// of rebuilding the one it replaced. A plain CPU run (host SC: the graph never varies with SC)
 /// builds only the no-SC plan.
 ///
-/// Keyed by `(cc, p, route)` — `cc` (canvas length) is the model's fixed `canvas_length` within a
-/// session and `p` (prompt length) only changes when a block commits and the next block's
-/// prefill grows the prefix, so within one block every step hits this cache: only the canvas
-/// hidden/positions get re-uploaded into the buffers held here, the plans themselves replay.
+/// Keyed by `(cc, p, route, reducer)` — `cc` (canvas length) is the model's fixed
+/// `canvas_length` within a session and `p` (prompt length) only changes when a block commits
+/// and the next block's prefill grows the prefix, so within one block every step hits this
+/// cache: only the canvas hidden/positions (and the reducer's draws) get re-uploaded into the
+/// buffers held here, the plans themselves replay.
 pub(super) struct DenoiseCache {
     pub(super) cc: usize,
     pub(super) p: usize,
     /// What the plans read back of the routers for a `RouteTap`, `None` for an untapped call: a
     /// part of the key, since it adds ops and inputs.
     pub(super) route: Option<super::routing::RouteAsk>,
+    /// Whether the plans fold in `Op::EbSample` (`req.u.is_some()` when they were built): a part
+    /// of the key, since it adds an input, the sampler op and its outputs.
+    pub(super) reducer: bool,
     /// Indexed by whether the plan holds the in-graph SC subgraph (`ScMode::plan_sc`): `[0]` the
     /// no-SC plan, `[1]` the SC plan.
     pub(super) plans: [Option<DenoisePlan>; 2],
@@ -45,95 +47,59 @@ pub(super) struct DenoisePlan {
     pub(super) logits_buf: Option<Box<dyn Buffer>>,
 }
 
-/// The one-op graph of [`Op::EbSample`] over `[rows, vocab]` canvas logits, run on each step's
-/// freshly written logits after that step's forward. It depends on the canvas length and the
-/// model's vocabulary only, so a session keeps it (`SeamKv::eb_plan`) across the canvas plan's
-/// rebuilds.
-pub(super) struct EbPlan {
-    plan: Box<dyn Plan>,
-    /// The canvas length the plan was compiled for.
+/// The entropy-bound sampler's per-session buffers: the per-step `draws` upload, the `[rows]`
+/// argmax/entropy/sampled readbacks, and (where the denoise graph declares them) the row `max`
+/// and `Z` outputs kept for the fused-softmax op. Allocated once per canvas length and
+/// reused every denoise step, with the sampler op folded into the denoise graph itself
+/// (`build_denoise_plan`).
+pub(super) struct EbBufs {
     pub(super) rows: usize,
-    x: TensorId,
-    draws: TensorId,
-    argmax: TensorId,
-    entropy: TensorId,
-    sampled: TensorId,
+    pub(super) draws: Box<dyn Buffer>,
+    pub(super) argmax: Box<dyn Buffer>,
+    pub(super) entropy: Box<dyn Buffer>,
+    pub(super) sampled: Box<dyn Buffer>,
+    pub(super) max: Option<Box<dyn Buffer>>,
+    pub(super) z: Option<Box<dyn Buffer>>,
 }
 
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
-impl EbPlan {
-    pub(super) fn new(be: &dyn Backend, rows: usize, vocab: usize) -> AResult<Self> {
-        let f32d = |shape| TensorDesc::new(shape, DType::F32);
-        let mut g = Graph::new();
-        let x = g.input(f32d(vec![rows, vocab]));
-        let draws = g.input(f32d(vec![rows + 1]));
-        let [argmax, entropy, sampled] = [(); 3].map(|()| g.output(f32d(vec![rows])));
-        g.push(Op::EbSample {
-            x,
-            draws,
-            dst_argmax: argmax,
-            dst_entropy: entropy,
-            dst_sampled: sampled,
-            rows: rows as u32,
-            n: vocab as u32,
-        });
-        Ok(Self {
-            plan: be.compile(&g).map_err(|e| anyhow!("{e}"))?,
-            rows,
-            x,
-            draws,
-            argmax,
-            entropy,
-            sampled,
-        })
+/// Size the reducer buffers for a `rows`-row canvas, allocating on first use and reallocating when
+/// the canvas length or `stats` (whether the graph writes the `max`/`Z` outputs) changes. A failed
+/// allocation leaves `slot` as it was.
+pub(super) fn ensure_eb_bufs(
+    be: &dyn Backend,
+    slot: &mut Option<EbBufs>,
+    rows: usize,
+    stats: bool,
+) -> AResult<()> {
+    if slot
+        .as_ref()
+        .is_some_and(|b| b.rows == rows && b.max.is_some() == stats)
+    {
+        return Ok(());
     }
-
-    /// Reduce `logits` with the host-drawn uniforms `u`, one per row, under `temp_inv`.
-    pub(super) fn run(
-        &self,
-        be: &dyn Backend,
-        logits: &dyn Buffer,
-        u: &[f32],
-        temp_inv: f32,
-    ) -> AResult<EbReduced> {
-        let rows = self.rows;
-        if u.len() != rows {
-            return Err(anyhow!(
-                "denoise: u length {} != {rows} (canvas rows)",
-                u.len()
-            ));
-        }
-        let mut draws = u.to_vec();
-        draws.push(temp_inv);
-        let alloc = |bytes, usage| be.alloc(bytes, usage).map_err(|e| anyhow!("{e}"));
-        let draws_buf = alloc(draws.len() * 4, BufferUsage::Staging)?;
-        be.upload(draws_buf.as_ref(), bytemuck::cast_slice(&draws))
-            .map_err(|e| anyhow!("{e}"))?;
-        let argmax_buf = alloc(rows * 4, BufferUsage::Readback)?;
-        let entropy_buf = alloc(rows * 4, BufferUsage::Readback)?;
-        let sampled_buf = alloc(rows * 4, BufferUsage::Readback)?;
-        let mut b = Bindings::new();
-        b.bind(self.x, logits);
-        b.bind(self.draws, draws_buf.as_ref());
-        b.bind(self.argmax, argmax_buf.as_ref());
-        b.bind(self.entropy, entropy_buf.as_ref());
-        b.bind(self.sampled, sampled_buf.as_ref());
-        be.execute(self.plan.as_ref(), &b)?;
-        let mut argmax = vec![0u32; rows];
-        be.download(argmax_buf.as_ref(), bytemuck::cast_slice_mut(&mut argmax))
-            .map_err(|e| anyhow!("{e}"))?;
-        let mut entropy = vec![0f32; rows];
-        be.download(entropy_buf.as_ref(), bytemuck::cast_slice_mut(&mut entropy))
-            .map_err(|e| anyhow!("{e}"))?;
-        let mut sampled = vec![0u32; rows];
-        be.download(sampled_buf.as_ref(), bytemuck::cast_slice_mut(&mut sampled))
-            .map_err(|e| anyhow!("{e}"))?;
-        Ok(EbReduced {
-            argmax,
-            entropy,
-            sampled,
-        })
-    }
+    let alloc = |bytes: usize, usage| be.alloc(bytes, usage).map_err(|e| anyhow!("{e}"));
+    let draws = alloc((rows + 1) * 4, BufferUsage::Staging)?;
+    let argmax = alloc(rows * 4, BufferUsage::Readback)?;
+    let entropy = alloc(rows * 4, BufferUsage::Readback)?;
+    let sampled = alloc(rows * 4, BufferUsage::Readback)?;
+    let (max, z) = if stats {
+        (
+            Some(alloc(rows * 4, BufferUsage::Readback)?),
+            Some(alloc(rows * 4, BufferUsage::Readback)?),
+        )
+    } else {
+        (None, None)
+    };
+    *slot = Some(EbBufs {
+        rows,
+        draws,
+        argmax,
+        entropy,
+        sampled,
+        max,
+        z,
+    });
+    Ok(())
 }
 
 /// DiffusionGemma's self-conditioning gated-MLP weights, dequantized ONCE (see
@@ -478,7 +444,7 @@ pub enum DenoiseOutcome {
 
 #[cfg(test)]
 mod tests {
-    use super::{EbPlan, ensure_sc_ping};
+    use super::{ensure_eb_bufs, ensure_sc_ping};
     use infr_core::backend::Buffer;
 
     /// The pair follows the canvas: allocated on first use, kept while the size holds, and
@@ -516,31 +482,41 @@ mod tests {
         assert_eq!(len(&ping), (long, long), "the old pair stays");
     }
 
-    /// The plan hands the op its draws and temperature and reads its three results back: each row
-    /// is the reference's row function on that row, and a second step reuses the plan.
+    /// The reducer buffers are allocated once for a canvas length, kept while the shape holds,
+    /// regrown when the canvas or the `max`/`Z` request changes, and all four small readbacks are
+    /// sized for the canvas rows (the draws buffer holds the rows plus the temperature divisor).
     #[test]
-    fn eb_plan_reduces_each_row_of_the_bound_logits() {
-        use infr_core::backend::{Backend, BufferUsage};
+    fn eb_buffers_follow_the_canvas_and_stats_request() {
         let be = infr_cpu::CpuBackend::new();
-        let (rows, vocab) = (2usize, 5usize);
-        let logits: [f32; 10] = [0.0, 2.0, 1.0, 0.5, -1.0, 3.0, 0.0, 3.0, 1.0, 2.0];
-        let lb = be.alloc(rows * vocab * 4, BufferUsage::Readback).unwrap();
-        be.upload(lb.as_ref(), bytemuck::cast_slice(&logits))
-            .unwrap();
-        let plan = EbPlan::new(&be, rows, vocab).unwrap();
-        let mut scratch = vec![0f32; vocab];
-        for (u, temp_inv) in [([0.1f32, 0.9], 1.0f32), ([0.7, 0.3], 2.5)] {
-            let got = plan.run(&be, lb.as_ref(), &u, temp_inv).unwrap();
-            for r in 0..rows {
-                let row = &logits[r * vocab..(r + 1) * vocab];
-                let want = infr_core::sampling::eb_sample_row(row, temp_inv, u[r], &mut scratch);
-                assert_eq!(
-                    (got.argmax[r], got.entropy[r], got.sampled[r]),
-                    want,
-                    "row {r} at temp_inv {temp_inv}"
-                );
-            }
-        }
-        assert!(plan.run(&be, lb.as_ref(), &[0.5], 1.0).is_err());
+        let mut slot = None;
+        let sizes = |s: &Option<super::EbBufs>| {
+            let b = s.as_ref().expect("allocated");
+            (
+                b.rows,
+                b.draws.len_bytes(),
+                b.argmax.len_bytes(),
+                b.entropy.len_bytes(),
+                b.sampled.len_bytes(),
+                b.max.as_ref().map(|b| b.len_bytes()),
+                b.z.as_ref().map(|b| b.len_bytes()),
+            )
+        };
+        ensure_eb_bufs(&be, &mut slot, 4, false).unwrap();
+        assert_eq!(sizes(&slot), (4, 5 * 4, 16, 16, 16, None, None));
+        let ptr = slot.as_ref().unwrap().argmax.as_ref() as *const dyn Buffer as *const ();
+        ensure_eb_bufs(&be, &mut slot, 4, false).unwrap();
+        let kept = slot.as_ref().unwrap().argmax.as_ref() as *const dyn Buffer as *const ();
+        assert_eq!(ptr, kept, "same shape: the buffers are kept");
+        ensure_eb_bufs(&be, &mut slot, 8, false).unwrap();
+        assert_eq!(sizes(&slot), (8, 9 * 4, 32, 32, 32, None, None));
+        ensure_eb_bufs(&be, &mut slot, 8, true).unwrap();
+        assert_eq!(sizes(&slot), (8, 9 * 4, 32, 32, 32, Some(32), Some(32)));
+        ensure_eb_bufs(&be, &mut slot, 8, true).unwrap();
+        let kept =
+            slot.as_ref().unwrap().max.as_ref().unwrap().as_ref() as *const dyn Buffer as *const ();
+        ensure_eb_bufs(&be, &mut slot, 8, true).unwrap();
+        let again =
+            slot.as_ref().unwrap().max.as_ref().unwrap().as_ref() as *const dyn Buffer as *const ();
+        assert_eq!(kept, again, "same stats request: the buffers are kept");
     }
 }

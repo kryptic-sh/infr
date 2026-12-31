@@ -128,10 +128,14 @@ enum Refuse {
     Execute,
 }
 
-/// The CPU backend under Vulkan's name, so the denoise keeps its logits in the ping pair and
-/// reads them back in the graph, refusing one call once.
+/// The CPU backend under a chosen backend name, so the denoise runs its in-graph SC ping path
+/// and reads logits back in the graph, refusing one call once.
 struct FailingCpu {
     cpu: infr_cpu::CpuBackend,
+    /// The name the denoise sees (`"vulkan"` or `"metal"`).
+    name: &'static str,
+    /// `Some(false)` to simulate a stats-less backend; `None` forwards the wrapped CPU's value.
+    eb_stats: Option<bool>,
     refuse: Mutex<Option<Refuse>>,
     graphs: Mutex<Vec<Graph>>,
     /// The phase last set, and the one each execute ran in.
@@ -152,7 +156,10 @@ impl FailingCpu {
 
 impl Backend for FailingCpu {
     fn name(&self) -> &str {
-        "vulkan"
+        self.name
+    }
+    fn eb_sample_stats(&self) -> bool {
+        self.eb_stats.unwrap_or_else(|| self.cpu.eb_sample_stats())
     }
     fn capabilities(&self) -> Capabilities {
         self.cpu.capabilities()
@@ -208,9 +215,15 @@ struct Slot<'m> {
 
 impl<'m> Slot<'m> {
     fn new(g: &'m Gguf, cfg: &'m Config) -> Self {
+        Self::new_named(g, cfg, "vulkan", None)
+    }
+
+    fn new_named(g: &'m Gguf, cfg: &'m Config, name: &'static str, eb_stats: Option<bool>) -> Self {
         let mut slot = Self {
             be: FailingCpu {
                 cpu: infr_cpu::CpuBackend::new(),
+                name,
+                eb_stats,
                 refuse: Mutex::new(None),
                 graphs: Mutex::new(Vec::new()),
                 phase: Mutex::new(None),
@@ -616,6 +629,166 @@ fn a_routing_that_is_not_the_canvas_is_refused() {
         assert!(err.contains(says), "{err}");
         assert_eq!(slot.be.executed.lock().unwrap().len(), executed, "it ran");
     }
+}
+
+/// One canvas step with host draws, reduced on the backend by the folded `Op::EbSample`.
+fn reduced_canvas_step(
+    slot: &mut Slot<'_>,
+    u: &[f32],
+    sample_temp_inv: f32,
+) -> anyhow::Result<crate::seam::EbReduced> {
+    let canvas: Vec<u32> = (0..CANVAS as u32).map(|i| i * 3 % VOCAB as u32).collect();
+    let mut logits = Vec::new();
+    let mut reduced = None;
+    slot.forward(
+        &[],
+        0,
+        ForwardJob {
+            denoise_req: Some(DenoiseReq {
+                canvas_tokens: &canvas,
+                sc_logits: ScLogits::Off,
+                temp_inv: TEMP_INV,
+                out_logits: &mut logits,
+                u: Some(u),
+                sample_temp_inv,
+                reduced: &mut reduced,
+            }),
+            ..Default::default()
+        },
+    )?;
+    assert!(logits.is_empty(), "the reduced step downloaded logits");
+    Ok(reduced.expect("the step reduced on the device"))
+}
+
+/// With host draws the denoise graph folds `Op::EbSample` into the forward itself: the step is
+/// ONE execute (no separate reducer submit), its argmax/entropy/sampled equal the host reduction
+/// of the same step's logits, and the session keeps the row max/Z outputs the shader wrote.
+#[test]
+fn the_denoise_step_reduces_in_its_own_submit() {
+    let u: Vec<f32> = (0..CANVAS as u32)
+        .map(|i| (i as f32 + 0.5) / CANVAS as f32)
+        .collect();
+    let sample_temp_inv = 1.3f32;
+
+    let (g, cfg) = open_synthetic("denoise-folded-eb-full", &diffusion_gguf());
+    let mut full = Slot::new(&g, &cfg);
+    let logits = full.plain_step().expect("full-logits step");
+    let want = infr_cpu::eb_sample_rows(&logits, VOCAB, &u, sample_temp_inv);
+
+    let (g2, cfg2) = open_synthetic("denoise-folded-eb-reduced", &diffusion_gguf());
+    let mut slot = Slot::new(&g2, &cfg2);
+    let executed = slot.be.executed.lock().unwrap().len();
+    let got = reduced_canvas_step(&mut slot, &u, sample_temp_inv).expect("reduced step");
+    assert_eq!(
+        slot.be.executed.lock().unwrap().len(),
+        executed + 1,
+        "the step must be one submit"
+    );
+    {
+        let graphs = slot.be.graphs.lock().unwrap();
+        let denoise = graphs
+            .iter()
+            .rev()
+            .find(|g| {
+                g.ops
+                    .iter()
+                    .any(|op| matches!(op, infr_core::graph::Op::EbSample { .. }))
+            })
+            .expect("the denoise graph folds Op::EbSample");
+        let n = denoise
+            .ops
+            .iter()
+            .filter(|op| matches!(op, infr_core::graph::Op::EbSample { .. }))
+            .count();
+        assert_eq!(n, 1, "exactly one folded EbSample");
+    }
+    for r in 0..CANVAS {
+        assert_eq!(
+            (got.argmax[r], got.entropy[r], got.sampled[r]),
+            want[r],
+            "row {r}: the folded reducer differs from the host reduction"
+        );
+    }
+
+    // The shader's max/Z outputs for the fused-softmax op are present and right.
+    let kv = slot.state.as_ref().expect("kv");
+    let bufs = kv.eb_bufs.as_ref().expect("reducer buffers");
+    let max_buf = bufs.max.as_ref().expect("Vulkan-style graph writes max");
+    let z_buf = bufs.z.as_ref().expect("Vulkan-style graph writes Z");
+    let mut max_words = vec![0u32; CANVAS];
+    slot.be
+        .download(max_buf.as_ref(), bytemuck::cast_slice_mut(&mut max_words))
+        .expect("download max");
+    let mut z_words = vec![0u32; CANVAS];
+    slot.be
+        .download(z_buf.as_ref(), bytemuck::cast_slice_mut(&mut z_words))
+        .expect("download Z");
+    for r in 0..CANVAS {
+        let row = &logits[r * VOCAB..(r + 1) * VOCAB];
+        let mut m = f32::NEG_INFINITY;
+        for &raw in row {
+            let z = raw * sample_temp_inv;
+            if z > m {
+                m = z;
+            }
+        }
+        let z_sum: f32 = row
+            .iter()
+            .map(|&raw| infr_core::math::exp(raw * sample_temp_inv - m))
+            .sum();
+        let got_max = f32::from_bits(max_words[r]);
+        let got_z = f32::from_bits(z_words[r]);
+        assert_eq!(got_max, m, "row {r}: max z");
+        let rel = (got_z - z_sum).abs() / z_sum.abs().max(1e-6);
+        assert!(rel < 1e-4, "row {r}: Z {got_z}, want {z_sum} (rel {rel})");
+    }
+}
+
+/// A backend that reports no `dst_max`/`dst_z` support (Metal's shape) still folds the sampler op
+/// into the denoise graph and returns the same reduced triple, declaring neither stats output.
+#[test]
+fn a_backend_without_sampler_stats_gets_no_stats_outputs() {
+    let u: Vec<f32> = (0..CANVAS as u32)
+        .map(|i| (i as f32 + 0.5) / CANVAS as f32)
+        .collect();
+    let sample_temp_inv = 1.3f32;
+
+    let (g, cfg) = open_synthetic("denoise-folded-eb-metal-full", &diffusion_gguf());
+    let mut full = Slot::new(&g, &cfg);
+    let logits = full.plain_step().expect("full-logits step");
+    let want = infr_cpu::eb_sample_rows(&logits, VOCAB, &u, sample_temp_inv);
+
+    let (g2, cfg2) = open_synthetic("denoise-folded-eb-metal-run", &diffusion_gguf());
+    let mut slot = Slot::new_named(&g2, &cfg2, "metal", Some(false));
+    let got = reduced_canvas_step(&mut slot, &u, sample_temp_inv).expect("reduced step");
+    for r in 0..CANVAS {
+        assert_eq!(
+            (got.argmax[r], got.entropy[r], got.sampled[r]),
+            want[r],
+            "row {r}: the folded reducer differs from the host reduction"
+        );
+    }
+    let kv = slot.state.as_ref().expect("kv");
+    let bufs = kv.eb_bufs.as_ref().expect("reducer buffers");
+    assert!(
+        bufs.max.is_none() && bufs.z.is_none(),
+        "a no-stats backend must not allocate the max/Z buffers"
+    );
+    let graphs = slot.be.graphs.lock().unwrap();
+    let stats = graphs
+        .iter()
+        .rev()
+        .flat_map(|g| g.ops.iter())
+        .find_map(|op| match op {
+            infr_core::graph::Op::EbSample { dst_max, dst_z, .. } => Some((*dst_max, *dst_z)),
+            _ => None,
+        })
+        .expect("the denoise graph folds Op::EbSample");
+    assert_eq!(
+        stats,
+        (None, None),
+        "the folded sampler declares no stats outputs"
+    );
 }
 
 /// One Vulkan slot with a prefilled prompt: [`Slot`]'s twin on the device.

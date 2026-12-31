@@ -261,6 +261,9 @@ impl Backend for FailingKvCopyBackend {
     fn name(&self) -> &str {
         self.inner.name()
     }
+    fn eb_sample_stats(&self) -> bool {
+        self.inner.eb_sample_stats()
+    }
     fn capabilities(&self) -> infr_core::backend::Capabilities {
         self.inner.capabilities()
     }

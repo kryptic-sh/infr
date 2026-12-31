@@ -224,6 +224,9 @@ fn slot_pool_pick_preserves_source_slot_on_seed_from_error() {
         fn name(&self) -> &str {
             self.inner.name()
         }
+        fn eb_sample_stats(&self) -> bool {
+            self.inner.eb_sample_stats()
+        }
         fn capabilities(&self) -> Capabilities {
             self.inner.capabilities()
         }

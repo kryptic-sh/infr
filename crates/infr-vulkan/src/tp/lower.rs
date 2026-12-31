@@ -275,6 +275,8 @@ pub(super) fn lower_tp_graph(
                 dst_argmax,
                 dst_entropy,
                 dst_sampled,
+                dst_max,
+                dst_z,
                 ..
             } => {
                 require(
@@ -285,6 +287,12 @@ pub(super) fn lower_tp_graph(
                 state.insert(dst_argmax, Shard::Rep);
                 state.insert(dst_entropy, Shard::Rep);
                 state.insert(dst_sampled, Shard::Rep);
+                if let Some(id) = dst_max {
+                    state.insert(id, Shard::Rep);
+                }
+                if let Some(id) = dst_z {
+                    state.insert(id, Shard::Rep);
+                }
             }
             Op::ArgmaxProb {
                 x,

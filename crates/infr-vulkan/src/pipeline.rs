@@ -641,6 +641,10 @@ impl Backend for PipelineBackend {
         "vulkan-pipeline"
     }
 
+    fn eb_sample_stats(&self) -> bool {
+        self.backends.iter().all(|b| b.eb_sample_stats())
+    }
+
     fn capabilities(&self) -> Capabilities {
         // The devices' most conservative caps (see `crate::multi::conservative_capabilities`)
         // with GPU-resident decode replay, GPU sampling, penalties, and argmax LEFT ON: each stage

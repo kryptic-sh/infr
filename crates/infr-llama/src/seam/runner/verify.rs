@@ -166,6 +166,8 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
             span: None,       // the whole model in one graph
             layer_taps: tap_layers.clone(),
             shared_kv_tap: kv_tap_layers,
+            eb_sample: false,
+            eb_stats: false,
         },
     );
     let vbuild_secs = t_vbuild0.elapsed().as_secs_f64();

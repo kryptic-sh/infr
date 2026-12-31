@@ -462,6 +462,8 @@ fn eb_sample_matches_cpu() {
         dst_argmax: argmax,
         dst_entropy: entropy,
         dst_sampled: sampled,
+        dst_max: None,
+        dst_z: None,
         rows: rows as u32,
         n: n as u32,
     });

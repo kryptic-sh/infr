@@ -1492,7 +1492,9 @@ pub enum Op {
     ///   `u[r] * Z`, or `n - 1` if rounding leaves none.
     ///
     /// `dst_argmax` and `dst_sampled` are `[rows]` u32 ids as bit patterns in f32 slots
-    /// ([`Op::Argmax`]'s carrier); `dst_entropy` is `[rows]` f32. The CPU backend computes this in
+    /// ([`Op::Argmax`]'s carrier); `dst_entropy` is `[rows]` f32. `dst_max` and `dst_z`, when
+    /// `Some`, also receive `[rows]` f32: the row's `m` and `Z` (kept for a later op that reuses
+    /// the sampler's own max and normaliser). The CPU backend computes this in
     /// f32 in index order ([`crate::sampling::eb_sample_row`]) and is the reference. A GPU sums in
     /// another order, and may compute the entropy as `ln Z - sum(e * (z - m)) / Z`, so its bits
     /// differ. [`check_eb_sample`](super::check_eb_sample) checks the geometry on the host.
@@ -1502,6 +1504,8 @@ pub enum Op {
         dst_argmax: TensorId,
         dst_entropy: TensorId,
         dst_sampled: TensorId,
+        dst_max: Option<TensorId>,
+        dst_z: Option<TensorId>,
         rows: u32,
         n: u32,
     },
@@ -2526,6 +2530,8 @@ impl Op {
                 dst_argmax,
                 dst_entropy,
                 dst_sampled,
+                dst_max,
+                dst_z,
                 ..
             } => {
                 on_read(x);
@@ -2533,6 +2539,12 @@ impl Op {
                 on_write(dst_argmax);
                 on_write(dst_entropy);
                 on_write(dst_sampled);
+                if let Some(t) = dst_max {
+                    on_write(t);
+                }
+                if let Some(t) = dst_z {
+                    on_write(t);
+                }
             }
             Self::EmbedGather {
                 ids, table, dst, ..
@@ -3224,6 +3236,8 @@ impl Op {
                 dst_argmax,
                 dst_entropy,
                 dst_sampled,
+                dst_max,
+                dst_z,
                 ..
             } => {
                 r(x);
@@ -3231,6 +3245,8 @@ impl Op {
                 w(dst_argmax);
                 w(dst_entropy);
                 w(dst_sampled);
+                w_opt(dst_max);
+                w_opt(dst_z);
             }
             Self::EmbedGather {
                 ids, table, dst, ..

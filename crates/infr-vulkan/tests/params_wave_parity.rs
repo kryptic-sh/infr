@@ -169,6 +169,8 @@ fn frontier_and_quantizer_kernels_match_between_wave32_and_native_wave64() {
             let ba = alloc_out(be, rows * 4);
             let be_out = alloc_out(be, rows * 4);
             let bs = alloc_out(be, rows * 4);
+            let bm = alloc_out(be, rows * 4);
+            let bz = alloc_out(be, rows * 4);
             let rec = be.recorder().unwrap();
             rec.dg_eb_sample(
                 bl.as_ref(),
@@ -176,6 +178,8 @@ fn frontier_and_quantizer_kernels_match_between_wave32_and_native_wave64() {
                 ba.as_ref(),
                 be_out.as_ref(),
                 bs.as_ref(),
+                bm.as_ref(),
+                bz.as_ref(),
                 rows,
                 dim,
                 temp_inv,
@@ -185,13 +189,17 @@ fn frontier_and_quantizer_kernels_match_between_wave32_and_native_wave64() {
                 download::<u32>(be, ba.as_ref(), rows),
                 download::<f32>(be, be_out.as_ref(), rows),
                 download::<u32>(be, bs.as_ref(), rows),
+                download::<f32>(be, bm.as_ref(), rows),
+                download::<f32>(be, bz.as_ref(), rows),
             )
         };
-        let (a32, e32, s32) = run(&be32);
-        let (a64, e64, s64) = run(&be64);
+        let (a32, e32, s32, m32, z32) = run(&be32);
+        let (a64, e64, s64, m64, z64) = run(&be64);
         assert_eq!(a32, a64, "dg_eb_sample argmax_id");
         assert_eq!(s32, s64, "dg_eb_sample sampled_id");
         assert_close("dg_eb_sample entropy", &e32, &e64, 1e-5);
+        assert_close("dg_eb_sample max", &m32, &m64, 1e-6);
+        assert_close("dg_eb_sample z", &z32, &z64, 1e-5);
     }
 
     // 5. hadamard + hadamard_q8 across all subgroup builds (128, 512, 1024, 2048)

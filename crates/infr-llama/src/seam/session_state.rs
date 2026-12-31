@@ -256,9 +256,12 @@ pub struct SeamKv {
     /// output. Cleared when `sc_ping` is allocated, when the slot is reset/rewound, and at the
     /// start of every denoise step before execution; set only at the flip after a step succeeds.
     pub(super) sc_ping_valid: bool,
-    /// The entropy-bound sampler's plan, built by the first denoise call that asks for the reduced
-    /// outcome and rebuilt only when the canvas length changes. `None` forever on CPU.
-    pub(super) eb_plan: Option<super::sc::EbPlan>,
+    /// The entropy-bound sampler's per-session buffers (the per-step draws upload and the small
+    /// argmax/entropy/sampled readbacks, plus the row max/Z outputs the Vulkan denoise graph
+    /// writes for the fused-softmax op). Kept across `denoise_cache` rebuilds and
+    /// reallocated only when the canvas length changes (`sc::ensure_eb_bufs`). `None` until the
+    /// first denoise call that reduces on device; stays `None` forever on a plain CPU run.
+    pub(super) eb_bufs: Option<super::sc::EbBufs>,
     /// 4-byte device scalar holding the CURRENT call's self-conditioning `temp_inv`, read by the
     /// dynamic-scale softmax (`Op::Softmax::scale_buf`) instead of a per-step host premultiply of
     /// the whole `[cc, vocab]` logits buffer. Lazily allocated alongside `sc_ping`.
@@ -647,7 +650,7 @@ impl SeamKv {
             sc_ping_write: 0,
             sc_ping_valid: false,
             sc_temp_inv_buf: None,
-            eb_plan: None,
+            eb_bufs: None,
             mtp_delta_ckpt: None,
             delta_snapshot_refused: false,
             // Promotion is a property of the shared backend, so a fork carries its source's state.

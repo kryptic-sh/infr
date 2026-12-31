@@ -164,7 +164,7 @@ pub fn check_unimplemented_gated_fields(g: &Graph) -> Result<(), String> {
 
 /// The host-side geometry check every backend runs before an [`Op::EbSample`]: f32 operands, at
 /// least one row and one logit, `x` holding `rows × n` values, `draws` a graph input of `rows + 1`
-/// and each output `rows`.
+/// and each output `rows` (the optional `dst_max`/`dst_z` included when present).
 pub fn check_eb_sample(g: &Graph, op: &Op) -> Result<(), String> {
     let Op::EbSample {
         x,
@@ -172,6 +172,8 @@ pub fn check_eb_sample(g: &Graph, op: &Op) -> Result<(), String> {
         dst_argmax,
         dst_entropy,
         dst_sampled,
+        dst_max,
+        dst_z,
         rows,
         n,
     } = *op
@@ -182,13 +184,7 @@ pub fn check_eb_sample(g: &Graph, op: &Op) -> Result<(), String> {
         return Err(format!("Op::EbSample: {rows} rows of {n} logits is empty"));
     }
     let total = u64::from(rows) * u64::from(n);
-    for (what, t, want) in [
-        ("x", x, total),
-        ("draws", draws, u64::from(rows) + 1),
-        ("dst_argmax", dst_argmax, u64::from(rows)),
-        ("dst_entropy", dst_entropy, u64::from(rows)),
-        ("dst_sampled", dst_sampled, u64::from(rows)),
-    ] {
+    let check = |what: &str, t: TensorId, want: u64| -> Result<(), String> {
         let d = g.desc(t);
         if d.dtype != DType::F32 {
             return Err(format!(
@@ -201,6 +197,21 @@ pub fn check_eb_sample(g: &Graph, op: &Op) -> Result<(), String> {
                 "Op::EbSample: {what} holds {} values, short of {want}",
                 d.numel()
             ));
+        }
+        Ok(())
+    };
+    for (what, t, want) in [
+        ("x", x, total),
+        ("draws", draws, u64::from(rows) + 1),
+        ("dst_argmax", dst_argmax, u64::from(rows)),
+        ("dst_entropy", dst_entropy, u64::from(rows)),
+        ("dst_sampled", dst_sampled, u64::from(rows)),
+    ] {
+        check(what, t, want)?;
+    }
+    for (what, t) in [("dst_max", dst_max), ("dst_z", dst_z)] {
+        if let Some(t) = t {
+            check(what, t, u64::from(rows))?;
         }
     }
     if g.tensors[draws.0 as usize].kind != TensorKind::Input {

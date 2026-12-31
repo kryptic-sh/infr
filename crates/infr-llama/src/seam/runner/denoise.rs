@@ -4,8 +4,8 @@ use super::{SessionBufs, bind_layer_io, upload_step_inputs, validate_token_ids};
 use crate::seam::TokenEmbd;
 use crate::seam::routing::{RouteBufs, RouteTap};
 use crate::seam::sc::{
-    DenoiseCache, DenoisePlan, DenoiseReq, EbPlan, ScLogits, SelfCondWeights, build_sc_embt,
-    diffusion_self_cond,
+    DenoiseCache, DenoisePlan, DenoiseReq, EbBufs, EbReduced, ScLogits, SelfCondWeights,
+    build_sc_embt, diffusion_self_cond, ensure_eb_bufs,
 };
 use crate::{Config, EngineConfig, GenStats};
 use anyhow::{Result as AResult, anyhow};
@@ -42,7 +42,7 @@ pub(super) struct DenoiseCtx<'a, 'r, 't> {
     pub(super) sc_ping_write: &'a mut usize,
     pub(super) sc_ping_valid: &'a mut bool,
     pub(super) sc_temp_inv_buf: &'a mut Option<Box<dyn Buffer>>,
-    pub(super) eb_plan: &'a mut Option<EbPlan>,
+    pub(super) eb_bufs: &'a mut Option<EbBufs>,
     pub(super) build: &'a BuildCx<'a>,
 }
 
@@ -78,6 +78,9 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
     let _phase = DenoisePhase::enter(cx.be);
     let mode = sc_mode(cx.be, cx.req.sc_logits.is_on());
     let (plan_sc, use_ping, dyn_sc) = (mode.plan_sc(), mode.use_ping(), mode.dyn_sc());
+    // A call with host draws reduces on the device inside the denoise graph itself, so the
+    // plan shape includes the folded `Op::EbSample`; CPU callers pass `u: None`.
+    let reducer = cx.req.u.is_some();
     prepare_sc_ping(&mut cx, mode, cc, was_valid)?;
 
     let t_sc0 = std::time::Instant::now();
@@ -98,12 +101,13 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
     let same_shape = cx
         .denoise_cache
         .as_ref()
-        .is_some_and(|c| (c.cc, c.p, c.route) == (cc, p, route_ask));
+        .is_some_and(|c| (c.cc, c.p, c.route) == (cc, p, route_ask) && c.reducer == reducer);
     if !same_shape {
         *cx.denoise_cache = Some(DenoiseCache {
             cc,
             p,
             route: route_ask,
+            reducer,
             plans: [None, None],
         });
     }
@@ -114,7 +118,7 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
         .and_then(|c| c.plans[slot].as_ref())
     {
         Some(_) => None,
-        None => Some(build_denoise_plan(&cx, mode, cc)?),
+        None => Some(build_denoise_plan(&cx, mode, cc, reducer)?),
     };
     if let Some(dp) = built {
         cx.denoise_cache
@@ -140,12 +144,9 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
         sc_ping_write,
         sc_ping_valid,
         sc_temp_inv_buf,
-        eb_plan,
+        eb_bufs,
         ..
     } = cx;
-    if req.u.is_some() && eb_plan.as_ref().is_none_or(|p| p.rows != cc) {
-        *eb_plan = Some(EbPlan::new(be, cc, c.vocab)?);
-    }
     let build_secs = t_build0.elapsed().as_secs_f64();
 
     // Ensure the one-time SC soft-embedding weight (Vulkan & Metal + SC) — built ONCE per
@@ -159,6 +160,34 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
         .as_ref()
         .and_then(|c| c.plans[slot].as_ref())
         .expect("just ensured present above");
+
+    // Fold the reducer's draws upload and output binds into this step when the plan carries the
+    // sampler op. Its buffers are the session's, allocated once for this canvas length.
+    let eb = if reducer {
+        let handles = dcache
+            .dh
+            .eb
+            .as_ref()
+            .expect("plan built with the folded reducer declares it");
+        let stats = handles.max.is_some();
+        ensure_eb_bufs(be, eb_bufs, cc, stats)?;
+        let ebuf = eb_bufs.as_ref().expect("ensured present above");
+        let u_host = req.u.expect("reducer only when u is supplied");
+        if u_host.len() != cc {
+            return Err(anyhow!(
+                "denoise: u length {} != {cc} (canvas rows)",
+                u_host.len()
+            ));
+        }
+        let mut draws = Vec::with_capacity(cc + 1);
+        draws.extend_from_slice(u_host);
+        draws.push(req.sample_temp_inv);
+        be.upload(ebuf.draws.as_ref(), bytemuck::cast_slice(&draws))
+            .map_err(|e| anyhow!("{e}"))?;
+        Some(handles)
+    } else {
+        None
+    };
 
     be.upload(
         dcache.hidden_buf.as_ref(),
@@ -231,6 +260,19 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
         dcache.dh.logits.expect("denoise build has logits"),
         logits_out_buf,
     );
+    if let Some(eb) = eb {
+        let ebuf = eb_bufs.as_ref().expect("ensured present above");
+        db.bind(eb.draws, ebuf.draws.as_ref());
+        db.bind(eb.argmax, ebuf.argmax.as_ref());
+        db.bind(eb.entropy, ebuf.entropy.as_ref());
+        db.bind(eb.sampled, ebuf.sampled.as_ref());
+        if let (Some(handle), Some(buf)) = (eb.max, ebuf.max.as_ref()) {
+            db.bind(handle, buf.as_ref());
+        }
+        if let (Some(handle), Some(buf)) = (eb.z, ebuf.z.as_ref()) {
+            db.bind(handle, buf.as_ref());
+        }
+    }
     let t_exec0 = std::time::Instant::now();
     *written_end = (*written_end).max(p + cc);
     be.execute(dcache.plan.as_ref(), &db)?;
@@ -240,15 +282,33 @@ pub(super) fn denoise_forward(mut cx: DenoiseCtx<'_, '_, '_>) -> AResult<(Vec<u3
     }
 
     let t_dl0 = std::time::Instant::now();
-    // Reduce THIS step's freshly written
-    // logits with `Op::EbSample` instead of downloading all `[cc, vocab]` of them — see
-    // `EbReduced`'s doc. `req.u` is `None` for CPU and for GPU callers that opt out.
-    let reduced_now = match req.u {
-        Some(u_host) => {
-            let eb = eb_plan.as_ref().expect("built above for a call with u");
-            Some(eb.run(be, logits_out_buf, u_host, req.sample_temp_inv)?)
-        }
-        None => None,
+    // The folded `Op::EbSample` already reduced THIS step's freshly written logits in the forward
+    // submit; only the small `[cc]` outputs leave the device — see `EbReduced`'s doc. `req.u` is
+    // `None` for CPU and for GPU callers that opt out.
+    let reduced_now = if let Some(_eb) = eb {
+        let ebuf = eb_bufs.as_ref().expect("ensured present above");
+        let mut argmax = vec![0u32; cc];
+        be.download(ebuf.argmax.as_ref(), bytemuck::cast_slice_mut(&mut argmax))
+            .map_err(|e| anyhow!("{e}"))?;
+        let mut entropy = vec![0f32; cc];
+        be.download(
+            ebuf.entropy.as_ref(),
+            bytemuck::cast_slice_mut(&mut entropy),
+        )
+        .map_err(|e| anyhow!("{e}"))?;
+        let mut sampled = vec![0u32; cc];
+        be.download(
+            ebuf.sampled.as_ref(),
+            bytemuck::cast_slice_mut(&mut sampled),
+        )
+        .map_err(|e| anyhow!("{e}"))?;
+        Some(EbReduced {
+            argmax,
+            entropy,
+            sampled,
+        })
+    } else {
+        None
     };
     if reduced_now.is_none() {
         req.out_logits.resize(cc * c.vocab, 0.0);
@@ -596,6 +656,7 @@ fn build_denoise_plan(
     cx: &DenoiseCtx<'_, '_, '_>,
     mode: ScMode,
     cc: usize,
+    reducer: bool,
 ) -> AResult<DenoisePlan> {
     let (use_ping, dyn_sc) = (mode.use_ping(), mode.dyn_sc());
     let DenoiseCtx {
@@ -607,7 +668,11 @@ fn build_denoise_plan(
         ..
     } = *cx;
     // 2/3/4. Per-layer forward: the decoder-scalar / Canvas-mask denoise variant of
-    // `build_graph`; 5. logits over ALL C rows (logits_rows = cc).
+    // `build_graph`; 5. logits over ALL C rows (logits_rows = cc). With `reducer`, the
+    // entropy-bound sampler op is folded in after the LM head (same submit). A backend that
+    // writes the row max/Z outputs declares the optional stats outputs; one that does not
+    // leaves them absent.
+    let eb_stats = reducer && be.eb_sample_stats();
     let (dg, dh) = build_graph(
         build,
         BuildArgs {
@@ -629,6 +694,8 @@ fn build_denoise_plan(
             span: None,        // the whole model in one graph
             layer_taps: Vec::new(),
             shared_kv_tap: Vec::new(),
+            eb_sample: reducer,
+            eb_stats,
         },
     );
     let plan = be.compile(&dg).map_err(|e| anyhow!("{e}"))?;

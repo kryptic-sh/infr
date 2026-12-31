@@ -1,26 +1,30 @@
 #version 460
-// DiffusionGemma entropy-bound sampler reduction (perf slice 3, docs/models/diffusion-gemma.md): fuses
-// the per-canvas-row reduction of `infr_core::sampling::eb_sample_row` into ONE GPU pass per
-// row, so the driver downloads `[rows]`-sized argmax/entropy/sampled arrays instead of the raw
-// `[rows, dim]` logits (dim = vocab, ~262144 — a >10000x smaller readback). One workgroup (256
-// threads) per canvas row; three passes over that row's `dim` logits, all VRAM-resident (never
-// crossing to host between passes) — cheap relative to the PCIe download it replaces.
+// DiffusionGemma entropy-bound sampler reduction (docs/models/diffusion-gemma.md): fuses the
+// per-canvas-row reduction of `infr_core::sampling::eb_sample_row` into ONE GPU pass per row plus
+// a short rescan of the one chunk the CDF draw lands in, so the driver downloads only `[rows]`-
+// sized arrays instead of the raw `[rows, dim]` logits (dim = vocab, ~262144 — a >10000x smaller
+// readback). One workgroup per canvas row (`WG_X = P_SG * P_WARPS` threads, 256 on a device that
+// admits a 256-thread workgroup); the row is divided into `WG_X` contiguous chunks in vocab
+// order (`csz = ceil(dim / WG_X)`), and the workgroup's subgroups cooperatively scan one chunk at
+// a time with coalesced lane-stride loads.
 //
-// Mirrors `eb_sample_row` (same math, same order), just spread across three passes
-// because a single row (up to 262144 f32 = 1 MB) can't fit shared memory for a one-pass scan:
-//   1. argmax over z = raw*temp_inv (temp_inv > 0 never flips the argmax vs raw, but this keeps
-//      the value comparable across the module) — strict `>` keeps the LOWEST index on ties,
-//      exactly like the host's `if z > m`.
-//   2. entropy of softmax(z): h = ln(Z) - S/Z where Z = sum(e_i), S = sum(e_i*(z_i-m)), e_i =
-//      exp(z_i - m) — algebraically `-sum p_i*ln(p_i)` with p_i = e_i/Z (see the module doc for
-//      the derivation); an order-independent reduction (subgroup adds), unlike pass 3.
-//   3. ONE multinomial draw via forward (vocab-increasing) CDF inversion against the host-drawn
-//      uniform `u[row]`: target = u[row]*Z, first i (in increasing order) with cumsum(e) >=
-//      target. Order matters here (matches the host's serial i=0..dim walk), so this pass
-//      partitions `dim` into 256 CONTIGUOUS chunks (thread t owns [t*csz, min((t+1)*csz,dim))) —
-//      chunk sums taken in thread order reproduce the same cumulative walk as the host's serial
-//      loop. Thread 0 finds which chunk crosses `target` from the (cheap, 256-element) chunk-sum
-//      array, then ONLY that one thread re-scans its own (bounded) chunk to pin the exact index.
+// Mirrors `eb_sample_row`'s math:
+//   1. chunk scan: per warp, lanes stride a chunk by the subgroup width (coalesced) and keep a
+//      running (max, sum_e, sum_ez) online, rescaling when a larger logit arrives, plus the
+//      chunk's lowest-index argmax; the subgroup reduces the chunk to (m_c, z_c, s_c, argmax_c).
+//   2. combine: m = max_c m_c, lowest-index argmax across chunks, then Z = sum exp(m_c - m)*z_c
+//      and S = sum exp(m_c - m)*(s_c + (m_c - m)*z_c); entropy = ln(Z) - S/Z, the host's
+//      `-sum p*ln p` rearranged (see docs/models/diffusion-gemma.md). The row's `max` and `Z` are
+//      written out too (`max_z`, `z_sum`) for the fused-softmax op.
+//   3. CDF walk in fixed chunk order: target = u[row]*Z, thread 0 finds the first chunk whose
+//      rescaled chunk sum reaches target (the cumsum order matches the host's serial walk over
+//      the `WG_X` chunks); the workgroup then rescans that chunk in index order (contiguous
+//      sub-blocks summed, thread 0 picks the crossing sub-block, its owner pins the exact
+//      element).
+//
+// The rescale-by-exp(m_c - m) step changes the rounding of Z and of the per-chunk cumsums
+// relative to the old three-pass scan (which summed each chunk's exp(z - m) directly at the global
+// max), so a draw landing within a rounding error of a CDF boundary can move.
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_KHR_shader_subgroup_arithmetic : require
 
@@ -36,12 +40,15 @@ layout(binding = 1) readonly buffer UB { float u[]; };        // [rows] host-dra
 layout(binding = 2) writeonly buffer AB { uint argmax_id[]; };  // [rows]
 layout(binding = 3) writeonly buffer EB { float entropy[]; };   // [rows]
 layout(binding = 4) writeonly buffer SB { uint sampled_id[]; }; // [rows]
+layout(binding = 5) writeonly buffer MB { float max_z[]; };     // [rows] row max of z
+layout(binding = 6) writeonly buffer ZB { float z_sum[]; };     // [rows] row Z = sum exp(z - max)
 
-shared float sval[WG_X];
-shared uint sidx[WG_X];
-shared float part[P_WARPS];
+shared float chunk_m[WG_X];
+shared float chunk_z[WG_X];
+shared float chunk_s[WG_X];
+shared uint chunk_i[WG_X];
 shared float sh_m;
-shared float sh_zsum;
+shared float sh_target;
 shared uint sh_sel;
 shared float sh_running;
 
@@ -51,82 +58,114 @@ void main() {
     uint dim = pc.dim;
     uint base = row * dim;
     float temp_inv = pc.temp_inv;
+    uint csz = (dim + WG_X - 1u) / WG_X;
 
-    // ── Pass 1: argmax over z = raw*temp_inv (strided scan + shared-memory tree reduce, matching
-    // `argmax.comp`'s tie-break) ─────────────────────────────────────────────────────────────
-    float best = -1e30; // sentinel below any real logit (matches argmax.comp)
-    uint bi = 0u;
-    for (uint i = t; i < dim; i += P_WG_X) {
-        float z = logits[base + i] * temp_inv;
-        if (z > best) { best = z; bi = i; }
-    }
-    sval[t] = best;
-    sidx[t] = bi;
-    barrier();
-    for (uint s = P_WG_X >> 1u; s > 0u; s >>= 1u) {
-        // Lower-index-wins tie-break, matching argmax.comp + the host's first-maximum argmax.
-        if (t < s
-            && (sval[t + s] > sval[t] || (sval[t + s] == sval[t] && sidx[t + s] < sidx[t]))) {
-            sval[t] = sval[t + s];
-            sidx[t] = sidx[t + s];
+    // ── Pass 1: one coalesced scan over the `WG_X` contiguous chunks ─────────────────────────
+    // Each warp owns `P_SG` chunks: lane l strides a chunk by the subgroup width, so the warp's
+    // loads are contiguous and coalesced, and the chunk's online (max, sum_e, sum_ez) and
+    // lowest-index argmax are reduced across the subgroup. Chunk index c = iter*P_WARPS + warp
+    // keeps the shared arrays in vocab (chunk) order for the CDF walk below.
+    uint warp = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    for (uint iter = 0u; iter < P_SG; iter++) {
+        uint c = iter * P_WARPS + warp;
+        uint cc0 = min(c * csz, dim);
+        uint cc1 = min(cc0 + csz, dim);
+        uint start = cc0 + lane;
+        float lmc = -1e30; // sentinel below any real logit (matches argmax.comp)
+        float lzc = 0.0;
+        float lsz = 0.0;
+        uint lci = (start < cc1) ? start : dim;
+        for (uint i = start; i < cc1; i += P_SG) {
+            float z = logits[base + i] * temp_inv;
+            if (z > lmc) {
+                float d = lmc - z; // shift from the old lane max to this one; <= 0
+                float scale = exp(d); // 0 on the first logit; rescales the old sums
+                float zold = lzc;
+                lzc = zold * scale + 1.0;
+                lsz = scale * (lsz + d * zold);
+                lmc = z;
+                lci = i;
+            } else {
+                float e = exp(z - lmc);
+                lzc += e;
+                lsz += e * (z - lmc);
+            }
         }
-        barrier();
+        float M = subgroupMax(lmc);
+        uint cand = (lmc == M) ? lci : 0xFFFFFFFFu;
+        uint best = subgroupMin(cand);
+        float zs = 0.0;
+        float ss = 0.0;
+        if (lzc > 0.0) {
+            float d = lmc - M;
+            float scale = exp(d);
+            zs = scale * lzc;
+            ss = scale * (lsz + d * lzc);
+        }
+        float cz = subgroupAdd(zs);
+        float cs = subgroupAdd(ss);
+        if (lane == 0u) {
+            chunk_m[c] = M;
+            chunk_i[c] = best;
+            chunk_z[c] = cz;
+            chunk_s[c] = cs;
+        }
     }
+    barrier();
+
+    // ── Combine: row max + lowest-index argmax over the chunks ───────────────────────────────
     if (t == 0u) {
-        sh_m = sval[0];
-        argmax_id[row] = sidx[0];
+        float m = -1e30;
+        uint ai = dim;
+        for (uint c = 0u; c < WG_X; c++) {
+            float cm = chunk_m[c];
+            uint ci = chunk_i[c];
+            if (cm > m || (cm == m && ci < ai)) {
+                m = cm;
+                ai = ci;
+            }
+        }
+        sh_m = m;
+        argmax_id[row] = ai;
     }
     barrier();
     float m = sh_m;
 
-    // ── Pass 2: Z = sum(e_i), S = sum(e_i*(z_i-m)) — order-independent, subgroup-reduced ──────
-    float sum_e = 0.0;
-    float sum_ez = 0.0;
-    for (uint i = t; i < dim; i += P_WG_X) {
-        float z = logits[base + i] * temp_inv;
-        float e = exp(z - m);
-        sum_e += e;
-        sum_ez += e * (z - m);
+    // Rescale each chunk's sums to the row max; an empty chunk contributes nothing (zc == 0).
+    float cz = 0.0;
+    float cs = 0.0;
+    {
+        float zc = chunk_z[t];
+        if (zc > 0.0) {
+            float d = chunk_m[t] - m;
+            float scale = exp(d);
+            cz = scale * zc;
+            cs = scale * (chunk_s[t] + d * zc);
+        }
     }
-    sum_e = subgroupAdd(sum_e);
-    if (subgroupElect()) { part[gl_SubgroupID] = sum_e; }
+    chunk_z[t] = cz; // reused as the scaled chunk contribution to Z (the CDF walk's chunk sum)
+    chunk_s[t] = cs; // scaled chunk contribution to S
     barrier();
-    float tot_e = 0.0;
-    for (uint s = 0u; s < P_WARPS; s++) { tot_e += part[s]; }
-    barrier(); // every thread read part[] for tot_e before it's reused below
 
-    sum_ez = subgroupAdd(sum_ez);
-    if (subgroupElect()) { part[gl_SubgroupID] = sum_ez; }
-    barrier();
-    float tot_ez = 0.0;
-    for (uint s = 0u; s < P_WARPS; s++) { tot_ez += part[s]; }
-
+    // ── Row totals + CDF chunk choice (fixed chunk order) ───────────────────────────────────
     if (t == 0u) {
-        sh_zsum = tot_e;
-        entropy[row] = log(tot_e) - tot_ez / tot_e;
-    }
-    barrier();
-    float zs = sh_zsum;
-
-    // ── Pass 3: forward CDF inversion in vocab order — target = u[row]*zs ─────────────────────
-    uint csz = (dim + P_WG_X - 1u) / P_WG_X;
-    uint c0 = min(t * csz, dim);
-    uint c1 = min(c0 + csz, dim);
-    float local_sum = 0.0;
-    for (uint i = c0; i < c1; i++) {
-        float z = logits[base + i] * temp_inv;
-        local_sum += exp(z - m);
-    }
-    sval[t] = local_sum; // reuse the shared array — pass 1's contents are long since consumed
-    barrier();
-
-    float target = u[row] * zs;
-    if (t == 0u) {
+        float ztot = 0.0;
+        float stot = 0.0;
+        for (uint b = 0u; b < WG_X; b++) {
+            ztot += chunk_z[b];
+            stot += chunk_s[b];
+        }
+        entropy[row] = log(ztot) - stot / ztot;
+        max_z[row] = m;
+        z_sum[row] = ztot;
+        float target = u[row] * ztot;
+        sh_target = target;
         float running = 0.0;
-        uint sel = P_WG_X; // sentinel: no chunk reached target -> fall back to dim - 1u
+        uint sel = WG_X; // sentinel: no chunk reached target -> fall back to dim - 1u
         float sel_running = 0.0;
-        for (uint b = 0u; b < P_WG_X; b++) {
-            float nxt = running + sval[b];
+        for (uint b = 0u; b < WG_X; b++) {
+            float nxt = running + chunk_z[b];
             if (nxt >= target) {
                 sel = b;
                 sel_running = running;
@@ -136,27 +175,89 @@ void main() {
         }
         sh_sel = sel;
         sh_running = sel_running;
-        if (sel == P_WG_X) {
+        if (sel == WG_X) {
             sampled_id[row] = dim - 1u;
         }
     }
     barrier();
     uint sel = sh_sel;
     float base_cum = sh_running;
+    if (sel == WG_X) {
+        return;
+    }
 
-    if (t == sel) {
+    // ── Pass 2: rescan ONLY the selected chunk, in index order, across all threads ───────────
+    // Thread t sums its contiguous sub-block of the chunk; thread 0 walks the sub-block sums to
+    // find the crossing sub-block, then its owner thread pins the exact element.
+    uint c0 = sel * csz;
+    uint c1 = min(c0 + csz, dim);
+    uint bs = (csz + WG_X - 1u) / WG_X;
+    uint b0 = min(c0 + t * bs, c1);
+    uint b1 = min(b0 + bs, c1);
+    float local = 0.0;
+    for (uint i = b0; i < b1; i++) {
+        float z = logits[base + i] * temp_inv;
+        local += exp(z - m);
+    }
+    chunk_z[t] = local; // reuse the chunk array for the sub-block sums
+    barrier();
+
+    if (t == 0u) {
+        float target = sh_target;
+        float run = 0.0;
+        uint sub = WG_X;
+        float sub_base = base_cum;
+        uint last = WG_X;
+        float last_base = base_cum;
+        for (uint b = 0u; b < WG_X; b++) {
+            float nxt = run + chunk_z[b];
+            if (chunk_z[b] > 0.0) {
+                last = b;
+                last_base = base_cum + run;
+            }
+            if (base_cum + nxt >= target) {
+                sub = b;
+                sub_base = base_cum + run;
+                break;
+            }
+            run = nxt;
+        }
+        if (sub == WG_X && last != WG_X) {
+            // The sub-block sums are re-summed directly while the chunk total came from the
+            // rescaled online reduction, so rounding can leave `target` just past the last
+            // sub-block; fall back inside the selected chunk to its last nonzero sub-block so the
+            // owner lands on the chunk's last nonzero-probability token.
+            sub = last;
+            sub_base = last_base;
+        }
+        sh_sel = sub;
+        sh_running = sub_base;
+        if (sub == WG_X) {
+            sampled_id[row] = dim - 1u;
+        }
+    }
+    barrier();
+    uint sub = sh_sel;
+    if (sub == WG_X) {
+        return;
+    }
+    float sub_base = sh_running;
+    if (t == sub) {
+        uint sb0 = min(c0 + sub * bs, c1);
+        uint sb1 = min(sb0 + bs, c1);
+        float target = sh_target;
         float cum = 0.0;
-        // Fallback within the selected chunk: if a driver ever reassociates `cum` below
-        // `sval[sel]`, land on the chunk's last nonzero-probability token rather than `dim - 1u`.
-        uint chosen = c0;
-        for (uint i = c0; i < c1; i++) {
+        // Fallback within the sub-block: if a driver ever reassociates `cum` below the
+        // sub-block's sum, land on its last nonzero-probability token rather than `dim - 1u`.
+        uint chosen = sb0;
+        for (uint i = sb0; i < sb1; i++) {
             float z = logits[base + i] * temp_inv;
             float e = exp(z - m);
             cum += e;
             if (e > 0.0) {
                 chosen = i;
             }
-            if (base_cum + cum >= target) {
+            if (sub_base + cum >= target) {
                 chosen = i;
                 break;
             }

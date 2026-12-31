@@ -614,9 +614,16 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             dst_argmax,
             dst_entropy,
             dst_sampled,
+            dst_max,
+            dst_z,
             rows: _,
             n: _,
-        } => vec![x, draws, dst_argmax, dst_entropy, dst_sampled],
+        } => {
+            let mut v = vec![x, draws, dst_argmax, dst_entropy, dst_sampled];
+            v.extend(dst_max);
+            v.extend(dst_z);
+            v
+        }
         Op::EmbedGather {
             ids,
             table,
@@ -1375,6 +1382,8 @@ fn every_op() -> Vec<Op> {
             dst_argmax: t(),
             dst_entropy: t(),
             dst_sampled: t(),
+            dst_max: Some(t()),
+            dst_z: Some(t()),
             rows: 0,
             n: 0,
         },
@@ -2072,24 +2081,43 @@ fn a_bad_eb_sample_geometry_is_refused() {
     let wrong = g.input(TensorDesc::new(vec![4], DType::F16));
     let out = g.output(f32d(3));
     let short_out = g.output(f32d(2));
-    let op = |draws, dst_sampled, rows, n| Op::EbSample {
+    let op = |draws, dst_sampled, max, z, rows, n| Op::EbSample {
         x,
         draws,
         dst_argmax: out,
         dst_entropy: out,
         dst_sampled,
+        dst_max: max,
+        dst_z: z,
         rows,
         n,
     };
-    assert_eq!(check_eb_sample(&g, &op(draws, out, 3, 8)), Ok(()));
+    assert_eq!(
+        check_eb_sample(&g, &op(draws, out, Some(out), Some(out), 3, 8)),
+        Ok(())
+    );
     for (bad, want) in [
-        (op(draws, out, 0, 8), "is empty"),
-        (op(draws, out, 3, 0), "is empty"),
-        (op(draws, out, 3, 9), "x holds 24 values"),
-        (op(short_draws, out, 3, 8), "draws holds 3 values"),
-        (op(draws, short_out, 3, 8), "dst_sampled holds 2 values"),
-        (op(wrong, out, 3, 8), "draws must be F32"),
-        (op(computed, out, 3, 8), "must be a graph input"),
+        (op(draws, out, None, None, 0, 8), "is empty"),
+        (op(draws, out, None, None, 3, 0), "is empty"),
+        (op(draws, out, None, None, 3, 9), "x holds 24 values"),
+        (
+            op(short_draws, out, None, None, 3, 8),
+            "draws holds 3 values",
+        ),
+        (
+            op(draws, short_out, None, None, 3, 8),
+            "dst_sampled holds 2 values",
+        ),
+        (
+            op(draws, out, Some(short_out), None, 3, 8),
+            "dst_max holds 2 values",
+        ),
+        (
+            op(draws, out, None, Some(short_out), 3, 8),
+            "dst_z holds 2 values",
+        ),
+        (op(wrong, out, None, None, 3, 8), "draws must be F32"),
+        (op(computed, out, None, None, 3, 8), "must be a graph input"),
     ] {
         let err = check_eb_sample(&g, &bad).expect_err(want);
         assert!(err.contains(want), "{want:?} missing from: {err}");

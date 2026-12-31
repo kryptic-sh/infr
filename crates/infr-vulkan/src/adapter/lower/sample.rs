@@ -134,7 +134,11 @@ pub(in crate::adapter) fn sample(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
 pub(in crate::adapter) fn eb_sample(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
     let r = cx.resolver();
     let LowerCtx {
-        be_, rec, graph, ..
+        be_,
+        rec,
+        graph,
+        pool,
+        ..
     } = cx;
     infr_core::graph::check_eb_sample(graph, op).map_err(|e| be(format!("vulkan {e}")))?;
     let Op::EbSample {
@@ -143,6 +147,8 @@ pub(in crate::adapter) fn eb_sample(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
         dst_argmax,
         dst_entropy,
         dst_sampled,
+        dst_max,
+        dst_z,
         rows,
         n,
     } = op
@@ -154,12 +160,30 @@ pub(in crate::adapter) fn eb_sample(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
     // value behind the draws is read here, on the host.
     let draws = r(*draws)?;
     let temp_inv = read_f32_at(be_, draws, rows)?;
+    let dummy_max = match dst_max {
+        Some(_) => None,
+        None => Some(pooled(pool, be_, "eb_max_dummy", rows * 4)?),
+    };
+    let dummy_z = match dst_z {
+        Some(_) => None,
+        None => Some(pooled(pool, be_, "eb_z_dummy", rows * 4)?),
+    };
+    let max_out: &dyn Buffer = match dst_max {
+        Some(id) => r(*id)?,
+        None => pool[&dummy_max.expect("pooled above")].as_ref(),
+    };
+    let z_out: &dyn Buffer = match dst_z {
+        Some(id) => r(*id)?,
+        None => pool[&dummy_z.expect("pooled above")].as_ref(),
+    };
     rec.dg_eb_sample(
         r(*x)?,
         draws,
         r(*dst_argmax)?,
         r(*dst_entropy)?,
         r(*dst_sampled)?,
+        max_out,
+        z_out,
         rows,
         *n as usize,
         temp_inv,

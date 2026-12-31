@@ -1120,6 +1120,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Metal split-KV decode attention for `f16` `head_dim = 256`**
+  (`attnvec_split_f16kv_hd256`, `attnvec_dyn_split_f16kv_hd256`,
+  `attnvec_split_reduce_f32`): splits 32-key blocks across
+  `(32 / n_head).clamp(2, 32)` threadgroups per head for `1 <= n_head <= 8`,
+  `window == 0 || >= 2048` (`gemma-3-1b` `tg128@d32768`: `+23.8%`,
+  `Qwen3.5-0.8B`: `+23.1%` on M3 Pro) (#234).
 - **DiffusionGemma session start on the GPU (`embed_transpose`)**: the first
   step builds `sc_embT` from the resident Q6_K `token_embd` on the card through
   a dequant-and-transpose kernel, and the canvas rows are gathered in the

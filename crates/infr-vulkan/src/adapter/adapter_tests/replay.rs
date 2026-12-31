@@ -605,6 +605,18 @@ fn a_negative_decode_position_is_refused() {
 /// Rows of the KV cache the decodes of [`decode_over_a_short_cache`] read.
 const SHORT_ROWS: usize = 3;
 
+/// Give the cache that keeps `g`'s pace one of `step_ms` a step, measured over one row, in place of
+/// what this host happened to time.
+fn set_pace(g: &Graph, b: &Bindings, step_ms: u64) {
+    let cache = crate::adapter::replay::paced_cache(g).expect("a cache that keeps a pace");
+    let cache = b.get(cache).expect("a bound cache");
+    let cache = crate::buffer::as_vk_buf(cache).expect("this backend's buffer");
+    cache.pace.set(crate::pacing::Pace {
+        step_ns: step_ms * 1_000_000,
+        depth: 1,
+    });
+}
+
 /// A backend with `edit` applied to its Vulkan config, and a decode over [`SHORT_ROWS`] KV rows,
 /// attending under `attend`, that ends in an argmax: `body` gets the backend, the graph, its
 /// bindings and the positions setter.
@@ -833,7 +845,6 @@ fn the_pace_is_kept_with_the_first_cache_an_attention_reads() {
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
 fn a_chain_is_bounded_by_the_pace_of_its_own_cache() {
-    use crate::pacing::Pace;
     decode_over_a_short_cache(
         AttnMask::Causal,
         |_| (),
@@ -860,12 +871,7 @@ fn a_chain_is_bounded_by_the_pace_of_its_own_cache() {
                     .pace
                     .get()
             };
-            let set = |ms: u64| {
-                let buf = b.get(k).expect("a bound cache");
-                let step_ns = ms * 1_000_000;
-                let buf = buf.as_any().downcast_ref::<crate::VkBuffer>().unwrap();
-                buf.pace.set(Pace { step_ns, depth: 1 });
-            };
+            let set = |ms: u64| set_pace(g, b, ms);
             // The ids a chain of `n` from position 0 gives, after `ms` a step was measured.
             let chain = |ms: Option<u64>, n: usize| {
                 let plan = be_.compile(g).unwrap();
@@ -985,16 +991,7 @@ fn a_chain_hands_over_to_a_single_replay() {
                 at(0);
                 let single = || be_.execute(plan.as_ref(), b).unwrap();
                 if chained {
-                    for op in &g.ops {
-                        if let Op::Attention { k_cache, .. } = op {
-                            let cache = b.get(*k_cache).expect("a bound cache");
-                            let cache = crate::buffer::as_vk_buf(cache).unwrap();
-                            cache.pace.set(crate::pacing::Pace {
-                                step_ns: 1_000_000,
-                                depth: 1,
-                            });
-                        }
-                    }
+                    set_pace(g, b, 1);
                     let ids = be_.execute_chain(plan.as_ref(), b, positions - 1).unwrap();
                     assert_eq!(ids.map(|ids| ids.len()), Some(positions - 1));
                 } else {
@@ -1053,6 +1050,8 @@ fn a_replay_past_the_kv_cache_is_refused() {
             let plan = be_.compile(g).unwrap();
             be_.execute(plan.as_ref(), bindings)
                 .expect("within the cache");
+            // A slow step would cut the chain to one that fits.
+            set_pace(g, bindings, 1);
             refused(be_.execute_chain(plan.as_ref(), bindings, SHORT_ROWS), PAST);
             be_.execute_chain(plan.as_ref(), bindings, SHORT_ROWS - 1)
                 .expect("a chain to the last row")

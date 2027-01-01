@@ -1169,6 +1169,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Vulkan `native_gemm_mmq_wide` gains a `Q5_K` arm** — the wide-tile MMQ
+  prefill GEMM now covers `Q5_K` (builds `native_gemm_mmq_wide_q5k_128x64`,
+  `_128x64_lo`, `_128x64_lo_joint`, `_128x128` and `_128x128_lo`), selected
+  beside `Q4_K`/`Q6_K` at `in_f % 64 == 0` and `w_off % 256 == 0`, so a `Q5_K`
+  dense `Linear` no longer falls to the 64x64 `native_gemm_mmq_q5k` tile where
+  `gemm.mmq_wide` is on; bit-identical to the 64x64 tile on the four shapes ×
+  three builds tested on RADV (#246).
 - **Metal `DEC16_Q5_0`/`Q5_1`/`Q4_0`/`Q4_1` decode:** replaced the `bi & 1u`
   branch and `hi4` ternary with branch-free shifts, unrolled the 8-iteration
   loop, and folded the `-16`/`-8` offset into a single exact f32 FMA (only the

@@ -187,7 +187,7 @@ table.
   repeated-forward reuse, interleaved direct-bound graph reuse, and growing-size
   eviction — and `crates/infr-metal/tests/parity/attention.rs` — `kv_len < 512`
   vs `>= 512` routing assertions) run in `ci.yml`'s macOS job with
-  `--include-ignored` on push; M3 Max confirmation pending on `#224`.
+  `--include-ignored` on push, and were confirmed on the M3 Max through `#224`.
 
 ### S4d — Float-staged split-K cooperative F16 GEMM (`linear_f16_cmm_ks`) for deep-K `sc_embT` _(implemented)_
 
@@ -255,8 +255,8 @@ table.
   the split fallback for a cache without the rows past `kv_len`; f16-exact Q at
   a `1e-4` tolerance) and the bidirectional case of
   `attention_prefill_flash_masked_nonfinite_v` — and the existing causal flash
-  parity tests run only in `ci.yml`'s macOS job (`--include-ignored`); not yet
-  observed. M3 Max confirmation pending on `#224`.
+  parity tests run in `ci.yml`'s macOS job (`--include-ignored`) and were
+  confirmed on the M3 Max through `#224`.
 
 ### S5 — One-read `dg_eb_sample` and row `max`/`Z` statistics (Vulkan S2 port) _(implemented)_
 
@@ -316,8 +316,9 @@ table.
   (`gpu_seam_tolerance_synthetic_diffusion_gemma`,
   `gpu_seam_tolerance_synthetic_diffusion_gemma_exp_sparse_sc`,
   `synthetic_diffusion_gemma_emulated_gate_and_refcache_query`: 3 passed). The
-  MSL compile and GPU paths run only on macOS CI and are not yet observed here:
-  `eb_sample_matches_cpu`, `dg_eb_sample_holds_near_ties_and_chunk_boundaries`,
+  MSL compile and GPU paths run in `ci.yml`'s macOS job, and the real-model runs
+  on the M3 Max in `#224` exercise the same path: `eb_sample_matches_cpu`,
+  `dg_eb_sample_holds_near_ties_and_chunk_boundaries`,
   `eb_sample_writes_the_row_max_and_z_statistics`, the unit tests
   `dg_eb_sample_msl_entrypoint_present`,
   `eb_sample_tier_requires_256_threads_and_32_lane_simdgroups` and
@@ -326,5 +327,4 @@ table.
   host-fallback branch otherwise runs only when the pipeline is missing, its cap
   is under 256 or its simdgroup width is not 32; its row loop is exercised
   through `eb_sample_host_rows` by
-  `eb_sample_host_fallback_writes_the_stats_too` (macOS unit test, not yet
-  observed here). M3 Max confirmation pending on `#224`.
+  `eb_sample_host_fallback_writes_the_stats_too`.

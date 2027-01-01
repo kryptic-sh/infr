@@ -1,22 +1,22 @@
-# DiffusionGemma has never run on an Apple GPU
+# DiffusionGemma on a Mac that only just holds the 26B is untested
 
-2026-11-10.
+2026-11-10, last updated 2027-01-02.
 
-Blocked on a Mac that can hold the model.
+The 26B `Q4_K_M` file has run on Metal since 2026-12-30: the reporter of #224
+ran `infr run --dev metal` and repeated `infr bench --dev metal` runs on an M3
+Max (96 GB). The latest, at `63cba91`, gave `pp1` 53.5 t/s, `gen128` 5.5 t/s (48
+steps), in-step parallel 528.3 t/s, setup 2.30 s and a device total of 26.4 s
+over 60,803 dispatches. The denoise path, `dg_eb_sample`, the grouped `cmm_id`
+MoE and the canvas attention kernels are all exercised on a real Apple GPU by
+those runs.
 
-The Metal denoise path is built (including `head_dim = 512` bidirectional and
-causal split-KV attention for Gemma 4 global layers via
-`attention_canvas_hd512_*` / `attnsplit_hd512_*`), and CI's `macos` job checks
-its kernels against the CPU. No real model has run. To do on a Mac:
+What they do not cover is a Mac that only just holds the model. `weight_buf`
+dequant-caches `sc_embT` to f32 once per session (about twice its f16 size), so
+on a smaller Mac its "would exceed the GPU working set" refusal must be told
+from a wrong result.
 
-- `infr run --dev metal <gguf>`: coherent text over several self-conditioned
-  steps. This is the first dispatch of `softmax_wide_f32` and of `sc_embT`'s f32
-  `Linear` at the real `[canvas, vocab]` shape.
-- `infr bench --dev metal <gguf> -p 128 -n 256`, beside Vulkan on the same
-  machine. Canvas attention always takes the split-KV kernel, so the first
-  figure is a lower bound.
-- On a small machine, tell `weight_buf`'s "would exceed the GPU working set"
-  (`sc_embT` is cached as f32, about twice its f16 size) from a wrong result.
+To close it: one `infr run --dev metal <gguf>` and
+`infr bench --dev metal <gguf> -p 128 -n 256` on a Mac whose unified memory only
+just holds the 26B, reporting which happened — the working-set refusal or a run.
 
-Its experts run on the host; the device path is
-[metal-parity-through-ci](../plan/metal-parity-through-ci.md) S14.
+Related: #224, `docs/models/diffusion-gemma.md`.

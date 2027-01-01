@@ -16,9 +16,12 @@ last recorded figure (1.15×, 1228 vs 1059–1074 tok/s) is in
 `perf/devices/rx7900xtx-radv.md` at `881e8c5b^`; the current device page no
 longer carries one.
 
-Metal (Phase D) is built and its kernels are exercised by the macOS CI job's
-`infr-metal` parity suite, but no real DG model has run on an Apple GPU, and
-DG's fused MoE shape still takes Metal's host path. Both are open in
+Metal (Phase D) is built and has run the real 26B `Q4_K_M` file on an M3 Max (96
+GB) since 2026-12-30, from the reporter of issue
+[#224](https://github.com/kryptic-sh/infr/issues/224): `infr bench --dev metal`
+at `63cba91` gave `pp1` 53.5 t/s, `gen128` 5.5 t/s, 48 steps, in-step parallel
+528.3 t/s and a device total of 26.4 s over 60,803 dispatches. A Mac that only
+just holds the model is untested:
 [`metal-diffusion-gemma-unvalidated`](../backlog/metal-diffusion-gemma-unvalidated.md).
 
 Block text-diffusion MoE on a **Gemma-4 backbone**. Reference implementation:
@@ -488,24 +491,25 @@ the `.metal` shaders; that takes a Metal device (CI's macOS job, or a Mac).
   (`policy::prefer_canvas_flash2`) take `attnflash2_canvas_f16kv_hd256` instead:
   the cooperative flash kernel's body with the bidirectional per-row range,
   ALiBi bias and sinks.
-- **Self-conditioning** (`gpu_sc`, Phase B): widened from Vulkan-only to
-  `matches!(be.name(), "vulkan" | "metal")` — verified by reading, not running:
-  `softmax_wide_f32` is a plain grid-stride loop over `(rows, dim)` with no
-  shape restriction (handles the `[256, vocab]` shape unmodified), and
-  `sc_embT`'s `DType::F16` weight already flows through Metal's existing
+- **Self-conditioning** (`gpu_sc`, Phase B): enabled on Metal as well as Vulkan
+  and run on the M3 Max (`#224`): `softmax_wide_f32` is a plain grid-stride loop
+  over `(rows, dim)` with no shape restriction (handles the `[256, vocab]` shape
+  unmodified), and `sc_embT`'s `DType::F16` weight flows through Metal's
   non-quant `Linear` path (`weight_buf` + `linear_f32`) — functionally correct,
   though not a native f16 GEMV: `weight_buf` dequant-caches the whole
   `[n_embd, n_vocab]` weight to f32 once per session (~2x the f16 footprint).
-- **Batched MoE**: NOT built — too large to write blind. Metal's device MoE path
-  requires separate gate/up banks and no down scale (`moe_ffn_on_device` in
-  `exec.rs`), so DG's fused `gate_up_exps` + `ffn_down_exps.scale` falls to the
-  host path
-  ([`metal-diffusion-gemma-unvalidated`](../backlog/metal-diffusion-gemma-unvalidated.md)).
+  The fused self-conditioning softmax (`Op::SoftmaxLinear`) is not ported —
+  Metal keeps the split `Op::Softmax` + `Op::Linear`
+  ([`metal-s4-fused-softmax-and-softcap`](../backlog/metal-s4-fused-softmax-and-softcap.md)).
+- **Batched MoE**: on the device since S4a's grouped `cmm_id` MoE
+  (`exec/moe.rs`), which runs DG's fused `gate_up_exps` + `ffn_down_exps.scale`
+  ([`metal-diffusion-gemma-perf`](../plan/metal-diffusion-gemma-perf.md)).
 
 The kernel-level checks (MSL compile, the `attention_canvas_split*` parity
 tests, `kernel_names`) run in the macOS CI job
-(`cargo test -p infr-metal -- --include-ignored`). The checks that need a real
-DG model on an Apple GPU are in
+(`cargo test -p infr-metal -- --include-ignored`). The real-model runs are the
+M3 Max benches on `#224`; what they leave open (a Mac that only just holds the
+model) is in
 [`metal-diffusion-gemma-unvalidated`](../backlog/metal-diffusion-gemma-unvalidated.md).
 
 ## Oracle reference outputs (CPU, greedy `-s 42 --temp 0`, captured 2026-07-05)

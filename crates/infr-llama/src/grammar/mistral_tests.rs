@@ -55,7 +55,7 @@ fn a_forced_call_is_the_name_the_marker_and_the_arguments() {
     let (tok, vocab, eos, tools_of) = constrainer();
     let forced = |choice| {
         tools_of
-            .constraint(&tok, vocab, &eos, Some(&tools()), Some(&choice))
+            .constraint(&tok, vocab, &eos, Some(&tools()), Some(&choice), false)
             .unwrap()
             .expect("forced")
     };
@@ -141,6 +141,7 @@ fn a_call_id_is_nine_characters_before_the_arguments() {
                 &eos,
                 Some(&tools()),
                 Some(&ToolChoice::Required),
+                false,
             )
             .unwrap()
             .expect("forced");
@@ -177,7 +178,14 @@ fn what_the_grammar_takes_reads_back_as_the_call() {
             let tools = json!([{"type": "function", "function": function}]);
             let grammar = || {
                 tools_of
-                    .constraint(&tok, vocab, &eos, Some(&tools), Some(&ToolChoice::Required))
+                    .constraint(
+                        &tok,
+                        vocab,
+                        &eos,
+                        Some(&tools),
+                        Some(&ToolChoice::Required),
+                        false,
+                    )
                     .unwrap()
                     .expect("forced")
             };
@@ -224,7 +232,14 @@ fn a_tool_that_cannot_be_called_is_refused_naming_the_tools() {
     ] {
         let tools = json!([{"type": "function", "function": function}]);
         let refused = tools_of
-            .constraint(&tok, vocab, &eos, Some(&tools), Some(&ToolChoice::Required))
+            .constraint(
+                &tok,
+                vocab,
+                &eos,
+                Some(&tools),
+                Some(&ToolChoice::Required),
+                false,
+            )
             .err()
             .unwrap_or_else(|| panic!("{function} was taken"));
         let why = refused.downcast_ref::<GrammarRejected>();

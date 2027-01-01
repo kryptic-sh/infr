@@ -291,15 +291,24 @@ impl OaiRenderer {
     }
 
     /// Build the FORCED tool-call grammar constraint for this model's tokenizer (see
-    /// [`crate::grammar::ToolConstrainer`]); `None` for auto/none/absent tool_choice.
+    /// [`crate::grammar::ToolConstrainer`]); `None` for auto/none/absent tool_choice. One call at
+    /// most when `single_tool_call` is true (`parallel_tool_calls: false`), else as many as the
+    /// format writes in one block.
     pub fn tool_constraint(
         &self,
         tools: Option<&serde_json::Value>,
         tool_choice: Option<&infr_chat::ToolChoice>,
+        single_tool_call: bool,
     ) -> Result<Option<crate::grammar::Constraint>> {
         let vocab = self.tokenizer.vocab_size();
-        self.tools
-            .constraint(&self.tokenizer, vocab, &self.eos_ids, tools, tool_choice)
+        self.tools.constraint(
+            &self.tokenizer,
+            vocab,
+            &self.eos_ids,
+            tools,
+            tool_choice,
+            single_tool_call,
+        )
     }
 
     /// The `response_format` constraint for this model's tokenizer: a JSON value matching
@@ -800,7 +809,7 @@ mod tests {
             }
         }]);
         let tool = renderer2
-            .tool_constraint(Some(&tools), Some(&infr_chat::ToolChoice::Required))
+            .tool_constraint(Some(&tools), Some(&infr_chat::ToolChoice::Required), false)
             .expect("tool_constraint")
             .expect("required forces a constraint");
         for id in [eos_id, im_end_id, eot_id] {

@@ -4,11 +4,16 @@
 /// call tools and it did — calls, parsed once the reply ends. The grammar admits exactly those two
 /// shapes, so the first non-blank text decides which one this is.
 ///
-/// Deliberately not `ChatStream`: its reasoning markers and bare-JSON call detection would misread
-/// a JSON answer that contains the text `<think>`, or happens to be shaped like a call.
+/// A reply whose markers are its protocol goes through its [`infr_chat::ChatStream`] and no marker
+/// reaches content: harmony's and Cohere2MoE's, when the request offered callable tools (with none,
+/// either one's `response_format` reply is bare JSON, its block opener primed in the prompt, and
+/// is read here as content like any other). Every other reply is plain text, or plain JSON beside a
+/// marked call block: that is read here, deliberately not through `ChatStream`, whose reasoning
+/// markers and bare-JSON call detection would misread a JSON answer that contains the text
+/// `<think>`, or happens to be shaped like a call.
 pub(super) struct ConstrainedReply {
-    /// Reads a harmony reply that may be calls, whose every message has a header.
-    harmony: Option<(infr_chat::ChatStream, bool)>,
+    /// Reads a reply whose markers are its protocol, with whether it has made a call yet.
+    marked: Option<(infr_chat::ChatStream, bool)>,
     /// `None` until the reply's first non-blank text decides; then whether it is calls. Decided
     /// from the start when the grammar has no call branch.
     calls: Option<bool>,
@@ -28,14 +33,17 @@ impl ConstrainedReply {
         tools: Option<infr_chat::ToolSchemas>,
         format: infr_chat::OutputFormat,
     ) -> Self {
-        let harmony = tools
-            .clone()
-            .filter(|_| format == infr_chat::OutputFormat::Harmony);
+        let marked = tools.clone().filter(|_| {
+            matches!(
+                format,
+                infr_chat::OutputFormat::Harmony | infr_chat::OutputFormat::Cohere2Moe
+            )
+        });
         Self {
-            harmony: harmony.map(|tools| {
+            marked: marked.map(|tools| {
                 let mut stream = infr_chat::ChatStream::new(Some(tools.clone()), false, format)
                     .header_names(&tools);
-                // A grammar writes a call's arguments whole: none written is a reply cut short.
+                // A grammar writes a call whole: none written is a reply cut short.
                 stream.cut_short();
                 (stream, false)
             }),
@@ -47,6 +55,8 @@ impl ConstrainedReply {
         }
     }
 
+    /// Send one call at most. Enforced here for the replies this reads itself; the marked path
+    /// takes what its grammar allowed, which the request already limited to one call.
     pub(super) fn single_call(mut self, single: bool) -> Self {
         self.single_call = single;
         self
@@ -56,7 +66,7 @@ impl ConstrainedReply {
         if text.is_empty() {
             return;
         }
-        if let Some((stream, called)) = &mut self.harmony {
+        if let Some((stream, called)) = &mut self.marked {
             stream.push(text, &mut |d| {
                 *called |= matches!(d, infr_chat::Delta::ToolCall { .. });
                 on_delta(d);
@@ -84,7 +94,7 @@ impl ConstrainedReply {
     /// Send what is held. Returns whether tool calls were sent. A call block that does not parse
     /// (cut off by `max_tokens`) is sent as content, as an unforced reply's would be.
     pub(super) fn finish(mut self, on_delta: &mut dyn FnMut(infr_chat::Delta)) -> bool {
-        if let Some((stream, called)) = &mut self.harmony {
+        if let Some((stream, called)) = &mut self.marked {
             stream.finish(&mut |d| {
                 *called |= matches!(d, infr_chat::Delta::ToolCall { .. });
                 on_delta(d);

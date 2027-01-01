@@ -188,10 +188,33 @@ reasoning in `<|START_THINKING|>`…`<|END_THINKING|>`, then either text in
   [Mistral's](#mistrals-format) are, and no marker is part of anything sent.
   Piped `infr run` prints the reply's text, the markers left out.
 
-The format has no tool-call grammar yet: a forced `tool_choice` answers `400`
-naming `tool_choice`, and a `response_format` reply — with callable tools or
-without — answers `400` naming `response_format`. A free reply parses its calls
-as above.
+A forced `tool_choice` primes `<|START_ACTION|>` and constrains what follows it:
+a JSON array of `{"tool_call_id": …, "tool_name": NAME, "parameters": {…}}`
+objects and `<|END_ACTION|>`, one alternative per declared tool, its keys in
+that order (`tool_call_id` optional, a string or a number, `parameters` the
+tool's own schema) — the shape llama.cpp's `standard_json_tools` builds for the
+format. A forced `tool_choice`, `"required"` or a named function, writes one
+call, or several when `parallel_tool_calls` allows them, since the format's
+calls are one array in one block; the `response_format` calls branch is limited
+the same way. `response_format` primes `<|START_TEXT|>` and holds the reply to
+the answer's schema alone when no tool may be called; with callable tools the
+grammar writes the markers itself and admits either
+`<|START_TEXT|>{json}<|END_TEXT|>` or the action block, the model's choice. A
+tool name that is empty or holds a reserved noncharacter, and a `parameters`
+that admits no object, answer `400` naming `tools` where a grammar is built.
+
+Each of those grammars ends where the model has written the last token of its
+block (`<|END_TEXT|>`, `<|END_ACTION|>`, or the closing brace of the answer) and
+nothing more is allowed: generation stops there on the vocabulary's
+end-of-generation token, as it does at the end of every other format's grammar.
+Neither `<|END_TEXT|>` nor `<|END_OF_TURN_TOKEN|>` is in `EOG_TOKEN_TEXTS`
+(`infr-llama/src/eog.rs`), and neither was added there (decided 2027-01-01):
+`<|END_TEXT|>` is a terminal the grammar names by token id, never an EOG — a
+constrained reply ends there and accepts nothing after it, while a free reply is
+read leniently, its text block possibly followed by an action block, so stopping
+on `<|END_TEXT|>` would truncate one — and `<|END_OF_TURN_TOKEN|>` is never
+written under a constraint. A free reply ends on the GGUF's own `eos_token_id`,
+as llama.cpp's does.
 
 ## Chat templates
 
@@ -752,12 +775,11 @@ comes back with the call. A `response_format` reply is rendered the same way,
 because its grammar constrains the whole reply and does not model the reasoning
 markers. A forced prompt ends in the format's call opener (`<tool_call>`,
 [Mistral's](#mistrals-format) `[TOOL_CALLS]`, [harmony's](#harmony-format) call
-header, or [Cohere2MoE's](#cohere2moe-format) `<|START_ACTION|>`, whose format
-has no grammar yet and refuses a forced call), which on a template that prefills
-`<think>` would sit inside an unclosed reasoning block. Declined: letting the
-model reason first and constraining only what follows, as llama.cpp's server
-does, because that needs a per-template reasoning parser this crate does not
-have.
+header, or [Cohere2MoE's](#cohere2moe-format) `<|START_ACTION|>`), which on a
+template that prefills `<think>` would sit inside an unclosed reasoning block.
+Declined: letting the model reason first and constraining only what follows, as
+llama.cpp's server does, because that needs a per-template reasoning parser this
+crate does not have.
 
 A constrained reply whose grammar gets stuck, allowing no token while not
 accepting, is not a normal stop: a forced tool call and a `response_format`

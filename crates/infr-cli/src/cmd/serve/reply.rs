@@ -250,22 +250,25 @@ pub(super) fn reply_piece(
     }
 }
 
-/// The `(name, arguments JSON)` of the call a reply forced under `format` holds, `body` being what
-/// followed [`infr_chat::OutputFormat::call_primer`]; `None` when it holds no complete call.
-pub(super) fn forced_call(
+/// The `(name, arguments JSON)` of every call the reply forced under `format` holds, `body` being
+/// what followed [`infr_chat::OutputFormat::call_primer`]; empty when it holds no complete call.
+/// An action block of Cohere2MoE writes one call or, with `parallel_tool_calls`, several.
+pub(super) fn forced_calls(
     format: infr_chat::OutputFormat,
     body: &str,
     declared: &infr_chat::ToolSchemas,
-) -> Option<(String, String)> {
+) -> Vec<(String, String)> {
     match format {
-        infr_chat::OutputFormat::Tagged => forced_tool_call(body),
+        infr_chat::OutputFormat::Tagged => forced_tool_call(body).into_iter().collect(),
         infr_chat::OutputFormat::Mistral { .. }
         | infr_chat::OutputFormat::Harmony
         | infr_chat::OutputFormat::Cohere2Moe => {
             let reply = format!("{}{body}", format.call_opener());
             let (_, calls) = format.parse_calls(&reply, declared);
-            let call = calls.into_iter().next()?;
-            Some((call.name, serde_json::to_string(&call.arguments).ok()?))
+            calls
+                .into_iter()
+                .filter_map(|call| Some((call.name, serde_json::to_string(&call.arguments).ok()?)))
+                .collect()
         }
     }
 }
@@ -450,7 +453,8 @@ pub(super) fn run_prepared(
                     gstats.n_gen
                 ));
             }
-            let Some((name, arguments)) = forced_call(call_format, &body, &declared) else {
+            let calls = forced_calls(call_format, &body, &declared);
+            if calls.is_empty() {
                 // Cut short by the budget, a full context, the server's stop, a deadline or a
                 // hang-up: no call came out, and no partial text goes out in its place. Anything
                 // else is the grammar letting EOS through mid-call, which is the server's bug.
@@ -465,8 +469,10 @@ pub(super) fn run_prepared(
                     }
                 };
                 return Ok(chat_outcome(finish, &gstats, &req));
-            };
-            on_delta(infr_chat::Delta::ToolCall { name, arguments });
+            }
+            for (name, arguments) in calls {
+                on_delta(infr_chat::Delta::ToolCall { name, arguments });
+            }
             Ok(chat_outcome(infr_server::Finish::ToolCalls, &gstats, &req))
         }
         // Forced Responses API `custom` tool: raw `input` string generated directly (grammar-

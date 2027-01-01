@@ -1,6 +1,6 @@
 //! Serving a model that marks its calls, reasoning and text with Cohere2MoE's control tokens
 //! (North Code): its template, replies as the stream decodes them, each marker as its character,
-//! and the refusals this build has no grammar for.
+//! and the replies its grammars hold the model to.
 
 use super::*;
 use infr_chat::{Delta, Marker, OutputFormat};
@@ -144,58 +144,167 @@ fn a_forced_call_is_read_back_from_its_opener() {
         "[{{\"tool_call_id\": 0, \"tool_name\": \"get_weather\", \
          \"parameters\": {{\"city\": \"Oslo\"}}}}]{ACTION_END}"
     );
-    let (name, arguments) =
-        super::super::reply::forced_call(OutputFormat::Cohere2Moe, &body, &declared)
-            .expect("a call");
-    assert_eq!(name, "get_weather");
-    assert_eq!(arguments, r#"{"city":"Oslo"}"#);
+    let calls = super::super::reply::forced_calls(OutputFormat::Cohere2Moe, &body, &declared);
+    assert_eq!(
+        calls,
+        [("get_weather".to_owned(), r#"{"city":"Oslo"}"#.to_owned())]
+    );
     // The end marker is the end of the block: without it the body holds no call.
     let unterminated = body.trim_end_matches(ACTION_END);
     assert!(
-        super::super::reply::forced_call(OutputFormat::Cohere2Moe, unterminated, &declared)
-            .is_none()
+        super::super::reply::forced_calls(OutputFormat::Cohere2Moe, unterminated, &declared)
+            .is_empty()
     );
 }
 
-/// A forced `tool_choice` and a `response_format` reply, with callable tools or without, are
-/// refused: the format has no tool-call grammar yet.
+/// A forced call is primed with the action block's opener and read back from what follows it.
 #[test]
-fn a_constrained_reply_is_refused_for_having_no_grammar() {
-    let be = backend(&CALL);
-    let refused = run_chat(
+fn a_forced_call_is_primed_with_the_action_marker_and_read_back() {
+    let be = backend(&[
+        "[{\"tool_call_id\": \"0\", \"tool_name\": \"get_weather\", \
+         \"parameters\": {\"city\": \"Oslo\"}}]",
+        ACTION_END,
+    ]);
+    let (reasoning, content, calls, outcome) = read(
         &be,
-        &user_hi(),
         Some(&weather_tools()),
-        Some(&infr_chat::ToolChoice::Required),
+        Some(infr_chat::ToolChoice::Required),
         &params_with(None),
-        &Default::default(),
-        &mut |_| {},
-    )
-    .expect_err("no grammar for the format");
-    let refused = refused
-        .downcast_ref::<infr_server::ParamError>()
-        .expect("a param refusal");
-    assert_eq!(refused.param, "tool_choice", "{refused:?}");
-    assert!(refused.message.contains("tool-call grammar"), "{refused:?}");
+    );
+    assert_eq!((reasoning.as_str(), content.as_str()), ("", ""));
+    assert_eq!(
+        calls,
+        [("get_weather".to_owned(), r#"{"city":"Oslo"}"#.to_owned())]
+    );
+    assert_eq!(outcome.finish, infr_server::Finish::ToolCalls);
+    assert!(prompt(&be).ends_with("<|START_ACTION|>"), "{}", prompt(&be));
+}
 
-    for tools in [Some(weather_tools()), None] {
-        let be = backend(&CALL);
-        let refused = run_chat(
+/// With `parallel_tool_calls` allowed, every call the action block holds goes out, in the order the
+/// model wrote them.
+#[test]
+fn a_forced_call_that_holds_several_goes_out_whole() {
+    let be = backend(&[
+        "[{\"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Oslo\"}}, ",
+        "{\"tool_name\": \"get_weather\", \"parameters\": {\"city\": \"Rome\"}}]",
+        ACTION_END,
+    ]);
+    let (_, content, calls, outcome) = read(
+        &be,
+        Some(&weather_tools()),
+        Some(infr_chat::ToolChoice::Required),
+        &params_with(None),
+    );
+    assert_eq!(content, "");
+    assert_eq!(
+        calls,
+        [
+            ("get_weather".to_owned(), r#"{"city":"Oslo"}"#.to_owned()),
+            ("get_weather".to_owned(), r#"{"city":"Rome"}"#.to_owned()),
+        ]
+    );
+    assert_eq!(outcome.finish, infr_server::Finish::ToolCalls);
+}
+
+/// `parallel_tool_calls: false` reaches the grammar the server builds for a forced call: the
+/// request's `single_tool_call` is forwarded to it, so the array takes one call and refuses a
+/// second.
+#[test]
+fn a_forced_call_takes_one_call_when_parallel_tool_calls_is_off() {
+    let be = backend(&[]);
+    let call = |city: &str| {
+        format!("{{\"tool_name\": \"get_weather\", \"parameters\": {{\"city\": \"{city}\"}}}}")
+    };
+    let one = format!("[{}]", call("Oslo"));
+    let two = format!("[{}]", [call("Oslo"), call("Rome")].join(", "));
+    // Whether the constraint `prepare` builds takes that block and may then stop.
+    let takes = |single: bool, body: &str| {
+        let params = infr_server::GenParams {
+            single_tool_call: single,
+            ..params_with(None)
+        };
+        let prepared = prepare(
             &be,
             &user_hi(),
-            tools.as_ref(),
-            None,
-            &params_with(Some(infr_server::ResponseFormat::JsonObject)),
-            &Default::default(),
-            &mut |_| {},
+            Some(&weather_tools()),
+            Some(&infr_chat::ToolChoice::Required),
+            &params,
         )
-        .expect_err("no grammar for the format");
-        let refused = refused
-            .downcast_ref::<infr_server::ParamError>()
-            .expect("a param refusal");
-        assert_eq!(refused.param, "response_format", "{refused:?}");
-        assert!(refused.message.contains("tool-call grammar"), "{refused:?}");
-    }
+        .expect("prepared");
+        let Plan::ForcedTool(mut constraint) = prepared.plan else {
+            panic!("a forced call is constrained");
+        };
+        let mut ids = be.renderer().encode_ids(body).expect("tokens");
+        ids.extend(be.renderer().encode_ids("<|END_ACTION|>").expect("tokens"));
+        ids.into_iter()
+            .all(|id| constraint.try_accept(id).unwrap_or(false))
+            && constraint.accepting().unwrap_or(false)
+    };
+    assert!(takes(false, &two), "two calls, parallel_tool_calls on");
+    assert!(!takes(true, &two), "two calls, parallel_tool_calls off");
+    assert!(takes(true, &one), "one call, parallel_tool_calls off");
+}
+
+/// A `response_format` reply is the JSON answer: bare, the prompt holding the text block's opener,
+/// when no tool may be called, and inside the text markers the grammar writes when one may.
+#[test]
+fn a_response_format_reply_is_the_json_answer() {
+    let format = infr_server::ResponseFormat::JsonObject;
+    let be = backend(&["{\"a\"", ": 1}"]);
+    let (reasoning, content, calls, _) = read(&be, None, None, &params_with(Some(format.clone())));
+    assert_eq!((reasoning.as_str(), content.as_str()), ("", "{\"a\": 1}"));
+    assert!(calls.is_empty());
+    assert!(prompt(&be).ends_with("<|START_TEXT|>"), "{}", prompt(&be));
+
+    // With callable tools the grammar writes the markers itself, and none reaches content.
+    let be = backend(&[TEXT, "{\"a\": 1}", TEXT_END]);
+    let (_, content, calls, outcome) = read(
+        &be,
+        Some(&weather_tools()),
+        None,
+        &params_with(Some(format)),
+    );
+    assert_eq!(content, "{\"a\": 1}");
+    assert!(calls.is_empty());
+    assert_eq!(outcome.finish, infr_server::Finish::Stop);
+    assert!(!prompt(&be).ends_with("<|START_TEXT|>"), "{}", prompt(&be));
+}
+
+/// A `response_format` reply may call instead: the action block's calls fire and no text goes out.
+#[test]
+fn a_response_format_reply_that_calls_fires_its_calls() {
+    let be = backend(&CALL);
+    let (reasoning, content, calls, outcome) = read(
+        &be,
+        Some(&weather_tools()),
+        None,
+        &params_with(Some(infr_server::ResponseFormat::JsonObject)),
+    );
+    assert_eq!((reasoning.as_str(), content.as_str()), ("", ""));
+    assert_eq!(
+        calls,
+        [("get_weather".to_owned(), r#"{"city":"Oslo"}"#.to_owned())]
+    );
+    assert_eq!(outcome.finish, infr_server::Finish::ToolCalls);
+}
+
+/// A marker's spelling written as text is text: only the control token's own character is the
+/// reader's, and no marker character is part of anything sent.
+#[test]
+fn a_marker_s_spelling_in_the_answer_is_text() {
+    let be = backend(&[
+        TEXT,
+        "{\"a\": \"<|START_ACTION|>",
+        "<|END_ACTION|>\"}",
+        TEXT_END,
+    ]);
+    let (_, content, _, _) = read(
+        &be,
+        Some(&weather_tools()),
+        None,
+        &params_with(Some(infr_server::ResponseFormat::JsonObject)),
+    );
+    assert_eq!(content, "{\"a\": \"<|START_ACTION|><|END_ACTION|>\"}");
 }
 
 /// The input of a forced Responses API `custom` tool is the reply's own text: the format's

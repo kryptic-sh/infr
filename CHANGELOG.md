@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_llama::grammar::ToolConstrainer::constraint` and
+  `OaiRenderer::tool_constraint` gained `single_tool_call: bool`** — the
+  Cohere2MoE forced-call grammar honours `parallel_tool_calls` through it
+  (#239).
 - **`infr bench` runs and prints the MTP arm only with `--mtp`** — plain
   `infr bench` matches `llama-bench` (which has no MTP option) and loads no MTP
   head, so a head-bearing model's default output no longer prints the `mtp<n>`
@@ -129,6 +133,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Constrained decoding for the Cohere2MoE dialect**: a forced `tool_choice`
+  (`"required"` or a named function) and `response_format` are now lark grammars
+  over the format's markers instead of a `400` — the calls array between
+  `<|START_ACTION|>`/`<|END_ACTION|>` (one call, or several as
+  `parallel_tool_calls` allows) and a `response_format` answer as JSON between
+  `<|START_TEXT|>`/`<|END_TEXT|>` or as the calls block; the forced path emits
+  every call of its block (#239).
 - **Cohere2MoE (North Mini Code) tool-call dialect** in chat serving:
   `OutputFormat::Cohere2Moe` detects a template writing `<|START_TEXT|>` and
   `<|START_ACTION|>` with those control tokens in its vocabulary; the decoder

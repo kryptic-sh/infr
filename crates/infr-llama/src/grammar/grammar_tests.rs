@@ -32,7 +32,14 @@ fn forced_tool_requests_share_one_constraint_env() {
     let before = ENV_BUILDS.with(|n| n.get());
     for _ in 0..3 {
         let mut c = constrainer
-            .constraint(&tok, vocab, &[0], Some(&tools), Some(&ToolChoice::Required))
+            .constraint(
+                &tok,
+                vocab,
+                &[0],
+                Some(&tools),
+                Some(&ToolChoice::Required),
+                false,
+            )
             .expect("constraint")
             .expect("`required` forces a call");
         let mut logits = vec![0.0f32; vocab];
@@ -43,7 +50,14 @@ fn forced_tool_requests_share_one_constraint_env() {
         );
     }
     let auto = constrainer
-        .constraint(&tok, vocab, &[0], Some(&tools), Some(&ToolChoice::Auto))
+        .constraint(
+            &tok,
+            vocab,
+            &[0],
+            Some(&tools),
+            Some(&ToolChoice::Auto),
+            false,
+        )
         .expect("auto");
     assert!(auto.is_none());
     assert_eq!(ENV_BUILDS.with(|n| n.get()) - before, 1);
@@ -70,7 +84,7 @@ fn forced_tool_named_like_a_policy_forces_that_tool() {
     let tc = ToolConstrainer::default();
     let feed = |choice: &ToolChoice, text: &str| {
         let mut c = tc
-            .constraint(&tok, vocab, &[0], Some(&tools), Some(choice))
+            .constraint(&tok, vocab, &[0], Some(&tools), Some(choice), false)
             .expect("compiles")
             .expect("named function forces a call");
         tok.encode(text, false)
@@ -97,7 +111,7 @@ fn forced_tool_named_like_a_policy_forces_that_tool() {
     for policy in [ToolChoice::Auto, ToolChoice::None] {
         assert!(!forces_tool_call(Some(&tools), Some(&policy)));
         assert!(
-            tc.constraint(&tok, vocab, &[0], Some(&tools), Some(&policy))
+            tc.constraint(&tok, vocab, &[0], Some(&tools), Some(&policy), false)
                 .expect("policy")
                 .is_none()
         );
@@ -1128,6 +1142,7 @@ fn the_response_grammar_admits_answers_and_calls_and_nothing_else() {
                     &[eos],
                     Some(&tools_one_of),
                     Some(&ToolChoice::Required),
+                    false,
                 )
                 .is_ok(),
         "a forced call over a `oneOf` parameter"
@@ -1291,6 +1306,7 @@ fn number_bounds_respect_the_schema_and_refuse_what_cannot_be_enforced() {
                 &[0],
                 Some(&t),
                 Some(&ToolChoice::Function("f".into())),
+                false,
             )
             .map(drop)
         } else {
@@ -1428,6 +1444,7 @@ fn keyword_lookalikes_in_names_and_data_compile_as_written() {
                 &[0],
                 Some(&tools),
                 Some(&ToolChoice::Function("f".into())),
+                false,
             )
             .expect("compiles")
             .expect("forced");
@@ -1463,7 +1480,7 @@ fn a_tool_with_local_defs_compiles_in_the_call_schema() {
     for choice in [ToolChoice::Required, ToolChoice::Function("adopt".into())] {
         let feed = |text: &str| {
             let mut c = tc
-                .constraint(&tok, vocab, &[0], Some(&tools), Some(&choice))
+                .constraint(&tok, vocab, &[0], Some(&tools), Some(&choice), false)
                 .expect("compiles")
                 .expect("forced");
             tok.encode(text, false)
@@ -1513,7 +1530,7 @@ fn tools_in_their_own_dialects_compile_together_and_mean_the_same() {
     let tc = ToolConstrainer::default();
     let forced = |choice: &ToolChoice, text: &str| {
         let mut c = tc
-            .constraint(&tok, vocab, &[0], Some(&tools), Some(choice))
+            .constraint(&tok, vocab, &[0], Some(&tools), Some(choice), false)
             .expect("compiles")
             .expect("forced");
         tok.encode(text, false)
@@ -1566,6 +1583,7 @@ fn tools_in_their_own_dialects_compile_together_and_mean_the_same() {
             &[0],
             Some(&newer),
             Some(&ToolChoice::Function("t".into())),
+            false,
         )
         .map(drop)
         .expect_err("refused");
@@ -1617,6 +1635,7 @@ fn a_rejected_schema_is_typed_and_blames_its_field() {
             &[0],
             Some(&bad_params),
             Some(&ToolChoice::Required),
+            false,
         )
         .map(|c| c.expect("forced")),
     );
@@ -2102,6 +2121,7 @@ fn run_depth_case(case: &str) {
                         &[0],
                         Some(&tools(ref_chain(2000))),
                         Some(&ToolChoice::Function("f".into())),
+                        false,
                     )
                     .map(drop),
                 "chain_at_limit" => tc
@@ -2194,6 +2214,7 @@ fn run_depth_case(case: &str) {
                             &[0],
                             Some(&tool_chain(n)),
                             Some(&ToolChoice::Function("f".into())),
+                            false,
                         )
                         .map(drop)
                     } else {

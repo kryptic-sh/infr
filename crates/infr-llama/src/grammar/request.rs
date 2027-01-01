@@ -1,6 +1,7 @@
 //! The grammar a request asks for: forced tool calls ([`ToolConstrainer`]) and
 //! `response_format` replies.
 
+use super::cohere::CohereCalls;
 use super::harmony::HarmonyCalls;
 use super::{Constraint, ConstraintEnv, GrammarRejected, JSON_WHITESPACE};
 use anyhow::{Result, anyhow};
@@ -118,6 +119,8 @@ impl ToolConstrainer {
 
     /// The forced tool-call constraint for one request, or `None` for `"auto"`/`"none"`/absent
     /// `tool_choice` — and when `tools` is absent, without reading `tool_choice` at all.
+    /// `single_tool_call` (`parallel_tool_calls: false`) limits the reply to one call for a format
+    /// that can write several in one block — today only Cohere2MoE, whose calls are an array.
     /// `tokenizer`, `vocab` and `eos_ids` must be the same on every call: they only shape the
     /// environment the first forced request builds.
     pub fn constraint(
@@ -127,6 +130,7 @@ impl ToolConstrainer {
         eos_ids: &[u32],
         tools: Option<&Value>,
         tool_choice: Option<&ToolChoice>,
+        single_tool_call: bool,
     ) -> Result<Option<Constraint>> {
         let Some(tools) = forced_tools(tools, tool_choice) else {
             return Ok(None);
@@ -141,9 +145,9 @@ impl ToolConstrainer {
                 let calls = HarmonyCalls::new(&tools, tokenizer)?;
                 Grammar::lark(format!("start: call\n{}", calls.rules))
             }
-            // An action block is an array of objects between its markers: no grammar for it
-            // yet.
-            OutputFormat::Cohere2Moe => return Err(no_cohere_grammar()),
+            OutputFormat::Cohere2Moe => {
+                CohereCalls::new(&tools, tokenizer, single_tool_call)?.forced()
+            }
         };
         self.env(tokenizer, vocab, eos_ids)?
             .constraint(grammar)
@@ -153,8 +157,10 @@ impl ToolConstrainer {
 
     /// The constraint for a `response_format` reply: a JSON value matching `schema`, or — when
     /// `tools` are offered and callable — calls instead, in the model's format (Hermes
-    /// `<tool_call>` blocks, Mistral's marked calls, or one harmony call), each constrained like a
-    /// forced call's. A Cohere2MoE reply is refused either way: the format has no grammar yet.
+    /// `<tool_call>` blocks, Mistral's marked calls, one harmony call, or Cohere2MoE's action
+    /// array), each constrained like a forced call's. A Cohere2MoE reply with callable tools is
+    /// either shape between the format's markers: the answer as `<|START_TEXT|>`…`<|END_TEXT|>`, or
+    /// the calls between its action markers; with no tool offered the answer is bare JSON.
     /// When `single_tool_call` is true, at most one call is admitted; otherwise
     /// one or more (harmony always admits one at most). The JSON is the whole reply, so the prompt
     /// must be rendered with thinking off. Shares the forced calls' environment, under the same
@@ -170,11 +176,6 @@ impl ToolConstrainer {
         tools: Option<&Value>,
         single_tool_call: bool,
     ) -> Result<Constraint> {
-        // The reply's whole grammar is the format's own, tools or not: refused before the
-        // schema or the environment is read.
-        if self.format == OutputFormat::Cohere2Moe {
-            return Err(no_cohere_grammar());
-        }
         let env = self.env(tokenizer, vocab, eos_ids)?;
         let reply_str = serde_json::to_string(schema)?;
         let Some(tools) = tools else {
@@ -224,9 +225,12 @@ impl ToolConstrainer {
                 let alone = format!("start: {open} call\n{rules}");
                 (grammar, Grammar::lark(alone))
             }
-            // Already refused above, before the schema was read; here for the match's
-            // exhaustiveness.
-            OutputFormat::Cohere2Moe => return Err(no_cohere_grammar()),
+            // Both halves write their own markers: the answer inside its text markers, the calls
+            // inside theirs, and the model chooses which.
+            OutputFormat::Cohere2Moe => {
+                let calls = CohereCalls::new(tools, tokenizer, single_tool_call)?;
+                (calls.response(&reply_str), calls.alone())
+            }
         };
         env.constraint(grammar).map_err(|e| {
             // The combined grammar does not say which half failed: the calls compiled on their
@@ -277,14 +281,6 @@ impl ToolConstrainer {
             .as_ref()
             .map_err(|e| anyhow!("{e}"))
     }
-}
-
-/// The refusal [`ToolConstrainer`] answers for a Cohere2MoE request that needs a tool-call
-/// grammar: this build has none for the format, so nothing is constrained to another format's
-/// shape. A caller blames the field it asked with (`tool_choice` or `response_format`), not the
-/// request's `tools`.
-fn no_cohere_grammar() -> anyhow::Error {
-    GrammarRejected::format("the Cohere2MoE format has no tool-call grammar")
 }
 
 /// Whether a request's `tool_choice` forces a tool call over its `tools` — [`ToolChoice::Required`],
@@ -560,7 +556,3 @@ mod ref_tests {
 #[cfg(test)]
 #[path = "mistral_tests.rs"]
 mod mistral_tests;
-
-#[cfg(test)]
-#[path = "cohere_tests.rs"]
-mod cohere_tests;

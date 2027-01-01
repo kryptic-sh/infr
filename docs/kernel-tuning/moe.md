@@ -190,19 +190,17 @@ for batched MoE expert GEMMs (`native_gemm_mmq_*_xp*` and the int8 coopmat
 - **Type / default:** `0..=256`, default `24`.
 
 Max average rows per active expert (`rows * n_used / n_expert`) selecting
-`BM=32` over `BM=64` (`0` disables `BM=32` on the mmq family; the int8 coopmat
-chooser misses that guard —
-[`i8cm-bm32-zero-unguarded`](../backlog/i8cm-bm32-zero-unguarded.md)). The small
-tile's fixed cost per workgroup is spread over less work. The default of `24`
-came in with real model runs (`b3285b53`, 2026-07-08, RX 7900 XTX, 3 interleaved
-reps): Qwen3.6-MoE, at about 16 rows per expert, went from 2714 to 2840 t/s at
-pp512 (llama.cpp 2979.5), and Qwen3-30B-A3B, at about 32, stayed within noise,
-its tile unchanged (both arms ran `BM=64`). On the mmq family the dead-row mask
-(`be6365348`, 2026-07-13) measured `BM=32` a loss on Qwen3-30B-A3B pp512: 3054
-t/s at `BM=64` against 2584 at `BM=32` `BN=64` and 2881 at `BM=32` `BN=128`,
-that commit concluding from the kernel's structure that shrinking `BM` is the
-wrong fix. It timed no Qwen3.6-MoE run, so the 16-row case is what the benches
-below re-open.
+`BM=32` over `BM=64` (`0` disables `BM=32` on both the mmq and the int8 coopmat
+expert GEMM routes). The small tile's fixed cost per workgroup is spread over
+less work. The default of `24` came in with real model runs (`b3285b53`,
+2026-07-08, RX 7900 XTX, 3 interleaved reps): Qwen3.6-MoE, at about 16 rows per
+expert, went from 2714 to 2840 t/s at pp512 (llama.cpp 2979.5), and
+Qwen3-30B-A3B, at about 32, stayed within noise, its tile unchanged (both arms
+ran `BM=64`). On the mmq family the dead-row mask (`be6365348`, 2026-07-13)
+measured `BM=32` a loss on Qwen3-30B-A3B pp512: 3054 t/s at `BM=64` against 2584
+at `BM=32` `BN=64` and 2881 at `BM=32` `BN=128`, that commit concluding from the
+kernel's structure that shrinking `BM` is the wrong fix. It timed no Qwen3.6-MoE
+run, so the 16-row case is what the benches below re-open.
 
 - **Measured 2027-01-01** with `moe_expert_row_tile_bench_real_skew`,
   `moe_expert_row_tile_bench`, `moe_expert_row_tile_bench_down` and

@@ -133,7 +133,9 @@ use choose::{
 };
 pub use choose::{gemm_warp_softcap_tile, gemm_warp_tile_choice, gemm_warp_use_wide_off};
 pub use choose_expert::moe_mmq_hi_ok;
-use choose_expert::{moe_mmq_avg_rows, moe_mmq_bm16_ok, moe_mmq_desc, moe_mmq_tile_choice};
+use choose_expert::{
+    moe_mmq_avg_rows, moe_mmq_bm16_ok, moe_mmq_desc, moe_mmq_small_tile, moe_mmq_tile_choice,
+};
 pub use choose_prefill::{
     FLASH_HD256_BM, flash_bm_checked, flash_fold_plan, flash_hd256_deq_shared_bytes,
     flash_hd256_tile_shared_bytes, flash_min_shared_bytes, flash_own_tile_shared_bytes,

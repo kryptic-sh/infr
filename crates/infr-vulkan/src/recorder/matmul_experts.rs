@@ -343,7 +343,7 @@ impl<'a> Recorder<'a> {
             return;
         }
         let avg_rows = moe_mmq_avg_rows(rows, n_expert, n_used);
-        let small_tile = avg_rows <= self.tuning().moe_mmq_bm32_max_avg_rows;
+        let small_tile = moe_mmq_small_tile(self.tuning(), avg_rows);
         // The 16-token tile (`_xp16`) is built for the default coopmat builds only; the cm2
         // builds stay on the 32/64 tiles, and the grid must match the build that runs.
         let (name, spv, bm, bn) =

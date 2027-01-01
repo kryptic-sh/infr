@@ -745,6 +745,35 @@ fn moe_mmq_tile_choice_respects_tuning_overrides() {
     );
 }
 
+/// `moe_mmq.bm32_max_avg_rows = 0` disables the `BM=32` tile on every route, including the decode
+/// shapes whose mean rows per active expert rounds down to `0`: the mmq and the int8 coopmat
+/// expert GEMM choosers share this rule (`moe_mmq_tile_choice`, `matmul_i8cm_kq_experts`).
+#[test]
+fn moe_mmq_small_tile_disables_bm32_at_zero_even_at_zero_rows() {
+    use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
+    let def = fixture_tuning("unknown");
+    assert!(moe_mmq_small_tile(&def, 0));
+    assert!(moe_mmq_small_tile(&def, 24));
+    assert!(!moe_mmq_small_tile(&def, 25));
+
+    let off = fixture_tuning_env("unknown", &[("INFR_TUNE", "moe_mmq.bm32_max_avg_rows=0")]);
+    assert_eq!(off.moe_mmq_bm32_max_avg_rows, 0);
+    let avg_rows = 0;
+    assert!(
+        avg_rows <= off.moe_mmq_bm32_max_avg_rows,
+        "the unguarded comparison this rule replaces picked BM=32 at avg_rows == 0"
+    );
+    assert!(
+        !moe_mmq_small_tile(&off, avg_rows),
+        "0 disables BM=32 even at avg_rows == 0"
+    );
+    assert!(!moe_mmq_small_tile(&off, 1));
+
+    let tuned = fixture_tuning_env("unknown", &[("INFR_TUNE", "moe_mmq.bm32_max_avg_rows=8")]);
+    assert!(moe_mmq_small_tile(&tuned, 8));
+    assert!(!moe_mmq_small_tile(&tuned, 9));
+}
+
 /// `moe_mmq.bm16_max_avg_rows` admits the 16-row tile only when set (0 disables, the default)
 /// and at or below the threshold; the `_xp16` kernel build exists on the int8 coopmat
 /// Q4_K/Q6_K expert GEMMs only, while `Q5_0`/`Q8_0` (and `MXFP4`) carry the 64/32-row builds

@@ -23,6 +23,13 @@ pub(super) fn moe_mmq_bm16_ok(
         && moe_mmq_avg_rows(rows, n_expert, n_used) <= t.moe_mmq_bm16_max_avg_rows
 }
 
+/// Whether the mean rows per active expert `avg_rows` selects the `BM=32` batched MoE expert tile
+/// over `BM=64`, governed by `moe_mmq.bm32_max_avg_rows` (`0` disables `BM=32`). One rule for
+/// both the mmq and the int8 coopmat expert GEMM choosers.
+pub(super) fn moe_mmq_small_tile(t: &crate::tuning::Tuning, avg_rows: usize) -> bool {
+    t.moe_mmq_bm32_max_avg_rows > 0 && avg_rows <= t.moe_mmq_bm32_max_avg_rows
+}
+
 /// `matmul_mmq_experts`' BM=64 → BM=32 row-tile and BN=64 → BN=128 column-tile selection,
 /// governed by `moe_mmq.{bm32_max_avg_rows, wide_bn_max_k, wide_bn_small_tile}` (defaults 24,
 /// 1024, true). Returns `(small_tile, wide_bn)`.
@@ -36,7 +43,7 @@ pub(super) fn moe_mmq_tile_choice(
     n_used: usize,
 ) -> (bool, bool) {
     let avg_rows = moe_mmq_avg_rows(rows, n_expert, n_used);
-    let small_tile = t.moe_mmq_bm32_max_avg_rows > 0 && avg_rows <= t.moe_mmq_bm32_max_avg_rows;
+    let small_tile = moe_mmq_small_tile(t, avg_rows);
     let wide_bn_ok = if small_tile {
         t.moe_mmq_wide_bn_small_tile
     } else {

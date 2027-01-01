@@ -846,6 +846,7 @@ fn a_stats_backend_without_the_fused_softmax_keeps_the_split_plan() {
                 u: Some(&u),
                 sample_temp_inv: 1.3,
                 reduced: &mut reduced,
+                device: None,
             }),
             ..Default::default()
         },

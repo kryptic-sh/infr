@@ -174,7 +174,12 @@ fn kernel_shape_params_default_to_the_prior_values_and_take_overrides() {
         assert!(t.moe_mmq_wide_bn_small_tile, "{id}");
         assert_eq!(t.split_k_min_k, 1024, "{id}");
         assert_eq!(t.split_k_max_splits, 8, "{id}");
-        assert_eq!(t.split_k_min_k_per_split, 0, "{id}");
+        // Off by default; `radv-rdna3-split-k-depth` sets it on the RX 7900 XTX RADV fixture.
+        assert_eq!(
+            t.split_k_min_k_per_split,
+            if id == "rx7900xtx-radv" { 1152 } else { 0 },
+            "{id}"
+        );
     }
 
     let t = fixture_tuning_env(

@@ -301,10 +301,11 @@ fn quant_coopmat_switch_flips_the_quant_gemm() {
 }
 
 /// A backend with f16 coopmat, `gemm_warp.q5_0_ag` pinned to `on`, the int8 coopmat K-quant
-/// route pinned off (it would otherwise take the shape first on a device whose row enables it)
-/// and the default split-K window pinned (so the 88-workgroup shape splits whatever the
-/// device's rows say); `None` without such a GPU.
-fn q5_0_ag_backend(on: bool) -> Option<VulkanBackend> {
+/// route pinned off (it would otherwise take the shape first on a device whose row enables it),
+/// the default split-K window pinned (so the 88-workgroup shape splits whatever the device's
+/// rows say) and `split_k.min_k_per_split` pinned to `min_k_per_split`; `None` without such a
+/// GPU.
+fn q5_0_ag_backend(on: bool, min_k_per_split: &str) -> Option<VulkanBackend> {
     let mut cfg = crate::test_config();
     let tune = &mut cfg.kernels.vulkan.tune;
     tune.pin("gemm_warp.q5_0_ag", if on { "true" } else { "false" });
@@ -312,6 +313,7 @@ fn q5_0_ag_backend(on: bool) -> Option<VulkanBackend> {
     tune.pin("split_k.fixed_grid", "128");
     tune.pin("split_k.min_k", "1024");
     tune.pin("split_k.max_splits", "8");
+    tune.pin("split_k.min_k_per_split", min_k_per_split);
     let be_ = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))?;
     if !be_.caps().f16_coopmat() {
         infr_testkit::note_skip(&"this device has no f16 cooperative matrix");
@@ -320,17 +322,61 @@ fn q5_0_ag_backend(on: bool) -> Option<VulkanBackend> {
     Some(be_)
 }
 
+/// Pseudo-random Q5_0 weight bytes for an `[out_f, in_f]` weight (5-bit values in `0..0x40`, so
+/// the block scales stay finite): enough for a test that reads which kernels a Linear builds.
+fn q5_0_weight_bytes(in_f: usize, out_f: usize) -> Vec<u8> {
+    let (elems, bytes) = infr_gguf::block_layout(DType::Q5_0);
+    (0..out_f * in_f / elems * bytes)
+        .map(|i| ((i.wrapping_mul(2654435761) >> 7) % 0x40) as u8)
+        .collect()
+}
+
+/// Deterministic `[m, in_f]` f32 activations for the Q5_0 route graphs.
+fn q5_0_activations(m: usize, in_f: usize) -> Vec<f32> {
+    (0..m * in_f)
+        .map(|i| ((i % 89) as f32 - 44.0) * 0.013)
+        .collect()
+}
+
+/// The kernels a `[m, in_f] -> [m, out_f]` Q5_0 `Op::Linear` with no fused epilogue builds on
+/// `be_`.
+fn q5_0_linear_kernels(
+    be_: &VulkanBackend,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+) -> Vec<&'static str> {
+    let wb = q5_0_weight_bytes(in_f, out_f);
+    let x = q5_0_activations(m, in_f);
+    let mut g = Graph::new();
+    let xi = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let wi = g.weight(TensorDesc::new(vec![out_f, in_f], DType::Q5_0));
+    let yi = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x: xi,
+        weight: wi,
+        dst: yi,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    infr_testkit::run_graph(
+        be_,
+        &g,
+        &[(xi, infr_testkit::f32_bytes(&x)), (wi, wb)],
+        yi,
+        m * out_f,
+    );
+    be_.built_kernel_names()
+}
+
 /// The kernels a `[256, 2112] -> [256, 2816]` Q5_0 `Linear` followed by its `Add` builds (the
-/// DiffusionGemma dense FFN-down shape: 2 split-K slices on a 96-CU part, its narrow grid 88 < 128).
+/// DiffusionGemma dense FFN-down shape: its narrow grid 88 < 128).
 fn q5_0_fused_add_kernels(be_: &VulkanBackend) -> Vec<&'static str> {
     let (m, in_f, out_f) = (256usize, 2112usize, 2816usize);
-    let (elems, bytes) = infr_gguf::block_layout(DType::Q5_0);
-    let wb: Vec<u8> = (0..out_f * in_f / elems * bytes)
-        .map(|i| ((i.wrapping_mul(2654435761) >> 7) % 0x40) as u8)
-        .collect();
-    let x: Vec<f32> = (0..m * in_f)
-        .map(|i| ((i % 89) as f32 - 44.0) * 0.013)
-        .collect();
+    let wb = q5_0_weight_bytes(in_f, out_f);
+    let x = q5_0_activations(m, in_f);
     let b: Vec<f32> = vec![0.0; m * out_f];
     let mut g = Graph::new();
     let xi = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
@@ -374,10 +420,10 @@ fn q5_0_fused_add_kernels(be_: &VulkanBackend) -> Vec<&'static str> {
 #[test]
 #[ignore = "requires a Vulkan-capable GPU with f16 cooperative matrix"]
 fn q5_0_ag_switch_gates_the_fused_split_k_fallback() {
-    let Some(off) = q5_0_ag_backend(false) else {
+    let Some(off) = q5_0_ag_backend(false, "0") else {
         return;
     };
-    let on = q5_0_ag_backend(true).expect("same device");
+    let on = q5_0_ag_backend(true, "0").expect("same device");
     let off_kernels = q5_0_fused_add_kernels(&off);
     let on_kernels = q5_0_fused_add_kernels(&on);
     assert!(
@@ -404,6 +450,40 @@ fn q5_0_ag_switch_gates_the_fused_split_k_fallback() {
         !on_kernels.contains(&"native_gemm_warp_q5_0_n128_res"),
         "{on_kernels:?}"
     );
+}
+
+/// `split_k.min_k_per_split` reaches the dispatch: at the row value (`1152`, the
+/// `radv-rdna3-split-k-depth` row) the shallow 88-workgroup Q5_0 dense FFN-down shape
+/// (`m = 256`, `in_f = 2112`, `out_f = 2816`, where 2 splits would leave 1056 of k each) takes
+/// the direct A_GLOBAL tile with no split-K reduce, while the deep-k 88-workgroup shape
+/// (`in_f = 4096`, 2048 a split) keeps its 2-way split (`_sk_ag` plus `splitk_reduce`).
+#[test]
+#[ignore = "requires a Vulkan-capable GPU with f16 cooperative matrix"]
+fn split_k_depth_gate_routes_the_shallow_88_workgroup_q5_0_direct() {
+    let Some(shallow_be) = q5_0_ag_backend(true, "1152") else {
+        return;
+    };
+    let shallow = q5_0_linear_kernels(&shallow_be, 256, 2112, 2816);
+    assert!(
+        shallow.contains(&"native_gemm_warp_q5_0_n128_ag"),
+        "{shallow:?}"
+    );
+    assert!(
+        !shallow.contains(&"native_gemm_warp_q5_0_sk_ag"),
+        "{shallow:?}"
+    );
+    assert!(
+        !shallow.iter().any(|k| k.starts_with("splitk_reduce")),
+        "{shallow:?}"
+    );
+    let deep_be = q5_0_ag_backend(true, "1152").expect("same device");
+    let deep = q5_0_linear_kernels(&deep_be, 256, 4096, 2816);
+    assert!(deep.contains(&"native_gemm_warp_q5_0_sk_ag"), "{deep:?}");
+    assert!(
+        deep.iter().any(|k| k.starts_with("splitk_reduce")),
+        "{deep:?}"
+    );
+    assert!(!deep.contains(&"native_gemm_warp_q5_0_n128_ag"), "{deep:?}");
 }
 
 /// `gemm.coopmat_fresh_acc` reaches the dispatch: by default F16, BF16, Q4_K and Q6_K prefill

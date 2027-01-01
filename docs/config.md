@@ -590,16 +590,20 @@ routed experts are distributed across `expert_parallel` ranks:
   length must match the device count, and the counts must sum to `n_expert`;
   keeps symmetric mode).
 - `"auto"` fills discrete GPU(s) first up to their usable free VRAM after
-  reserving dense weights, KV cache, and activation headroom, then spills the
-  remaining overflow experts to secondary/UMA ranks (guaranteeing at least 1
-  expert per rank). When rank 0 is discrete and ranks `1..` are integrated
-  (iGPU), `"auto"` also enables **primary-offload mode**: dense layers,
-  attention, KV cache, and the LM head execute solely on rank 0 while offload
-  ranks hold zero KV and execute only their overflow MoE expert bands (emitting
-  a startup warning if an offload iGPU reports `<= 4` compute units, where CPU
-  AVX-512/VNNI paged offload may be faster on DDR5). When all GPUs share a class
-  (all discrete or all integrated), `"auto"` splits experts proportionally to
-  usable free VRAM in symmetric mode.
+  reserving dense weights, KV cache, and activation headroom. When the discrete
+  ranks' combined headroom covers every expert, `"auto"` divides all `n_expert`
+  experts across the discrete ranks proportionally to usable free VRAM and gives
+  each integrated rank 0 experts, dropping it from the EP world entirely so the
+  expert all-reduce never crosses drivers to a slow UMA device. Otherwise the
+  remaining overflow experts spill to the secondary/UMA ranks (guaranteeing at
+  least 1 expert per rank). When rank 0 is discrete, ranks `1..` are integrated
+  (iGPU), and some experts spill to them, `"auto"` also enables
+  **primary-offload mode**: dense layers, attention, KV cache, and the LM head
+  execute solely on rank 0 while offload ranks hold zero KV and execute only
+  their overflow MoE expert bands (emitting a startup warning if an offload iGPU
+  reports `<= 4` compute units, where CPU AVX-512/VNNI paged offload may be
+  faster on DDR5). When all GPUs share a class (all discrete or all integrated),
+  `"auto"` splits experts proportionally to usable free VRAM in symmetric mode.
 
 The three `*_p2p` flags choose GPU-to-GPU transport (`true`, the default) over
 staging through host RAM; they are `pipeline_p2p` (`INFR_PIPELINE_P2P`),

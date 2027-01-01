@@ -145,7 +145,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Dispatch-seam questions that were never measured](dispatch-seam-unknowns.md)
 - [Dma-buf sharing across Vulkan drivers: what is left](dmabuf-cross-driver.md)
 - [`dot_accelerated` ignores the feature bit](dot-accelerated-without-feature.md)
-- [EP auto-split gives an expert to a cross-driver iGPU even when the discrete cards hold the model](ep-auto-split-cross-driver-spill.md)
+- [The multi-GPU run banner and `infr bench` record list a dropped EP rank](ep-drop-banner-lists-dropped-rank.md)
 - [`prof.ops=true` prints a `[prof:vulkan]` table per EP segment and blocks on each one](ep-prof-per-segment-report.md)
 - [The segment-abort error paths are wired but never fired](execute-failure-routes.md)
 - [Make the experimental int8 `kq_warp` GEMV worth turning on](experimental-int8-kq-warp.md)

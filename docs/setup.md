@@ -334,7 +334,8 @@ infr run model.gguf "hello" \
 ```
 
 With `expert_parallel_split = "auto"`, a discrete rank 0 and an integrated rank
-1 automatically enter **primary-offload mode**:
+1 automatically enter **primary-offload mode** when any expert spills to the
+iGPU:
 
 - **Rank 0 (dGPU)** holds the KV cache and executes embeddings, attention,
   norms, dense layers, router GEMV/top-k, and the LM head, plus as many routed
@@ -343,6 +344,12 @@ With `expert_parallel_split = "auto"`, a discrete rank 0 and an integrated rank
   head work, and executes only its overflow MoE expert band in place against UMA
   system RAM. Ranks exchange only the small `[m, hidden]` activation tensors per
   MoE layer.
+
+When the discrete ranks' headroom covers every expert, `"auto"` splits all
+experts across the discrete ranks alone and gives each integrated rank 0
+experts, dropping it from the EP world entirely (`infr` logs the `Vulkan<idx>`
+it dropped). The expert all-reduce then stays among the discrete ranks, so a
+slow cross-driver iGPU joins only when experts overflow onto it.
 
 **Hardware trade-off (`<= 4` CU caveat):** iGPU MoE offload is most effective on
 12–40 CU APUs (such as Ryzen AI Strix Point 12–16 CU or Strix Halo 40 CU, or

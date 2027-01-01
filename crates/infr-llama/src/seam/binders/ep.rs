@@ -182,10 +182,15 @@ fn distribute_proportionally(total: usize, weights: &[u64]) -> Vec<usize> {
 /// Pure planner for `multi.expert_parallel_split = "auto"`:
 /// - On heterogeneous worlds (discrete + integrated GPUs), fills discrete GPU(s) first up to each
 ///   device's usable headroom (`free_vram_bytes[r].saturating_sub(dense_and_kv_bytes) /
-///   per_expert_bytes`) and spills remaining overflow experts to the integrated/UMA ranks,
-///   guaranteeing every rank owns at least 1 expert when `world >= 2`.
+///   per_expert_bytes`). When the discrete ranks' combined headroom covers every expert, the whole
+///   `n_expert` is split proportionally across the discrete ranks and every integrated rank gets a
+///   `0`-expert band (the caller drops those ranks from the world). Otherwise the remaining overflow
+///   experts spill to the integrated/UMA ranks, with every rank owning at least 1 expert.
 /// - On homogeneous worlds (all discrete or all integrated), splits proportionally to usable free
 ///   VRAM after reserving `dense_and_kv_bytes`, guaranteeing every rank owns at least 1 expert.
+/// - `n_expert < world` is refused up front (every rank of the planner's input world can own an
+///   expert), so an integrated rank only ends up with 0 experts on a heterogeneous world the
+///   discrete ranks fully cover.
 pub fn plan_auto_ep_bands(
     n_expert: usize,
     free_vram_bytes: &[u64],
@@ -223,42 +228,119 @@ pub fn plan_auto_ep_bands(
 
     let counts = if !discrete_ranks.is_empty() && !igpu_ranks.is_empty() && per_expert_bytes > 0 {
         let mut counts = vec![0usize; world];
-        let max_discrete_total = n_expert - igpu_ranks.len();
-        let discrete_caps: Vec<usize> = discrete_ranks
+        // Each discrete rank keeps at least one expert even when its headroom underflows, matching
+        // the spill path below; the sum is the discrete ranks' uncapped headroom in experts.
+        let discrete_headroom = discrete_ranks
             .iter()
-            .map(|&r| {
-                ((usable[r] / per_expert_bytes).min(max_discrete_total as u64) as usize).max(1)
-            })
-            .collect();
-        let discrete_cap_sum: usize = discrete_caps
-            .iter()
-            .copied()
-            .fold(0usize, usize::saturating_add);
-
-        let discrete_assigned = if discrete_cap_sum <= max_discrete_total {
-            discrete_caps
-        } else {
+            .map(|&r| (usable[r] / per_expert_bytes).max(1))
+            .fold(0u64, u64::saturating_add);
+        if discrete_headroom >= n_expert as u64 {
+            // The discrete ranks cover every expert: plan them alone and leave each integrated rank
+            // with 0 experts so the caller drops it from the world entirely (keeping a slow
+            // cross-driver/UMA rank in the all-reduce costs far more than its handful of experts).
             let weights: Vec<u64> = discrete_ranks.iter().map(|&r| usable[r]).collect();
-            distribute_proportionally(max_discrete_total, &weights)
-        };
-        let mut discrete_total = 0usize;
-        for (&r, c) in discrete_ranks.iter().zip(discrete_assigned) {
-            counts[r] = c;
-            discrete_total += c;
-        }
+            let discrete_assigned = distribute_proportionally(n_expert, &weights);
+            for (&r, c) in discrete_ranks.iter().zip(discrete_assigned) {
+                counts[r] = c;
+            }
+            counts
+        } else {
+            let max_discrete_total = n_expert - igpu_ranks.len();
+            let discrete_caps: Vec<usize> = discrete_ranks
+                .iter()
+                .map(|&r| {
+                    ((usable[r] / per_expert_bytes).min(max_discrete_total as u64) as usize).max(1)
+                })
+                .collect();
+            let discrete_cap_sum: usize = discrete_caps
+                .iter()
+                .copied()
+                .fold(0usize, usize::saturating_add);
 
-        let overflow = n_expert - discrete_total;
-        let igpu_weights: Vec<u64> = igpu_ranks.iter().map(|&r| usable[r]).collect();
-        let igpu_assigned = distribute_proportionally(overflow, &igpu_weights);
-        for (&r, c) in igpu_ranks.iter().zip(igpu_assigned) {
-            counts[r] = c;
+            let discrete_assigned = if discrete_cap_sum <= max_discrete_total {
+                discrete_caps
+            } else {
+                let weights: Vec<u64> = discrete_ranks.iter().map(|&r| usable[r]).collect();
+                distribute_proportionally(max_discrete_total, &weights)
+            };
+            let mut discrete_total = 0usize;
+            for (&r, c) in discrete_ranks.iter().zip(discrete_assigned) {
+                counts[r] = c;
+                discrete_total += c;
+            }
+
+            let overflow = n_expert - discrete_total;
+            let igpu_weights: Vec<u64> = igpu_ranks.iter().map(|&r| usable[r]).collect();
+            let igpu_assigned = distribute_proportionally(overflow, &igpu_weights);
+            for (&r, c) in igpu_ranks.iter().zip(igpu_assigned) {
+                counts[r] = c;
+            }
+            counts
         }
-        counts
     } else {
         distribute_proportionally(n_expert, &usable)
     };
 
     Ok(counts_to_bands(&counts))
+}
+
+/// Drop the ranks an auto plan left with 0 experts. Returns the surviving bands and the original
+/// rank indices they belong to (parallel to the bands), so the caller drops the same ranks from its
+/// device list: a 0-expert rank must leave the world, not sit in it as a participant (the EP
+/// transport is built over every listed rank). Dropping a zero-count band leaves the rest contiguous
+/// over `0..n_expert`, and an all-nonzero plan keeps every rank.
+fn drop_empty_auto_ranks(bands: &[(usize, usize)]) -> (Vec<(usize, usize)>, Vec<usize>) {
+    let mut kept_bands = Vec::with_capacity(bands.len());
+    let mut kept_indices = Vec::with_capacity(bands.len());
+    for (i, &band) in bands.iter().enumerate() {
+        if band.1 > 0 {
+            kept_bands.push(band);
+            kept_indices.push(i);
+        }
+    }
+    (kept_bands, kept_indices)
+}
+
+/// Keep only the items whose rank index appears in `kept` (ascending original indices).
+fn retain_ranks<T>(items: Vec<T>, kept: &[usize]) -> Vec<T> {
+    items
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, item)| kept.contains(&i).then_some(item))
+        .collect()
+}
+
+/// The ranks of an EP world that survive an auto plan: every per-rank list filtered to the same
+/// `kept` indices, in the same rank order.
+struct EpWorld<T> {
+    backends: Vec<T>,
+    devices: Vec<usize>,
+    caps_summary: Vec<(String, u32, bool)>,
+    /// Derived from the surviving `caps_summary` (`integrated == false`), so it is what
+    /// `should_auto_primary_offload` and the per-rank log lines see.
+    is_discrete: Vec<bool>,
+}
+
+/// Filter every per-rank list of the EP world to `kept`, dropping the ranks an auto plan left with
+/// 0 experts from the backends, devices, caps and the `is_discrete` mask alike. With nothing to
+/// drop (`kept` covers every rank) every list comes back unchanged.
+fn keep_ep_ranks<T>(
+    backends: Vec<T>,
+    devices: Vec<usize>,
+    caps_summary: Vec<(String, u32, bool)>,
+    kept: &[usize],
+) -> EpWorld<T> {
+    let caps_summary = retain_ranks(caps_summary, kept);
+    let is_discrete = caps_summary
+        .iter()
+        .map(|&(_, _, integrated)| !integrated)
+        .collect();
+    EpWorld {
+        backends: retain_ranks(backends, kept),
+        devices: retain_ranks(devices, kept),
+        caps_summary,
+        is_discrete,
+    }
 }
 
 /// A device-aware [`BindWeight`] for Expert Parallelism: the stacked expert banks
@@ -407,10 +489,12 @@ pub fn open_ep_backend(
         .iter()
         .map(|&(_, _, integrated)| !integrated)
         .collect();
-    let bands = match &ec.multi.expert_parallel_split {
-        infr_core::config::ExpertParallelSplit::Equal => {
-            infr_vulkan::equal_ep_bands(moe.n_expert, backends.len()).map_err(|e| anyhow!("{e}"))?
-        }
+    let (bands, kept_ranks) = match &ec.multi.expert_parallel_split {
+        infr_core::config::ExpertParallelSplit::Equal => (
+            infr_vulkan::equal_ep_bands(moe.n_expert, backends.len())
+                .map_err(|e| anyhow!("{e}"))?,
+            (0..backends.len()).collect(),
+        ),
         infr_core::config::ExpertParallelSplit::Counts(counts) => {
             if counts.len() != backends.len() {
                 return Err(anyhow!(
@@ -440,7 +524,7 @@ pub fn open_ep_backend(
                     moe.n_expert
                 ));
             }
-            counts_to_bands(counts)
+            (counts_to_bands(counts), (0..backends.len()).collect())
         }
         infr_core::config::ExpertParallelSplit::Auto => {
             let free_vram: Vec<u64> = backends.iter().map(|b| b.vram().alloc_room()).collect();
@@ -455,15 +539,37 @@ pub fn open_ep_backend(
                 .saturating_add(kv_bytes)
                 .saturating_add(act_bytes)
                 .saturating_add(backends[0].vram().post_kv_reserve);
-            plan_auto_ep_bands(
+            let planned = plan_auto_ep_bands(
                 moe.n_expert,
                 &free_vram,
                 &is_discrete,
                 dense_and_kv_bytes,
                 per_expert_bytes,
-            )?
+            )?;
+            let (bands, kept) = drop_empty_auto_ranks(&planned);
+            if kept.len() < planned.len() {
+                let dropped: Vec<String> = (0..planned.len())
+                    .filter(|i| !kept.contains(i))
+                    .map(|i| format!("Vulkan{}", devices[i]))
+                    .collect();
+                tracing::info!(
+                    "ep auto-split: discrete ranks cover all {} experts; dropping {} from the world",
+                    moe.n_expert,
+                    dropped.join(", ")
+                );
+            }
+            (bands, kept)
         }
     };
+    // A rank an auto plan gave 0 experts leaves the world: the EP transport is built over every
+    // listed rank, so keeping it in `backends` would still route its all-reduce through the
+    // cross-driver host bounce.
+    let EpWorld {
+        backends,
+        devices,
+        caps_summary,
+        is_discrete,
+    } = keep_ep_ranks(backends, devices.to_vec(), caps_summary, &kept_ranks);
     // `multi.ep_p2p` (`INFR_EP_P2P`): P2P unless turned off.
     let use_p2p = ec.multi.ep_p2p;
     let primary_offload =
@@ -603,17 +709,157 @@ mod tests {
     }
 
     #[test]
-    fn auto_ep_bands_guarantees_at_least_one_expert_per_rank() {
+    fn auto_ep_bands_gives_igpu_no_experts_when_discrete_headroom_covers_all() {
         let gib = 1024u64 * 1024 * 1024;
-        // dGPU can fit all 32 experts easily, yet rank 1 (iGPU) must still receive >= 1 expert.
+        // dGPU can fit all 32 experts easily, so the iGPU stays out of the plan with 0 experts.
         let bands = plan_auto_ep_bands(32, &[48 * gib, 48 * gib], &[true, false], 4 * gib, gib / 2)
             .expect("dgpu huge vram auto plan");
-        assert_eq!(bands, vec![(0, 31), (31, 1)]);
+        assert_eq!(bands, vec![(0, 32), (32, 0)]);
 
-        // dGPU has almost no headroom after dense+KV, yet rank 0 must still receive >= 1 expert.
+        // dGPU has almost no headroom after dense+KV, so the overflow spills and every rank owns
+        // at least 1 expert.
         let bands = plan_auto_ep_bands(32, &[4 * gib, 48 * gib], &[true, false], 4 * gib, gib / 2)
             .expect("dgpu tight vram auto plan");
         assert_eq!(bands, vec![(0, 1), (1, 31)]);
+    }
+
+    #[test]
+    fn auto_ep_bands_leaves_a_cross_driver_igpu_out_when_two_discrete_cards_cover_them() {
+        let gib = 1024u64 * 1024 * 1024;
+        // #245: two 16 GiB discrete cards plus a UMA iGPU, 128 experts at 0.125 GiB each.
+        // The discrete cards' headroom (2 × 96) covers all 128 experts, so the iGPU gets 0.
+        let bands = plan_auto_ep_bands(
+            128,
+            &[16 * gib, 16 * gib, 32 * gib],
+            &[true, true, false],
+            4 * gib,
+            gib / 8,
+        )
+        .expect("two discrete + igpu auto plan");
+        assert_eq!(bands, vec![(0, 64), (64, 64), (128, 0)]);
+    }
+
+    #[test]
+    fn auto_ep_bands_keeps_the_remaining_band_contiguous_when_the_igpu_is_first() {
+        let gib = 1024u64 * 1024 * 1024;
+        // Integrated rank first: dropping its empty band leaves the discrete rank's band at 0.
+        let bands = plan_auto_ep_bands(16, &[32 * gib, 16 * gib], &[false, true], 4 * gib, gib / 2)
+            .expect("igpu first auto plan");
+        assert_eq!(bands, vec![(0, 0), (0, 16)]);
+        let (kept_bands, kept_indices) = drop_empty_auto_ranks(&bands);
+        assert_eq!(kept_indices, vec![1]);
+        assert_eq!(kept_bands, vec![(0, 16)]);
+    }
+
+    #[test]
+    fn auto_ep_bands_handles_u64_max_vram_without_overflow() {
+        let bands = plan_auto_ep_bands(
+            32,
+            &[u64::MAX, u64::MAX, u64::MAX],
+            &[true, true, false],
+            0,
+            1,
+        )
+        .expect("u64::MAX VRAM with tiny per_expert_bytes must not overflow");
+        assert_eq!(bands, vec![(0, 16), (16, 16), (32, 0)]);
+    }
+
+    #[test]
+    fn drop_empty_auto_ranks_removes_only_zero_count_ranks_and_keeps_bands_contiguous() {
+        // No zero counts: every rank is kept, in order.
+        let all = vec![(0usize, 4usize), (4, 4), (8, 8)];
+        let (bands, kept) = drop_empty_auto_ranks(&all);
+        assert_eq!(bands, all);
+        assert_eq!(kept, vec![0, 1, 2]);
+
+        // A middle zero band leaves the survivors covering 0..n_expert contiguously.
+        let middle = vec![(0, 5), (5, 0), (5, 7)];
+        let (bands, kept) = drop_empty_auto_ranks(&middle);
+        assert_eq!(bands, vec![(0, 5), (5, 7)]);
+        assert_eq!(kept, vec![0, 2]);
+        assert_eq!(bands.first().map(|&(s, _)| s), Some(0));
+        assert_eq!(bands.last(), Some(&(5, 7)));
+        assert_eq!(bands.iter().map(|&(_, c)| c).sum::<usize>(), 12);
+
+        // A leading zero band leaves the next band starting at 0.
+        let leading = vec![(0, 0), (0, 9)];
+        let (bands, kept) = drop_empty_auto_ranks(&leading);
+        assert_eq!(bands, vec![(0, 9)]);
+        assert_eq!(kept, vec![1]);
+
+        // The parallel payload filter drops the same rank indices.
+        assert_eq!(
+            retain_ranks(vec!["igpu", "dgpu0", "dgpu1"], &[1, 2]),
+            vec!["dgpu0", "dgpu1"]
+        );
+        assert_eq!(retain_ranks(vec![0usize, 1, 2], &[0, 1, 2]), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn keep_ep_ranks_drops_the_same_rank_from_every_world_list() {
+        let caps = |name: &str, cu: u32, integrated: bool| (name.to_string(), cu, integrated);
+        let three_ranks = || {
+            (
+                vec!["dgpu0", "igpu", "dgpu1"],
+                vec![0usize, 1, 2],
+                vec![
+                    caps("Arc A770 (1)", 512, false),
+                    caps("Radeon Vega", 2, true),
+                    caps("Arc A770 (2)", 512, false),
+                ],
+            )
+        };
+
+        // Dropping the integrated rank removes it from all four lists, survivors in rank order.
+        let (backends, devices, caps_summary) = three_ranks();
+        let kept = drop_empty_auto_ranks(&[(0, 64), (64, 0), (64, 64)]).1;
+        assert_eq!(kept, vec![0, 2]);
+        let dropped = keep_ep_ranks(backends, devices, caps_summary, &kept);
+        assert_eq!(dropped.backends, vec!["dgpu0", "dgpu1"]);
+        assert_eq!(dropped.devices, vec![0, 2]);
+        assert_eq!(
+            dropped.caps_summary,
+            vec![
+                caps("Arc A770 (1)", 512, false),
+                caps("Arc A770 (2)", 512, false),
+            ]
+        );
+        assert_eq!(dropped.is_discrete, vec![true, true]);
+
+        // The derived mask is what `should_auto_primary_offload` sees: keeping [discrete, igpu]
+        // enables primary-offload, and the drop leaving [discrete] alone does not.
+        let pair = || {
+            (
+                vec!["dgpu0", "igpu"],
+                vec![0usize, 1],
+                vec![
+                    caps("Arc A770 (1)", 512, false),
+                    caps("Radeon Vega", 2, true),
+                ],
+            )
+        };
+        let (backends, devices, caps_summary) = pair();
+        let full = keep_ep_ranks(backends, devices, caps_summary, &[0, 1]);
+        assert_eq!(full.is_discrete, vec![true, false]);
+        assert!(should_auto_primary_offload(
+            &infr_core::config::ExpertParallelSplit::Auto,
+            &full.is_discrete,
+        ));
+        let (backends, devices, caps_summary) = pair();
+        let discrete_only = keep_ep_ranks(backends, devices, caps_summary, &[0]);
+        assert_eq!(discrete_only.is_discrete, vec![true]);
+        assert!(!should_auto_primary_offload(
+            &infr_core::config::ExpertParallelSplit::Auto,
+            &discrete_only.is_discrete,
+        ));
+
+        // No drop at all leaves every list unchanged.
+        let (backends, devices, caps_summary) = three_ranks();
+        let unchanged = keep_ep_ranks(backends, devices, caps_summary, &[0, 1, 2]);
+        assert_eq!(unchanged.backends, vec!["dgpu0", "igpu", "dgpu1"]);
+        assert_eq!(unchanged.devices, vec![0, 1, 2]);
+        assert_eq!(unchanged.caps_summary, three_ranks().2);
+        assert_eq!(unchanged.is_discrete, vec![true, false, true]);
     }
 
     #[test]
@@ -633,22 +879,6 @@ mod tests {
         let odd = plan_auto_ep_bands(7, &[16 * gib, 16 * gib], &[true, true], 4 * gib, gib / 2)
             .expect("odd n_expert auto plan");
         assert_eq!(odd, vec![(0, 4), (4, 3)]);
-    }
-
-    #[test]
-    fn auto_ep_bands_handles_u64_max_vram_without_overflow() {
-        let bands = plan_auto_ep_bands(
-            32,
-            &[u64::MAX, u64::MAX, u64::MAX],
-            &[true, true, false],
-            0,
-            1,
-        )
-        .expect("u64::MAX VRAM with tiny per_expert_bytes must not overflow");
-        assert_eq!(bands.len(), 3);
-        assert_eq!(bands.iter().map(|&(_, c)| c).sum::<usize>(), 32);
-        assert!(bands.iter().all(|&(_, c)| c >= 1));
-        assert_eq!(bands[2].1, 1);
     }
 
     #[test]

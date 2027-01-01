@@ -264,6 +264,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Intel Xe1: register spills not yet audited](xe-anv-register-spills.md)
 - [Turns of 9 to 16 rows are slower on the integrated Xe1 since v0.11.0](xe1-16-row-prefill-width.md)
 - [Discrete Xe1 cards other than the A750 are untimed for the four discrete rows](xe1-discrete-rows-untimed.md)
+- [On discrete Xe1 `mla.route = flash` is 6× to 13× faster than the default; the `tune check` failures block a row](xe1-mla-flash-route.md)
 - [On the Xe1 the four-output int8 GEMV is slower than the two-output one](xe1-mrow-two-outputs.md)
 - [The Intel ANV rows match every integrated Xe1 GPU](xe1-rows-match-all-xe1.md)
 - [Discrete Xe1: two int8 codes cost a third of the prefill speed](xe1-two-code-prefill-cost.md)

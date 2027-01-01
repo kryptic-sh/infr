@@ -5,6 +5,11 @@
 Read this first when picking up the project. Replace it, do not append to it,
 whenever the queue changes.
 
+**Next release (owner, 2027-01-02):** pause and cut one once the slices in
+flight land — v0.13.0 by the below-1.0 minor rule, since `[Unreleased]` carries
+`Breaking` entries; the section is the audit. The full round owed since v0.12.0
+is still owed on the tag.
+
 **Owed since v0.12.0:** the full round. The release was cut without it, since
 the other machines had been stopped. On its last code commit passed: the CPU
 gate on Linux, real tool calls (Qwen3-8B, Gemma 4 E2B), the Claude Code check,

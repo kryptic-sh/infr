@@ -123,6 +123,14 @@ llama.cpp trade); its parity tests compare against a reference that rounds
 operands identically, keeping the tolerance at 1e-3 instead of testing nothing
 with a loosened bound.
 
+For half-cast quantized prefill GEMMs (`linear_*_cmm` / `linear_*_cmm_ks`),
+`rmsnorm_srow_f32` and 256-lane `gatedactfused_srow_f32` (falling back to
+`gatedactfused_f32` when the pipeline cap is below 256) emit tag-27 `srow`
+directly outside tape recording when `next_linear_reads_srow` confirms the next
+op is a `Linear` that consumes `dst` on the `cmm` route. `Resident::srow_cache`
+reuses `(src, m, k)` across consecutive same-input projections until a write to
+`src` or `srow` or `flush` clears it.
+
 ## Attention routing
 
 All scalar variants share `AttnParams` and an online-softmax core; routing is by

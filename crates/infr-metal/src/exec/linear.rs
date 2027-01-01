@@ -3,6 +3,7 @@
 use super::float_shapes::{
     FloatLinearPath, FloatShapes, MRV_BAND, f16_cmm_ksplit, float_shapes, select_float_linear,
 };
+use super::resident::{SrowCache, native_quant_kernel};
 use super::*;
 
 pub(super) fn prefer_iq4nl_rt(kern: &str, m: usize) -> bool {
@@ -211,7 +212,99 @@ fn qui_offsets(qw: &QuiWeight, w_off: u32) -> Result<QuiOffsets> {
     })
 }
 
+pub(super) fn is_quant_linear_dtype(wdt: DType) -> bool {
+    infr_gguf::dequant::is_quant(wdt)
+        || matches!(
+            wdt,
+            DType::Iq4Xs
+                | DType::Iq4Nl
+                | DType::Iq2Xxs
+                | DType::Iq3Xxs
+                | DType::Iq2Xs
+                | DType::Iq2S
+                | DType::Iq3S
+                | DType::Iq1S
+                | DType::Iq1M
+                | DType::Mxfp4
+                | DType::Nvfp4
+                | DType::Q2_0
+                | DType::Pq2_0
+                | DType::Tq2_0
+                | DType::Tq1_0
+                | DType::Ptq1_0
+                | DType::Q1_0
+                | DType::Pq1_0
+        )
+}
+
+/// Whether a quantized `Op::Linear` will route through `linear_cmm` / `linear_cmm_ks` and read
+/// scratch tag 27 (`srow`). Matches the dispatch checks in `MetalBackend::linear_quant` so fused
+/// producers only run when a consumer reads the scale they write.
+pub(super) fn quant_linear_reads_srow(
+    wdt: DType,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+    w_off: u32,
+    cfg: &MetalCfg,
+) -> bool {
+    if !is_quant_linear_dtype(wdt) || m < 2 || out_f % 64 != 0 {
+        return false;
+    }
+    let kern = native_quant_kernel(wdt, cfg.kquant_native).unwrap_or("");
+    if prefer_iq4nl_rt(kern, m)
+        || prefer_q5k_rt(kern, m, cfg.q5k_rt)
+        || prefer_quant_smm(kern, m, in_f, out_f, cfg.smm, cfg.q5k_rt)
+    {
+        return false;
+    }
+    let band = infr_core::tier::MultiRowBand {
+        out_f_max: if cfg.lmhead_mrv {
+            usize::MAX
+        } else {
+            MRV_BAND.out_f_max
+        },
+        ..MRV_BAND
+    };
+    let mrv_tier = infr_core::tier::linear_tier(m, out_f, &[band]);
+    !(matches!(mrv_tier, infr_core::tier::LinearTier::MultiRow { .. })
+        && quant_mrv_kern(kern).is_some()
+        && w_off == 0)
+}
+
 impl MetalBackend {
+    pub(super) fn next_linear_reads_srow(
+        &self,
+        g: &infr_core::graph::Graph,
+        idx: usize,
+        dst: TensorId,
+        rows: usize,
+        k: usize,
+    ) -> bool {
+        matches!(
+            g.ops.get(idx + 1),
+            Some(Op::Linear {
+                x,
+                weight,
+                m,
+                in_f,
+                out_f,
+                w_off,
+                ..
+            }) if *x == dst
+                && *m as usize == rows
+                && *in_f as usize == k
+                && quant_linear_reads_srow(
+                    g.desc(*weight).dtype,
+                    *m as usize,
+                    *in_f as usize,
+                    *out_f as usize,
+                    *w_off,
+                    self.metal(),
+                )
+        )
+    }
+
     pub(super) fn linear(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
         let RunCtx {
             idx,
@@ -259,29 +352,7 @@ impl MetalBackend {
             r,
             fused_kv_write,
         };
-        if infr_gguf::dequant::is_quant(wdt)
-            || matches!(
-                wdt,
-                DType::Iq4Xs
-                    | DType::Iq4Nl
-                    | DType::Iq2Xxs
-                    | DType::Iq3Xxs
-                    | DType::Iq2Xs
-                    | DType::Iq2S
-                    | DType::Iq3S
-                    | DType::Iq1S
-                    | DType::Iq1M
-                    | DType::Mxfp4
-                    | DType::Nvfp4
-                    | DType::Q2_0
-                    | DType::Pq2_0
-                    | DType::Tq2_0
-                    | DType::Tq1_0
-                    | DType::Ptq1_0
-                    | DType::Q1_0
-                    | DType::Pq1_0
-            )
-        {
+        if is_quant_linear_dtype(wdt) {
             self.linear_quant(cx, args)
         } else {
             self.linear_float(cx, &args, wdt)
@@ -436,19 +507,46 @@ impl MetalBackend {
     }
 
     /// Per-row power-of-two scale buffer for half-cast prefill GEMMs (`row_scale_f16`).
+    /// For scratch tag 27 outside tape recording, reuses a cached `srow` when `(src, m, k)` is
+    /// unchanged since its producer or last `row_scale_f16` call.
     pub(super) fn row_scale_f16(
         &self,
         r: &mut Resident,
-        src: &MtlBuffer,
+        src: &Arc<MtlBuffer>,
         m: usize,
         k: usize,
         tag: u8,
     ) -> Result<Arc<MtlBuffer>> {
+        if tag == 27
+            && r.tape.is_none()
+            && let Some(c) = &r.srow_cache
+            && c.src.as_ptr() == src.as_ptr()
+            && c.m == m
+            && c.k == k
+        {
+            return Ok(c.srow.clone());
+        }
         let srow = self.scratch_buf(m.max(1), tag)?;
         let pso = self.pipelines.get("row_scale_f16")?;
         let mut p = (m as u32).to_ne_bytes().to_vec();
         p.extend_from_slice(&(k as u32).to_ne_bytes());
-        self.encode_tg_w(r, &pso, &[src, srow.as_ref()], 1 << 1, &p, m * 32, 32);
+        self.encode_tg_w(
+            r,
+            &pso,
+            &[src.as_ref(), srow.as_ref()],
+            1 << 1,
+            &p,
+            m * 32,
+            32,
+        );
+        if tag == 27 && r.tape.is_none() {
+            r.srow_cache = Some(SrowCache {
+                src: src.clone(),
+                m,
+                k,
+                srow: srow.clone(),
+            });
+        }
         Ok(srow)
     }
 
@@ -581,7 +679,7 @@ impl MetalBackend {
             dst,
             ..
         } = *args;
-        let srow = self.row_scale_f16(r, bx.as_ref(), m, in_f, 27)?;
+        let srow = self.row_scale_f16(r, bx, m, in_f, 27)?;
         // Split-K for small/mid-m deep-k (verify rows, short prefills): the
         // plain tile's (out_f/64) * ceil(m/32) threadgroups underfill the GPU
         // and serialize the whole k loop. ksplit tiles share the k-dim into an

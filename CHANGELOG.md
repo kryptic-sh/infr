@@ -1157,6 +1157,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Vectorized the Q5_0 `dqblk` decode on Vulkan** (`native_decode.glsl`): the
+  16-byte `qs` body now loads as one `rw4` quad with a `bitfieldExtract` per
+  element instead of the byte-at-a-time 32-iteration loop. The decode is
+  bit-identical, pinned by the new ignored GPU guard
+  `q5_0_dqblk_copies_the_host_dequant_bit_for_bit` against the host dequant. On
+  the RX 7900 XTX the dense `m = 256` FFN-down call went 76.5/76.9 → 63.9/63.9
+  µs a call, DiffusionGemma 26B's `native_gemm_warp_q5_0_n128_ag` 81.8 → 70.8
+  µs/call and the MoE decode `native_idm_q5_0` 169.5 → 152.8 µs/call (#224).
 - **K-aware split-K depth gate for the coopmat prefill GEMM on Vulkan**
   (`split_k.min_k_per_split`, `0..=65536`, default `0`; set to `1152` by the new
   `radv-rdna3-split-k-depth` row on discrete RDNA3 under Mesa RADV): a grid

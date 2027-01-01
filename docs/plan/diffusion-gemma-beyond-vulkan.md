@@ -572,13 +572,19 @@ softmax, and the LM-head softcap folded into the warp tile's epilogue).
   experts hold 17–32, so one weight re-read per row tile costs more than the
   compute it saves) and `BT=16, BW=128, BKS=4` (635.6 against 564.7 µs at
   `BW=64`). **Expected gain not met:** the ~12 ms/step did not happen — the two
-  measured parts came to −1.8 ms/step and −1.3 ms/step. **Left open:** the
-  down/overlap gap — `Q5_0`/`Q8_0` have no int8 coopmat `EXPERT_GRID` build, so
-  `expert_down` stays on the dp4a `xp32` path
-  ([`moe-gap-rx7900xtx`](../backlog/moe-gap-rx7900xtx.md)); the paged-arm hoist;
-  and re-measuring the `moe_mmq.bm32_max_avg_rows` crossover
-  ([`moe-bm32-crossover`](../backlog/moe-bm32-crossover.md)). The quantize
-  numbers and the parameter live in
+  measured parts came to −1.8 ms/step and −1.3 ms/step. **Down `Q5_0`/`Q8_0`
+  int8 coopmat tier (landed 2027-01-01):** `native_gemm_i8cm_q5_0_xp` / `_xp32`
+  and `native_gemm_i8cm_q8_0_xp` / `_xp32` behind `moe.coopmat_q5_0_q8_0` and
+  the `radv-rdna3-moe-coopmat-legacy` row; DiffusionGemma Q4_K_M on the RX 7900
+  XTX RADV, ABBA ON/OFF/OFF/ON
+  (`INFR_TUNE_DISABLE=radv-rdna3-moe-coopmat-legacy`): `expert_down` 506.0/507.8
+  against 552.1/552.2 ms over the 48 timed steps (10.54/10.58 against
+  11.50/11.50 ms per step, −8.3%; `Q5_0` −4.8%, `Q8_0` −12.6% a call), gen128
+  29.8/29.8 against 29.4/29.5 t/s, in-step parallel 2864.2/2860.2 against
+  2823.9/2830.3 t/s, device total 4.39/4.40 against 4.45/4.44 s. **Left open:**
+  the paged-arm hoist and re-measuring the `moe_mmq.bm32_max_avg_rows` crossover
+  ([`moe-bm32-crossover`](../backlog/moe-bm32-crossover.md)). The quantize and
+  down-tier numbers and the parameters live in
   [`kernel-tuning/moe.md`](../kernel-tuning/moe.md).
 - **Code:** 256 rows × top-8 spread over 128 experts is ~16 rows/expert, half a
   `xp32` tile. Add `xp16` builds (or a row-packed tile across experts) of

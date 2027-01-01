@@ -1770,6 +1770,159 @@ fn moe_expert_row_tile_bench_down() {
     }
 }
 
+/// The down-projection expert GEMM at DiffusionGemma's geometry: `k = 704` (the FFN width) to
+/// `n = 2816` (the model width) over 128 experts at 256 tokens × top-8 (2048 pairs, ~16 rows an
+/// expert), for the `Q5_0` and `Q8_0` down banks. Compares the dp4a MMQ tile the down stage
+/// runs today (`matmul_mmq_experts`) against the int8 cooperative-matrix `EXPERT_GRID` build
+/// (`matmul_i8cm_kq_experts`, `moe.coopmat_q5_0_q8_0`). At `k = 704` the GEMM has only 11
+/// `BKS=2` iterations, so the coopmat path's fixed `prefetch`/`store_to_shared` cost is a larger
+/// share of each workgroup than in gate_up — this cell is where that shows.
+#[test]
+#[ignore = "requires a Vulkan GPU (perf micro-bench)"]
+fn moe_expert_down_i8cm_bench() {
+    if infr_testkit::measurement_only() {
+        return;
+    }
+    let be_mmq = bench_support::backend_with(|v| v.tune.pin("moe.coopmat_q5_0_q8_0", "false"));
+    if !supported(be_mmq.capabilities().i8_dot, "expert MMQ (i8_dot)") {
+        return;
+    }
+    let be_i8cm = bench_support::backend_with(|v| v.tune.pin("moe.coopmat_q5_0_q8_0", "true"));
+    if !supported(
+        be_i8cm.capabilities().i8_coopmat(),
+        "expert down int8 coopmat",
+    ) {
+        return;
+    }
+    let reps = 30usize;
+    let (n, k, n_expert, n_used, tokens) = profile(
+        &be_mmq,
+        (512usize, 256usize, 8usize, 2usize, 32usize),
+        (2816, 704, 128, 8, 256),
+    );
+    let n_pairs = tokens * n_used;
+    let npad = n_pairs.div_ceil(64) * 64 + 64;
+
+    // Balanced counts: every expert holds the same number of rows (the DG canvas average).
+    let base = (n_pairs / n_expert) as u32;
+    let rem = n_pairs - base as usize * n_expert;
+    let mut counts_v = vec![base; n_expert];
+    for c in counts_v.iter_mut().take(rem) {
+        *c += 1;
+    }
+    let offsets_v = routing_offsets(&counts_v, tokens, n_pairs);
+    // Each backend owns its own device allocations, so the routing tables are uploaded once per
+    // backend.
+    let upload = |be: &infr_vulkan::VulkanBackend| {
+        let counts = be.alloc(n_expert * 4, BufferUsage::Activations).unwrap();
+        let offsets = be.alloc(n_expert * 4, BufferUsage::Activations).unwrap();
+        be.upload(counts.as_ref(), bytemuck::cast_slice(&counts_v))
+            .unwrap();
+        be.upload(offsets.as_ref(), bytemuck::cast_slice(&offsets_v))
+            .unwrap();
+        (counts, offsets)
+    };
+
+    for (tag, dtype) in [
+        ("q5_0", infr_core::DType::Q5_0),
+        ("q8_0", infr_core::DType::Q8_0),
+    ] {
+        let flops = 2.0 * (n_pairs as f64) * (k as f64) * (n as f64);
+        // The dp4a MMQ tile the down stage runs today.
+        let be = &be_mmq;
+        let (counts, offsets) = upload(be);
+        let dqa = be.alloc(npad * k, BufferUsage::Activations).unwrap();
+        let dda = be
+            .alloc(npad * (k / 32) * 2, BufferUsage::Activations)
+            .unwrap();
+        let c = be.alloc(npad * n * 4, BufferUsage::Activations).unwrap();
+        let w = be
+            .alloc(bank_bytes(dtype, n_expert, k, n), BufferUsage::Weights)
+            .unwrap();
+        let Some(us) = bench_support::time(
+            be,
+            &format!("down {tag} mmq k={k} n={n} experts={n_expert}"),
+            reps,
+            |rec| {
+                rec.matmul_mmq_experts(
+                    dtype,
+                    "bench_down",
+                    dqa.as_ref(),
+                    dda.as_ref(),
+                    None,
+                    w.as_ref(),
+                    0,
+                    k * n,
+                    counts.as_ref(),
+                    offsets.as_ref(),
+                    c.as_ref(),
+                    tokens,
+                    k,
+                    n,
+                    n_expert,
+                    n_used,
+                );
+            },
+        )
+        .unwrap()
+        .mean_us() else {
+            continue;
+        };
+        println!(
+            "[down {tag}] mmq  k={k} n={n}: {us:8.1} us  ({:5.2} TFLOP/s useful)",
+            flops / (us * 1e-6) / 1e12
+        );
+
+        // The int8 cooperative-matrix EXPERT_GRID build (`moe.coopmat_q5_0_q8_0`).
+        let be = &be_i8cm;
+        let (counts, offsets) = upload(be);
+        let dqa = be.alloc(npad * k, BufferUsage::Activations).unwrap();
+        let dda = be
+            .alloc(npad * (k / 32) * 2, BufferUsage::Activations)
+            .unwrap();
+        let dsa = be
+            .alloc(npad * (k / 32) * 2, BufferUsage::Activations)
+            .unwrap();
+        let c = be.alloc(npad * n * 4, BufferUsage::Activations).unwrap();
+        let w = be
+            .alloc(bank_bytes(dtype, n_expert, k, n), BufferUsage::Weights)
+            .unwrap();
+        let Some(us) = bench_support::time(
+            be,
+            &format!("down {tag} i8cm k={k} n={n} experts={n_expert}"),
+            reps,
+            |rec| {
+                rec.matmul_i8cm_kq_experts(
+                    dtype,
+                    "bench_down",
+                    dqa.as_ref(),
+                    dda.as_ref(),
+                    dsa.as_ref(),
+                    w.as_ref(),
+                    0,
+                    k * n,
+                    counts.as_ref(),
+                    offsets.as_ref(),
+                    c.as_ref(),
+                    tokens,
+                    k,
+                    n,
+                    n_expert,
+                    n_used,
+                );
+            },
+        )
+        .unwrap()
+        .mean_us() else {
+            continue;
+        };
+        println!(
+            "[down {tag}] i8cm k={k} n={n}: {us:8.1} us  ({:5.2} TFLOP/s useful)",
+            flops / (us * 1e-6) / 1e12
+        );
+    }
+}
+
 /// BM=64 vs BM=32 dense A_GLOBAL warp-GEMM row tile at REAL small-m batched-prefill shapes: MTP
 /// verify's draft window (m≈6-8 steady state, growing to ~m30-50 under the no-rewind fallback)
 /// runs every dense projection GEMM through `matmul_native_f16a` (n128_ag family: wide-N shapes

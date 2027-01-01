@@ -1,6 +1,6 @@
 device = "AMD Radeon RX 7900 XTX (RADV NAVI31) (AmdRdna3, MESA_RADV)"
 match = "vendor=amd arch=AmdRdna3 driver=MESA_RADV integrated=false device_id=0x744c cu=96 subgroup=32-64 driver_version=0x6803001"
-hash = "e68c5f95"
+hash = "e4f04704"
 rows = [
   "radv-rdna3-flash-row-own [class row, maintainer] sets attn_flash.row_own",
   "radv-rdna3-flash-sg-rows [class row, maintainer] sets attn_flash.sg_rows",
@@ -14,6 +14,7 @@ rows = [
   "radv-rdna3-flash-few-rows [class row, maintainer] sets attn_flash.min_head_rows, attn_flash.min_rows",
   "radv-rdna3-moe-coopmat-experts [class row, maintainer] sets moe.coopmat_experts",
   "radv-rdna3-moe-xp16 [class row, maintainer] sets moe_mmq.bm16_max_avg_rows",
+  "radv-rdna3-moe-coopmat-legacy [class row, maintainer] sets moe.coopmat_q5_0_q8_0",
   "radv-rdna3-dense-q5-0-ag [class row, maintainer] sets gemm_warp.q5_0_ag",
   "radv-rdna3-canvas-attn-tile [class row, maintainer] sets attn_nc_fa.canvas_tile",
   "radv-rdna3-rmsnorm-fuse-q8-max-rows [class row, maintainer] sets rmsnorm.fuse_q8_max_rows",
@@ -192,6 +193,7 @@ rows = [
 "moe.int8_experts" = { value = "true", source = "default" }
 "moe.coopmat_experts" = { value = "true", source = "row radv-rdna3-moe-coopmat-experts" }
 "moe.coopmat_mxfp4" = { value = "false", source = "default" }
+"moe.coopmat_q5_0_q8_0" = { value = "true", source = "row radv-rdna3-moe-coopmat-legacy" }
 "moe.coopvec" = { value = "false", source = "default" }
 "moe.paged_decode_handoff" = { value = "false", source = "default" }
 "moe_mmq.bm32_max_avg_rows" = { value = "24", source = "default" }

@@ -1282,16 +1282,16 @@ pub fn native_gemm_warp_on(t: &crate::tuning::Tuning, dtype: infr_core::DType) -
 }
 
 /// SPIR-V (kernel-cache name + words) for the int8 cooperative-matrix batched-MoE `EXPERT_GRID`
-/// GEMM (`native_gemm_i8cm_kq.comp -DEXPERT_GRID`) for `Q4_K`, `Q6_K`, and `MXFP4`, in the build
-/// matching `layout` and the token tile `tile`: `64` (`BT=64, BW=64, BKS=2`), `32` (`BT=32`) or
-/// `16` (`BT=16`, `_xp16` on `Q4_K`/`Q6_K` only).
+/// GEMM (`native_gemm_i8cm_kq.comp -DEXPERT_GRID`) for `Q4_K`, `Q6_K`, `MXFP4`, `Q5_0` and
+/// `Q8_0`, in the build matching `layout` and the token tile `tile`: `64` (`BT=64, BW=64, BKS=2`),
+/// `32` (`BT=32`) or `16` (`BT=16`, `_xp16` on `Q4_K`/`Q6_K` only).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_gemm_i8cm_kq_xp_spv(
     dtype: infr_core::DType,
     tile: usize,
     layout: I8cmLayout,
 ) -> Option<(&'static str, &'static [u32])> {
-    use infr_core::DType::{Mxfp4, Q4K, Q6K};
+    use infr_core::DType::{Mxfp4, Q4K, Q5_0, Q6K, Q8_0};
     Some(match (dtype, tile) {
         (Q4K, 64) => i8cm_spv!(layout, "native_gemm_i8cm_q4k_xp"),
         (Q4K, 32) => i8cm_spv!(layout, "native_gemm_i8cm_q4k_xp32"),
@@ -1301,6 +1301,10 @@ pub fn native_gemm_i8cm_kq_xp_spv(
         (Q6K, 16) => i8cm_spv!(layout, "native_gemm_i8cm_q6k_xp16"),
         (Mxfp4, 64) => i8cm_spv!(layout, "native_gemm_i8cm_mxfp4_xp"),
         (Mxfp4, 32) => i8cm_spv!(layout, "native_gemm_i8cm_mxfp4_xp32"),
+        (Q5_0, 64) => i8cm_spv!(layout, "native_gemm_i8cm_q5_0_xp"),
+        (Q5_0, 32) => i8cm_spv!(layout, "native_gemm_i8cm_q5_0_xp32"),
+        (Q8_0, 64) => i8cm_spv!(layout, "native_gemm_i8cm_q8_0_xp"),
+        (Q8_0, 32) => i8cm_spv!(layout, "native_gemm_i8cm_q8_0_xp32"),
         _ => return None,
     })
 }
@@ -1313,10 +1317,10 @@ pub fn native_gemm_i8cm_kq_xp16_ok(dtype: infr_core::DType) -> bool {
 /// Whether `native_gemm_i8cm_kq` has an `EXPERT_GRID` build for `dtype`, and the block alignment
 /// required on `k` (in addition to the `BKS=2` -> 64-element tile alignment).
 pub fn native_gemm_i8cm_kq_xp_block_align(dtype: infr_core::DType) -> Option<usize> {
-    use infr_core::DType::{Mxfp4, Q4K, Q6K};
+    use infr_core::DType::{Mxfp4, Q4K, Q5_0, Q6K, Q8_0};
     match dtype {
         Q4K | Q6K => Some(256),
-        Mxfp4 => Some(32),
+        Mxfp4 | Q5_0 | Q8_0 => Some(32),
         _ => None,
     }
 }

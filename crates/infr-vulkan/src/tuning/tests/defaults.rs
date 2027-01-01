@@ -191,6 +191,8 @@ fn defaults_are_the_pre_table_rules() {
         assert!(t.moe_int8_experts, "{id}");
         assert_eq!(t.moe_coopmat_experts, rdna3_radv, "{id}");
         assert!(!t.moe_coopmat_mxfp4, "{id}");
+        // `radv-rdna3-moe-coopmat-legacy` on the same cards.
+        assert_eq!(t.moe_coopmat_q5_0_q8_0, rdna3_radv, "{id}");
         assert!(!t.moe_paged_decode_handoff, "{id}");
         assert!(!t.mmv_decode_enabled, "{id}");
         assert_eq!(t.mmv_decode_min_elems, 48 << 20, "{id}");

@@ -68,6 +68,23 @@ pub(super) const PARAMS: &[Param] = &[
     },
     Param {
         family: "moe",
+        name: "coopmat_q5_0_q8_0",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "opt-in int8 cooperative-matrix EXPERT_GRID batched MoE expert GEMM \
+              (native_gemm_i8cm_q5_0_xp / _xp32 and native_gemm_i8cm_q8_0_xp / _xp32) for Q5_0 \
+              and Q8_0 when the device enumerates int8 coopmat and passes the accumulator-layout \
+              probe; measured on the down stage (gate/up shares the tier, unmeasured); off by \
+              default (on for discrete AMD RDNA3 under Mesa RADV via \
+              radv-rdna3-moe-coopmat-legacy)",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.moe_coopmat_q5_0_q8_0),
+        set: |t, _, v| t.moe_coopmat_q5_0_q8_0 = v.flag(),
+    },
+    Param {
+        family: "moe",
         name: "coopvec",
         kind: Kind::Variant,
         ty: Ty::Bool,

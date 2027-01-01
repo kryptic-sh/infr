@@ -26,9 +26,11 @@ dense `Q8_0` (`174c72a0b`), RX 7900 XTX (RADV NAVI31) throughput on
 - **Prefill (`pp512@d0`):** `expert_gateup` (`48.8%`, `1.01ms/ea`) and
   `expert_down` (`25.1%`, `1.04ms/ea`) together account for `73.9%` of GPU time
   on scalar `dp4a` (`native_gemm_mmq_mxfp4_xp`). Cooperative-matrix
-  `EXPERT_GRID` (`moe.coopmat_experts`, `174c72a0b`, default `false`) covers
-  `Q4_K`, `Q6_K`, and `MXFP4` (`_xp`/`_xp32` + `_gfx12` twins) and passes all 6
-  cases of `coopmat_expert_grid_matches_cpu_for_q4k_q6k_mxfp4` on `Vulkan0`.
+  `EXPERT_GRID` covers `MXFP4` behind `moe.coopmat_mxfp4` (`174c72a0b`, default
+  `false`; `Q4_K`/`Q6_K` and `Q5_0`/`Q8_0` have their own parameters,
+  `moe.coopmat_experts` and `moe.coopmat_q5_0_q8_0`), and
+  `coopmat_expert_grid_matches_cpu_for_the_supported_formats` passes on
+  `Vulkan0`.
 - **ABBA measurement on RX 7900 XTX (`Vulkan0`, Mesa RADV `0x6803003`,
   `--config /dev/null`, `ubatch=1024`, `kv f16/f16`, `experts_paged=0`, `-r 3`,
   `gatr perf`, 1-min load `8.32 -> 8.05`,
@@ -73,10 +75,7 @@ dense `Q8_0` (`174c72a0b`), RX 7900 XTX (RADV NAVI31) throughput on
 
 **Next:**
 
-- Keep `moe.coopmat_experts=false` globally on RDNA3 RADV while it covers
-  `MXFP4` (enabling globally regresses `gpt-oss-20b` `pp512@d0` by `10.1%`).
-- Either split `moe.coopmat_experts` per format (enabling `Q4_K`/`Q6_K` on RDNA3
-  RADV after `Qwen3-30B-A3B` ABBA + `Q4_K`/`Q6_K` MoE tolerance pass, while
-  leaving `MXFP4` on `native_gemm_mmq_mxfp4_xp`), or optimize
-  `native_gemm_i8cm_mxfp4_xp` (`kq_stage.glsl` `FMT_MXFP4` unpacking/loads)
-  before revisiting a global RDNA3 RADV tuning row.
+- `moe.coopmat_mxfp4` stays off on RDNA3 RADV (the rows there set
+  `moe.coopmat_experts` and `moe.coopmat_q5_0_q8_0` only): optimize
+  `native_gemm_i8cm_mxfp4_xp` (`kq_stage.glsl` `FMT_MXFP4` unpacking/loads) and
+  re-measure `gpt-oss-20b` before adding a row for it.

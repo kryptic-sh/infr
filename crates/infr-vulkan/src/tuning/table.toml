@@ -258,8 +258,22 @@ by = "infr maintainers"
 device = "AMD Radeon RX 7900 XTX (RADV NAVI31, 96 CUs)"
 driver = "Mesa RADV (MESA_RADV)"
 date = "2026-12-31"
-command = "ABBA (ON/OFF/OFF/ON) with INFR_TUNE_DISABLE=radv-rdna3-moe-xp16 under gatr perf, release build: INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr bench --dev Vulkan0 unsloth/diffusiongemma-26B-A4B-it-GGUF -p 0 -n 128 -r 1 (DiffusionGemma Q4_K_M, canvas 256 rows x top-8 over 128 experts = 16 rows/expert); coopmat_expert_grid_matches_cpu_for_q4k_q6k_mxfp4 on Vulkan0"
+command = "ABBA (ON/OFF/OFF/ON) with INFR_TUNE_DISABLE=radv-rdna3-moe-xp16 under gatr perf, release build: INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr bench --dev Vulkan0 unsloth/diffusiongemma-26B-A4B-it-GGUF -p 0 -n 128 -r 1 (DiffusionGemma Q4_K_M, canvas 256 rows x top-8 over 128 experts = 16 rows/expert); coopmat_expert_grid_matches_cpu_for_the_supported_formats on Vulkan0"
 evidence = "DiffusionGemma-26B-A4B-it Q4_K_M on RX 7900 XTX RADV (2026-12-31): gate_up expert_gateup 1500 dispatches over the run (48 timed steps plus the untimed prepare/prefill) i8cm_q4k xp16 = 847.0/849.6 ms (564.7/566.4 us each; 17.65 ms per timed step = total/48) vs xp32 = 910.3/911.7 ms (606.8/607.8 us each; 18.97 ms per timed step), -6.9%; down and the hoisted quant unchanged; gen128 27.2/27.1 vs 26.9/26.9 t/s, in-step parallel 2610.4/2597.7 vs 2582.5/2577.8 t/s, device total 4.78/4.80 vs 4.83/4.84 s. Only the int8 coopmat Q4_K/Q6_K expert GEMMs carry a 16-token build (the mmq Q5_0/Q8_0 down `_xp16` was measured too and regressed 19%/16%: BM=16 re-reads each expert's weights once per row tile, and ~45% of experts hold 17-32 rows); RDNA3 RADV discrete only, other GPUs untested"
+
+[[row]]
+id = "radv-rdna3-moe-coopmat-legacy"
+match = { vendor = "amd", arch = "AmdRdna3", driver = "MESA_RADV", integrated = false }
+verified = "maintainer"
+params = { "moe.coopmat_q5_0_q8_0" = true }
+
+[row.source]
+by = "infr maintainers"
+device = "AMD Radeon RX 7900 XTX (RADV NAVI31, 96 CUs)"
+driver = "Mesa RADV (MESA_RADV)"
+date = "2027-01-01"
+command = "ABBA (ON/OFF/OFF/ON) with INFR_TUNE_DISABLE=radv-rdna3-moe-coopmat-legacy under gatr perf, release build: INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr bench --dev Vulkan0 unsloth/diffusiongemma-26B-A4B-it-GGUF -p 0 -n 128 -r 1 (DiffusionGemma Q4_K_M, expert_down Q5_0 k=704 n=2816, 256 rows x top-8 over 128 experts; measured on the down stage, gate/up shares the tier unmeasured); INFR_MEASURE=1 gemm_bench moe_expert_down_i8cm_bench on Vulkan0; coopmat_expert_grid_matches_cpu_for_the_supported_formats on Vulkan0"
+evidence = "DiffusionGemma-26B-A4B-it Q4_K_M on RX 7900 XTX RADV (2027-01-01, ABBA ON/OFF/OFF/ON, INFR_TUNE_DISABLE=radv-rdna3-moe-coopmat-legacy): expert_down total 506.0/507.8 ms against 552.1/552.2 ms over the run's 48 timed steps (10.54/10.58 against 11.50/11.50 ms per step, -8.3%), of which Q5_0 286.3/287.9 ms over 800 dispatches (357.9/359.9 us each) against 300.7/300.9 ms (375.9/376.1 us, -4.8%) and Q8_0 219.7/219.9 ms over 700 (313.9/314.2 us each) against 251.4/251.3 ms (359.2/359.0 us, -12.6%); gen128 29.8/29.8 against 29.4/29.5 t/s, in-step parallel 2864.2/2860.2 against 2823.9/2830.3 t/s, device total 4.39/4.40 against 4.45/4.44 s. gemm_bench moe_expert_down_i8cm_bench at k=704 n=2816, 128 experts, 2048 pairs (balanced): Q5_0 749.9 us against 765.2 us dp4a, Q8_0 630.0 us against 720.8 us. Measured on the down stage only: the parameter also takes Q5_0/Q8_0 gate/up banks, which is unmeasured. RDNA3 RADV discrete only, other GPUs untested"
 
 [[row]]
 id = "radv-rdna3-dense-q5-0-ag"

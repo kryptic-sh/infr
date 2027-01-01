@@ -746,13 +746,14 @@ fn moe_mmq_tile_choice_respects_tuning_overrides() {
 }
 
 /// `moe_mmq.bm16_max_avg_rows` admits the 16-row tile only when set (0 disables, the default)
-/// and at or below the threshold, and the `_xp16` kernel build exists on the int8 coopmat
-/// Q4_K/Q6_K expert GEMMs only.
+/// and at or below the threshold; the `_xp16` kernel build exists on the int8 coopmat
+/// Q4_K/Q6_K expert GEMMs only, while `Q5_0`/`Q8_0` (and `MXFP4`) carry the 64/32-row builds
+/// only.
 #[test]
 fn moe_mmq_bm16_tile_needs_its_threshold_and_an_i8cm_kq_build() {
     use crate::caps::I8cmLayout;
     use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
-    use infr_core::DType::{Mxfp4, Q4K, Q6K};
+    use infr_core::DType::{Mxfp4, Q4K, Q5_0, Q6K, Q8_0};
 
     let def = fixture_tuning("unknown");
     assert_eq!(def.moe_mmq_bm16_max_avg_rows, 0);
@@ -786,6 +787,44 @@ fn moe_mmq_bm16_tile_needs_its_threshold_and_an_i8cm_kq_build() {
         crate::kernels::native_gemm_i8cm_kq_xp_spv(Mxfp4, 16, I8cmLayout::Rdna3Interleaved)
             .is_none()
     );
+    for (dt, xp, xp32) in [
+        (
+            Mxfp4,
+            "native_gemm_i8cm_mxfp4_xp",
+            "native_gemm_i8cm_mxfp4_xp32",
+        ),
+        (
+            Q5_0,
+            "native_gemm_i8cm_q5_0_xp",
+            "native_gemm_i8cm_q5_0_xp32",
+        ),
+        (
+            Q8_0,
+            "native_gemm_i8cm_q8_0_xp",
+            "native_gemm_i8cm_q8_0_xp32",
+        ),
+    ] {
+        assert!(
+            !crate::kernels::native_gemm_i8cm_kq_xp16_ok(dt),
+            "{dt:?} has no 16-row tile"
+        );
+        assert!(
+            crate::kernels::native_gemm_i8cm_kq_xp_spv(dt, 16, I8cmLayout::Rdna3Interleaved)
+                .is_none(),
+            "{dt:?} has no 16-row tile build"
+        );
+        for (tile, want) in [(64usize, xp), (32, xp32)] {
+            assert_eq!(
+                crate::kernels::native_gemm_i8cm_kq_xp_spv(dt, tile, I8cmLayout::Rdna3Interleaved)
+                    .map(|(n, _)| n),
+                Some(want)
+            );
+            let (gfx12, _) =
+                crate::kernels::native_gemm_i8cm_kq_xp_spv(dt, tile, I8cmLayout::Gfx12Blocked)
+                    .expect("i8cm gfx12 build");
+            assert_eq!(gfx12, format!("{want}_gfx12"));
+        }
+    }
 }
 
 /// `moe_paged_hit` gates the layer's id-GEMV indirect args on every routed expert being resident

@@ -283,6 +283,12 @@ replay = true # false records no decode replay tape
 # (native_gemm_i8cm_mxfp4_xp / _xp32) for MXFP4 when the device enumerates int8
 # coopmat and passes the accumulator-layout probe. Default: false.
 # "moe.coopmat_mxfp4" = false
+# Opt-in int8 cooperative-matrix EXPERT_GRID batched MoE expert GEMM
+# (native_gemm_i8cm_q5_0_xp / _xp32 and native_gemm_i8cm_q8_0_xp / _xp32)
+# for Q5_0 and Q8_0 when the device enumerates int8 coopmat and passes the
+# accumulator-layout probe. Default: false (on for discrete AMD RDNA3 under
+# Mesa RADV via radv-rdna3-moe-coopmat-legacy).
+# "moe.coopmat_q5_0_q8_0" = false
 # Opt-in VK_NV_cooperative_vector MoE expert GEMV over an F16 expert bank
 # (native_idm_f16_coopvec, M=16/K=32, decode and small-batch MoE; requires
 # caps.f16 && caps.coopvec_f16_f32, in_f % 32 == 0 && out_f % 16 == 0, and a

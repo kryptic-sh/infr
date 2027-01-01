@@ -1139,7 +1139,8 @@ pub(super) const EXPERT_MMQ: &[Entry] = &[
         &["-DFMT_TQ2_0", "-DEXPERT_GRID", "-DPAGED", "-DBM_TILE=32u"],
     ),
     // Cooperative-matrix (int8 WMMA) batched-MoE expert GEMMs (`-DEXPERT_GRID`, gated behind
-    // `moe.coopmat_experts` for Q4_K/Q6_K and `moe.coopmat_mxfp4` for MXFP4). `TILE_BW=64` matches
+    // `moe.coopmat_experts` for Q4_K/Q6_K, `moe.coopmat_mxfp4` for MXFP4 and
+    // `moe.coopmat_q5_0_q8_0` for Q5_0/Q8_0). `TILE_BW=64` matches
     // `MOE_EXPERT_GEMM_TILE_N`, and `TILE_BKS=2` covers `k % 64 == 0` shapes such as
     // `gpt-oss-20b` (`2880`). Each entry also gets an automatic `_gfx12` twin in `build/main.rs`.
     (
@@ -1227,6 +1228,50 @@ pub(super) const EXPERT_MMQ: &[Entry] = &[
         "native_gemm_i8cm_mxfp4_xp32",
         &[
             "-DFMT_MXFP4",
+            "-DEXPERT_GRID",
+            "-DTILE_BT=32u",
+            "-DTILE_BW=64u",
+            "-DTILE_BKS=2u",
+        ],
+    ),
+    (
+        "native_gemm_i8cm_kq",
+        "native_gemm_i8cm_q5_0_xp",
+        &[
+            "-DFMT_Q5_0",
+            "-DEXPERT_GRID",
+            "-DTILE_BT=64u",
+            "-DTILE_BW=64u",
+            "-DTILE_BKS=2u",
+        ],
+    ),
+    (
+        "native_gemm_i8cm_kq",
+        "native_gemm_i8cm_q5_0_xp32",
+        &[
+            "-DFMT_Q5_0",
+            "-DEXPERT_GRID",
+            "-DTILE_BT=32u",
+            "-DTILE_BW=64u",
+            "-DTILE_BKS=2u",
+        ],
+    ),
+    (
+        "native_gemm_i8cm_kq",
+        "native_gemm_i8cm_q8_0_xp",
+        &[
+            "-DFMT_Q8_0",
+            "-DEXPERT_GRID",
+            "-DTILE_BT=64u",
+            "-DTILE_BW=64u",
+            "-DTILE_BKS=2u",
+        ],
+    ),
+    (
+        "native_gemm_i8cm_kq",
+        "native_gemm_i8cm_q8_0_xp32",
+        &[
+            "-DFMT_Q8_0",
             "-DEXPERT_GRID",
             "-DTILE_BT=32u",
             "-DTILE_BW=64u",

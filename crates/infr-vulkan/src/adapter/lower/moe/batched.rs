@@ -6,7 +6,8 @@ use crate::recorder::{ActBias, DownBias, GateUp, Q8Out};
 use infr_core::precision::Rounds;
 
 /// Whether `dt` at `(k, n)` can dispatch the int8 cooperative-matrix `EXPERT_GRID` GEMM on
-/// `be_` (`moe.coopmat_experts` for `Q4_K`/`Q6_K`, `moe.coopmat_mxfp4` for `MXFP4`).
+/// `be_` (`moe.coopmat_experts` for `Q4_K`/`Q6_K`, `moe.coopmat_mxfp4` for `MXFP4`,
+/// `moe.coopmat_q5_0_q8_0` for `Q5_0`/`Q8_0`).
 fn i8cm_xp_stage_ok(be_: &VulkanBackend, dt: infr_core::DType, k: usize, n: usize) -> bool {
     be_.moe_i8cm_ready(dt)
         && crate::kernels::native_gemm_i8cm_kq_xp_block_align(dt).is_some_and(|align| {
@@ -151,7 +152,8 @@ fn batched_ffn_with_mode(
         // `quant_q8.experts_hi`: each stage whose GEMMs all have an outlier build quantizes
         // on it and carries each block's outlier remainder (`vec2`, 8 bytes a block), unless the
         // opt-in int8 cooperative-matrix `EXPERT_GRID` tier (`moe.coopmat_experts` for
-        // `Q4_K`/`Q6_K`, `moe.coopmat_mxfp4` for `MXFP4`) takes that stage.
+        // `Q4_K`/`Q6_K`, `moe.coopmat_mxfp4` for `MXFP4`, `moe.coopmat_q5_0_q8_0` for
+        // `Q5_0`/`Q8_0`) takes that stage.
         let i8cm_stage_ok =
             |dt: infr_core::DType, k: usize, n: usize| i8cm_xp_stage_ok(be_, dt, k, n);
         let gu_i8cm = i8cm_stage_ok(gdt, ne, gu_width)

@@ -1,6 +1,6 @@
 device = "Intel(R) Arc(tm) A770 Graphics (DG2) (IntelXe1, INTEL_OPEN_SOURCE_MESA)"
 match = "vendor=intel arch=IntelXe1 driver=INTEL_OPEN_SOURCE_MESA integrated=false device_id=0x56a0 cu=32 subgroup=8-32 driver_version=0x0"
-hash = "96c9dc54"
+hash = "9bc6ca3a"
 rows = [
   "intel-xe1-discrete-no-dp4a-kq [class row, contributor] sets gemm.dp4a_kq",
   "intel-xe1-discrete-gemm-mmq-wide [class row, contributor] sets gemm.mmq_wide",
@@ -182,6 +182,7 @@ rows = [
 "moe.int8_experts" = { value = "true", source = "default" }
 "moe.coopmat_experts" = { value = "false", source = "default" }
 "moe.coopmat_mxfp4" = { value = "false", source = "default" }
+"moe.coopmat_q5_0_q8_0" = { value = "false", source = "default" }
 "moe.coopvec" = { value = "false", source = "default" }
 "moe.paged_decode_handoff" = { value = "false", source = "default" }
 "moe_mmq.bm32_max_avg_rows" = { value = "24", source = "default" }

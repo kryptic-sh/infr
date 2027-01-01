@@ -1468,6 +1468,7 @@ pub static TABLE: &[Row] = &[
             Stem::Prefix("native_gemm_i8cm_q5_"),
             Stem::Prefix("native_gemm_i8cm_q5k_"),
             Stem::Prefix("native_gemm_i8cm_q8_0_gfx12"),
+            Stem::Prefix("native_gemm_i8cm_q8_0_xp"),
             Stem::Prefix("native_gemm_i8cm_tq1_"),
             Stem::Prefix("native_gemm_i8cm_q4k_xp"),
             Stem::Prefix("native_gemm_i8cm_q6k_xp"),

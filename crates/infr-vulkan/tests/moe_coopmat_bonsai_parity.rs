@@ -1,6 +1,7 @@
 //! Live Vulkan GPU parity tests for:
 //! - Cooperative-matrix (`int8` WMMA) `EXPERT_GRID` batched MoE GEMMs (`Q4_K`, `Q6_K` gated
-//!   behind `moe.coopmat_experts`, `MXFP4` gated behind `moe.coopmat_mxfp4`), covering the
+//!   behind `moe.coopmat_experts`, `MXFP4` gated behind `moe.coopmat_mxfp4`, `Q5_0`/`Q8_0` gated
+//!   behind `moe.coopmat_q5_0_q8_0`), covering the
 //!   `BM=64` (`_xp`), `BM=32` (`_xp32`) and 16-token (`_xp16`, `moe_mmq.bm16_max_avg_rows`) row
 //!   tiles and `k % 128 == 64` shapes.
 //! - `BN=64` (`-DNARROW_N64`) warp GEMM for `out_f % 128 != 0 && out_f % 64 == 0` dense `Q8_0`
@@ -214,7 +215,7 @@ fn run_moe_graph(
 
 #[test]
 #[ignore = "requires a Vulkan GPU"]
-fn coopmat_expert_grid_matches_cpu_for_q4k_q6k_mxfp4() {
+fn coopmat_expert_grid_matches_cpu_for_the_supported_formats() {
     let cases: &[(DType, &str, usize, usize, usize, &str)] = &[
         // avg_rows = 64*2/4 = 32 > 24 -> BM=64 (_xp)
         (DType::Q4K, "q4k", 256, 256, 64, "native_gemm_i8cm_q4k_xp"),
@@ -243,6 +244,72 @@ fn coopmat_expert_grid_matches_cpu_for_q4k_q6k_mxfp4() {
             16,
             "native_gemm_i8cm_mxfp4_xp32",
         ),
+        // Q5_0 / Q8_0 at a square shape, then at DiffusionGemma's down geometry
+        // (`ne = 2816`, `nff = 704`: down reads k = 704 and writes n = 2816).
+        (
+            DType::Q5_0,
+            "q5_0",
+            256,
+            256,
+            64,
+            "native_gemm_i8cm_q5_0_xp",
+        ),
+        (
+            DType::Q5_0,
+            "q5_0",
+            256,
+            256,
+            16,
+            "native_gemm_i8cm_q5_0_xp32",
+        ),
+        (
+            DType::Q8_0,
+            "q8_0",
+            256,
+            256,
+            64,
+            "native_gemm_i8cm_q8_0_xp",
+        ),
+        (
+            DType::Q8_0,
+            "q8_0",
+            256,
+            256,
+            16,
+            "native_gemm_i8cm_q8_0_xp32",
+        ),
+        (
+            DType::Q5_0,
+            "q5_0",
+            2816,
+            704,
+            64,
+            "native_gemm_i8cm_q5_0_xp",
+        ),
+        (
+            DType::Q5_0,
+            "q5_0",
+            2816,
+            704,
+            16,
+            "native_gemm_i8cm_q5_0_xp32",
+        ),
+        (
+            DType::Q8_0,
+            "q8_0",
+            2816,
+            704,
+            64,
+            "native_gemm_i8cm_q8_0_xp",
+        ),
+        (
+            DType::Q8_0,
+            "q8_0",
+            2816,
+            704,
+            16,
+            "native_gemm_i8cm_q8_0_xp32",
+        ),
     ];
 
     for &(dt, tag, ne, nff, rows, expected_prefix) in cases {
@@ -251,15 +318,19 @@ fn coopmat_expert_grid_matches_cpu_for_q4k_q6k_mxfp4() {
             .vulkan
             .tune
             .pin("moe.small_m", &SMALL_M.to_string());
-        let is_mxfp4 = dt == DType::Mxfp4;
-        cfg.kernels.vulkan.tune.pin(
-            "moe.coopmat_experts",
-            if is_mxfp4 { "false" } else { "true" },
-        );
-        cfg.kernels
-            .vulkan
-            .tune
-            .pin("moe.coopmat_mxfp4", if is_mxfp4 { "true" } else { "false" });
+        for (key, on) in [
+            ("moe.coopmat_experts", matches!(dt, DType::Q4K | DType::Q6K)),
+            ("moe.coopmat_mxfp4", dt == DType::Mxfp4),
+            (
+                "moe.coopmat_q5_0_q8_0",
+                matches!(dt, DType::Q5_0 | DType::Q8_0),
+            ),
+        ] {
+            cfg.kernels
+                .vulkan
+                .tune
+                .pin(key, if on { "true" } else { "false" });
+        }
         cfg.kernels.vulkan.tune.pin(
             "moe_mmq.bm16_max_avg_rows",
             if expected_prefix.ends_with("_xp16") {
@@ -297,16 +368,16 @@ fn coopmat_expert_grid_matches_cpu_for_q4k_q6k_mxfp4() {
         );
     }
 
-    // Verify the split directly: enabling `moe.coopmat_experts` alone must keep `MXFP4` on
-    // `native_gemm_mmq_mxfp4_xp*`, and enabling `moe.coopmat_mxfp4` alone must keep `Q4_K` on
-    // `native_gemm_mmq_q4k_xp*`.
-    for &(dt, tag, ne, nff, kq_on, mxfp4_on, want_mmq, forbid_i8cm) in &[
+    // Verify the split directly: each format's gate alone keeps every other format on its
+    // `native_gemm_mmq_*_xp*` build.
+    for &(dt, tag, ne, nff, kq_on, mxfp4_on, q58_on, want_mmq, forbid_i8cm) in &[
         (
             DType::Mxfp4,
             "mxfp4",
             192usize,
             192usize,
             true,
+            false,
             false,
             "native_gemm_mmq_mxfp4_xp",
             "native_gemm_i8cm_mxfp4_xp",
@@ -318,8 +389,42 @@ fn coopmat_expert_grid_matches_cpu_for_q4k_q6k_mxfp4() {
             256usize,
             false,
             true,
+            false,
             "native_gemm_mmq_q4k_xp",
             "native_gemm_i8cm_q4k_xp",
+        ),
+        (
+            DType::Q4K,
+            "q4k",
+            256usize,
+            256usize,
+            false,
+            false,
+            true,
+            "native_gemm_mmq_q4k_xp",
+            "native_gemm_i8cm_q4k_xp",
+        ),
+        (
+            DType::Q5_0,
+            "q5_0",
+            256usize,
+            256usize,
+            true,
+            false,
+            false,
+            "native_gemm_mmq_q5_0_xp",
+            "native_gemm_i8cm_q5_0_xp",
+        ),
+        (
+            DType::Q8_0,
+            "q8_0",
+            256usize,
+            256usize,
+            true,
+            false,
+            false,
+            "native_gemm_mmq_q8_0_xp",
+            "native_gemm_i8cm_q8_0_xp",
         ),
     ] {
         let mut cfg = infr_testkit::env_config();
@@ -327,14 +432,16 @@ fn coopmat_expert_grid_matches_cpu_for_q4k_q6k_mxfp4() {
             .vulkan
             .tune
             .pin("moe.small_m", &SMALL_M.to_string());
-        cfg.kernels
-            .vulkan
-            .tune
-            .pin("moe.coopmat_experts", if kq_on { "true" } else { "false" });
-        cfg.kernels
-            .vulkan
-            .tune
-            .pin("moe.coopmat_mxfp4", if mxfp4_on { "true" } else { "false" });
+        for (key, on) in [
+            ("moe.coopmat_experts", kq_on),
+            ("moe.coopmat_mxfp4", mxfp4_on),
+            ("moe.coopmat_q5_0_q8_0", q58_on),
+        ] {
+            cfg.kernels
+                .vulkan
+                .tune
+                .pin(key, if on { "true" } else { "false" });
+        }
         let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg)))
         else {
             return;

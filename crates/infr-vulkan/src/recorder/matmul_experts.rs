@@ -311,10 +311,11 @@ impl<'a> Recorder<'a> {
     }
 
     /// Int8 cooperative-matrix (`WMMA`) batched-MoE `EXPERT_GRID` GEMM
-    /// (`native_gemm_i8cm_kq.comp -DEXPERT_GRID`) for `Q4_K`, `Q6_K`, and `MXFP4`: same bucketed
-    /// expert contract and push layout as [`Self::matmul_mmq_experts_with`], gated behind
-    /// `moe.coopmat_experts` (`Q4_K`/`Q6_K`) or `moe.coopmat_mxfp4` (`MXFP4`) and a verified int8
-    /// coopmat fragment layout (`VulkanBackend::moe_i8cm_ready`).
+    /// (`native_gemm_i8cm_kq.comp -DEXPERT_GRID`) for `Q4_K`, `Q6_K`, `MXFP4`, `Q5_0` and
+    /// `Q8_0`: same bucketed expert contract and push layout as
+    /// [`Self::matmul_mmq_experts_with`], gated behind `moe.coopmat_experts` (`Q4_K`/`Q6_K`),
+    /// `moe.coopmat_mxfp4` (`MXFP4`) or `moe.coopmat_q5_0_q8_0` (`Q5_0`/`Q8_0`) and a verified
+    /// int8 coopmat fragment layout (`VulkanBackend::moe_i8cm_ready`).
     #[expect(
         clippy::too_many_arguments,
         reason = "bindings, push constants, what picks the kernel and the grid, and the stage label"

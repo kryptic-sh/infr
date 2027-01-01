@@ -99,6 +99,37 @@ where `Q4_K`/`Q6_K` gain (`Qwen3.6-35B-A3B` `+6.75%` `pp512@d0` / `+4.88%`
 `pp2048@d0`). Requires int8 cooperative matrices, the accumulator-layout probe,
 and `k % 64 == 0 && n % 64 == 0`. Disabled under `linear.lineup = float`.
 
+### `moe.coopmat_q5_0_q8_0`
+
+- **Type / default:** `bool`, default `false` (on for discrete AMD RDNA3 under
+  Mesa RADV via `radv-rdna3-moe-coopmat-legacy`).
+
+Opt-in int8 cooperative-matrix `EXPERT_GRID` batched MoE expert GEMM
+(`native_gemm_i8cm_q5_0_xp` / `_xp32` and `native_gemm_i8cm_q8_0_xp` / `_xp32`)
+for `Q5_0` and `Q8_0`, split from `moe.coopmat_experts` so the `Q5_0`/`Q8_0`
+tier is measured and enabled apart from the K-quant one. Requires int8
+cooperative matrices, the accumulator-layout probe, and
+`k % 64 == 0 && n % 64 == 0`; neither format has a 16-row (`_xp16`) tile.
+Disabled under `linear.lineup = float`. The parameter covers both stages of a
+model whose gate/up banks are `Q5_0`/`Q8_0`; only the down stage was measured,
+so gate/up is unmeasured.
+
+Measured on DiffusionGemma Q4_K_M (RX 7900 XTX RADV, 2027-01-01, ABBA
+ON/OFF/OFF/ON, `INFR_TUNE_DISABLE=radv-rdna3-moe-coopmat-legacy`,
+`INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr bench --dev Vulkan0 unsloth/diffusiongemma-26B-A4B-it-GGUF -p 0 -n 128 -r 1`):
+`expert_down` total 506.0/507.8 ms against 552.1/552.2 ms over the run's 48
+timed steps (10.54/10.58 against 11.50/11.50 ms per step, −8.3%), of which
+`Q5_0` 286.3/287.9 ms over 800 dispatches (357.9/359.9 µs each) against
+300.7/300.9 ms (375.9/376.1 µs, −4.8%) and `Q8_0` 219.7/219.9 ms over 700
+(313.9/314.2 µs each) against 251.4/251.3 ms (359.2/359.0 µs, −12.6%); gen128
+29.8/29.8 against 29.4/29.5 t/s, in-step parallel 2864.2/2860.2 against
+2823.9/2830.3 t/s, device total 4.39/4.40 against 4.45/4.44 s. At `k = 704` the
+GEMM has only 11 `BKS=2` iterations, so the coopmat path's fixed staging cost is
+a larger share than in gate_up; the down-shape micro-bench
+(`gemm_bench moe_expert_down_i8cm_bench`, `k = 704`, `n = 2816`, 128 experts,
+2048 pairs, balanced counts) reads `Q5_0` 749.9 against 765.2 µs `dp4a` and
+`Q8_0` 630.0 against 720.8 µs.
+
 ## Cooperative vector and paged decode handoff
 
 ### `moe.coopvec`
@@ -188,11 +219,11 @@ Max average rows per active expert selecting the 16-row tile over the BM=32/64
 ones (`0` disables it). Only the batched MoE expert GEMMs that carry a 16-row
 build take it: the int8 coopmat `Q4_K`/`Q6_K` `EXPERT_GRID` GEMM
 (`native_gemm_i8cm_q4k_xp16` / `native_gemm_i8cm_q6k_xp16` — `TILE_BT=16`, one
-16-row coopmat fragment per subgroup; `BT=16, BW=128, BKS=4` was tried and lost,
-635.6 us against 564.7 us at `BW=64`), and no mmq build: the `Q5_0`/`Q8_0`
-`BM=16` down tile was measured on DiffusionGemma and regressed 19% / 16% (BM=16
-re-reads an expert's weights once per row tile, and at a mean of 16 rows about
-45% of experts hold 17–32).
+16-row coopmat fragment per subgroup; the `Q5_0`/`Q8_0` int8 coopmat builds have
+none; `BT=16, BW=128, BKS=4` was tried and lost, 635.6 us against 564.7 us at
+`BW=64`), and no mmq build: the `Q5_0`/`Q8_0` `BM=16` down tile was measured on
+DiffusionGemma and regressed 19% / 16% (BM=16 re-reads an expert's weights once
+per row tile, and at a mean of 16 rows about 45% of experts hold 17–32).
 
 Measured with `radv-rdna3-moe-xp16` on RX 7900 XTX RADV (2026-12-31, ABBA
 ON/OFF/OFF/ON, `INFR_TUNE_DISABLE=radv-rdna3-moe-xp16`, DiffusionGemma Q4_K_M

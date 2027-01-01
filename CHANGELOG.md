@@ -1157,6 +1157,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Q5_0/Q8_0 int8 cooperative-matrix expert tier on Vulkan**
+  (`moe.coopmat_q5_0_q8_0`, default off; on for discrete RDNA3 RADV through
+  `radv-rdna3-moe-coopmat-legacy`): batched MoE `expert_down` for Q5_0/Q8_0
+  expert banks now runs int8 coopmat `EXPERT_GRID` kernels
+  (`native_gemm_i8cm_q5_0_xp`/`_xp32`, `_q8_0_xp`/`_xp32`) instead of dp4a. On
+  the RX 7900 XTX DiffusionGemma `expert_down` went 11.50 → 10.54 ms/step
+  (−8.3%), gen128 29.4 → 29.8 t/s, whole-run device total 4.45 → 4.39 s; the
+  parameter also covers Q5_0/Q8_0 gate/up banks (unmeasured) (#224).
 - **DiffusionGemma LM-head `softcap` folds into the warp-tile GEMM epilogue on
   Vulkan** (`kernels.vulkan.fuse_softcap` / `INFR_FUSE_SOFTCAP`, default on): an
   in-place `Softcap` on a `Linear`'s `dst` becomes one dispatch on the plain

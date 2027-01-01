@@ -1169,6 +1169,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Qwen3.5 prompts stay int8 on discrete Intel Arc Alchemist cards**: the
+  untiled int8 row is now on there under Mesa ANV, so its two small SSM
+  projections no longer run as f32 inside an int8 prefill (speed within 2% on an
+  Arc A750). Where `gemm.mmq_lo` is on for Q8_0, integrated Xe1 included, they
+  use two activation codes (#243).
 - **Metal `Q8_0`/`Q5_0`/`Q5_1` weight decode:** switched `DEC16_Q8_0`,
   `DEC16_Q5_0`, `DEC16_Q5_1`, and `linear_q8_0_body` to 2-byte aligned `ushort`
   loads (`Llama32-1B-Q8`: `pp2048@d0` `+2.1%`, `pp512@d4096` `+1.5%`,

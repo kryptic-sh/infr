@@ -1169,6 +1169,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Metal DeltaNet tiles four value columns per simdgroup**: the
+  `deltanet_f32_t` and `deltanet_norm_f32_t` kernels now hold 4 value columns
+  (`float4`) per simdgroup and index keys as `j * 32 + lane` for coalesced
+  `q`/`k` reads and norm stores (means on `ccfe753ac`: 0.8B `+3.1%`–`8.3%`
+  prefill, `+0.8%`–`1.4%` decode; 4B `+2.9%`–`3.9%` prefill, `+0.9%` decode; M3
+  Pro) (#249).
 - **Qwen3.5 prompts stay int8 on discrete Intel Arc Alchemist cards**: the
   untiled int8 row is now on there under Mesa ANV, so its two small SSM
   projections no longer run as f32 inside an int8 prefill (speed within 2% on an

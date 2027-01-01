@@ -27,6 +27,8 @@ still 2.6× away. What the slice measured and declined is in
 Open ideas not yet measured, in rough order of expected value:
 
 1. The direct A_GLOBAL tiles reach 18–53 TF at these shapes (36–60 TF on the
-   wide ones), so the in-shader dequant is still the limit; a separate
-   dequant-once weight pass per shape or a larger N tile with fewer accumulator
-   fragments per warp are the untried directions.
+   wide ones; the Q4_K/Q6_K shapes are untouched by it, while Q5_0 moved with
+   the 2027-01-01 `dqblk` load-packing — `q5_0_ffn_down` 76.5 → 63.9 µs a call),
+   so the in-shader dequant is still the limit; a separate dequant-once weight
+   pass per shape or a larger N tile with fewer accumulator fragments per warp
+   are the untried directions.

@@ -39,9 +39,11 @@ found on Metal and Intel; check it for a kernel on any backend.
   contiguous memory rather than scalar element loads.
 - Read quantized block headers as packed words where the format allows it
   (`-DQ4K_PACKED_META` via `wb_k4.glsl`) instead of byte-by-byte unpacking.
-- For odd-stride quantized blocks (`Q6_K`, `Q3_K`, `Q8_0`, `Q4_0`, `Q5_0`), use
-  funnel-shifted wide loads (`rw4`) to keep transactions 128-bit aligned instead
-  of falling back to narrow unaligned reads.
+- For odd-stride quantized blocks, use funnel-shifted wide loads (`rw4`) to keep
+  transactions 128-bit aligned instead of falling back to narrow unaligned
+  reads. `native_decode.glsl`'s `rw4` comment is the source of truth for which
+  formats take the funnel (BF16, Q4_0, Q5_0, Q3_K, MXFP4, TQ1_0, TQ2_0) and
+  which word-aligned ones call `NW4` directly (Q2_K, Q4_K/Q5_K/Q6_K, IQ4_XS).
 - Never read packed 16-bit weights through native `float16_t[]` or
   `bfloat16_t[]` SSBO declarations: on RADV those narrow storage loads measure
   roughly 27% slower than 32-bit/128-bit `uint` / `uvec4` loads unpacked in

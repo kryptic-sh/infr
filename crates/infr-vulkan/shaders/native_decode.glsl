@@ -254,11 +254,14 @@ void dqblk(uint gstart, out float v[32]) {
     uint bd = (gstart / 32u) * 22u;
     float d = f16tof32(ru16(bd)); uint qh = ru32b(bd + 2u);
     // qs is 16 bytes at bd+6; the 22-byte stride makes it word-aligned on odd blocks (sh=0) and +2
-    // on even (sh=16, funnel tail at bd+22 — only its low 16 bits are used, and its 2 bytes past the
-    // block sit inside the 4-byte-rounded buffer, the same overhang Q4_0's 18-byte rw4(bd+2) reads),
-    // so one rw4 quad replaces the 16 rb() byte-extract chains — same words. Bit 5 of element j is
-    // qh bit j and of element j+16 is qh bit j+16 (the old `(qh >> (j+12u)) & 0x10u` reads that same
-    // bit at position 4), and the d * (float(val) - 16.0) product is unchanged — bit-identical.
+    // on even (sh=16). On even blocks NW4(wb) reads bytes bd+4..bd+19 and the tail word NW(wb+4)
+    // starts at bd+20: its low 16 bits are qs's last two bytes (bd+20, bd+21), while its high 16
+    // bits (bd+22, bd+23) lie past the block and are funneled out — the fourth output word is
+    // (a.w >> 16) | (t << 16), so only t's low 16 bits survive. Those two bytes past the block sit
+    // inside the 4-byte-rounded buffer, the same overhang Q4_0's 18-byte rw4(bd+2) reads. One rw4
+    // quad replaces the 16 rb() byte-extract chains — same words. Bit 5 of element j is qh bit j
+    // and of element j+16 is qh bit j+16 (the old `(qh >> (j+12u)) & 0x10u` reads that same bit at
+    // position 4), and the d * (float(val) - 16.0) product is unchanged — bit-identical.
     uvec4 q = rw4(bd + 6u);
     for (uint w4 = 0u; w4 < 4u; w4++) {
         uint qw = q[w4];

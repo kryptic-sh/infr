@@ -396,7 +396,7 @@ Fewest rows (`m`) that take the 8-warp `BN=256` f16 projection GEMM
   every split. The gated band is grids in `(window / 2, window)`, so it scales
   with the row's window.
 
-### Dense projections at `m = 256` (DiffusionGemma 26B, measured 2026-12-31)
+### Dense projections at `m = 256` (DiffusionGemma 26B, 2026-12-31; Q5_0 2027-01-01)
 
 `gemm_bench dense_m256_projection_bench` on the RX 7900 XTX (RADV, Mesa 26.3.3)
 gives one row per profiled DiffusionGemma dense shape. It drives the recorder
@@ -418,7 +418,7 @@ so a shape whose plan returns 1 prints no split-K row):
 | `q4k_o_swa` 4096×2816 Q4_K       | 2816 |           135.2 |  120.0–122.2 (2) |
 | `q4k_o_full` 8192×2816 Q4_K      | 2816 |           237.5 |  233.3–235.5 (2) |
 | `q5_0_ffn_down` 2112×2816 Q5_0   | 2816 |       63.9–70.7 | — (`splits` = 1) |
-| `q8_0_ffn_down` 2112×2816 Q8_0   | 2816 |            60.9 |         66.2 (2) |
+| `q8_0_ffn_down` 2112×2816 Q8_0   | 2816 |            60.9 | — (`splits` = 1) |
 
 **Q5_0 `dqblk` load-packed (measured 2027-01-01):** the Q5_0 `dqblk`
 (`native_decode.glsl`) now pulls its 16-byte `qs` body as one `rw4` quad and
@@ -428,19 +428,20 @@ extracts each nibble with `bitfieldExtract`, replacing the byte-at-a-time
 (`tests/q5_0_dequant_parity.rs`) compares every element's `f32::to_bits` against
 `dequant_block` over 3-, 9- and 24-block buffers, covering both `rw4` arms and
 the last block of an odd-count buffer. The `q5_0_ffn_down` row above is
-re-measured with it, in new/old/new order on two release builds of the same tree
-(same card and driver): direct A_GLOBAL 76.5/76.9 → 63.9/63.9 µs a call (six
-new-arm runs 63.9–70.7 µs; one new-arm run was discarded whole as an outlier —
-its Q5_0 read 129.6 µs beside a 124.8 µs Q8_0 row that reads 59–65 in every
-other run). No split-K row prints for the shape at the current depth gate
-(`splits` = 1, see below). Two profiles of the 26B Q4_K_M decode
-(`INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 INFR_SEAM_REPLAY=0`,
+re-measured with it on two release builds of the same tree (same card and
+driver), in new/old/new order: direct A_GLOBAL old 76.5/76.9 → new 63.9/63.9 µs
+a call (two warm runs each; six new-arm runs 63.9–70.7 µs; one new-arm run was
+discarded whole as an outlier — its Q5_0 read 129.6 µs beside a 124.8 µs Q8_0
+row that reads 59–65 in every other run). No split-K row prints for the shape at
+the current depth gate (`splits` = 1, see below). Two profiles of the 26B Q4_K_M
+decode (`INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 INFR_SEAM_REPLAY=0`,
 `-p 0 -n 128 -r 1`), old against new: `native_gemm_warp_q5_0_n128_ag` 81.8 →
 70.8 µs a call (848 calls), and the MoE decode side `native_idm_q5_0` 169.5 →
 152.8 µs (64 calls). End-to-end `infr bench -p 0 -n 128 -r 3` in the same
-new/old/new order: gen128 30.7/30.7, 30.6/30.6, 30.7/30.6 t/s; in-step parallel
-2948.4/2944.8, 2934.3/2935.5, 2947.4/2940.4 t/s — the dense Q5_0 calls are too
-small a share of the step for that to leave a visible mark on gen128.
+new/old/new order: run 1 new gen128 30.7/30.7, run 2 old 30.6/30.6, run 3 new
+30.7/30.6 t/s; in-step parallel run 1 new 2948.4/2944.8, run 2 old
+2934.3/2935.5, run 3 new 2947.4/2940.4 t/s — the dense Q5_0 calls are too small
+a share of the step for that to leave a visible mark on gen128.
 
 The split-K plan splits any plain narrow grid below the window
 (`narrow_grid < split_k.fixed_grid` with `scale_by_cu` off; 128 here): at

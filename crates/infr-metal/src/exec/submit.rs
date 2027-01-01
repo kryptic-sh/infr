@@ -164,6 +164,17 @@ impl MetalBackend {
         if threads == 0 {
             return;
         }
+        if let Some(c) = &r.srow_cache {
+            let src_ptr = c.src.as_ptr();
+            let srow_ptr = c.srow.as_ptr();
+            let invalidated = bufs.iter().enumerate().any(|(i, (b, _))| {
+                let written = wmask == u32::MAX || (i < 32 && (wmask & (1u32 << i)) != 0);
+                written && (b.as_ptr() == src_ptr || b.as_ptr() == srow_ptr)
+            });
+            if invalidated {
+                r.srow_cache = None;
+            }
+        }
         // Counter profiling: every dispatch gets its own encoder carrying a stage-boundary
         // timestamp pair named for its kernel, so each kernel's GPU time is measured IN CONTEXT
         // (the batch still commits once) and charged to the kernel that did the work: one
@@ -275,6 +286,7 @@ impl MetalBackend {
 
     /// Close the open batch: end encoding, commit, and wait. A no-op if nothing is buffered.
     pub(super) fn flush(&self, r: &mut Resident) -> Result<()> {
+        r.srow_cache = None;
         if let Some(enc) = r.enc.take() {
             enc.endEncoding();
         }

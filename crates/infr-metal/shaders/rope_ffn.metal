@@ -310,6 +310,40 @@ inline float gated_act_clamped(
     return gated_act(act, g) * u;
 }
 struct GatedParams { uint rows; uint nff; uint act; uint up_off; uint do_clamp; float limit; float p0; float p1; };
+// Exact NaN/Inf -> +Inf abs helper matching `row_scale_f16` so producer-emitted `srow` agrees
+// bit-for-bit with `row_scale_f16`.
+inline float f16_abs_for_row_scale(float v) {
+    uint bits = as_type<uint>(v);
+    return ((bits & 0x7F800000u) == 0x7F800000u)
+        ? as_type<float>(0x7F800000u)
+        : as_type<float>(bits & 0x7FFFFFFFu);
+}
+
+// `rmsnorm_f32` plus per-row half-cast scale emission into `srow` (scratch tag 27).
+kernel void rmsnorm_srow_f32(device const float* x    [[buffer(0)]],
+                             device const float* w    [[buffer(1)]],
+                             device float*       dst  [[buffer(2)]],
+                             device float*       srow [[buffer(3)]],
+                             constant RmsParams& p    [[buffer(4)]],
+                             uint gid  [[thread_position_in_grid]],
+                             uint lane [[thread_index_in_simdgroup]]) {
+    uint row = gid / 32u;
+    if (row >= p.rows) return;
+    uint base = row * p.dim;
+    float ss = 0.0f;
+    for (uint i = lane; i < p.dim; i += 32u) { float v = x[base + i]; ss += v * v; }
+    ss = simd_sum(ss) / (float)p.dim;
+    float s = 1.0f / sqrt(ss + p.eps);
+    float lmax = 0.0f;
+    for (uint i = lane; i < p.dim; i += 32u) {
+        float y = x[base + i] * s * w[i];
+        dst[base + i] = y;
+        lmax = max(lmax, f16_abs_for_row_scale(y));
+    }
+    float rmax = simd_max(lmax);
+    if (lane == 0u) srow[row] = f16_row_scale_from_max(rmax);
+}
+
 // Fused-projection form (`combined_gu`): gate|up live in ONE [rows, 2*nff] buffer (gate half
 // first), produced by a single Linear over the concatenated weights.
 kernel void gatedactfused_f32(device const float* gu  [[buffer(0)]],
@@ -323,6 +357,37 @@ kernel void gatedactfused_f32(device const float* gu  [[buffer(0)]],
     dst[gid] = gated_act_clamped(
         p.act, p.do_clamp, p.limit, p.p0, p.p1, gu[gb + i], gu[gb + p.nff + i]
     );
+}
+// `gatedactfused_f32` (8 simdgroups per row, 256 threads) plus per-row half-cast scale emission
+// into `srow`.
+kernel void gatedactfused_srow_f32(device const float* gu   [[buffer(0)]],
+                                   device float*       dst  [[buffer(1)]],
+                                   device float*       srow [[buffer(2)]],
+                                   constant GatedParams& p  [[buffer(3)]],
+                                   uint gid  [[thread_position_in_grid]],
+                                   uint lane [[thread_index_in_simdgroup]],
+                                   uint sgid [[simdgroup_index_in_threadgroup]]) {
+    uint r = gid / 256u;
+    if (r >= p.rows) return;
+    uint tid = sgid * 32u + lane;
+    ulong db = (ulong)r * p.nff;
+    ulong gb = (ulong)r * 2u * p.nff;
+    float lmax = 0.0f;
+    for (uint i = tid; i < p.nff; i += 256u) {
+        float y = gated_act_clamped(
+            p.act, p.do_clamp, p.limit, p.p0, p.p1, gu[gb + i], gu[gb + p.nff + i]
+        );
+        dst[db + i] = y;
+        lmax = max(lmax, f16_abs_for_row_scale(y));
+    }
+    threadgroup float red[8];
+    float smax = simd_max(lmax);
+    if (lane == 0u) red[sgid] = smax;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sgid == 0u) {
+        float rmax = simd_max(lane < 8u ? red[lane] : 0.0f);
+        if (lane == 0u) srow[r] = f16_row_scale_from_max(rmax);
+    }
 }
 // `up_stride`/`gate_stride`/`gate_block_width` read gate/up from wider interleaved buffers (qwen35
 // attn output gate reads the query+gate block layout; Gemma E2B reads a per-layer up slice) —

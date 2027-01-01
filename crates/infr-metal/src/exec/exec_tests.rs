@@ -5,7 +5,7 @@ use super::float_shapes::{
 use super::kv_write::check_kv_write;
 use super::linear::{
     SMM_MAX_M, SMM_MIN_M, SMM_OUT_F_MAX, prefer_iq4nl_rt, prefer_q5k_rt, prefer_quant_smm,
-    quant_mrv_kern, qui_linear_kerns,
+    quant_linear_reads_srow, quant_mrv_kern, qui_linear_kerns,
 };
 use super::norm_rope::{SoftmaxTier, prefer_rmsnorm_vec4, prefer_rmsnorm_wide, softmax_tier};
 use super::recurrent::{
@@ -685,6 +685,40 @@ fn quant_smm_policy_targets_4_to_16_rows_with_64_aligned_k() {
     assert!(!prefer_quant_smm("linear_q5k", 4, 256, 256, true, true));
     assert!(prefer_quant_smm("linear_q5k", 4, 256, 256, true, false));
     assert!(prefer_quant_smm("linear_q5k", 5, 256, 256, true, true));
+}
+
+#[test]
+fn quant_linear_reads_srow_matches_cmm_routing() {
+    let on = MetalCfg::default();
+    let no_smm = MetalCfg {
+        smm: false,
+        ..MetalCfg::default()
+    };
+    let no_q5k_rt = MetalCfg {
+        q5k_rt: false,
+        ..MetalCfg::default()
+    };
+    let no_smm_no_q5k_rt = MetalCfg {
+        smm: false,
+        q5k_rt: false,
+        ..MetalCfg::default()
+    };
+    let q = |dt, m, out_f, w_off, c| quant_linear_reads_srow(dt, m, 256, out_f, w_off, c);
+    for dt in [DType::F16, DType::Bf16, DType::F32] {
+        assert!(!q(dt, 40, 256, 0, &on));
+    }
+    assert!(!q(DType::Q4K, 1, 256, 0, &on));
+    assert!(!q(DType::Q4K, 4, 256, 0, &on));
+    assert!(!q(DType::Q4K, 4, 256, 0, &no_smm));
+    assert!(!q(DType::Q4K, 12, 256, 0, &on));
+    assert!(q(DType::Q4K, 12, 256, 0, &no_smm));
+    assert!(q(DType::Q4K, 12, 70_016, 0, &on));
+    assert!(q(DType::Q4K, 24, 256, 0, &on));
+    assert!(!q(DType::Q4K, 40, 80, 0, &on));
+    assert!(!q(DType::Iq4Nl, 4, 256, 0, &on));
+    assert!(!q(DType::Q5K, 4, 256, 0, &on));
+    assert!(!q(DType::Q5K, 4, 256, 128, &no_q5k_rt));
+    assert!(q(DType::Q5K, 4, 256, 128, &no_smm_no_q5k_rt));
 }
 
 #[test]
@@ -2001,6 +2035,7 @@ fn f32_graph_input_is_direct_bound_without_host_copy() {
         csb: Vec::new(),
         counters: CounterLog::default(),
         dynpos: None,
+        srow_cache: None,
     };
     for (id, decl, p) in infr_core::exec::provisions(&g) {
         let i = id.0 as usize;
@@ -2112,6 +2147,7 @@ fn f32_graph_output_is_direct_bound_without_alloc_or_copy() {
         csb: Vec::new(),
         counters: CounterLog::default(),
         dynpos: None,
+        srow_cache: None,
     };
     let di = dst.0 as usize;
     let bound_raw = metal_buf(dst_buf.as_ref()).raw.clone();
@@ -2412,4 +2448,539 @@ fn eb_sample_writes_the_row_max_and_z_statistics() {
         rel <= 1e-4,
         "row Z {got_z}, want {want_z} (rel {rel}) against eb_sample_row_stats"
     );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn rmsnorm_srow_and_gatedactfused_srow_match_unfused_bits_across_simdgroups() {
+    let be = MetalBackend::new().expect("Metal backend");
+    let (rows, dim) = (12usize, 320usize);
+    let n = rows * dim;
+
+    let run_one =
+        |pso_name: &'static str, bufs: &[&MtlBuffer], params: &[u8], threads: usize, tg: usize| {
+            let pso = be.pipelines.get(pso_name).expect(pso_name);
+            let mut r = Resident {
+                vals: Vec::new(),
+                dev: Vec::new(),
+                loc: Vec::new(),
+                pooled: Vec::new(),
+                cb: None,
+                enc: None,
+                tape: None,
+                posbuf: None,
+                fused: std::collections::HashMap::new(),
+                csb: Vec::new(),
+                counters: CounterLog::default(),
+                dynpos: None,
+                srow_cache: None,
+            };
+            be.encode_tg_w(&mut r, &pso, bufs, u32::MAX, params, threads, tg);
+            be.flush(&mut r).expect("flush");
+        };
+    let read_f32 = |buf: &MtlBuffer, len: usize| -> Vec<f32> {
+        let mut out = vec![0.0f32; len];
+        // SAFETY: `buf` is a shared-storage buffer of at least `len` f32s and GPU work flushed.
+        unsafe {
+            std::ptr::copy_nonoverlapping(buf.contents() as *const f32, out.as_mut_ptr(), len);
+        }
+        out
+    };
+
+    // Rows 0: normal, 1..=8: loud element in simdgroup sg at lane 13, 9: +Inf, 10: -Inf, 11: NaN.
+    let mut rms_x = vec![0.5f32; n];
+    for r in 0..rows {
+        rms_x[r * dim] = 1.0;
+        rms_x[r * dim + 1] = -1.0;
+    }
+    let mut rms_w = vec![1.0f32; dim];
+    let mut gu = vec![0.0f32; rows * 2 * dim];
+    for r in 0..rows {
+        for i in 0..dim {
+            gu[r * 2 * dim + i] = 0.25 + ((r * 7 + i) % 11) as f32 * 0.05;
+            gu[r * 2 * dim + dim + i] = 1.0;
+        }
+    }
+    for sg in 0..8usize {
+        let col = sg * 32 + 13;
+        let row = 1 + sg;
+        gu[row * 2 * dim + dim + col] = 2_000_000.0;
+        // `rms_w[13] = 100_000.0` triggers loud output on rmsnorm rows 1..=8 through lane 13 of
+        // simdgroup 0 (32-lane kernel); `gu` puts a loud element in each of the 8 simdgroups.
+        rms_x[row * dim + col] = 2.0;
+    }
+    rms_w[13] = 100_000.0; // triggers loud rmsnorm output in row 1..=8 via lane 13 of sg 0
+    rms_x[13] = 0.0; // keep row 0 normal (got_s[0] == 1.0)
+    rms_x[9 * dim + 5] = f32::INFINITY;
+    rms_x[10 * dim + 5] = f32::NEG_INFINITY;
+    rms_x[11 * dim + 5] = f32::NAN;
+    gu[9 * 2 * dim + dim + 5] = f32::INFINITY;
+    gu[10 * 2 * dim + dim + 5] = f32::NEG_INFINITY;
+    gu[11 * 2 * dim + dim + 5] = f32::NAN;
+
+    let mut rms_p = (rows as u32).to_ne_bytes().to_vec();
+    rms_p.extend_from_slice(&(dim as u32).to_ne_bytes());
+    rms_p.extend_from_slice(&1e-5f32.to_ne_bytes());
+    let mut rs_p = (rows as u32).to_ne_bytes().to_vec();
+    rs_p.extend_from_slice(&(dim as u32).to_ne_bytes());
+
+    let bx = be.f32_buf(&rms_x).unwrap();
+    let bw = be.f32_buf(&rms_w).unwrap();
+    let bd_ref = be.zeros_buf(n).unwrap();
+    let bd_fus = be.zeros_buf(n).unwrap();
+    let sr_ref = be.zeros_buf(rows).unwrap();
+    let sr_fus = be.zeros_buf(rows).unwrap();
+    run_one("rmsnorm_f32", &[&bx, &bw, &bd_ref], &rms_p, rows * 32, 32);
+    run_one("row_scale_f16", &[&bd_ref, &sr_ref], &rs_p, rows * 32, 32);
+    run_one(
+        "rmsnorm_srow_f32",
+        &[&bx, &bw, &bd_fus, &sr_fus],
+        &rms_p,
+        rows * 32,
+        32,
+    );
+    let got_d = read_f32(&bd_fus, n);
+    let want_d = read_f32(&bd_ref, n);
+    for (i, (g, w)) in got_d.iter().zip(want_d.iter()).enumerate() {
+        assert_eq!(g.to_bits(), w.to_bits(), "rmsnorm_srow dst mismatch at {i}");
+    }
+    let got_s = read_f32(&sr_fus, rows);
+    let want_s = read_f32(&sr_ref, rows);
+    for r in 0..rows {
+        assert_eq!(
+            got_s[r].to_bits(),
+            want_s[r].to_bits(),
+            "rmsnorm_srow srow mismatch at row {r}"
+        );
+    }
+    assert_eq!(got_s[0], 1.0);
+    for (r, &s) in got_s.iter().enumerate().skip(1).take(8) {
+        assert!(s > 1.0, "expected loud rmsnorm srow on row {r}");
+    }
+    for (r, &s) in got_s.iter().enumerate().skip(9).take(3) {
+        assert_eq!(s, 1.0, "non-finite rmsnorm row {r} stays unscaled");
+    }
+
+    // `gatedactfused_srow_f32` (8 simdgroups / 256 threads per row), all act codes 0..=4 + clamp.
+    use infr_core::graph::{Activation, SwigluClamp};
+    let bgu = be.f32_buf(&gu).unwrap();
+    let (gd_ref, gd_fus) = (be.zeros_buf(n).unwrap(), be.zeros_buf(n).unwrap());
+    let (gs_ref, gs_fus) = (be.zeros_buf(rows).unwrap(), be.zeros_buf(rows).unwrap());
+    let cases = [
+        (Activation::Silu, None),
+        (Activation::Gelu, None),
+        (Activation::Sigmoid, None),
+        (Activation::ReluSquared, None),
+        (Activation::GeluErf, None),
+        (Activation::Silu, Some(SwigluClamp::PostAct(7.0))),
+    ];
+    for (act, clamp) in cases {
+        let act_code = policy::gated_act_code(act);
+        let (clamp_mode, clamp_limit) = policy::gated_clamp_params(clamp);
+        let (p0, p1) = policy::gated_act_extra_params(act);
+        let mut gp = Vec::with_capacity(32);
+        for w in [
+            rows as u32,
+            dim as u32,
+            act_code,
+            0,
+            clamp_mode,
+            clamp_limit.to_bits(),
+            p0.to_bits(),
+            p1.to_bits(),
+        ] {
+            gp.extend_from_slice(&w.to_ne_bytes());
+        }
+        run_one("gatedactfused_f32", &[&bgu, &gd_ref], &gp, n, 0);
+        run_one("row_scale_f16", &[&gd_ref, &gs_ref], &rs_p, rows * 32, 32);
+        run_one(
+            "gatedactfused_srow_f32",
+            &[&bgu, &gd_fus, &gs_fus],
+            &gp,
+            rows * 256,
+            256,
+        );
+        let (got_gd, want_gd) = (read_f32(&gd_fus, n), read_f32(&gd_ref, n));
+        for (i, (g, w)) in got_gd.iter().zip(want_gd.iter()).enumerate() {
+            assert_eq!(g.to_bits(), w.to_bits(), "act={act:?} dst mismatch at {i}");
+        }
+        let (got_gs, want_gs) = (read_f32(&gs_fus, rows), read_f32(&gs_ref, rows));
+        for (r, (g, w)) in got_gs.iter().zip(want_gs.iter()).enumerate() {
+            assert_eq!(g.to_bits(), w.to_bits(), "act={act:?} srow mismatch at {r}");
+        }
+        assert_eq!(got_gs[0], 1.0, "act={act:?}");
+        if clamp.is_none() {
+            for (r, &s) in got_gs.iter().enumerate().skip(1).take(8) {
+                assert!(s > 1.0, "act={act:?} loud row {r} (sg {})", r - 1);
+            }
+        }
+        for (r, &s) in got_gs.iter().enumerate().skip(9).take(3) {
+            assert_eq!(s, 1.0, "act={act:?} non-finite row {r} unscaled");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn srow_cache_reuses_fused_scales_and_invalidates_on_write() {
+    let be = MetalBackend::new().expect("Metal backend");
+    const Q4K_BLOCK_BYTES: usize = 144;
+    let make_q4k = |out_f: usize, in_f: usize| -> Vec<u8> {
+        let nblocks = out_f * (in_f / 256);
+        let mut bytes = vec![0u8; nblocks * Q4K_BLOCK_BYTES];
+        let d_bits = half::f16::from_f32(1.0).to_bits().to_le_bytes();
+        for b in 0..nblocks {
+            let blk = &mut bytes[b * Q4K_BLOCK_BYTES..(b + 1) * Q4K_BLOCK_BYTES];
+            blk[0] = d_bits[0];
+            blk[1] = d_bits[1];
+            blk[4..16].fill(1); // small non-zero 6-bit scales, dmin = 0
+            blk[16..144].fill(0x11); // nibble value 1 everywhere
+        }
+        bytes
+    };
+    let matmul_ref = |x: &[f32], w_f32: &[f32], m: usize, k: usize, n: usize| -> Vec<f32> {
+        let mut out = vec![0.0f32; m * n];
+        for r in 0..m {
+            for o in 0..n {
+                let mut acc = 0.0f32;
+                for i in 0..k {
+                    acc += x[r * k + i] * w_f32[o * k + i];
+                }
+                out[r * n + o] = acc;
+            }
+        }
+        out
+    };
+    let check_close = |got: &[f32], want: &[f32], label: &str| {
+        assert_eq!(got.len(), want.len());
+        for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+            assert!(g.is_finite(), "{label}[{i}] is non-finite: {g}");
+            let tol = 2.5e-3 * w.abs().max(1.0);
+            assert!(
+                (g - w).abs() <= tol,
+                "{label}[{i}] got {g}, want {w} (diff {}, tol {tol})",
+                (g - w).abs()
+            );
+        }
+    };
+
+    let td = |s: &[usize], dt| TensorDesc::new(s.to_vec(), dt);
+    let lin = |g: &mut Graph, x, weight, dst, m, in_f, out_f| {
+        g.push(Op::Linear {
+            x,
+            weight,
+            dst,
+            m: m as u32,
+            in_f: in_f as u32,
+            out_f: out_f as u32,
+            w_off: 0,
+        });
+    };
+    let rms = |g: &mut Graph, x, weight, dst, r, d| {
+        g.push(Op::RmsNorm {
+            x,
+            weight,
+            dst,
+            rows: r as u32,
+            dim: d as u32,
+            eps: 1e-5,
+        });
+    };
+    let gaf = |g: &mut Graph, gu, dst, r, nff| {
+        g.push(Op::GatedActFused {
+            gu,
+            dst,
+            rows: r as u32,
+            nff: nff as u32,
+            act: infr_core::graph::Activation::Silu,
+            swiglu_clamp: None,
+        });
+    };
+
+    // Graph 1: RmsNorm -> Linear1 -> Linear2 (same input) -> GatedActFused -> Linear3.
+    // All row scales come from the fused producers and cache; `row_scale_f16` must not run.
+    let (rows, dim, nff, out_f) = (40usize, 256usize, 512usize, 64usize);
+    let mut g = Graph::new();
+    let x_in = g.input(td(&[rows, dim], DType::F32));
+    let w_norm = g.weight(td(&[dim], DType::F32));
+    let norm_out = g.internal(td(&[rows, dim], DType::F32));
+    let w1 = g.weight(td(&[out_f, dim], DType::Q4K));
+    let w2 = g.weight(td(&[out_f, dim], DType::Q4K));
+    let y1 = g.output(td(&[rows, out_f], DType::F32));
+    let y2 = g.output(td(&[rows, out_f], DType::F32));
+    let gu_in = g.input(td(&[rows, 2 * nff], DType::F32));
+    let act_out = g.internal(td(&[rows, nff], DType::F32));
+    let w3 = g.weight(td(&[out_f, nff], DType::Q4K));
+    let y3 = g.output(td(&[rows, out_f], DType::F32));
+    rms(&mut g, x_in, w_norm, norm_out, rows, dim);
+    lin(&mut g, norm_out, w1, y1, rows, dim, out_f);
+    lin(&mut g, norm_out, w2, y2, rows, dim, out_f);
+    gaf(&mut g, gu_in, act_out, rows, nff);
+    lin(&mut g, act_out, w3, y3, rows, nff, out_f);
+
+    let mut x_host = vec![0.5f32; rows * dim];
+    for r in 0..rows {
+        x_host[r * dim + (r % dim)] = 1.5;
+    }
+    let mut wn_host = vec![1.0f32; dim];
+    wn_host[7] = 100_000.0; // forces loud rows through rmsnorm_srow_f32
+    let mut gu_host = vec![0.25f32; rows * 2 * nff];
+    for r in 0..8usize {
+        gu_host[r * 2 * nff + nff + r * 32 + 13] = 1_000_000.0; // loud across all 8 simdgroups
+    }
+    let w12_bytes = make_q4k(out_f, dim);
+    let w3_bytes = make_q4k(out_f, nff);
+    let alloc_f32 = |data: &[f32]| {
+        let b = be.alloc(data.len() * 4, BufferUsage::Activations).unwrap();
+        be.upload(b.as_ref(), bytemuck::cast_slice(data)).unwrap();
+        b
+    };
+    let alloc_bytes = |data: &[u8]| {
+        let b = be.alloc(data.len(), BufferUsage::Activations).unwrap();
+        be.upload(b.as_ref(), data).unwrap();
+        b
+    };
+    let (xb, wnb, gub) = (alloc_f32(&x_host), alloc_f32(&wn_host), alloc_f32(&gu_host));
+    let (w1b, w2b, w3b) = (
+        alloc_bytes(&w12_bytes),
+        alloc_bytes(&w12_bytes),
+        alloc_bytes(&w3_bytes),
+    );
+    let (y1b, y2b, y3b) = (
+        alloc_f32(&vec![0.0; rows * out_f]),
+        alloc_f32(&vec![0.0; rows * out_f]),
+        alloc_f32(&vec![0.0; rows * out_f]),
+    );
+    let mut binds = Bindings::new();
+    binds.bind(x_in, xb.as_ref());
+    binds.bind(w_norm, wnb.as_ref());
+    binds.bind(w1, w1b.as_ref());
+    binds.bind(w2, w2b.as_ref());
+    binds.bind(gu_in, gub.as_ref());
+    binds.bind(w3, w3b.as_ref());
+    binds.bind(y1, y1b.as_ref());
+    binds.bind(y2, y2b.as_ref());
+    binds.bind(y3, y3b.as_ref());
+
+    be.observe_dispatches(true);
+    be.execute(be.compile(&g).unwrap().as_ref(), &binds)
+        .unwrap();
+    be.sync().unwrap();
+    let names = be.dispatched_kernel_names();
+    assert!(names.contains(&"rmsnorm_srow_f32"), "saw {names:?}");
+    assert!(names.contains(&"gatedactfused_srow_f32"), "saw {names:?}");
+    assert!(
+        !names.contains(&"row_scale_f16"),
+        "expected no row_scale_f16 dispatch, saw {names:?}"
+    );
+
+    let mut norm_ref = vec![0.0f32; rows * dim];
+    for r in 0..rows {
+        let row = &x_host[r * dim..(r + 1) * dim];
+        let ss: f32 = row.iter().map(|v| v * v).sum::<f32>() / dim as f32;
+        let s = 1.0 / (ss + 1e-5).sqrt();
+        for i in 0..dim {
+            norm_ref[r * dim + i] = row[i] * s * wn_host[i];
+        }
+    }
+    let mut act_ref = vec![0.0f32; rows * nff];
+    for r in 0..rows {
+        for i in 0..nff {
+            let gv = gu_host[r * 2 * nff + i];
+            let uv = gu_host[r * 2 * nff + nff + i];
+            act_ref[r * nff + i] = (gv / (1.0 + (-gv).exp())) * uv;
+        }
+    }
+    let w12_f32 = dequant_block(DType::Q4K, &w12_bytes).unwrap();
+    let w3_f32 = dequant_block(DType::Q4K, &w3_bytes).unwrap();
+    let want12 = matmul_ref(&norm_ref, &w12_f32, rows, dim, out_f);
+    let want3 = matmul_ref(&act_ref, &w3_f32, rows, nff, out_f);
+    let (mut got1, mut got2, mut got3) = (
+        vec![0.0f32; rows * out_f],
+        vec![0.0f32; rows * out_f],
+        vec![0.0f32; rows * out_f],
+    );
+    be.download(y1b.as_ref(), bytemuck::cast_slice_mut(&mut got1))
+        .unwrap();
+    be.download(y2b.as_ref(), bytemuck::cast_slice_mut(&mut got2))
+        .unwrap();
+    be.download(y3b.as_ref(), bytemuck::cast_slice_mut(&mut got3))
+        .unwrap();
+    check_close(&got1, &want12, "y1");
+    check_close(&got2, &want12, "y2");
+    check_close(&got3, &want3, "y3");
+
+    // Graph 1b: non-cmm consumers (12-row smm and float weights) must stay on plain kernels.
+    let mut gs = Graph::new();
+    let (sx_in, sw_n) = (
+        gs.input(td(&[12, dim], DType::F32)),
+        gs.weight(td(&[dim], DType::F32)),
+    );
+    let (sn, sy) = (
+        gs.internal(td(&[12, dim], DType::F32)),
+        gs.output(td(&[12, out_f], DType::F32)),
+    );
+    let sw_q = gs.weight(td(&[out_f, dim], DType::Q4K));
+    rms(&mut gs, sx_in, sw_n, sn, 12, dim);
+    lin(&mut gs, sn, sw_q, sy, 12, dim, out_f);
+    let mut sb = Bindings::new();
+    sb.bind(sx_in, xb.as_ref());
+    sb.bind(sw_n, wnb.as_ref());
+    sb.bind(sw_q, w1b.as_ref());
+    sb.bind(sy, y1b.as_ref());
+    be.observe_dispatches(true);
+    be.execute(be.compile(&gs).unwrap().as_ref(), &sb).unwrap();
+    be.sync().unwrap();
+    let snames = be.dispatched_kernel_names();
+    assert!(
+        snames.contains(&"rmsnorm_f32")
+            && !snames.contains(&"rmsnorm_srow_f32")
+            && snames.contains(&"linear_q4k_smm_rt2"),
+        "12-row smm saw {snames:?}"
+    );
+    let mut gf = Graph::new();
+    let (fx_in, fw_n) = (
+        gf.input(td(&[rows, dim], DType::F32)),
+        gf.weight(td(&[dim], DType::F32)),
+    );
+    let (fn_out, fy1) = (
+        gf.internal(td(&[rows, dim], DType::F32)),
+        gf.output(td(&[rows, out_f], DType::F32)),
+    );
+    let (fw1, fw2) = (
+        gf.weight(td(&[out_f, dim], DType::F16)),
+        gf.weight(td(&[out_f, nff], DType::F16)),
+    );
+    let (fgu, fa_out, fy2) = (
+        gf.input(td(&[rows, 2 * nff], DType::F32)),
+        gf.internal(td(&[rows, nff], DType::F32)),
+        gf.output(td(&[rows, out_f], DType::F32)),
+    );
+    rms(&mut gf, fx_in, fw_n, fn_out, rows, dim);
+    lin(&mut gf, fn_out, fw1, fy1, rows, dim, out_f);
+    gaf(&mut gf, fgu, fa_out, rows, nff);
+    lin(&mut gf, fa_out, fw2, fy2, rows, nff, out_f);
+    let (fw1b, fw2b) = (
+        alloc_bytes(&vec![0u8; out_f * dim * 2]),
+        alloc_bytes(&vec![0u8; out_f * nff * 2]),
+    );
+    let mut fb = Bindings::new();
+    fb.bind(fx_in, xb.as_ref());
+    fb.bind(fw_n, wnb.as_ref());
+    fb.bind(fw1, fw1b.as_ref());
+    fb.bind(fy1, y1b.as_ref());
+    fb.bind(fgu, gub.as_ref());
+    fb.bind(fw2, fw2b.as_ref());
+    fb.bind(fy2, y2b.as_ref());
+    be.observe_dispatches(true);
+    be.execute(be.compile(&gf).unwrap().as_ref(), &fb).unwrap();
+    be.sync().unwrap();
+    let fnames = be.dispatched_kernel_names();
+    assert!(
+        fnames.contains(&"rmsnorm_f32")
+            && fnames.contains(&"gatedactfused_f32")
+            && !fnames.contains(&"rmsnorm_srow_f32")
+            && !fnames.contains(&"gatedactfused_srow_f32"),
+        "f16 linear saw {fnames:?}"
+    );
+
+    // Graph 2: Linear(x) caches srow=1.0, then Op::Copy writes loud values into on-device x
+    // (no dev_dst or host upload), testing encode_tg_off's src-write invalidation directly.
+    let mut g2 = Graph::new();
+    let (gx, loud) = (
+        g2.input(td(&[rows, dim], DType::F32)),
+        g2.internal(td(&[rows, dim], DType::F32)),
+    );
+    let gw = g2.weight(td(&[out_f, dim], DType::Q4K));
+    let (g_first, g_second) = (
+        g2.output(td(&[rows, out_f], DType::F32)),
+        g2.output(td(&[rows, out_f], DType::F32)),
+    );
+    g2.push(Op::Scale {
+        x: gx,
+        dst: loud,
+        n: (rows * dim) as u32,
+        s: 100_000.0,
+    });
+    lin(&mut g2, gx, gw, g_first, rows, dim, out_f);
+    g2.push(Op::Copy {
+        src: loud,
+        src_off: 0,
+        dst: gx,
+        dst_off: 0,
+        n: (rows * dim) as u32,
+    });
+    lin(&mut g2, gx, gw, g_second, rows, dim, out_f);
+    let x2_host = vec![1.0f32; rows * dim];
+    let (gx_b, gw_b) = (alloc_f32(&x2_host), alloc_bytes(&w12_bytes));
+    let (gf_b, gs_b) = (
+        alloc_f32(&vec![0.0; rows * out_f]),
+        alloc_f32(&vec![0.0; rows * out_f]),
+    );
+    let mut b2 = Bindings::new();
+    b2.bind(gx, gx_b.as_ref());
+    b2.bind(gw, gw_b.as_ref());
+    b2.bind(g_first, gf_b.as_ref());
+    b2.bind(g_second, gs_b.as_ref());
+    be.execute(be.compile(&g2).unwrap().as_ref(), &b2).unwrap();
+    be.sync().unwrap();
+    let x2_scaled: Vec<f32> = x2_host.iter().map(|v| v * 100_000.0).collect();
+    let want_second = matmul_ref(&x2_scaled, &w12_f32, rows, dim, out_f);
+    let mut got_second = vec![0.0f32; rows * out_f];
+    be.download(gs_b.as_ref(), bytemuck::cast_slice_mut(&mut got_second))
+        .unwrap();
+    check_close(&got_second, &want_second, "g_second");
+
+    // Graph 3: Linear(x_loud) caches srow>1.0, then linear_hmm(y_dev=1.0, out_f=80) overwrites
+    // tag 27 with 1.0 (y_dev pre-seeded on device), testing encode_tg_off's srow-write guard.
+    let hmm_out = 80usize;
+    let mut g3 = Graph::new();
+    let (hx, hy_in, hy_dev) = (
+        g3.input(td(&[rows, dim], DType::F32)),
+        g3.input(td(&[rows, dim], DType::F32)),
+        g3.internal(td(&[rows, dim], DType::F32)),
+    );
+    let (hw_cmm, hw_hmm) = (
+        g3.weight(td(&[out_f, dim], DType::Q4K)),
+        g3.weight(td(&[hmm_out, dim], DType::Q4K)),
+    );
+    let (h_first, h_mid, h_second) = (
+        g3.output(td(&[rows, out_f], DType::F32)),
+        g3.output(td(&[rows, hmm_out], DType::F32)),
+        g3.output(td(&[rows, out_f], DType::F32)),
+    );
+    g3.push(Op::Scale {
+        x: hy_in,
+        dst: hy_dev,
+        n: (rows * dim) as u32,
+        s: 1.0,
+    });
+    lin(&mut g3, hx, hw_cmm, h_first, rows, dim, out_f);
+    lin(&mut g3, hy_dev, hw_hmm, h_mid, rows, dim, hmm_out);
+    lin(&mut g3, hx, hw_cmm, h_second, rows, dim, out_f);
+    let (hx_b, hy_b) = (alloc_f32(&x2_scaled), alloc_f32(&x2_host));
+    let (hw_hmm_b, hm_b) = (
+        alloc_bytes(&make_q4k(hmm_out, dim)),
+        alloc_f32(&vec![0.0; rows * hmm_out]),
+    );
+    let mut b3 = Bindings::new();
+    b3.bind(hx, hx_b.as_ref());
+    b3.bind(hy_in, hy_b.as_ref());
+    b3.bind(hw_cmm, gw_b.as_ref());
+    b3.bind(hw_hmm, hw_hmm_b.as_ref());
+    b3.bind(h_first, gf_b.as_ref());
+    b3.bind(h_mid, hm_b.as_ref());
+    b3.bind(h_second, gs_b.as_ref());
+    be.observe_dispatches(true);
+    be.execute(be.compile(&g3).unwrap().as_ref(), &b3).unwrap();
+    be.sync().unwrap();
+    assert!(
+        be.dispatched_kernel_names().contains(&"linear_q4k_hmm"),
+        "expected linear_q4k_hmm in {:?}",
+        be.dispatched_kernel_names()
+    );
+    let mut got_h = vec![0.0f32; rows * out_f];
+    be.download(gs_b.as_ref(), bytemuck::cast_slice_mut(&mut got_h))
+        .unwrap();
+    check_close(&got_h, &want_second, "h_second");
 }

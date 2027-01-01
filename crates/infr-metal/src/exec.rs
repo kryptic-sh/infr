@@ -462,6 +462,7 @@ impl MetalBackend {
             csb: Vec::new(),
             counters: CounterLog::default(),
             dynpos: None,
+            srow_cache: None,
         };
         // `execute_graph` has refused a negative one.
         r.dynpos = live_position(g, bindings).and_then(|p| u32::try_from(p).ok());

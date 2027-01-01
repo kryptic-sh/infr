@@ -444,7 +444,9 @@ fn qwen3vl_and_qwen3vlmoe_metal_matches_cpu() {
         if is_q8 {
             assert!(
                 mtl_f.kernels.contains(&"linear_q8_0_cmm")
-                    && mtl_f.kernels.contains(&"row_scale_f16"),
+                    && (mtl_f.kernels.contains(&"row_scale_f16")
+                        || mtl_f.kernels.contains(&"rmsnorm_srow_f32")
+                        || mtl_f.kernels.contains(&"gatedactfused_srow_f32")),
                 "{tag}: expected Metal fused-QKV half-fragment kernels, got {:?}",
                 mtl_f.kernels
             );
@@ -463,7 +465,8 @@ fn qwen3vl_and_qwen3vlmoe_metal_matches_cpu() {
         if is_q8 {
             // Q8_0 attn weights pass Metal's fused-QKV gate (`combined_gu` + native dense dtype),
             // so the prefill QKV GEMM runs `linear_q8_0_cmm`: the half-fragment tile stages its
-            // weights and row-scaled activations as f16 (`row_scale_f16`) while `CpuReference`
+            // weights and row-scaled activations as f16 (`row_scale_f16` or a fused `*_srow_f32`
+            // producer) while `CpuReference`
             // stays pure f32. Bound relative to max|logit|, as the other quant Metal checks do.
             assert!(
                 rel < bound,

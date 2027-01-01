@@ -475,7 +475,7 @@ impl MetalBackend {
         let ids = self.scratch_buf(n_expert * cap, 6)?;
         let tpe = self.scratch_buf(n_expert, 7)?;
         let srow_x = if grouped_kerns.is_some() {
-            Some(self.row_scale_f16(r, bx.as_ref(), rows, ne, 27)?)
+            Some(self.row_scale_f16(r, &bx, rows, ne, 27)?)
         } else {
             None
         };
@@ -788,7 +788,7 @@ impl MetalBackend {
             &p,
             cr * n_used * nffx,
         );
-        let srow_act = self.row_scale_f16(r, act_t.as_ref(), cr * n_used, nffx, 28)?;
+        let srow_act = self.row_scale_f16(r, act_t, cr * n_used, nffx, 28)?;
         gemm(
             self,
             r,

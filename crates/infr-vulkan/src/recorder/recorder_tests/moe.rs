@@ -752,21 +752,24 @@ fn moe_mmq_tile_choice_respects_tuning_overrides() {
 fn moe_mmq_small_tile_disables_bm32_at_zero_even_at_zero_rows() {
     use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
     let def = fixture_tuning("unknown");
+    assert_eq!(def.moe_mmq_bm32_max_avg_rows, 24);
     assert!(moe_mmq_small_tile(&def, 0));
     assert!(moe_mmq_small_tile(&def, 24));
     assert!(!moe_mmq_small_tile(&def, 25));
 
+    // One decode row routed to 2 of 8 experts: `1 * 2 / 8` floors to 0, the shape the unguarded
+    // `avg_rows <= threshold` comparison picked BM=32 for.
+    let avg_rows = moe_mmq_avg_rows(1, 8, 2);
+    assert_eq!(avg_rows, 0, "1 row over 8 experts with top-2 floors to 0");
+    assert!(moe_mmq_small_tile(&def, avg_rows));
+
     let off = fixture_tuning_env("unknown", &[("INFR_TUNE", "moe_mmq.bm32_max_avg_rows=0")]);
     assert_eq!(off.moe_mmq_bm32_max_avg_rows, 0);
-    let avg_rows = 0;
-    assert!(
-        avg_rows <= off.moe_mmq_bm32_max_avg_rows,
-        "the unguarded comparison this rule replaces picked BM=32 at avg_rows == 0"
-    );
     assert!(
         !moe_mmq_small_tile(&off, avg_rows),
         "0 disables BM=32 even at avg_rows == 0"
     );
+    assert!(!moe_mmq_small_tile(&off, 0));
     assert!(!moe_mmq_small_tile(&off, 1));
 
     let tuned = fixture_tuning_env("unknown", &[("INFR_TUNE", "moe_mmq.bm32_max_avg_rows=8")]);

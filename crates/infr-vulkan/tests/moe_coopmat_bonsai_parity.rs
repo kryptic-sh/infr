@@ -213,6 +213,84 @@ fn run_moe_graph(
     (f32_from_bytes(&raw), want)
 }
 
+/// One cooperative-matrix `EXPERT_GRID` case: builds a backend with the device's coopmat gates
+/// pinned for `dt`, `moe.small_m` at `SMALL_M`, `moe_mmq.bm16_max_avg_rows` from the expected build,
+/// then `pins` (a later pin wins), runs the graph, and checks that `expected_prefix` dispatched —
+/// with no `_xp32` build when `pins` disables the BM=32 tile — against the CPU reference.
+fn run_coopmat_expert_case(
+    dt: DType,
+    tag: &str,
+    ne: usize,
+    nff: usize,
+    rows: usize,
+    expected_prefix: &str,
+    pins: &[(&str, &str)],
+) {
+    let mut cfg = infr_testkit::env_config();
+    cfg.kernels
+        .vulkan
+        .tune
+        .pin("moe.small_m", &SMALL_M.to_string());
+    for (key, on) in [
+        ("moe.coopmat_experts", matches!(dt, DType::Q4K | DType::Q6K)),
+        ("moe.coopmat_mxfp4", dt == DType::Mxfp4),
+        (
+            "moe.coopmat_q5_0_q8_0",
+            matches!(dt, DType::Q5_0 | DType::Q8_0),
+        ),
+    ] {
+        cfg.kernels
+            .vulkan
+            .tune
+            .pin(key, if on { "true" } else { "false" });
+    }
+    cfg.kernels.vulkan.tune.pin(
+        "moe_mmq.bm16_max_avg_rows",
+        if expected_prefix.ends_with("_xp16") {
+            "16"
+        } else {
+            "0"
+        },
+    );
+    for &(key, value) in pins {
+        cfg.kernels.vulkan.tune.pin(key, value);
+    }
+    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg))) else {
+        return;
+    };
+    if !be.capabilities().i8_coopmat() {
+        infr_testkit::note_skip(&"no int8 coopmat on this device");
+        return;
+    }
+    // The kernel cache key names the build for the device's accumulator layout: RDNA4 takes
+    // the `-DI8CM_GFX12` twin (`kernels/gemm.rs`'s `i8cm_spv!`), whose name carries `_gfx12`.
+    let expected = if be.int8_coopmat_gfx12() {
+        format!("{expected_prefix}_gfx12")
+    } else {
+        expected_prefix.to_string()
+    };
+    let (got, want) = run_moe_graph(&be, dt, ne, nff, rows);
+    let built = be.built_kernel_names();
+    assert!(
+        built.contains(&expected.as_str()),
+        "{tag} rows={rows}: expected {expected} to dispatch, built={built:?}"
+    );
+    // A case that disables the BM=32 tile must land on the BM=64 build at any shape, including a
+    // mean rows per active expert that floors to 0.
+    if pins.contains(&("moe_mmq.bm32_max_avg_rows", "0")) {
+        assert!(
+            !built.iter().any(|n| n.contains("_xp32")),
+            "{tag} rows={rows}: `moe_mmq.bm32_max_avg_rows=0` disables BM=32, built={built:?}"
+        );
+    }
+    let err = rel_l2(&got, &want);
+    eprintln!("coopmat EXPERT_GRID {tag} {ne}x{nff} rows={rows}: rel_l2={err:.6e}");
+    assert!(
+        err < 2.5e-2,
+        "{tag} rows={rows}: rel_l2={err:.6e} exceeded 2.5e-2"
+    );
+}
+
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn coopmat_expert_grid_matches_cpu_for_the_supported_formats() {
@@ -313,60 +391,23 @@ fn coopmat_expert_grid_matches_cpu_for_the_supported_formats() {
     ];
 
     for &(dt, tag, ne, nff, rows, expected_prefix) in cases {
-        let mut cfg = infr_testkit::env_config();
-        cfg.kernels
-            .vulkan
-            .tune
-            .pin("moe.small_m", &SMALL_M.to_string());
-        for (key, on) in [
-            ("moe.coopmat_experts", matches!(dt, DType::Q4K | DType::Q6K)),
-            ("moe.coopmat_mxfp4", dt == DType::Mxfp4),
-            (
-                "moe.coopmat_q5_0_q8_0",
-                matches!(dt, DType::Q5_0 | DType::Q8_0),
-            ),
-        ] {
-            cfg.kernels
-                .vulkan
-                .tune
-                .pin(key, if on { "true" } else { "false" });
-        }
-        cfg.kernels.vulkan.tune.pin(
-            "moe_mmq.bm16_max_avg_rows",
-            if expected_prefix.ends_with("_xp16") {
-                "16"
-            } else {
-                "0"
-            },
-        );
-        let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg)))
-        else {
-            return;
-        };
-        if !be.capabilities().i8_coopmat() {
-            infr_testkit::note_skip(&"no int8 coopmat on this device");
-            return;
-        }
-        // The kernel cache key names the build for the device's accumulator layout: RDNA4 takes
-        // the `-DI8CM_GFX12` twin (`kernels/gemm.rs`'s `i8cm_spv!`), whose name carries `_gfx12`.
-        let expected = if be.int8_coopmat_gfx12() {
-            format!("{expected_prefix}_gfx12")
-        } else {
-            expected_prefix.to_string()
-        };
-        let (got, want) = run_moe_graph(&be, dt, ne, nff, rows);
-        let built = be.built_kernel_names();
-        assert!(
-            built.contains(&expected.as_str()),
-            "{tag} rows={rows}: expected {expected} to dispatch, built={built:?}"
-        );
-        let err = rel_l2(&got, &want);
-        eprintln!("coopmat EXPERT_GRID {tag} {ne}x{nff} rows={rows}: rel_l2={err:.6e}");
-        assert!(
-            err < 2.5e-2,
-            "{tag} rows={rows}: rel_l2={err:.6e} exceeded 2.5e-2"
-        );
+        run_coopmat_expert_case(dt, tag, ne, nff, rows, expected_prefix, &[]);
     }
+
+    // `moe_mmq.bm32_max_avg_rows = 0` disables the BM=32 tile at every mean rows per active
+    // expert, including one decode row over the four experts with top-2 routing
+    // (`1 * N_USED / N_EXPERT == 0`), so the call site (`matmul_i8cm_kq_experts`) must stay on the
+    // BM=64 (`_xp`) build. `rows = 1` is under the small-m fast path's threshold
+    // (`moe.small_m`), so that threshold is pinned off to reach the batched expert GEMM at all.
+    run_coopmat_expert_case(
+        DType::Q4K,
+        "q4k",
+        256,
+        256,
+        1,
+        "native_gemm_i8cm_q4k_xp",
+        &[("moe.small_m", "0"), ("moe_mmq.bm32_max_avg_rows", "0")],
+    );
 
     // Verify the split directly: each format's gate alone keeps every other format on its
     // `native_gemm_mmq_*_xp*` build.

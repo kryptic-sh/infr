@@ -42,10 +42,10 @@ impl<'a> Recorder<'a> {
     /// rows are real (the rest are past the expert's segment and their results are discarded at
     /// the store). `rows·n_used/n_expert` (integer division; sum(counts) == rows·n_used == n_pairs
     /// spread evenly is the EXACT mean, not a bound) selects a BM=32 tile
-    /// (`native_gemm_mmq_*_xp32`) at or below `moe_mmq.bm32_max_avg_rows`, halving the tile's rows.
-    /// The smaller tile's fixed cost per workgroup is spread over less work. Same K-accumulation
-    /// order either way — this is tile GRANULARITY only, so results stay bit-identical to the
-    /// BM=64 path.
+    /// (`native_gemm_mmq_*_xp32`) at or below `moe_mmq.bm32_max_avg_rows` (`0` disables `BM=32`),
+    /// halving the tile's rows. The smaller tile's fixed cost per workgroup is spread over less
+    /// work. Same K-accumulation order either way — this is tile GRANULARITY only, so results stay
+    /// bit-identical to the BM=64 path.
     #[expect(
         clippy::too_many_arguments,
         reason = "bindings, push constants, what picks the kernel and the grid, and the stage label"

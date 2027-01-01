@@ -54,6 +54,7 @@ mod kda;
 mod linear;
 mod linear_kq;
 mod linear_mmv;
+pub use linear_mmv::RowTileCodes;
 mod linear_native;
 mod marks;
 mod matmul;

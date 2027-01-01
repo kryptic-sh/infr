@@ -1142,7 +1142,9 @@ Q4_K, Q5_K, Q6_K, Q4_1, Q5_1, Q5_0, Q8_0, Q4_0 and IQ4_XS `mmq` tiles, and the
 dp4a K-quant GEMM (Q4_K, Q5_K, Q6_K) where its shared memory
 (`dp4a_kq_lo_shared_bytes`) fits the device. The formats without a `-DACT_LO`
 build, all without a block-sum term, run their plain GEMM once per code and add
-the second output scaled by `1/QUANT_Q8_LO_DIV`. Cooperative-matrix devices, the
+the second output scaled by `1/QUANT_Q8_LO_DIV`. A Q8_0 `Linear` that no tile
+fits and `mmv_mrow.untiled_int8` keeps int8 takes both codes too, in the
+multi-row GEMV's `-DROW_TILES -DACT_LO` build. Cooperative-matrix devices, the
 CPU, the decode GEMVs and the routed experts' GEMMs are untouched.
 
 On the Arc A750 (Vulkan0, Mesa ANV 26.3.3), the row costs speed; its reason is

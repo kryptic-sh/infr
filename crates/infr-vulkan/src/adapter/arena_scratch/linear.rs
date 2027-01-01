@@ -335,6 +335,18 @@ fn collect_quant_linear(
         return;
     }
     if untiled_int8_chunk(mrow_tier, graph, dt, m, in_f, out_f).is_some() {
+        if untiled_int8_two_code(env.tuning, dt) {
+            let nblk = in_f / 32;
+            let specs = [
+                (Q8_TAGS_VERIFY.0, m * in_f),
+                (Q8_TAGS_VERIFY.1, m * nblk * 2),
+                (Q8_TAGS_VERIFY.2, m * nblk * 2),
+                (Q8_LO_TAGS_VERIFY.0, m * in_f),
+                (Q8_LO_TAGS_VERIFY.1, m * nblk * 4),
+            ];
+            b.use_memo(op_idx, memo_prev, (x, m, in_f, "mmvr_lo"), &specs);
+            return;
+        }
         b.use_q8_memo(op_idx, memo_prev, x, m, in_f, Q8_TAGS_VERIFY, "mmvr");
         return;
     }

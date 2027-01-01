@@ -1096,20 +1096,27 @@ const UNTILED_IN_F: usize = 1024;
 const UNTILED_OUT_F: usize = 16;
 
 /// With `mmv_mrow.untiled_int8` on, a Q8_0 `Linear` of 34 or 33 rows runs the row-tile build of the
-/// int8 multi-row GEMV once, over a grid of two full 16-row tiles and a short one; with it off, no
-/// such dispatch is recorded.
+/// int8 multi-row GEMV once, its two-code twin where `gemm.mmq_lo` is on, over a grid of two full
+/// 16-row tiles and a short one; with it off, no such dispatch is recorded.
 #[test]
 #[ignore = "requires a Vulkan GPU with an accelerated int8 dot"]
 fn an_untiled_q8_linear_dispatches_the_int8_gemv_once() {
-    for untiled_int8 in [true, false] {
-        let Some((_, lists)) = untiled_linear_dispatches(DType::Q8_0, untiled_int8, &[], &[34, 33])
+    for (untiled_int8, lo) in [(true, false), (true, true), (false, false), (false, true)] {
+        let pins = [("gemm.mmq_lo", if lo { "true" } else { "false" })];
+        let Some((_, lists)) =
+            untiled_linear_dispatches(DType::Q8_0, untiled_int8, &pins, &[34, 33])
         else {
             return;
         };
+        let name = if lo {
+            "native_mmv_mrow_q8_0_m16_rt_lo"
+        } else {
+            "native_mmv_mrow_q8_0_m16_rt"
+        };
         // Three tiles of 16 outputs, two to a workgroup.
-        let want = [("native_mmv_mrow_q8_0_m16_rt", [3 * 8, 1, 1])];
+        let want = [(name, [3 * 8, 1, 1])];
         for got in lists {
-            assert_eq!(got, &want[..usize::from(untiled_int8)]);
+            assert_eq!(got, &want[..usize::from(untiled_int8)], "two codes: {lo}");
         }
     }
 }

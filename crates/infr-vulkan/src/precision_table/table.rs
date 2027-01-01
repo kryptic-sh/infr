@@ -1683,6 +1683,18 @@ pub static TABLE: &[Row] = &[
         reason: None,
     },
     Row {
+        stems: &[Stem::Exact("native_mmv_mrow_q8_0_m16_rt_lo")],
+        unit: Some(ComputeUnit::Dp4a),
+        allowed: &[int8(Q8_TWO_CODE)],
+        narrow: &[],
+        router: false,
+        orders: &[],
+        case: None,
+        reason: Some(
+            "no per-kernel case yet: the two-code quantizer has one through the joint builds only (docs/backlog/per-kernel-int8-cases.md); an_untiled_linear_runs_two_codes_where_its_format_does holds this build to the exact dot",
+        ),
+    },
+    Row {
         stems: &[
             Stem::Prefix("native_mmv_id_"),
             Stem::Prefix("native_mmv_idm_"),

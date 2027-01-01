@@ -42,8 +42,9 @@ found on Metal and Intel; check it for a kernel on any backend.
 - For odd-stride quantized blocks, use funnel-shifted wide loads (`rw4`) to keep
   transactions 128-bit aligned instead of falling back to narrow unaligned
   reads. `native_decode.glsl`'s `rw4` comment is the source of truth for which
-  formats take the funnel (BF16, Q4_0, Q5_0, Q3_K, MXFP4, TQ1_0, TQ2_0) and
-  which word-aligned ones call `NW4` directly (Q2_K, Q4_K/Q5_K/Q6_K, IQ4_XS).
+  formats call `rw4` (BF16, Q4_0, Q5_0, Q3_K, MXFP4, TQ1_0, TQ2_0) and which
+  call `NW4` directly (Q8_0, Q2_K, Q4_K, Q5_K, Q6_K, NVFP4, IQ4_XS, PTQ1_0, and
+  IQ2_S's STREAMED path).
 - Never read packed 16-bit weights through native `float16_t[]` or
   `bfloat16_t[]` SSBO declarations: on RADV those narrow storage loads measure
   roughly 27% slower than 32-bit/128-bit `uint` / `uvec4` loads unpacked in

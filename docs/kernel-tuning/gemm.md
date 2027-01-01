@@ -428,13 +428,13 @@ extracts each nibble with `bitfieldExtract`, replacing the byte-at-a-time
 (`tests/q5_0_dequant_parity.rs`) compares every element's `f32::to_bits` against
 `dequant_block` over 3-, 9- and 24-block buffers, covering both `rw4` arms and
 the last block of an odd-count buffer. The `q5_0_ffn_down` row above is
-re-measured with it on two release builds of the same tree (same card and
-driver), in new/old/new order: direct A_GLOBAL old 76.5/76.9 → new 63.9/63.9 µs
-a call (two warm runs each; six new-arm runs 63.9–70.7 µs; one new-arm run was
-discarded whole as an outlier — its Q5_0 read 129.6 µs beside a 124.8 µs Q8_0
-row that reads 59–65 in every other run). No split-K row prints for the shape at
-the current depth gate (`splits` = 1, see below). Two profiles of the 26B Q4_K_M
-decode (`INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 INFR_SEAM_REPLAY=0`,
+re-measured with it on two release builds (parent and this change), same card
+and driver, in new/old/new order: direct A_GLOBAL old 76.5/76.9 → new 63.9/63.9
+µs a call (two warm runs each; six new-arm runs 63.9–70.7 µs; one new-arm run
+was discarded whole as an outlier — its Q5_0 read 129.6 µs beside a 124.8 µs
+Q8_0 row that reads 59–65 in every other run). No split-K row prints for the
+shape at the current depth gate (`splits` = 1, see below). Two profiles of the
+26B Q4_K_M decode (`INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 INFR_SEAM_REPLAY=0`,
 `-p 0 -n 128 -r 1`), old against new: `native_gemm_warp_q5_0_n128_ag` 81.8 →
 70.8 µs a call (848 calls), and the MoE decode side `native_idm_q5_0` 169.5 →
 152.8 µs (64 calls). End-to-end `infr bench -p 0 -n 128 -r 3` in the same

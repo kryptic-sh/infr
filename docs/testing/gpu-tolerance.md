@@ -1311,15 +1311,15 @@ What the filter does not select:
   `moe_fill_parity`, `moe_id_gemv_new_formats_parity`, `moe_id_gemv_real_dims`,
   `moe_mmq_fp4_parity`, `moe_mmq_q2_0_parity`, `moe_mmq_q6k_parity`,
   `moe_res_epilogue_parity`, `moe_shared_expert_add_parity`, `moe_tier_parity`,
-  `mul_sigmoid_q8_parity`, `paged_early_submit`, `quant_emulation_parity`,
-  `replay_error_teardown`, `replay_only_refusal`, `rmsnorm_act_quant_parity`,
-  `rmsnorm_q8_parity`, `sample_topk`, `shortconv_q8_parity`,
-  `silu_mul_q8_parity`, `small_m_bench`, `streamed_nc_gemm`,
-  `strided_bias_parity`, `two_code_linear`, `warp_gemm_parity`,
-  `weight_addr_parity`, `weight_before_silu_parity` and `weight_dequant_parity`.
-  These run with the full gate's suite. `weight_addr_parity` has tests behind
-  the `parity` cargo feature, which only a run with
-  `--features infr-vulkan/parity` builds.
+  `mul_sigmoid_q8_parity`, `paged_early_submit`, `q5_0_dequant_parity`,
+  `quant_emulation_parity`, `replay_error_teardown`, `replay_only_refusal`,
+  `rmsnorm_act_quant_parity`, `rmsnorm_q8_parity`, `sample_topk`,
+  `shortconv_q8_parity`, `silu_mul_q8_parity`, `small_m_bench`,
+  `streamed_nc_gemm`, `strided_bias_parity`, `two_code_linear`,
+  `warp_gemm_parity`, `weight_addr_parity`, `weight_before_silu_parity` and
+  `weight_dequant_parity`. These run with the full gate's suite.
+  `weight_addr_parity` has tests behind the `parity` cargo feature, which only a
+  run with `--features infr-vulkan/parity` builds.
 - `infr-llama`'s ignored tests whose names match none of the filter: "The other
   ignored GPU tests" below.
 

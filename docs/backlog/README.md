@@ -302,6 +302,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Metal: what the slice written without a Mac left](metal-replay-leftovers.md)
 - [Metal's notice for untimed replays awaits macOS CI execution](metal-replay-notice.md)
 - [Metal's S4 halves: the fused self-conditioning softmax and the LM-head softcap epilogue](metal-s4-fused-softmax-and-softcap.md)
+- [A Metal MoE row-scale call shares scratch tag 28 with the EB sampler](metal-scratch-tag-28-collision.md)
 - [Measure what the MSL front end costs a real launch](metal-shader-front-end-cost.md)
 - [Metal shaders and tests: what the 2026-11-12 read left](metal-shader-read-leftovers.md)
 

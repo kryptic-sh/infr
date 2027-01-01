@@ -133,6 +133,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Opt-in F16/BF16 matrix prefill GEMMs for Intel Arc Alchemist**
+  (`gemm.float_cm8`, default `false`): `native_gemm_warp_f16_cm8_sg8` and
+  `native_gemm_warp_bf16_cm8_sg8` run float-weight prefill on the 8x8x16
+  cooperative-matrix tile at a subgroup of 8, for any shape the multi-row GEMV
+  band does not take, on grids of at least `gemm.float_cm8_min_grid` tiles
+  (default `64`). Quantized weights never follow it. Added
+  `infr_core::Capabilities::bf16_coopmat_8x8()` (#229).
+- **Metal GQA-packed split-KV cooperative flash attention**
+  (`attnflash2_gqa_f16kv_hd{64,128,256}` and `attnflash2_gqa_reduce_f32`) for
+  small-batch causal `f16` attention (`rows in 2..=16`, `pos + rows >= 4096`, or
+  `>= 8192` for `9..=16`-row `hd <= 128` launches with `rows * n_head >= 128`
+  and `2..=3`-row `hd == 256` launches, unwrapped cache, `window == 0`) (#226).
 - **Constrained decoding for the Cohere2MoE dialect**: a forced `tool_choice`
   (`"required"` or a named function) and `response_format` are now lark grammars
   over the format's markers instead of a `400` — the calls array between
@@ -1157,6 +1169,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Metal `Q8_0`/`Q5_0`/`Q5_1` weight decode:** switched `DEC16_Q8_0`,
+  `DEC16_Q5_0`, `DEC16_Q5_1`, and `linear_q8_0_body` to 2-byte aligned `ushort`
+  loads (`Llama32-1B-Q8`: `pp2048@d0` `+2.1%`, `pp512@d4096` `+1.5%`,
+  `pp512@d16384` `+0.8%`, `pp512@d32768` `+0.5%` on M3 Pro; `pp512@d0` and
+  `gemma-3-1b` reps overlap; decode flat) (#241).
+- **Metal cooperative GEMM (`cmm`/`cmm_ks`):** token tiles now run fastest for
+  `m <= 512`, `any_scaled` is reduced through `simd_any` in the unused `shraw`
+  tail, and the final barrier is skipped on full unscaled tiles (`+0.8%`–`2.6%`
+  `pp512@d0`, `+0.7%`–`2.3%` `pp48`/`pp64`/`pp100`, `+0.1%`–`0.7%`
+  `pp2048`/`pp8192` by medians on M3 Pro) (#244).
 - **Vectorized the Q5_0 `dqblk` decode on Vulkan** (`native_decode.glsl`): the
   16-byte `qs` body now loads as one `rw4` quad with a `bitfieldExtract` per
   element instead of the byte-at-a-time 32-iteration loop. The decode is

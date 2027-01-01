@@ -25,15 +25,17 @@ impl Rng {
     }
 }
 
-/// `n_blocks` synthetic Q5_0 blocks: random qs/qh bytes (both qh halves carry bits, so the fifth-bit
-/// masks are exercised on both element ranges) and a small finite f16 scale. Every bit pattern here
-/// is a valid Q5_0 encoding.
+/// `n_blocks` synthetic Q5_0 blocks: random qs/qh bytes with a set bit forced into each half of
+/// the qh word (so every block exercises the fifth-bit masks on both element ranges) and a small
+/// finite f16 scale. Every bit pattern here is a valid Q5_0 encoding.
 fn synth_q5_0(n_blocks: usize, seed: u64) -> Vec<u8> {
     let mut rng = Rng(rngr::Lcg64::new(seed));
     let mut out = Vec::with_capacity(n_blocks * 22);
     for _ in 0..n_blocks {
         let mut b: Vec<u8> = (0..22).map(|_| rng.byte()).collect();
         b[0..2].copy_from_slice(&half::f16::from_f32(0.02).to_le_bytes());
+        b[2] |= 1;
+        b[4] |= 1;
         out.extend_from_slice(&b);
     }
     out
@@ -61,10 +63,13 @@ fn q5_0_dqblk_copies_the_host_dequant_bit_for_bit() {
         );
         let qh = |b: &[u8]| u32::from_le_bytes([b[2], b[3], b[4], b[5]]);
         let blocks = w.as_chunks::<22>().0;
-        assert!(
-            blocks.iter().any(|b| qh(b) & 0xFFFF != 0) && blocks.iter().any(|b| qh(b) >> 16 != 0),
-            "in_f={in_f} out_f={out_f}: qh high bits missing from a half of the block"
-        );
+        assert_eq!(blocks.len(), n_blocks);
+        for (i, b) in blocks.iter().enumerate() {
+            assert!(
+                qh(b) & 0xFFFF != 0 && qh(b) >> 16 != 0,
+                "in_f={in_f} out_f={out_f} block {i}: qh bits missing from a half of the block"
+            );
+        }
 
         let (arena, addr) = be.alloc_arena_bda(w.len()).unwrap();
         be.upload(arena.as_ref(), &w).unwrap();

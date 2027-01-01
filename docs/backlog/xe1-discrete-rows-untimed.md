@@ -80,10 +80,14 @@ besides the gates above:
   via `RUST_LOG=infr_vulkan::kernels=debug`.
 
 The decode row `intel-xe1-discrete-decode-combine-fast`
-(`attn_split.combine_fast`) matches the same cards and has the same gap. On
-another card, besides the gates above:
+(`attn_split.combine_fast`) matches the same cards. The Arc A770 has timed it
+([the figures](../kernel-tuning/attention.md#attn_splitcombine_fast)) and
+reported no accuracy gate or kernel-bound test. Still open on the A770, and on
+an A580 or A380:
 
 - The combine must stay within its bound:
   `INFR_DEV=Vulkan0 cargo test -p infr-vulkan --lib --release --locked -- --ignored --nocapture --test-threads 1 attn_combine_live_builds_match_their_emulation`.
-- Speed: the decode cells above with `INFR_TUNE=attn_split.combine_fast=false`
-  against default tuning.
+- Accuracy: the gates above.
+
+On an A580 or A380, its speed too: the decode cells above with
+`INFR_TUNE=attn_split.combine_fast=false` against default tuning.

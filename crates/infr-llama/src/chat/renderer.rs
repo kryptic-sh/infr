@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 
 /// How the model at `path` writes its tool calls, for a caller with no [`OaiRenderer`]. The
 /// vocabulary (the `tokenizer.json` at `tokenizer_path`, or the GGUF's) is only loaded when the
-/// template is one that writes Mistral's calls or harmony's messages.
+/// template is one that writes Mistral's calls, harmony's messages or Cohere2MoE's blocks.
 ///
 /// # Errors
 ///

@@ -47,12 +47,14 @@ See [config.md](config.md) for all `[serve]` and `[serve.models.<id>]` keys.
 ## Clients and tool calling
 
 Works as a drop-in backend for OpenAI-API clients (hrdr, opencode, etc.). Tool
-calling renders the model's own `tokenizer.chat_template` (Qwen, Llama-3.x,
-Gemma tool dialects and [Mistral's](#mistrals-format) supported). A reply is
-parsed for tool calls against the tools the request declares: a markerless JSON
-object (Llama-3.x) is a call only when its `name` is a declared tool, and a
-Qwen3.5/3.6 XML parameter the tool's schema declares a `string` stays the
-literal text instead of being read as JSON.
+calling renders the model's own `tokenizer.chat_template` (Qwen, Llama-3.x and
+Gemma tool dialects, besides the marked formats below:
+[Mistral's](#mistrals-format), [harmony's](#harmony-format) and
+[Cohere2MoE's](#cohere2moe-format)). A reply is parsed for tool calls against
+the tools the request declares: a markerless JSON object (Llama-3.x) is a call
+only when its `name` is a declared tool, and a Qwen3.5/3.6 XML parameter the
+tool's schema declares a `string` stays the literal text instead of being read
+as JSON.
 
 ### Mistral's format
 
@@ -65,13 +67,14 @@ read as before, whatever tokens its vocabulary has, a template that writes
 
 The markers are control tokens. Where a vocabulary has `[TOOL_CALLS]` and
 `[ARGS]`, streaming decodes `[TOOL_CALLS]`, `[ARGS]`, `[CALL_ID]`, `[THINK]` and
-`[/THINK]` each to a Unicode noncharacter (U+FDD0 to U+FDD4,
+`[/THINK]` each to a Unicode noncharacter (U+FDD0 to U+FDD4 for these, U+FDD5 to
+U+FDDB for harmony's and U+FDDC to U+FDE1 for Cohere2MoE's,
 `infr_chat::Marker`), which no other token can put in the stream, so a marker's
 spelling written as text is never read as a marker.
 
 What is removed from output:
 
-- U+FDD0 to U+FDD4 written as text are removed from every streamed reply, of any
+- U+FDD0 to U+FDE1 written as text are removed from every streamed reply, of any
   model, and from client `stop` sequences.
 - The marker characters themselves are left out of replies, of `/v1/completions`
   and of piped `infr run` output. Every other control token stays out of the
@@ -85,7 +88,7 @@ content.
 A forced call is primed with `[TOOL_CALLS]` and constrained to a declared name,
 `[ARGS]` and an object (with `[CALL_ID]` and nine characters before `[ARGS]`
 where the template writes one). A tool with an empty name or one holding a
-reserved noncharacter (U+FDD0 to U+FDD4), or parameters that admit no object,
+reserved noncharacter (U+FDD0 to U+FDE1), or parameters that admit no object,
 answers `400` naming `tools`. `tool_choice: "auto"` without `response_format`
 builds no grammar, so it refuses nothing for `parameters`. A `response_format`
 reply that calls tools opens each call with `[TOOL_CALLS]`. Replayed tool-call
@@ -149,6 +152,46 @@ arguments; a `response_format` primes `<|channel|>final<|message|>`, or with
 callable tools constrains a `final` message or one call. Both skip the
 `analysis` channel, as other formats skip reasoning there. A tool name that is
 empty or holds whitespace answers `400` naming `tools` where a grammar is built.
+
+### Cohere2MoE format
+
+A model is read as Cohere2MoE's (North Code) when its chat template writes
+`<|START_TEXT|>` and `<|START_ACTION|>` and its vocabulary has
+`<|START_THINKING|>`, `<|END_THINKING|>`, `<|START_TEXT|>`, `<|END_TEXT|>`,
+`<|START_ACTION|>` and `<|END_ACTION|>` (`OutputFormat::Cohere2Moe`). A reply is
+reasoning in `<|START_THINKING|>`…`<|END_THINKING|>`, then either text in
+`<|START_TEXT|>`…`<|END_TEXT|>` or calls in
+`<|START_ACTION|>[{"tool_call_id": …, "tool_name": NAME, "parameters": {…}}, …]<|END_ACTION|>`:
+
+- `<|START_THINKING|>`…`<|END_THINKING|>` is `reasoning_content`. Its end marker
+  is optional: `<|START_TEXT|>` and `<|START_ACTION|>` end the reasoning too.
+- `<|START_TEXT|>`…`<|END_TEXT|>`, and text ahead of the first marker, is
+  content.
+- An object of the `<|START_ACTION|>` array is a tool call: `tool_name` is a
+  string, naming a tool the request declared as written, or one it did not
+  declare when the name could be one (at most 256 bytes, with no whitespace or
+  `{}[]"`); `parameters` is an object, and an absent or `null` one is `{}`. A
+  `tool_call_id` the model wrote is dropped: a reply's call has no id until the
+  server assigns one.
+- An action block that is not a JSON array of such objects — malformed, an item
+  without a string `tool_name`, a `parameters` that is not an object — goes out
+  as content exactly as written between the markers. So does a block the reply
+  ends inside, unless the reply was cut before anything was written into it, and
+  one left open past 4 MiB while the reply still runs (`ACTION_BLOCK_MAX_BYTES`,
+  as Mistral's arguments are).
+- With no tools offered (or `tool_choice: "none"`) no call is read: an action
+  block's text goes out as content.
+- A reply with a text block and an action block both is read leniently: the
+  calls fire and the text is content, though the template writes one or the
+  other.
+- The markers are control tokens, decoded to U+FDDC to U+FDE1 as
+  [Mistral's](#mistrals-format) are, and no marker is part of anything sent.
+  Piped `infr run` prints the reply's text, the markers left out.
+
+The format has no tool-call grammar yet: a forced `tool_choice` answers `400`
+naming `tool_choice`, and a `response_format` reply — with callable tools or
+without — answers `400` naming `response_format`. A free reply parses its calls
+as above.
 
 ## Chat templates
 
@@ -430,16 +473,16 @@ a reply may carry several, and a value that is not a bool answers `400`.
 Generation stops once the first call is written whole, so `usage` counts only
 what was generated, and the reply ends where the generation did. That is when a
 `<tool_call>` or `<|tool_call>` block closes and parses as a call, when a call
-marked with Mistral's control tokens or a harmony call ends, or when a
-`response_format` reply finishes its one allowed call. Some replies are
-generated to their own end: a bare-JSON call, which is one only if no text
-follows it (where thinking is on, a `<think>` after it settles the call, and
-generation stops there); and a call written after an opener that never closes,
-or after a block whose end cannot be told. A reply of `<tool_call>` or
-`<|tool_call>` blocks is looked at once, at the first block that holds a call:
-it runs on where that call is none in place, or where a `<tool_call>` up to
-there, one written in the call's own arguments included, has no `</tool_call>`
-after it.
+marked with Mistral's control tokens, a harmony call or a
+[Cohere2MoE](#cohere2moe-format) action block ends, or when a `response_format`
+reply finishes its one allowed call. Some replies are generated to their own
+end: a bare-JSON call, which is one only if no text follows it (where thinking
+is on, a `<think>` after it settles the call, and generation stops there); and a
+call written after an opener that never closes, or after a block whose end
+cannot be told. A reply of `<tool_call>` or `<|tool_call>` blocks is looked at
+once, at the first block that holds a call: it runs on where that call is none
+in place, or where a `<tool_call>` up to there, one written in the call's own
+arguments included, has no `</tool_call>` after it.
 
 More can still be generated past the first complete call, in those replies or in
 the step that ended it. "First" is the first in the order written (see
@@ -602,10 +645,11 @@ were inside the reply's reasoning, the markers that open and close it left out:
 `completion_tokens_details` is left off a reply without reasoning, and off every
 `/v1/completions` reply, which is raw text. The count covers reasoning marked by
 `<think>` (a block the template opened included, and one the limit cut off), by
-Mistral's `[THINK]` tokens, by Gemma 4's channel markers and by harmony's
-`analysis` channel. A stop sequence that fires inside the reasoning is cut off
-the reply, and its tokens count; so do those of one that is itself the closing
-marker (`</think>`).
+Mistral's `[THINK]` tokens, by Gemma 4's channel markers, by harmony's
+`analysis` channel and by [Cohere2MoE's](#cohere2moe-format)
+`<|START_THINKING|>` block (one the prompt opened included). A stop sequence
+that fires inside the reasoning is cut off the reply, and its tokens count; so
+do those of one that is itself the closing marker (`</think>`).
 
 ## Control-token text in messages
 
@@ -707,11 +751,13 @@ A forced `tool_choice` is rendered with thinking off, whatever `sampling.think`,
 comes back with the call. A `response_format` reply is rendered the same way,
 because its grammar constrains the whole reply and does not model the reasoning
 markers. A forced prompt ends in the format's call opener (`<tool_call>`,
-[Mistral's](#mistrals-format) `[TOOL_CALLS]`, or [harmony's](#harmony-format)
-call header), which on a template that prefills `<think>` would sit inside an
-unclosed reasoning block. Declined: letting the model reason first and
-constraining only what follows, as llama.cpp's server does, because that needs a
-per-template reasoning parser this crate does not have.
+[Mistral's](#mistrals-format) `[TOOL_CALLS]`, [harmony's](#harmony-format) call
+header, or [Cohere2MoE's](#cohere2moe-format) `<|START_ACTION|>`, whose format
+has no grammar yet and refuses a forced call), which on a template that prefills
+`<think>` would sit inside an unclosed reasoning block. Declined: letting the
+model reason first and constraining only what follows, as llama.cpp's server
+does, because that needs a per-template reasoning parser this crate does not
+have.
 
 A constrained reply whose grammar gets stuck, allowing no token while not
 accepting, is not a normal stop: a forced tool call and a `response_format`

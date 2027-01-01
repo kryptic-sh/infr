@@ -81,15 +81,24 @@ fn harmony(arguments: &str) -> String {
     )
 }
 
+fn cohere(arguments: &str) -> String {
+    format!(
+        "{}[{{\"tool_name\": \"f\", \"parameters\": {arguments}}}]{}",
+        Marker::ActionStart.as_str(),
+        Marker::ActionEnd.as_str()
+    )
+}
+
 /// A format, how a call of one of its dialects is written, and the arguments it is given here.
 type Dialect = (OutputFormat, fn(&str) -> String, &'static str);
 
-fn dialects() -> [Dialect; 4] {
+fn dialects() -> [Dialect; 5] {
     [
         (OutputFormat::Tagged, hermes, r#"{"n":1}"#),
         (OutputFormat::Tagged, pipe, "{n:1}"),
         (MISTRAL, mistral, r#"{"n":1}"#),
         (OutputFormat::Harmony, harmony, r#"{"n":1}"#),
+        (OutputFormat::Cohere2Moe, cohere, r#"{"n":1}"#),
     ]
 }
 
@@ -117,6 +126,7 @@ fn a_closer_inside_a_string_argument_does_not_complete_a_call() {
         (OutputFormat::Tagged, pipe(r#"{s:<|"|><tool_call|><|"|>}"#)),
         (MISTRAL, mistral(r#"{"s":"}"}"#)),
         (OutputFormat::Harmony, harmony(r#"{"s":"}"}"#)),
+        (OutputFormat::Cohere2Moe, cohere(r#"{"s":"}"}"#)),
     ];
     for (format, call) in quoted {
         assert_eq!(
@@ -155,7 +165,7 @@ fn a_call_that_closes_but_does_not_parse_does_not_complete_the_reply() {
             OutputFormat::Harmony => {
                 call("{nope}").replace(Marker::Call.as_str(), Marker::End.as_str())
             }
-            OutputFormat::Mistral { .. } => call("{nope}"),
+            OutputFormat::Mistral { .. } | OutputFormat::Cohere2Moe => call("{nope}"),
         };
         let head = format!("{bad}{}", call(arguments));
         stops_after(format, &head, " and more");

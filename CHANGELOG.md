@@ -129,6 +129,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Cohere2MoE (North Mini Code) tool-call dialect** in chat serving:
+  `OutputFormat::Cohere2Moe` detects a template writing `<|START_TEXT|>` and
+  `<|START_ACTION|>` with those control tokens in its vocabulary; the decoder
+  keeps `<|START_THINKING|>`/`<|END_THINKING|>`, `<|START_TEXT|>`/`<|END_TEXT|>`
+  and `<|START_ACTION|>`/`<|END_ACTION|>` as noncharacters (U+FDDC–U+FDE1), and
+  the reader turns
+  `<|START_ACTION|>[{"tool_call_id", "tool_name", "parameters"}]<|END_ACTION|>`
+  into tool calls, a text block into content and the thinking block into
+  reasoning. The tool-call grammar for a forced `tool_choice` or
+  `response_format` is not built yet and is refused by name (#239).
 - **MTP**: `qwen35moe` MTP head support — a `qwen35moe` file with
   `nextn_predict_layers = 1` (e.g. `ornith-ai/Ornith-1.5-35B-A3B-GGUF`) now
   loads its head and self-speculates under `INFR_MTP=1`: the head's FFN is the

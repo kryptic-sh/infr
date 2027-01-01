@@ -161,6 +161,16 @@ impl GrammarRejected {
         }
         .into()
     }
+
+    /// A rejection the request's `tools` are not at fault for: a caller blames the field it
+    /// asked with (its `response_format`, say).
+    fn format(message: impl Into<String>) -> anyhow::Error {
+        Self {
+            message: message.into(),
+            in_tools: false,
+        }
+        .into()
+    }
 }
 
 impl std::fmt::Display for GrammarRejected {

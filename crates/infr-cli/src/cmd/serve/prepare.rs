@@ -220,7 +220,7 @@ pub(super) fn prepare(
     if let Some(constraint) = be
         .renderer()
         .tool_constraint(tools, tool_choice)
-        .map_err(|e| grammar_rejected(e, "tools"))?
+        .map_err(|e| grammar_rejected(e, "tool_choice"))?
     {
         refuse_logprobs_with(params, "tool_choice")?;
         let prompt = be

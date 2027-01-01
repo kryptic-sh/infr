@@ -2359,6 +2359,9 @@ mod harmony;
 #[path = "mistral_tests.rs"]
 mod mistral;
 
+#[path = "cohere_tests.rs"]
+mod cohere;
+
 #[path = "shutdown_tests.rs"]
 mod shutdown;
 

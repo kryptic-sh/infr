@@ -181,14 +181,20 @@ impl MarkedStream {
                 self.args_at = self.held.len();
                 self.state = State::Args { scan: None };
             }
-            // Harmony's markers say nothing here.
+            // Another format's markers say nothing here.
             Marker::Start
             | Marker::End
             | Marker::Channel
             | Marker::Message
             | Marker::Constrain
             | Marker::Return
-            | Marker::Call => {}
+            | Marker::Call
+            | Marker::ThinkingStart
+            | Marker::ThinkingEnd
+            | Marker::TextStart
+            | Marker::TextEnd
+            | Marker::ActionStart
+            | Marker::ActionEnd => {}
             // A marker out of place is dropped, as every control token is.
             Marker::CallId | Marker::Args => {
                 if matches!(self.state, State::Args { .. }) {
@@ -349,7 +355,7 @@ impl MarkedStream {
 }
 
 /// Whether `name` could be the name of a function the request did not declare.
-fn name_like(name: &str) -> bool {
+pub(super) fn name_like(name: &str) -> bool {
     name.len() <= CALL_NAME_MAX_BYTES
         && name
             .chars()

@@ -347,7 +347,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [DeepSeek: chat-template end tokens and two tokenizer names, unchecked](deepseek-tokenizer-checks.md)
 - [Harmony: what constrained and replayed replies leave out](gpt-oss-harmony-gaps.md)
 - [Run the Mistral tool-call round trip on a real model](mistral-tool-call-real-model.md)
-- [North Mini Code's Cohere2MoE tool calls come back as text](north-mini-code-tool-calls.md)
+- [North Mini Code's Cohere2MoE replies have no tool-call grammar](north-mini-code-tool-calls.md)
   (#239)
 - [Sampling and constrained decoding: what a first full read found](sampling-constrained-read.md)
 - [`%Z` in `strftime_now` was never run on a non-English Windows](strftime-zone-name-windows.md)

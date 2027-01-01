@@ -238,23 +238,30 @@ impl TokenEnds {
 
 /// `piece` as the reply's reader and stop sequences see it: a model whose format reads no marker
 /// has none in its reply.
-fn reply_piece(format: infr_chat::OutputFormat, piece: &str) -> std::borrow::Cow<'_, str> {
+pub(super) fn reply_piece(
+    format: infr_chat::OutputFormat,
+    piece: &str,
+) -> std::borrow::Cow<'_, str> {
     match format {
-        infr_chat::OutputFormat::Mistral { .. } | infr_chat::OutputFormat::Harmony => piece.into(),
+        infr_chat::OutputFormat::Mistral { .. }
+        | infr_chat::OutputFormat::Harmony
+        | infr_chat::OutputFormat::Cohere2Moe => piece.into(),
         infr_chat::OutputFormat::Tagged => infr_chat::strip_markers(piece),
     }
 }
 
 /// The `(name, arguments JSON)` of the call a reply forced under `format` holds, `body` being what
 /// followed [`infr_chat::OutputFormat::call_primer`]; `None` when it holds no complete call.
-fn forced_call(
+pub(super) fn forced_call(
     format: infr_chat::OutputFormat,
     body: &str,
     declared: &infr_chat::ToolSchemas,
 ) -> Option<(String, String)> {
     match format {
         infr_chat::OutputFormat::Tagged => forced_tool_call(body),
-        infr_chat::OutputFormat::Mistral { .. } | infr_chat::OutputFormat::Harmony => {
+        infr_chat::OutputFormat::Mistral { .. }
+        | infr_chat::OutputFormat::Harmony
+        | infr_chat::OutputFormat::Cohere2Moe => {
             let reply = format!("{}{body}", format.call_opener());
             let (_, calls) = format.parse_calls(&reply, declared);
             let call = calls.into_iter().next()?;
@@ -508,12 +515,14 @@ pub(super) fn run_prepared(
                 body
             } else {
                 let (_, calls) = call_format.parse_calls(&body, &declared);
-                if let Some(call) = calls.into_iter().find(|c| c.name == name) {
-                    extract_custom_input_value(&call.arguments)
-                } else {
-                    body
-                }
+                calls
+                    .into_iter()
+                    .find(|c| c.name == name)
+                    .map_or(body, |call| extract_custom_input_value(&call.arguments))
             };
+            // The reader needs the markers; the input is the tool's own text, and no marker
+            // character is part of anything sent.
+            let input = infr_chat::strip_markers(&input).into_owned();
             on_delta(infr_chat::Delta::CustomToolCall { name, input });
             Ok(chat_outcome(infr_server::Finish::ToolCalls, &gstats, &req))
         }

@@ -67,12 +67,17 @@ fn pieces(tok: &Tokenizer, ids: &[u32]) -> Vec<String> {
     out
 }
 
-/// What a reply of `ids` gives a client offering `get_weather`: reasoning, content and calls.
-fn reply(tok: &Tokenizer, ids: &[u32]) -> (String, String, Vec<(String, String)>) {
+/// What a reply of `ids` gives a client offering `get_weather`: reasoning, content and calls,
+/// read in `format`.
+fn reply(
+    tok: &Tokenizer,
+    ids: &[u32],
+    format: OutputFormat,
+) -> (String, String, Vec<(String, String)>) {
     let tools = ToolSchemas::from_tools(&serde_json::json!([
         {"type": "function", "function": {"name": "get_weather"}}
     ]));
-    let mut stream = ChatStream::new(Some(tools), true, OutputFormat::Mistral { call_id: false });
+    let mut stream = ChatStream::new(Some(tools), true, format);
     let (mut reasoning, mut content, mut calls) = (String::new(), String::new(), Vec::new());
     let mut on_delta = |d| match d {
         Delta::Reasoning(t) => reasoning.push_str(&t),
@@ -110,7 +115,8 @@ fn reasoning_and_parallel_calls_are_read_from_their_tokens() {
          [TOOL_CALLS]get_weather[ARGS]{\"city\": \"Oslo\"}\
          [TOOL_CALLS]get_weather[ARGS]{\"city\": \"a{\\\"}b\"}</s>",
     );
-    let (reasoning, content, calls) = reply(&tok, &reply_ids);
+    let (reasoning, content, calls) =
+        reply(&tok, &reply_ids, OutputFormat::Mistral { call_id: false });
     assert_eq!(reasoning, "two cities");
     assert_eq!(content, "Looking.");
     let call = |args: &str| ("get_weather".to_owned(), args.to_owned());
@@ -136,7 +142,7 @@ fn a_marker_written_as_text_is_not_a_marker() {
                 .all(|p| p.chars().all(|c| Marker::from_char(c).is_none())),
             "{stream:?}"
         );
-        let (_, content, calls) = reply(&tok, &ids);
+        let (_, content, calls) = reply(&tok, &ids, OutputFormat::Mistral { call_id: false });
         assert_eq!(content, "[TOOL_CALLS] f{}");
         assert!(calls.is_empty(), "{calls:?}");
     }
@@ -163,7 +169,8 @@ fn a_marker_between_the_bytes_of_a_character_is_still_a_marker() {
     reply_ids.extend(ids(&tok, "[THINK]"));
     reply_ids.push(bytes[1]);
     reply_ids.extend(ids(&tok, "hm[/THINK]ok"));
-    let (reasoning, content, calls) = reply(&tok, &reply_ids);
+    let (reasoning, content, calls) =
+        reply(&tok, &reply_ids, OutputFormat::Mistral { call_id: false });
     assert_eq!(reasoning, "\u{FFFD}hm");
     assert_eq!(content, "\u{FFFD}ok");
     assert!(calls.is_empty(), "{calls:?}");
@@ -218,4 +225,72 @@ fn the_output_format_is_read_from_the_template_in_use() {
     for path in [mistral_file, other_file] {
         std::fs::remove_file(path).expect("remove the template");
     }
+}
+
+/// The control tokens of a Cohere2MoE vocabulary (North Code), its six markers among them.
+const COHERE_CONTROL: [&str; 10] = [
+    "<s>",
+    "</s>",
+    "<|START_OF_TURN_TOKEN|>",
+    "<|CHATBOT_TOKEN|>",
+    "<|START_THINKING|>",
+    "<|END_THINKING|>",
+    "<|START_TEXT|>",
+    "<|END_TEXT|>",
+    "<|START_ACTION|>",
+    "<|END_ACTION|>",
+];
+
+/// A vocabulary with Cohere2MoE's markers.
+pub fn cohere_tokenizer() -> Tokenizer {
+    tokenizer_with(&COHERE_CONTROL)
+}
+
+/// Kept though they are control tokens, each of Cohere2MoE's six markers streams as its
+/// noncharacter.
+#[test]
+fn cohere_marker_tokens_are_kept_as_their_noncharacters() {
+    let tok = cohere_tokenizer();
+    let stream = pieces(
+        &tok,
+        &ids(
+            &tok,
+            "a<|START_THINKING|>b<|END_THINKING|>c<|START_TEXT|>d<|END_TEXT|>\
+             e<|START_ACTION|>f<|END_ACTION|>g",
+        ),
+    )
+    .concat();
+    assert_eq!(
+        stream,
+        "a\u{FDDC}b\u{FDDD}c\u{FDDE}d\u{FDDF}e\u{FDE0}f\u{FDE1}g"
+    );
+}
+
+/// A Cohere2MoE reply's reasoning, text and calls are read from its tokens.
+#[test]
+fn cohere_reasoning_text_and_calls_are_read_from_their_tokens() {
+    let tok = cohere_tokenizer();
+    let call = |city: &str| ("get_weather".to_owned(), format!(r#"{{"city":"{city}"}}"#));
+    let reply_ids = ids(
+        &tok,
+        "<|START_THINKING|>two cities<|END_THINKING|>\
+         <|START_TEXT|>Looking.<|END_TEXT|>\
+         <|START_ACTION|>[{\"tool_call_id\": 0, \"tool_name\": \"get_weather\", \
+         \"parameters\": {\"city\": \"Oslo\"}}]<|END_ACTION|></s>",
+    );
+    let (reasoning, content, calls) = reply(&tok, &reply_ids, OutputFormat::Cohere2Moe);
+    assert_eq!(reasoning, "two cities");
+    assert_eq!(content, "Looking.");
+    assert_eq!(calls, [call("Oslo")]);
+
+    // The reasoning runs into the action block with no end marker of its own.
+    let reply_ids = ids(
+        &tok,
+        "<|START_THINKING|>one call<|START_ACTION|>[{\"tool_name\": \"get_weather\", \
+         \"parameters\": {\"city\": \"Bergen\"}}]<|END_ACTION|></s>",
+    );
+    let (reasoning, content, calls) = reply(&tok, &reply_ids, OutputFormat::Cohere2Moe);
+    assert_eq!(reasoning, "one call");
+    assert_eq!(content, "");
+    assert_eq!(calls, [call("Bergen")]);
 }

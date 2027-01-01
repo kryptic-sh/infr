@@ -575,7 +575,9 @@ impl BenchRunner for ModelBench {
 
     fn run_infr_mtp(&self, n_gen: usize) -> anyhow::Result<f64> {
         let ns = n_gen.to_string();
-        self.infr_mtp(&["-p", "0", "-n", &ns])
+        // `--mtp` is the arm that measures the head: plain `infr bench` matches `llama-bench`
+        // and never loads it.
+        self.infr_mtp(&["-p", "0", "-n", &ns, "--mtp"])
     }
 
     fn run_llama_mtp(&self, n_gen: usize) -> Option<f64> {

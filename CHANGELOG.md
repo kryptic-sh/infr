@@ -8,6 +8,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr bench` runs and prints the MTP arm only with `--mtp`** — plain
+  `infr bench` matches `llama-bench` (which has no MTP option) and loads no MTP
+  head, so a head-bearing model's default output no longer prints the `mtp<n>`
+  segment or the `mtp_ts`/`mtp_ratio`/`alpha`/`draft_pct`/`verify_pct`/
+  `catchup_pct`/`mtp_workload` JSON fields; `--mtp` restores them and is refused
+  by name for `-n 0`, `--pg`, `[multi]`, the CPU backend, diffusion-gemma, or a
+  GGUF without a loadable MTP head. A plain bench no longer fails on a model
+  whose MTP head infr refuses to load (#230).
 - **`infr_core::precision::Precision::Attention` and
   `infr_cpu::emulation::AttnEmu` gained `kv_tile_aligned: bool`**, and
   **`infr_core::precision::Round` gained `F16Exp15`** (a value scaled by 2^15,

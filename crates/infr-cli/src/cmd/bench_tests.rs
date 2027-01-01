@@ -75,22 +75,26 @@ fn bench_json_line_parses_and_leads_with_avg_ts() {
         driver_version: Some("0x6803001".into()),
         multi: None,
     };
-    for (name, line) in [
+    for (name, line, with_mtp) in [
         (
             "bare",
             bench_json_line(&samples, "llama-bench", None, None, &cpu),
+            false,
         ),
         (
             "placement",
             bench_json_line(&samples, "llama-bench", None, Some(&place), &vk_dev),
+            false,
         ),
         (
             "mtp",
             bench_json_line(&samples, "llama-bench", Some(&mtp), None, &cpu),
+            true,
         ),
         (
             "both",
             bench_json_line(&samples, "llama-bench", Some(&mtp), Some(&place), &vk_dev),
+            true,
         ),
     ] {
         assert!(
@@ -99,6 +103,23 @@ fn bench_json_line_parses_and_leads_with_avg_ts() {
         );
         let v: serde_json::Value =
             serde_json::from_str(&line).unwrap_or_else(|e| panic!("{name}: {e}: {line}"));
+        // The MTP block is all-or-nothing: a plain `infr bench` (no `--mtp`) never ran the arm, so
+        // none of its fields may appear and the line matches a headless model's byte for byte.
+        assert_eq!(
+            line.contains("mtp_"),
+            with_mtp,
+            "{name}: MTP fields only with --mtp: {line}"
+        );
+        assert_eq!(
+            v[0]["mtp_ts"].is_null(),
+            !with_mtp,
+            "{name}: mtp_ts only with --mtp: {line}"
+        );
+        assert_eq!(
+            v[0]["alpha"].is_null(),
+            !with_mtp,
+            "{name}: alpha only with --mtp: {line}"
+        );
         // Exactly what `ModelBench::infr_json` and `llama-bench -o json` readers do.
         assert_eq!(v[0]["avg_ts"].as_f64(), Some(110.0), "{name}");
         // The per-rep samples are carried, not just their mean (see docs/perf/benchmarking.md:
@@ -297,16 +318,42 @@ fn placement_note_distinguishes_unlimited_from_split() {
 fn metal_is_refused_before_the_model_is_looked_for() {
     let mut cfg = Config::default();
     cfg.device.dev = Some("metal".into());
-    let err = cmd_bench("", 1, 0, 0, None, 1, 999, false, None, 0.0, &Arc::new(cfg))
-        .expect_err("no Metal here");
+    let err = cmd_bench(
+        "",
+        1,
+        0,
+        0,
+        None,
+        1,
+        999,
+        false,
+        None,
+        0.0,
+        false,
+        &Arc::new(cfg),
+    )
+    .expect_err("no Metal here");
     assert!(err.to_string().contains("only available on macOS"), "{err}");
 }
 
 #[test]
 fn sizes_past_any_context_are_refused() {
     let cfg = Arc::new(Config::default());
-    let err = cmd_bench("", 1, 1, usize::MAX, None, 1, 0, false, None, 0.0, &cfg)
-        .expect_err("the sizes overflow");
+    let err = cmd_bench(
+        "",
+        1,
+        1,
+        usize::MAX,
+        None,
+        1,
+        0,
+        false,
+        None,
+        0.0,
+        false,
+        &cfg,
+    )
+    .expect_err("the sizes overflow");
     assert!(err.to_string().contains("more tokens"), "{err}");
 }
 
@@ -316,7 +363,7 @@ fn sizes_past_any_context_are_refused() {
 fn a_rep_pause_is_refused_where_nothing_would_wait() {
     let run = |ms: f64, ngl: usize| {
         let cfg = Arc::new(Config::default());
-        cmd_bench("", 1, 0, 0, None, 1, ngl, false, None, ms, &cfg)
+        cmd_bench("", 1, 0, 0, None, 1, ngl, false, None, ms, false, &cfg)
             .unwrap_err()
             .to_string()
     };
@@ -325,6 +372,147 @@ fn a_rep_pause_is_refused_where_nothing_would_wait() {
         run(-1.0, 0),
         "`--rep-pause-ms` takes a time of zero or more milliseconds"
     );
+}
+
+/// `--mtp` is refused by name wherever the arm cannot run — `-n 0` (nothing to decode), `--pg`
+/// (a combined turn with no MTP equivalent), the CPU reference backend (no MTP bench driver) and
+/// a `[multi]` split (the driver is single-device) — never silently skipped.
+#[test]
+fn bench_mtp_is_refused_by_name_where_the_arm_cannot_run() {
+    let cfg = Arc::new(Config::default());
+    let err = cmd_bench("", 1, 0, 0, None, 1, 999, false, None, 0.0, true, &cfg)
+        .expect_err("-n 0 + --mtp must be refused")
+        .to_string();
+    assert!(err.contains("--mtp"), "{err}");
+    assert!(err.contains("-n > 0"), "{err}");
+
+    let err = cmd_bench(
+        "",
+        0,
+        0,
+        0,
+        Some("8,8".into()),
+        1,
+        999,
+        false,
+        None,
+        0.0,
+        true,
+        &cfg,
+    )
+    .expect_err("--pg + --mtp must be refused")
+    .to_string();
+    assert!(err.contains("--mtp"), "{err}");
+    assert!(err.contains("--pg"), "{err}");
+
+    let err = cmd_bench("", 1, 16, 0, None, 1, 0, false, None, 0.0, true, &cfg)
+        .expect_err("-ngl 0 + --mtp must be refused")
+        .to_string();
+    assert!(err.contains("--mtp"), "{err}");
+    assert!(err.contains("CPU reference backend"), "{err}");
+
+    #[cfg(vulkan_backend)]
+    {
+        let mut cfg = Config::default();
+        cfg.multi.pipeline = Some(vec![0, 1]);
+        let err = cmd_bench(
+            "",
+            1,
+            16,
+            0,
+            None,
+            1,
+            999,
+            false,
+            None,
+            0.0,
+            true,
+            &Arc::new(cfg),
+        )
+        .expect_err("multi + --mtp must be refused")
+        .to_string();
+        assert!(err.contains("--mtp"), "{err}");
+        assert!(err.contains("one device"), "{err}");
+    }
+}
+
+/// `--mtp` on a model whose GGUF ships no MTP head is refused by name, before any weight loads,
+/// so a headless model never reaches `bench_mtp_tg`.
+#[cfg(any(vulkan_backend, metal_backend))]
+#[test]
+fn bench_mtp_is_refused_for_a_model_with_no_mtp_head() {
+    use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};
+    let model = SyntheticModel {
+        meta: vec![(
+            "general.architecture".to_string(),
+            Meta::Str("llama".to_string()),
+        )],
+        tensors: Vec::new(),
+    };
+    let gguf = TempGguf::write("bench-mtp-no-head", &model);
+    let mut cfg = Config::default();
+    cfg.device.dev = Some(if cfg!(vulkan_backend) {
+        "Vulkan0".to_string()
+    } else {
+        "metal".to_string()
+    });
+    let err = cmd_bench(
+        gguf.path().to_str().unwrap(),
+        1,
+        16,
+        0,
+        None,
+        1,
+        999,
+        false,
+        None,
+        0.0,
+        true,
+        &Arc::new(cfg),
+    )
+    .expect_err("a headless model has no MTP arm")
+    .to_string();
+    assert!(err.contains("--mtp"), "{err}");
+    assert!(err.contains("MTP head"), "{err}");
+}
+
+/// `--mtp` is refused on a diffusion-gemma model by name, like `--rep-pause-ms`: that path
+/// measures its own canvas decode and has no MTP arm to opt into.
+#[cfg(any(vulkan_backend, metal_backend))]
+#[test]
+fn bench_mtp_does_not_apply_to_diffusion_gemma() {
+    use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};
+    let model = SyntheticModel {
+        meta: vec![(
+            "general.architecture".to_string(),
+            Meta::Str("diffusion-gemma".to_string()),
+        )],
+        tensors: Vec::new(),
+    };
+    let gguf = TempGguf::write("bench-mtp-dg", &model);
+    let mut cfg = Config::default();
+    cfg.device.dev = Some(if cfg!(vulkan_backend) {
+        "Vulkan0".to_string()
+    } else {
+        "metal".to_string()
+    });
+    let err = cmd_bench(
+        gguf.path().to_str().unwrap(),
+        4,
+        4,
+        0,
+        None,
+        1,
+        999,
+        false,
+        None,
+        0.0,
+        true,
+        &Arc::new(cfg),
+    )
+    .expect_err("diffusion-gemma + --mtp must be refused")
+    .to_string();
+    assert_eq!(err, "`--mtp` does not apply to diffusion-gemma");
 }
 
 /// A figure taken with a pause before each rep says so, in both shapes of the result line.
@@ -427,18 +615,44 @@ fn multi_gpu_is_refused_with_cpu_ngl0_or_metal() {
         let mut cfg = Config::default();
         cfg.device.dev = Some("cpu".into());
         set_multi(&mut cfg);
-        let err = cmd_bench("", 1, 0, 0, None, 1, 999, false, None, 0.0, &Arc::new(cfg))
-            .expect_err("cpu + multi must be refused")
-            .to_string();
+        let err = cmd_bench(
+            "",
+            1,
+            0,
+            0,
+            None,
+            1,
+            999,
+            false,
+            None,
+            0.0,
+            false,
+            &Arc::new(cfg),
+        )
+        .expect_err("cpu + multi must be refused")
+        .to_string();
         assert!(err.contains(var), "{var} + cpu: {err}");
         assert!(err.contains("not compatible"), "{var} + cpu: {err}");
 
         // `-ngl 0`
         let mut cfg = Config::default();
         set_multi(&mut cfg);
-        let err = cmd_bench("", 1, 0, 0, None, 1, 0, false, None, 0.0, &Arc::new(cfg))
-            .expect_err("-ngl 0 + multi must be refused")
-            .to_string();
+        let err = cmd_bench(
+            "",
+            1,
+            0,
+            0,
+            None,
+            1,
+            0,
+            false,
+            None,
+            0.0,
+            false,
+            &Arc::new(cfg),
+        )
+        .expect_err("-ngl 0 + multi must be refused")
+        .to_string();
         assert!(err.contains(var), "{var} + -ngl 0: {err}");
         assert!(err.contains("not compatible"), "{var} + -ngl 0: {err}");
 
@@ -446,9 +660,22 @@ fn multi_gpu_is_refused_with_cpu_ngl0_or_metal() {
         let mut cfg = Config::default();
         cfg.device.dev = Some("metal".into());
         set_multi(&mut cfg);
-        let err = cmd_bench("", 1, 0, 0, None, 1, 999, false, None, 0.0, &Arc::new(cfg))
-            .expect_err("metal + multi must be refused")
-            .to_string();
+        let err = cmd_bench(
+            "",
+            1,
+            0,
+            0,
+            None,
+            1,
+            999,
+            false,
+            None,
+            0.0,
+            false,
+            &Arc::new(cfg),
+        )
+        .expect_err("metal + multi must be refused")
+        .to_string();
         assert!(err.contains(var), "{var} + metal: {err}");
         assert!(err.contains("not compatible"), "{var} + metal: {err}");
     }
@@ -461,9 +688,22 @@ fn multi_gpu_is_refused_with_cpu_ngl0_or_metal() {
 fn multi_gpu_is_refused_without_vulkan() {
     let mut cfg = Config::default();
     cfg.multi.pipeline = Some(vec![0, 1]);
-    let err = cmd_bench("", 1, 0, 0, None, 1, 999, false, None, 0.0, &Arc::new(cfg))
-        .expect_err("multi without Vulkan must be refused")
-        .to_string();
+    let err = cmd_bench(
+        "",
+        1,
+        0,
+        0,
+        None,
+        1,
+        999,
+        false,
+        None,
+        0.0,
+        false,
+        &Arc::new(cfg),
+    )
+    .expect_err("multi without Vulkan must be refused")
+    .to_string();
     assert_eq!(err, vulkan_unavailable().to_string());
 }
 
@@ -493,6 +733,7 @@ fn multi_gpu_is_refused_for_diffusion_gemma_model() {
         false,
         None,
         0.0,
+        false,
         &Arc::new(cfg),
     )
     .expect_err("diffusion + multi must be refused")

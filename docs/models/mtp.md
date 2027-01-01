@@ -128,8 +128,10 @@ Parts, all under `crates/infr-llama/src/`:
 - **The gate.** `mtp::should_use_mtp` is the one opt-in decision the three chat
   backends share: `INFR_MTP=1`, `mtp_enabled()` (`true`), and a GGUF whose
   `cfg.n_layer_nextn > 0`. Each asks it through `mtp::MtpGate`, which loads the
-  head on a yes. `infr bench` has an `mtp` arm and `infr compare` an `mtp128`
-  column, both gated on `mtp_enabled()`.
+  head on a yes. `infr bench --mtp` is that command's explicit opt-in to an
+  `mtp` arm beside the baseline (plain `infr bench` matches `llama-bench` and
+  loads no head), and `infr compare` an `mtp128` column gated on
+  `mtp_enabled()`.
 
 Runtime notes:
 

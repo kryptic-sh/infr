@@ -2,10 +2,10 @@
 
 use super::*;
 
-/// [`print_bench_avg`] plus the optional MTP segment: `mtp` is `None` for every model without a
-/// head (or `-pg`/`-n 0` bench calls), in which case this is BYTE-IDENTICAL to the pre-MTP output
-/// (falls straight through to `print_bench_avg`) — the "no new flags, unchanged output" guarantee
-/// for non-MTP models.
+/// [`print_bench_avg`] plus the optional MTP segment: `mtp` is `None` for every run without
+/// `--mtp` (the default, head-bearing model or not), in which case this is BYTE-IDENTICAL to the
+/// pre-MTP output (falls straight through to `print_bench_avg`) — a plain `infr bench` prints
+/// nothing about MTP, matching `llama-bench`.
 #[cfg(any(vulkan_backend, metal_backend))]
 #[expect(
     clippy::too_many_arguments,

@@ -60,8 +60,9 @@ pub use weights::{MtpHeadWeights, MtpTensor, load_mtp_head, resolve_own_embed_ta
 
 /// Master switch for the MTP self-speculative decode path — **ENABLED**.
 ///
-/// Every MTP entry point (`chat/{cpu,metal,vulkan}.rs` `INFR_MTP=1` gates, `infr bench`'s `mtp`
-/// arm, `infr compare`'s `mtp128` column) routes through this.
+/// Every MTP entry point (`chat/{cpu,metal,vulkan}.rs` `INFR_MTP=1` gates, `infr compare`'s
+/// `mtp128` column) routes through this; `infr bench --mtp` is an explicit opt-in flag and does
+/// not consult it (plain `infr bench` never runs the arm).
 ///
 /// Greedy identity against non-speculative target-only decode is preserved by matching the
 /// ordinary prompt-prefill + `m = 1` frontier split, keeping verify batches within the

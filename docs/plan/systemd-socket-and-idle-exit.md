@@ -1,7 +1,10 @@
 # systemd socket activation and idle exit: finish #182 and #183
 
 2027-01-02. **Status:** in progress — the two PRs' commits are carried on branch
-`mxaddict-pc/socket-activation-idle-exit`; slices S2–S4 below finish the work.
+`mxaddict-pc/socket-activation-idle-exit` (with S2 as its `a4b389614`); S1 and
+S2 are done and reviewed 0/0, S3 is half done on the parked branch
+`mxaddict-pc/socket-idle-s3-wip` (`143fce399`, uncompiled — see
+`docs/backlog/socket-idle-s3-parked.md`), and S4 lands and retires this plan.
 
 ## Why
 
@@ -50,7 +53,8 @@ dropping the CHANGELOG changes from the carried commits entirely; the entries
 are added under `[Unreleased]` at landing (S4). The five nits are folded into S2
 and S3 below.
 
-**S2 — socket activation cleanup (#182 review blockers and nits).**
+**S2 — socket activation cleanup (#182 review blockers and nits).** Done in
+`a4b389614`, reviewed 0/0.
 
 1. `crates/infr-plat/src/socket.rs`: take the test-only `dup2` helper out of the
    public API — a `cfg(target_os = "linux")` helper under `test_support` that
@@ -96,7 +100,12 @@ and S3 below.
    says it is a `[Socket]` directive: move it to the socket units' `[Socket]`
    section.
 
-**S3 — idle exit cleanup (#183 review blocker and nits).**
+**S3 — idle exit cleanup (#183 review blocker and nits).** Half done on the
+parked branch `mxaddict-pc/socket-idle-s3-wip` (`143fce399`, uncompiled): items
+3 (the `lock()` helper and the dropped duplicate clock), 5 and part of 2 are
+written, S3.2 was already complete in the carry; the tests, the
+`prepare_bounded` comment and the S3.4 docs are left — see
+`docs/backlog/socket-idle-s3-parked.md`.
 
 1. Tests that fail without the wiring (today most of it can be removed and all
    `infr-server` tests stay green): a real-listener test where a request

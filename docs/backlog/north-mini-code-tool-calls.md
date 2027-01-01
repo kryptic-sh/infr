@@ -1,4 +1,4 @@
-# North Mini Code's Cohere2MoE tool calls come back as text (kryptic-sh/infr#239)
+# North Mini Code's Cohere2MoE tool calls come back as text
 
 2027-01-01.
 

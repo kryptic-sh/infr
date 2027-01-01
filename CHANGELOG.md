@@ -1557,6 +1557,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`multi.expert_parallel_split = "auto"` no longer gives an integrated GPU a
+  share of the experts when the discrete ranks cover them all** — when the
+  discrete ranks' headroom fits every expert, the auto plan splits them across
+  the discrete ranks alone and drops the integrated rank from the EP world
+  (logging the dropped `Vulkan<idx>`), so the cross-driver all-reduce no longer
+  bounces through host memory and collapses prefill; the overflow spill path and
+  the `Equal`/`Counts` splits are unchanged (#245).
 - **`infr launch hrdr` no longer leaves hrdr's replies capped at the server's
   2048-token default** — the temporary `config.toml` overlay now writes hrdr's
   top-level `max_tokens` from the launch reservation (`HRDR_MAX_TOKENS`, capped

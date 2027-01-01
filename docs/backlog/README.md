@@ -346,6 +346,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Chat templates: remaining divergences from llama-server](chat-template-python-gaps.md)
 - [DeepSeek: chat-template end tokens and two tokenizer names, unchecked](deepseek-tokenizer-checks.md)
 - [Harmony: what constrained and replayed replies leave out](gpt-oss-harmony-gaps.md)
+- [A constrained text reply can carry a marker character on Harmony and Mistral](marker-char-in-a-constrained-text-reply.md)
 - [Run the Mistral tool-call round trip on a real model](mistral-tool-call-real-model.md)
 - [North Mini Code's Cohere2MoE replies have no tool-call grammar](north-mini-code-tool-calls.md)
   (#239)

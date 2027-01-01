@@ -687,9 +687,9 @@ sets it, which none of the 22 sets was built for. The last three sets of the
 Q8_0 test are: beside a small running sum they put a subnormal or a zero whose
 partner is large. The card follows the rule there too. With the subnormal
 counted at f16's least normal exponent, as the RDNA3 and RDNA4 models count it,
-472 of the 1,024 outputs of the first of them differ; with zeros counted, read
-at an exponent of -15, 232, 264 and 992 of the three sets' outputs do. The other
-nine sets cannot see either.
+472 of the 1,024 outputs of the first of them differ. With zeros counted
+instead, read at an exponent of -15, 232 outputs of the first set differ, 264 of
+the second and 992 of the third. The other nine sets cannot see either.
 
 **Not covered**: other Xe1 devices, other drivers, the 16x16x16 tiles, and
 values that are infinite, NaN or nonzero under f32's least normal value. The

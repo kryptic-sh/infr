@@ -913,7 +913,8 @@ fn native_gemv_bf16_params_pin_full_subgroups_at_every_width() {
 /// (`m = 256`, `vocab = 262144`, `ne = 2816`, the f16 `sc_embT` weight) takes the wide float FMA
 /// tile the `sc_embT` projection routes to, at BN=64 with 8 k slices — the tile the fused
 /// `-DSC_SOFT` build exists for. A shape whose `ne` or `vocab` breaks the tile's alignment, a
-/// small-row f16 GEMV shape, and a device with the coopmat tier on (no fused build) answer none.
+/// small-row f16 GEMV shape, and a device with the 16x16x16 coopmat tier on (no fused build) answer
+/// none. An 8x8x16 device keeps the fused build until `gemm.float_cm8` takes the projection.
 #[test]
 fn the_fused_softmax_gemm_plans_the_sc_embt_tile_on_radv() {
     use infr_core::backend::{COOPMAT_TILE_8, COOPMAT_TILE_16, Capabilities};

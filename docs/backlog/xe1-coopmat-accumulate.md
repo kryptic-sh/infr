@@ -15,5 +15,7 @@ Xe1 cooperative-matrix accumulate"; it is `Order::CoopmatXe1`. Open:
 - **Attention tiles.** Compare an attention tile's output bits with the rule
   before its floor (`qk_f32` and `floor_row` in
   `kernel_precision/attention/floor.rs`) uses it.
-- **Not probed:** infinities, NaN, and running sums or bf16 operands under f32's
-  least normal value. The model panics on them.
+- **Not probed:** infinities, NaN and nonzero values under f32's least normal
+  value. The model panics on such an operand, accumulator or result, and on such
+  a one of the two sums a step ends with; it does not check a sum between two
+  pairs.

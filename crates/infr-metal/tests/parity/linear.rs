@@ -1052,6 +1052,103 @@ fn linear_add_fusion_q5_1_parity() {
     check_linear_add_fusion(DType::Q5_1, synth_q5_1(out_f * in_f, 117), in_f, out_f);
 }
 
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn dec16_q4_q5_branchless_decode_matches_cpu_bit_for_bit() {
+    let (m, in_f, out_f) = (32usize, 32usize, 2usize);
+    let mut eye = vec![0f32; m * in_f];
+    for i in 0..32 {
+        eye[i * in_f + i] = 1.0;
+    }
+
+    let make_nibbles = |row: usize| -> [u8; 16] {
+        let mut qs = [0u8; 16];
+        for (k, slot) in qs.iter_mut().enumerate() {
+            let (lo, hi) = if row == 0 {
+                (k as u8, ((k * 5 + 3) & 0xF) as u8)
+            } else {
+                (((k * 7 + 1) & 0xF) as u8, ((k * 11 + 9) & 0xF) as u8)
+            };
+            *slot = lo | (hi << 4);
+        }
+        qs
+    };
+    let d_rows = [
+        half::f16::from_f32(0.375).to_le_bytes(),
+        half::f16::from_f32(-0.25).to_le_bytes(),
+    ];
+    let m_rows = [
+        half::f16::from_f32(-0.625).to_le_bytes(),
+        half::f16::from_f32(0.1875).to_le_bytes(),
+    ];
+    let qh_rows = [0x5CA3_A53Cu32.to_le_bytes(), 0x39E1_C61Eu32.to_le_bytes()];
+
+    let mut q4_0 = Vec::with_capacity(2 * 18);
+    let mut q4_1 = Vec::with_capacity(2 * 20);
+    let mut q5_0 = Vec::with_capacity(2 * 22);
+    let mut q5_1 = Vec::with_capacity(2 * 24);
+    for row in 0..2 {
+        let qs = make_nibbles(row);
+        q4_0.extend_from_slice(&d_rows[row]);
+        q4_0.extend_from_slice(&qs);
+
+        q4_1.extend_from_slice(&d_rows[row]);
+        q4_1.extend_from_slice(&m_rows[row]);
+        q4_1.extend_from_slice(&qs);
+
+        q5_0.extend_from_slice(&d_rows[row]);
+        q5_0.extend_from_slice(&qh_rows[row]);
+        q5_0.extend_from_slice(&qs);
+
+        q5_1.extend_from_slice(&d_rows[row]);
+        q5_1.extend_from_slice(&m_rows[row]);
+        q5_1.extend_from_slice(&qh_rows[row]);
+        q5_1.extend_from_slice(&qs);
+    }
+
+    let be = MetalBackend::new().expect("metal backend");
+    for (dtype, rt_kern, wbytes) in [
+        (DType::Q4_0, "linear_q4_0_rt", q4_0),
+        (DType::Q4_1, "linear_q4_1_rt", q4_1),
+        (DType::Q5_0, "linear_q5_0_rt", q5_0),
+        (DType::Q5_1, "linear_q5_1_rt", q5_1),
+    ] {
+        let wref = infr_gguf::dequant::dequant_block(dtype, &wbytes).unwrap();
+        assert_eq!(wref.len(), out_f * in_f);
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+        let w = g.weight(TensorDesc::new(vec![out_f, in_f], dtype));
+        let dst = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+        g.push(Op::Linear {
+            x,
+            weight: w,
+            dst,
+            m: m as u32,
+            in_f: in_f as u32,
+            out_f: out_f as u32,
+            w_off: 0,
+        });
+        let bound = vec![(x, f32_bytes(&eye)), (w, wbytes)];
+        be.observe_dispatches(true);
+        let got = run(&be, &g, &bound, dst, m * out_f);
+        be.assert_kernel_dispatched(rt_kern);
+        be.observe_dispatches(false);
+        for r in 0..m {
+            for o in 0..out_f {
+                let g_val = got[r * out_f + o];
+                let w_val = wref[o * in_f + r];
+                assert!(
+                    // Allow -0.0 vs +0.0: for negative scales at q == offset, d * q + dm yields +0.0.
+                    g_val.to_bits() == w_val.to_bits() || (g_val == 0.0 && w_val == 0.0),
+                    "{dtype:?} row={o} elem={r}: got={g_val:?} ({:#010x}) want={w_val:?} ({:#010x})",
+                    g_val.to_bits(),
+                    w_val.to_bits()
+                );
+            }
+        }
+    }
+}
+
 // Native MXFP4: E8M0 shared-exponent 4-bit codebook (17 B / 32-elem blocks), the codebook sibling
 // of NVFP4. Same coverage set as the other native codebook quants — GEMV (out_f=94 clamps tail
 // rows), half-fragment GEMM, coop-GEMM, Linear+Add fusion — validating DEC16_MXFP4 against

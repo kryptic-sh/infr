@@ -32,6 +32,7 @@ fn defaults_are_the_pre_table_rules() {
             (128, 4),
             "{id}"
         );
+        assert_eq!(t.split_k_min_k_per_split, 0, "{id}");
         assert_eq!(t.i8cm_kq_l_fill_per_cu, 2, "{id}");
         // the recorder's mmv_o4 and the adapter's mmv_mw / mrow_arm int8 entry thresholds.
         assert_eq!(t.mmv_mw_min_elems, 0, "{id}");

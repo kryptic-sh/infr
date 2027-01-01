@@ -380,7 +380,9 @@ pub(super) fn split_k_chunk_count_cap(span: usize, chunk: usize) -> usize {
 /// tile and `float_linear`'s F16 split-K arm, resident and streamed alike.
 ///
 /// `window` is [`split_k_window`]: a GEMM whose plain tile grid is below that many workgroups
-/// splits, aiming at twice it.
+/// splits, aiming at twice it. A grid that already reaches half the window is badly underfilled
+/// either way, so the split fills it regardless; one above half the window is half filled and
+/// only splits when each split keeps at least `min_k_per_split` of k (`0` accepts every split).
 pub(super) fn split_k_plan(
     m: usize,
     in_f: usize,
@@ -388,14 +390,24 @@ pub(super) fn split_k_plan(
     window: usize,
     min_k: usize,
     max_splits: usize,
+    min_k_per_split: usize,
 ) -> usize {
     let narrow_grid = m.div_ceil(64) * (out_f / 128).max(1);
-    let below = window;
-    if out_f.is_multiple_of(128) && in_f >= min_k && narrow_grid < below {
-        (below.saturating_mul(2) / narrow_grid)
-            .checked_next_power_of_two()
-            .unwrap_or(usize::MAX)
-            .clamp(1, max_splits)
+    if !(out_f.is_multiple_of(128) && in_f >= min_k && narrow_grid < window) {
+        return 1;
+    }
+    let splits = (window.saturating_mul(2) / narrow_grid)
+        .checked_next_power_of_two()
+        .unwrap_or(usize::MAX)
+        .clamp(1, max_splits);
+    if splits <= 1 {
+        return 1;
+    }
+    if narrow_grid <= window / 2 {
+        return splits;
+    }
+    if in_f / splits >= min_k_per_split {
+        splits
     } else {
         1
     }
@@ -416,6 +428,7 @@ pub(super) fn split_k_plan_for(
         split_k_window(t, compute_units),
         t.split_k_min_k,
         t.split_k_max_splits,
+        t.split_k_min_k_per_split,
     )
 }
 

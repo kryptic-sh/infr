@@ -402,12 +402,27 @@ fn window(cu: u32, scale: bool) -> usize {
 fn split_k_plan_scales_with_compute_units() {
     // (m, in_f, out_f) → splits on 96 CUs: Qwen3-30B-A3B attn_output, SmolLM3 ffn_down,
     // ERNIE-4.5 shared-expert up (192 wgs), and a filled 384-wg grid.
-    assert_eq!(split_k_plan(512, 4096, 2048, window(96, true), 1024, 8), 8);
-    assert_eq!(split_k_plan(512, 11008, 2048, window(96, true), 1024, 8), 8);
-    assert_eq!(split_k_plan(512, 2560, 3072, window(96, true), 1024, 8), 4);
-    assert_eq!(split_k_plan(512, 2048, 6144, window(96, true), 1024, 8), 1);
+    assert_eq!(
+        split_k_plan(512, 4096, 2048, window(96, true), 1024, 8, 0),
+        8
+    );
+    assert_eq!(
+        split_k_plan(512, 11008, 2048, window(96, true), 1024, 8, 0),
+        8
+    );
+    assert_eq!(
+        split_k_plan(512, 2560, 3072, window(96, true), 1024, 8, 0),
+        4
+    );
+    assert_eq!(
+        split_k_plan(512, 2048, 6144, window(96, true), 1024, 8, 0),
+        1
+    );
     // The fixed window leaves the 128-wg shape whole.
-    assert_eq!(split_k_plan(512, 4096, 2048, window(0, true), 1024, 8), 1);
+    assert_eq!(
+        split_k_plan(512, 4096, 2048, window(0, true), 1024, 8, 0),
+        1
+    );
     // `split_k.min_k` and `split_k.max_splits` overrides change the floor and cap cleanly.
     let tuned_min_k = crate::tuning::tests::fixture_tuning_env(
         "rx7900xtx-amdwin",
@@ -431,8 +446,8 @@ fn split_k_plan_small_or_unknown_cu_is_the_fixed_window() {
         for &m in &[1usize, 16, 64, 256, 512, 1024] {
             for &(in_f, out_f) in &[(4096usize, 2048usize), (2048, 512), (262144, 2816)] {
                 assert_eq!(
-                    split_k_plan(m, in_f, out_f, window(cu, true), 1024, 8),
-                    split_k_plan(m, in_f, out_f, window(0, true), 1024, 8),
+                    split_k_plan(m, in_f, out_f, window(cu, true), 1024, 8, 0),
+                    split_k_plan(m, in_f, out_f, window(0, true), 1024, 8, 0),
                     "cu={cu} m={m} in_f={in_f} out_f={out_f}"
                 );
             }
@@ -440,7 +455,10 @@ fn split_k_plan_small_or_unknown_cu_is_the_fixed_window() {
     }
     // The DiffusionGemma soft-embedding shape (m=256, k=262144, n=2816 → 88 wgs) keeps its
     // split on 2 CUs — a narrower window would drop it to the slow `matmul_proj` tile.
-    assert_eq!(split_k_plan(256, 262144, 2816, window(2, true), 1024, 8), 2);
+    assert_eq!(
+        split_k_plan(256, 262144, 2816, window(2, true), 1024, 8, 0),
+        2
+    );
 }
 
 /// Only the measured driver gets the scaled window: with `split_k.scale_by_cu` off (every
@@ -451,7 +469,7 @@ fn split_k_scaling_is_limited_to_the_measured_driver() {
     assert_eq!(window(96, true), 384);
     assert_eq!(window(96, false), 128);
     assert_eq!(
-        split_k_plan(512, 4096, 2048, window(96, false), 1024, 8),
+        split_k_plan(512, 4096, 2048, window(96, false), 1024, 8, 0),
         1,
         "an unmeasured driver must keep the fixed window"
     );
@@ -576,13 +594,35 @@ fn split_k_plan_matches_inline_formula() {
         for &in_f in &[256usize, 512, 1024, 2048, 4096, 6144, 262144] {
             for &out_f in &[128usize, 256, 512, 1024, 1152, 2048, 2816, 4096, 6144, 8192] {
                 assert_eq!(
-                    split_k_plan(m, in_f, out_f, window(0, true), 1024, 8),
+                    split_k_plan(m, in_f, out_f, window(0, true), 1024, 8, 0),
                     inline(m, in_f, out_f),
                     "split_k_plan mismatch at m={m} in_f={in_f} out_f={out_f}"
                 );
             }
         }
     }
+}
+
+/// `split_k.min_k_per_split` gates a half-filled grid (above half the window) on the per-split
+/// depth `k / splits`; a grid at or below half the window keeps its split regardless (filling
+/// the device wins) and `0` accepts every split.
+#[test]
+fn split_k_depth_gate_refuses_half_filled_grids_only() {
+    // 88-wg grids (m=256, n=2816) split 2 ways: k=2112 leaves 1056 per split (below 2048, so
+    // the direct tile), k=4096 leaves exactly 2048 and k=8192 keeps its 2-way split.
+    assert_eq!(split_k_plan(256, 2112, 2816, 128, 1024, 8, 2048), 1);
+    assert_eq!(split_k_plan(256, 4096, 2816, 128, 1024, 8, 2048), 2);
+    assert_eq!(split_k_plan(256, 8192, 2816, 128, 1024, 8, 2048), 2);
+    // A 64-wg grid is half the window: the 4-way split fills the device and is exempt even
+    // though each split is only 704 deep.
+    assert_eq!(split_k_plan(256, 2816, 2048, 128, 1024, 8, 2048), 4);
+    // The 66-wg gate band (m=128, n=4224) splits 4 ways: k=2816 leaves 704 per split and stops
+    // splitting, k=8192 leaves exactly 2048 and keeps its 4 splits.
+    assert_eq!(split_k_plan(128, 2816, 4224, 128, 1024, 8, 2048), 1);
+    assert_eq!(split_k_plan(128, 8192, 4224, 128, 1024, 8, 2048), 4);
+    // `min_k_per_split = 0` accepts every split; `max_splits = 1` still disables split-K.
+    assert_eq!(split_k_plan(256, 2112, 2816, 128, 1024, 8, 0), 2);
+    assert_eq!(split_k_plan(256, 2112, 2816, 128, 1024, 1, 2048), 1);
 }
 
 /// The fp32 K-quant tile's split-K plan fills the device at a small grid, and backs off to a

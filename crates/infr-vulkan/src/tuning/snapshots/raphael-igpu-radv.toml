@@ -1,6 +1,6 @@
 device = "AMD Ryzen 5 7600 6-Core Processor (RADV RAPHAEL_MENDOCINO) (AmdRdna2, MESA_RADV, integrated)"
 match = "vendor=amd arch=AmdRdna2 driver=MESA_RADV integrated=true device_id=0x164e cu=2 subgroup=32-64 driver_version=0x6403005"
-hash = "33a14ffb"
+hash = "fa8bca0d"
 rows = [
   "radv-rdna2-integrated-attn-split-rows-x [class row, maintainer] sets attn_split.rows_x",
 ]
@@ -207,6 +207,7 @@ rows = [
 "split_k.scale_by_cu" = { value = "false", source = "default" }
 "split_k.min_k" = { value = "1024", source = "default" }
 "split_k.max_splits" = { value = "8", source = "default" }
+"split_k.min_k_per_split" = { value = "0", source = "default" }
 "gemm_warp.enabled" = { value = "true", source = "default" }
 "gemm_warp.bm32_max_m" = { value = "24", source = "default" }
 "gemm_warp.bm16_max_m" = { value = "16", source = "default" }

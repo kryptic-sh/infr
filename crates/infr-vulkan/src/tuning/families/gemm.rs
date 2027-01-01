@@ -96,6 +96,19 @@ pub(super) const PARAMS: &[Param] = &[
         set: |t, _, v| t.split_k_max_splits = v.usize(),
     },
     Param {
+        family: "split_k",
+        name: "min_k_per_split",
+        kind: Kind::Host,
+        ty: uint(0, 65536),
+        axis: Axis::None,
+        doc: "smallest per-split depth k / splits a coopmat prefill GEMM whose plain tile grid \
+              reaches half the split-K window may split to (0 accepts every split)",
+        rule: "0",
+        default: |_, _| Value::Uint(0),
+        get: |t, _| Value::Uint(t.split_k_min_k_per_split as u64),
+        set: |t, _, v| t.split_k_min_k_per_split = v.usize(),
+    },
+    Param {
         family: "gemm_warp",
         name: "enabled",
         kind: Kind::Variant,

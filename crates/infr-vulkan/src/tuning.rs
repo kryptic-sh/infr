@@ -1040,6 +1040,9 @@ pub(crate) struct Tuning {
     pub split_k_scale_by_cu: bool,
     pub split_k_min_k: usize,
     pub split_k_max_splits: usize,
+    /// `split_k.min_k_per_split`: smallest per-split depth `k / splits` a coopmat prefill GEMM
+    /// whose plain tile grid reaches half the split-K window may split to (0 accepts every split).
+    pub split_k_min_k_per_split: usize,
     /// `gemm_warp.*`: coopmat warp-tile prefill GEMM enablement and tile selection
     /// (`recorder::matmul_native_*` and the adapter's `native_warp_gemm`).
     pub gemm_warp_enabled: bool,

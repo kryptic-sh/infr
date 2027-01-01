@@ -1146,6 +1146,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Metal quantized split-K cooperative GEMM (`linear_*_cmm_ks`)** extended from
+  `m < 16` to `m <= 64` (partial scratch `<= 1.25 MiB` via `TARGET_TGS=160` in
+  `policy::quant_cmm_ksplit`, cap-gated at 128 threads) with `CMM_UNROLL` on
+  `CMMKS_KERNEL_TYPED`'s fixed tile loops (`pp24..pp64`: `+2.1%` to `+39.9%`
+  across five models; `pp32@d4096`: `+8.6%` Qwen3-1.7B, `+9.2%` Llama32-1B-Q8;
+  `pp128` flat at `1.000x–1.002x` on M3 Pro) (#238).
 - **MTP**: speculative verify runs MoE layers for a `qwen35moe` trunk (every
   other MoE arch keeps the refusal), and refuses a verify batch taller than the
   placement scope's small-m expert row cap (`MOE_SMALL_M_CHUNK_MAX_ROWS`) by

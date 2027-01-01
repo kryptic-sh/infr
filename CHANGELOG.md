@@ -1564,6 +1564,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **The MoE prefill chunk cap now follows the arm that serves the chunk** — a
+  device without an accelerated int8 dot was held at
+  `MOE_SMALL_M_CHUNK_MAX_ROWS` rows even when its MoE experts run on the batched
+  fp32 K-quant expert GEMM, capping e.g. `pp512` on a Vega 7;
+  `seam::moe_expert_arm` now picks the batched int8 arm, the batched fp32
+  K-quant arm (`Backend::moe_experts_kq_fma`, Vulkan answering through the
+  lowering's own `batched_kq_fma_ok`), or the small-m path the cap still bounds
+  (#248).
 - **`prof.ops=true` no longer prints a `[prof:vulkan]` table per submit or slows
   expert-parallel decode** — per-op rows fold into one process-wide collector
   per backend and unit across every submit and print once at exit, instead of a

@@ -10,7 +10,8 @@ on, so Qwen3.5's `ssm_alpha` and `ssm_beta` (Q8_0, 16 outputs) now take
 codes. The accuracy and speed recorded for that card
 (`docs/kernel-tuning/gemv.md` under `mmv_mrow.untiled_int8`,
 `docs/perf/devices/xe1-anv.md`) are from the earlier build: 16 rows to a
-dispatch, one code. Only the Arc A750 has run the new one.
+dispatch, one code. Only two discrete cards, the Arc A750 and A770, have run the
+new one.
 
 - **Accuracy:** `gpu_seam_tolerance_qwen35`, and `gpu_deep_tolerance_qwen35`
   with `INFR_TOL_DEPTH=8192`, at default tuning.

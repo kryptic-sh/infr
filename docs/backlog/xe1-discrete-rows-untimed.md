@@ -51,8 +51,10 @@ above:
 Untimed for that row on the A750 itself: files other than `Q4_K_M`.
 
 The prefill row `intel-xe1-discrete-mrow-untiled-int8` (`mmv_mrow.untiled_int8`)
-has the same gap; only the Arc A750 ran it, with Qwen3.5-0.8B `Q4_K_M`. On
-another card:
+has a smaller gap: with Qwen3.5-0.8B `Q4_K_M` the Arc A750 ran all of the
+following, and the A770 `infr tune check` and `pp512`, `pp2048` and `tg64` at
+depth 0, against `main` and not with the parameter alone. Still open on the
+A770, and all of it on any other card:
 
 - Accuracy: `gpu_seam_tolerance_qwen35`, and `gpu_deep_tolerance_qwen35` with
   `INFR_TOL_DEPTH=8192`. The log must have no `mixed Linear data types` line.

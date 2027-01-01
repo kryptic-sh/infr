@@ -898,7 +898,8 @@ impl MmvMemo {
         }
     }
 
-    /// Construct a memo for `nc_gemm`'s plain or two-code `mmq` buffers.
+    /// Construct a memo for the plain or two-code `mmq` buffers of `nc_gemm` and of an untiled int8
+    /// `Linear` (`mmv_mrow.untiled_int8`).
     #[expect(
         clippy::too_many_arguments,
         reason = "activation identity plus its 3-to-5 resolved scratch keys"

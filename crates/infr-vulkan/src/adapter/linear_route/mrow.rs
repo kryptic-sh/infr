@@ -125,9 +125,10 @@ pub(in crate::adapter) fn untiled_int8_two_code(
 /// but has to pass the same test (`Recorder::linear_mmv_mrow_chunked_at`). The remainder takes
 /// the int8 arm whatever `mmv_mrow.min_m` says: that floor is for the rows a band is worth
 /// choosing for, and a tail of a longer batch is not that choice. A one-row tail is judged as the
-/// two-row band, whose builds serve one row too (the bands start at two rows). Each chunk's
-/// activation, scale and output offsets must be a multiple of [`STORAGE_OFFSET_ALIGN`], so a
-/// shape whose chunks would land elsewhere stays on the per-row GEMV.
+/// two-row band, whose builds serve one row too (the bands start at two rows). The
+/// activation, scale and output strides of a whole chunk must be a multiple of
+/// [`STORAGE_OFFSET_ALIGN`], and a shape that misses that stays on the per-row GEMV. The row-tile
+/// build binds every row at once and has no such offsets, but its shapes pass the same check.
 ///
 /// [`prefill_is_f32_only`]: super::f32_prefill::prefill_is_f32_only
 pub(in crate::adapter) fn untiled_int8_chunk(

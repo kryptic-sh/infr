@@ -633,10 +633,11 @@ softmax, and the LM-head softcap folded into the warp tile's epilogue).
   Q4_K/Q8_0 split-K shapes; end to end gen128 26.5 vs 27.0 t/s, in-step 2540.0
   vs 2587.3 t/s — declined, no RADV row. **Expected gain not met:** 18.2 → ~9 ms
   did not happen; the dense tiles remain dequant-bound (18–53 TF direct), and
-  what is left is in [`dense-m256-left`](../backlog/dense-m256-left.md) and
-  [`split-k-plan-ignores-k`](../backlog/split-k-plan-ignores-k.md) (~0.14
-  ms/step measured on the `n = 2816`, shallow-k shapes where the plan splits 2
-  ways against a direct A_GLOBAL tile; unmeasured on other models).
+  what is left is in [`dense-m256-left`](../backlog/dense-m256-left.md). The
+  k-aware split-K gate landed 2027-01-01 (`radv-rdna3-split-k-depth`,
+  `split_k.min_k_per_split` 1152): the shallow 88-workgroup `k = 2112` shapes
+  take the direct A_GLOBAL tile, DG gen128 29.9 vs 30.2 t/s (+1.0%) on the
+  2027-01-01 ABBA (see [`kernel-tuning/gemm.md`](../kernel-tuning/gemm.md)).
 - **Code:** the q/k/v/o and dense-FFN GEMMs run `native_gemm_warp_*` (f16
   coopmat, in-shader dequant) at 2.8× off the f16 floor. Measure the int8
   coopmat route (`native_gemm_i8cm_kq`) and a BM=128 warptile at `m = 256`,

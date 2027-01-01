@@ -385,6 +385,11 @@ Fewest rows (`m`) that take the 8-warp `BN=256` f16 projection GEMM
   eligible for coopmat prefill GEMM split-K.
 - **`split_k.max_splits`:** `1..=32`, default `8`. Maximum K splits for the
   coopmat prefill GEMM (`1` disables split-K).
+- **`split_k.min_k_per_split`:** `0..=65536`, default `0`. Smallest per-split
+  depth `k / splits` a coopmat prefill GEMM whose plain tile grid is above half
+  the split-K window may split to; a grid at or below half the window still
+  always splits, and `0` accepts every split. The gated band is grids in
+  `(window / 2, window)`, so it scales with the row's window.
 
 ### Dense projections at `m = 256` (DiffusionGemma 26B, measured 2026-12-31)
 
@@ -395,7 +400,8 @@ and `matmul_native_splitk` with the device's `split_k_splits` — which pins the
 kernel each arm measures, not the adapter's tuning gate: on a device whose row
 keeps Q5_0 staged, the `q5_0_ffn_down` direct arm still measures the A_GLOBAL
 build while production takes the staged tile. Numbers are µs a call, two warm
-runs; the second column is the split-K arm where the plan splits (`splits` > 1):
+runs; the second column is the split-K arm where the plan splits (`splits` > 1,
+so a shape whose plan returns 1 prints no split-K row):
 
 | Shape (`k × n`, dtype)           | N    | direct A_GLOBAL | split-K (splits) |
 | -------------------------------- | ---- | --------------: | ---------------: |
@@ -409,12 +415,29 @@ runs; the second column is the split-K arm where the plan splits (`splits` > 1):
 | `q5_0_ffn_down` 2112×2816 Q5_0   | 2816 |            77.2 |    80.9–81.4 (2) |
 | `q8_0_ffn_down` 2112×2816 Q8_0   | 2816 |            60.9 |         66.2 (2) |
 
-The split-K plan splits on the plain narrow grid alone (`split_k_plan`), so at
-`m = 256` it takes 88-workgroup `n = 2816` shapes too: split-K wins on
-`k = 4096` (o_swa) and loses on the shallow `k = 2112` down shapes and slightly
-on `k = 8192`; it is a big win on the 64-workgroup `n = 2048` shapes. A k-aware
-or 64-workgroup split threshold is left open in
-[`split-k-plan-ignores-k`](../backlog/split-k-plan-ignores-k.md).
+The split-K plan splits the plain narrow grid within half the window
+(`narrow_grid <= window / 2`, 64 workgroups at `split_k.fixed_grid` 128): at
+`m = 256` that keeps the 4-way split on the 64-workgroup `n = 2048` shapes. A
+half-filled grid (grids in `(window / 2, window)`, 65–127 workgroups) now also
+requires `k / splits >= split_k.min_k_per_split`, which
+`radv-rdna3-split-k-depth` sets to 1152 on discrete RDNA3 under RADV: the
+88-workgroup `n = 2816` shapes at `k = 2112` (2 splits, 1056 each) take the
+direct A_GLOBAL tile, while `k = 4096` (2048 a split) and `k = 8192` keep their
+2-way split. DiffusionGemma 26B Q4_K_M ABBA (2027-01-01, 44 profiled decode
+steps an arm): gen128 29.9/29.9 vs 30.2/30.2 t/s, in-step parallel 2871.4/2868.0
+vs 2895.2/2900.9 t/s, whole-run device total 4.36/4.37 vs 4.32/4.32 s (68,116 vs
+66,568 dispatches), steady-step device time 86.98/86.90 vs 86.04/85.87 ms. The
+dense rows themselves are flat (`native_gemm_warp` plus `splitk_reduce` 24.51 vs
+24.53 ms/step; the direct `n128_ag` is 82.0 µs a call against `sk_ag` 71.3 +
+`splitk_reduce` 6.0, but the gate drops 31 partial-buffer round trips a step)
+and the gain lands in the MoE expert rows (gate_up 17.03 → 16.54 ms/step,
+expert_down Q5_0 5.77 → 5.48). Qwen3-0.6B and Qwen3-1.7B have no shape in the
+band at `m = 512`/`1024` (their splits all sit on 64-workgroup grids) and every
+prefill cell stays within noise; gemma-3-1b's 72-workgroup `6912×1152` down
+keeps its 4-way split (1728 a split) and only its `1024×1152` o projection (256
+a split) goes direct, 32.1 vs 23.6 + 7.2 µs a call = +0.03 ms on a 25.4 ms step.
+A 2048 floor was measured and declined: it drops gemma-3-1b's down split and
+costs −7.3% at pp512@d0.
 
 **BM=128 row tile (declined):** `native_gemm_warp -DBM128` (`WM 64`, 4×2
 accumulator fragments a warp) was built for Q4_K/Q5_K/Q6_K/Q8_0 A_GLOBAL and

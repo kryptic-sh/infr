@@ -26,14 +26,11 @@ still 2.6× away. What the slice measured and declined is in
 
 Open ideas not yet measured, in rough order of expected value:
 
-1. A k-aware split-K plan or 64-workgroup split threshold:
-   [split-k-plan-ignores-k](split-k-plan-ignores-k.md), ~0.14 ms/step measured
-   here.
-2. The Q5_0 `dqblk` (`crates/infr-vulkan/shaders/native_decode.glsl`) loads `qs`
+1. The Q5_0 `dqblk` (`crates/infr-vulkan/shaders/native_decode.glsl`) loads `qs`
    one byte at a time in a 32-iteration branchy loop; a vectorized load could
    cut decode ALU for Q5_0 in every dense warp tile (Q5_0 only; Q4_K's dqblk is
    already load-packed).
-3. The direct A_GLOBAL tiles reach 18–53 TF at these shapes (36–60 TF on the
+2. The direct A_GLOBAL tiles reach 18–53 TF at these shapes (36–60 TF on the
    wide ones), so the in-shader dequant is still the limit; a separate
    dequant-once weight pass per shape or a larger N tile with fewer accumulator
    fragments per warp are the untried directions.

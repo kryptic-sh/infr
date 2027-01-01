@@ -598,9 +598,14 @@ replay = true # false records no decode replay tape
 # Non-coopmat tiled prefill GEMM tier (off disables dp4a mmq, kq_fma, and fma
 # warptile alike). Default: true.
 # "gemm.mmq_fallback" = true
-# Coopmat prefill split-K input-width floor (`128..=65536`) and max splits (`1..=32`).
+# Coopmat prefill split-K input-width floor (`128..=65536`), max splits
+# (`1..=32`), and the per-split depth floor (`0..=65536`) a half-filled grid
+# above half the split-K window must leave each split (0 accepts every split;
+# enabled by built-in row radv-rdna3-split-k-depth on discrete RDNA3 under
+# RADV). Defaults: 1024, 8, 0.
 # "split_k.min_k" = 1024
 # "split_k.max_splits" = 8
+# "split_k.min_k_per_split" = 0
 # EXL3 models run on their packed trellis (default true) or, when false, on
 # dense F16 weights dequantized at load (16 / bits times the VRAM).
 # "exl3.native" = true

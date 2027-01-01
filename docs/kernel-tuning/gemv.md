@@ -728,9 +728,9 @@ llama-bench -m <model>-Q4_K_M.gguf -dev Vulkan0 -ngl 999 -fa auto -p 0 -n 64 -d 
 
 ### `mmv_mrow.untiled_int8`
 
-- **Type / default:** `bool`, default `false`; on for integrated Intel Xe1 under
-  Mesa ANV (its `table.toml` row). The NVIDIA MX550 row is held for the accuracy
-  margin below
+- **Type / default:** `bool`, default `false`; on for Intel Xe1 under Mesa ANV,
+  integrated and discrete (two `table.toml` rows). The NVIDIA MX550 row is held
+  for the accuracy margin below
   ([`mx550-untiled-int8-margin`](../backlog/mx550-untiled-int8-margin.md)).
 
 Keeps an int8 prefill phase int8 on a `Linear` the tiled tier cannot take (such
@@ -755,8 +755,9 @@ Speed A/Bs are on the device pages
 [`perf/devices/xe1-anv.md`](../perf/devices/xe1-anv.md) and
 [`perf/devices/mx550.md`](../perf/devices/mx550.md) (at `357517f72`): `true`
 measured faster on prefill at every depth on both cards (`xe1` `pp33@d0` -0.2%,
-deep prefill wins). Every other device (Raphael RDNA2 iGPU among them) is
-unmeasured.
+deep prefill wins). Both pages' figures are from before the Q8_0 row-tile build,
+which has not been timed on either card. The Arc A750 is below. Every other
+device (Raphael RDNA2 iGPU among them) is unmeasured.
 
 **Accuracy (`gpu_seam_tolerance_qwen35`, `INFR_TOL_REFCACHE=on`, `bd72a545`,
 2026-12-21):** all four runs passed on Xe1 and MX550, eliminating all three
@@ -784,6 +785,31 @@ this is from when Q8_0 went in chunks too. The chunks' dispatch test, and
 passed on both `Vulkan0` (Xe1) and `Vulkan1` (MX550) (worst abs diff: Xe1 m33
 `7.388e-5` / m180 `3.438e-4`, MX550 m33 `7.598e-5` / m180 `2.388e-4`). The
 row-tile build has run on the Arc A750 only.
+
+**Discrete Xe1 (Arc A750, Mesa ANV 26.3.3, 2027-01-01).** On here so that a
+prefill stays int8, not for speed. Qwen3.5-0.8B `Q4_K_M`, t/s, mean of two
+rounds, everything else at the card's defaults:
+
+| Cell           | off     | on      | on/off | llama.cpp |
+| -------------- | ------- | ------- | ------ | --------- |
+| `pp33@d0`      | 1,438.6 | 1,413.5 | 0.983  | 963.6     |
+| `pp512@d0`     | 5,166.4 | 5,095.3 | 0.986  | 5,701.1   |
+| `pp2048@d0`    | 5,088.6 | 5,121.5 | 1.006  | 5,188.9   |
+| `pp512@d16384` | 2,451.1 | 2,435.2 | 0.994  | 1,681.0   |
+| `pp512@d32768` | 1,603.6 | 1,597.6 | 0.996  | 986.1     |
+| `tg64@d0`      | 239.3   | 239.5   | 1.001  | 141.1     |
+
+infr's repetitions did not pause at depth, so the depth rows compare a warm infr
+with a cold llama.cpp
+([depth cells](../perf/benchmarking.md#depth-cells-start-from-an-idle-card)).
+
+`gpu_seam_tolerance_qwen35` passes on both arms. Off, its log reports mixed
+`Linear` data types in four prefill cells (`gpu` and `gpu-ub32`, p1 and p2); on,
+in none. The highest KL is 51% of its bound off and 28% on, and the highest mean
+KL 57% and 49%. `gpu_deep_tolerance_qwen35` at depth 8192 passes on both arms as
+well; its prefill KL goes from 4.81e-7 to 7.73e-7 at worst (mean 6.96e-8 to
+7.40e-8) and its decode KL from 1.13e-3 to 2.14e-3 (mean 2.07e-4 to 2.54e-4). No
+other discrete Xe1 card was measured.
 
 ## RMSNorm and int8 activation quantization (`rmsnorm.*`, `quant_q8.*`)
 

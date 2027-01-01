@@ -581,10 +581,10 @@ softmax, and the LM-head softcap folded into the warp tile's epilogue).
   against 552.1/552.2 ms over the 48 timed steps (10.54/10.58 against
   11.50/11.50 ms per step, −8.3%; `Q5_0` −4.8%, `Q8_0` −12.6% a call), gen128
   29.8/29.8 against 29.4/29.5 t/s, in-step parallel 2864.2/2860.2 against
-  2823.9/2830.3 t/s, device total 4.39/4.40 against 4.45/4.44 s. **Left open:**
-  the paged-arm hoist and re-measuring the `moe_mmq.bm32_max_avg_rows` crossover
-  ([`moe-bm32-crossover`](../backlog/moe-bm32-crossover.md)). The quantize and
-  down-tier numbers and the parameters live in
+  2823.9/2830.3 t/s, device total 4.39/4.40 against 4.45/4.44 s. The
+  `moe_mmq.bm32_max_avg_rows` crossover re-measure closed 2027-01-01 on both
+  `Vulkan0` and `Vulkan1` with the default kept at 24. **Left open:** the
+  paged-arm hoist. The quantize and down-tier numbers and the parameters live in
   [`kernel-tuning/moe.md`](../kernel-tuning/moe.md).
 - **Code:** 256 rows × top-8 spread over 128 experts is ~16 rows/expert, half a
   `xp32` tile. Add `xp16` builds (or a row-packed tile across experts) of

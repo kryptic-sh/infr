@@ -190,16 +190,81 @@ for batched MoE expert GEMMs (`native_gemm_mmq_*_xp*` and the int8 coopmat
 - **Type / default:** `0..=256`, default `24`.
 
 Max average rows per active expert (`rows * n_used / n_expert`) selecting
-`BM=32` over `BM=64` (`0` disables `BM=32`). The small tile's fixed cost per
-workgroup is spread over less work. The default of `24` came in with real model
-runs (`b3285b53`, 2026-07-08, RX 7900 XTX, 3 interleaved reps): Qwen3.6-MoE, at
-about 16 rows per expert, went from 2714 to 2840 t/s at pp512 (llama.cpp
-2979.5), and Qwen3-30B-A3B, at about 32, stayed within noise, its tile unchanged
-(both arms ran `BM=64`). So the small tile at about 16 rows is supported end to
-end. Where the crossover lies, between about 16 and 32, rests on micro-benches
-that passed each expert's weight stride too small, so experts read overlapping
-weights: it needs re-measuring
-([`moe-bm32-crossover`](../backlog/moe-bm32-crossover.md)).
+`BM=32` over `BM=64` (`0` disables `BM=32` on the mmq family; the int8 coopmat
+chooser misses that guard —
+[`i8cm-bm32-zero-unguarded`](../backlog/i8cm-bm32-zero-unguarded.md)). The small
+tile's fixed cost per workgroup is spread over less work. The default of `24`
+came in with real model runs (`b3285b53`, 2026-07-08, RX 7900 XTX, 3 interleaved
+reps): Qwen3.6-MoE, at about 16 rows per expert, went from 2714 to 2840 t/s at
+pp512 (llama.cpp 2979.5), and Qwen3-30B-A3B, at about 32, stayed within noise,
+its tile unchanged (both arms ran `BM=64`). On the mmq family the dead-row mask
+(`be6365348`, 2026-07-13) measured `BM=32` a loss on Qwen3-30B-A3B pp512: 3054
+t/s at `BM=64` against 2584 at `BM=32` `BN=64` and 2881 at `BM=32` `BN=128`,
+that commit concluding from the kernel's structure that shrinking `BM` is the
+wrong fix. It timed no Qwen3.6-MoE run, so the 16-row case is what the benches
+below re-open.
+
+- **Measured 2027-01-01** with `moe_expert_row_tile_bench_real_skew`,
+  `moe_expert_row_tile_bench`, `moe_expert_row_tile_bench_down` and
+  `moe_expert_grid_bound_bench`
+  (`INFR_MEASURE=1 cargo nextest run -p infr-vulkan --release --locked --test gemm_bench --run-ignored all --no-capture -E 'test(moe_expert_)'`;
+  two runs per card; load average 8.8 to 11.5 while they ran under `gatr perf`;
+  the two sweeps pass `INFR_TUNE=moe_mmq.bm32_max_avg_rows=256` so their
+  routing-default arm is `BM=32` against the high-average probe's `BM=64`).
+  `Vulkan0` is the RX 7900 XTX under RADV, `Vulkan1` the 2-CU Raphael iGPU. The
+  cards disagree, and the benches exercise the mmq family only:
+  - **RX 7900 XTX, mmq: `BM=32` loses.** On the real routing distributions
+    (`COUNTS_30B`, `COUNTS_36MOE`), `gate_up` `Q4_K` took 1206/1266 us against
+    856/866 us at ~32 rows (qwen3-30B-A3B) and 1101/1066 us against 857/836 us
+    at ~16 (qwen3.6-MoE), 27 to 46% slower; `down` took 496/491 us against
+    550/544 us (`Q6_K`, ~32 rows) and 394/403 us against 399/408 us (`Q5_K`, ~16
+    rows), 1 to 10% faster. The balanced `gate_up` sweep (~16 to ~256 rows) was
+    slower at every shape, 2 to 45%, and so was the `down` `Q5_K` sweep (~16 to
+    ~128 rows), 2 to 54% (with a wide run-to-run spread at ~64 rows). With
+    `moe_mmq.wide_bn_small_tile=false` the `gate_up` arms still lost (1193/1596
+    us against 820/1116 us at ~16; 1264/1442 against 869/908 at ~32), consistent
+    with the second row tile re-staging the weight bank: the toggle only rules
+    out the wide-N build, and the weight re-staging is the kernel's own account
+    of why the small tile loses.
+  - **Raphael iGPU, mmq: `BM=32` wins.** On its 8-expert shapes, `BM=32` against
+    `BM=64`: in the `Q6_K`-down case, skewed (8 rows per expert on average,
+    hottest expert 32), `gate_up` `Q4_K` 141/142 us against 249/255 us and
+    `down` `Q6_K` 99/100 against 158/161; in the `Q5_K`-down case `gate_up`
+    `Q4_K` 141/144 against 250/252 and `down` `Q5_K` 93/93 against 111/113 —
+    `gate_up` is `Q4_K` in both, the bench's label naming the down bank. The
+    `BM=32` arm is the probe `rows * n_used / n_expert` = 32 * 1 / 8 = 4.
+    Balanced at ~8 rows `gate_up` 144/144 against 298/295 and `down` 91/92
+    against 113/114; balanced at ~33 rows `gate_up` 299/299 against 342/343 and
+    `down` 184/185 against 173/174 (net ~6% for `BM=32`, gate/up carrying twice
+    the down stage's FLOPs). ~33 rows is the one measured point past the default
+    and no real model was timed on this part
+    ([`raphael-igpu-moe-bm32-row`](../backlog/raphael-igpu-moe-bm32-row.md)).
+  - **`moe_expert_grid_bound_bench` varies only the grid bound, never the
+    tile.** It fixes the routing — the production 128-expert shape at `n_used` 8
+    on the XTX, the 8-expert shape at `n_used` 2 on the iGPU — and moves the
+    bound over 64 to 256 (32 to 96), so `rows * n_used / n_expert` follows the
+    bound at bound / 16 (bound / 4) = 4 to 16 (8 to 24), under the default 24
+    throughout. Every cell therefore runs `BM=32`, and the bench says nothing
+    about a 32/64-row crossover. What it sizes is the grid: on the RX 7900 XTX
+    `gate_up` balanced falls from 1727/1674 us at bound 64 to 969/976 us at
+    bound 256 and `down` sits at 406 to 453 us over bounds 64 to 256 (bounds 64
+    and 128 are skipped in the skewed case, whose hottest expert holds 150
+    rows); on the iGPU it is flat, 136 to 148 us `gate_up` and 76 to 84 us
+    `down` over bounds 32 to 96.
+  - **Kept at 24, no table row.** On the RX 7900 XTX the `Q4_K`/`Q6_K` expert
+    GEMMs run the int8 coopmat `EXPERT_GRID` tier wherever the int8 gate admits
+    the stage (the `moe.coopmat_experts` snapshot row
+    `radv-rdna3-moe-coopmat-experts`, with `k` a multiple of 256 and `n` of 64),
+    and that tier reads this same parameter (`matmul_i8cm_kq_experts`), so a row
+    lowering it there would move the tier from `BM=32` to `BM=64` at ~17 to 24
+    rows, unmeasured by these mmq benches
+    ([`moe-i8cm-bm32-tile-unmeasured`](../backlog/moe-i8cm-bm32-tile-unmeasured.md)).
+    A stage that misses the gate falls back to `matmul_mmq_experts_with`, whose
+    `BM=32` selection at ≤24 rows pays the mmq loss measured above;
+    Qwen3.6-MoE's `Q5_K` down is always on mmq, since the int8 coopmat builds
+    cover `Q5_0` and `Q8_0` and not `Q5_K`, and it measured 1% faster with
+    `BM=32` above. The mmq `BM=32` tile still pays on the iGPU, and no other
+    device was measured.
 
 - **Tried and declined:** a separate, higher threshold for the gate/up stage
   than for the down stage. An end-to-end interleaved `infr bench` pp512 A/B with

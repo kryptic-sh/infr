@@ -1935,6 +1935,68 @@ fn linear_large_activations_cmm_parity() {
 
 #[test]
 #[ignore = "requires a Metal GPU"]
+fn cmm_scaled_row_flag_detects_each_simdgroup_and_clean_tile() {
+    use infr_gguf::dequant::dequant_block;
+    // Five full 32-row tiles (m=160 stays above the m <= 64 split-K band): tiles 0..=3 each have
+    // a single loud row (> f16::MAX) in one distinct simdgroup (0..=3), so dropping any term from
+    // `sg_scaled[0] | sg_scaled[1] | sg_scaled[2] | sg_scaled[3]` fails; tile 4 has no loud rows
+    // and takes the direct full-tile `simdgroup_store` path.
+    let (m, in_f, out_f) = (160usize, 256usize, 128usize);
+    let dtype = DType::Q4K;
+    let wbytes = synth_q4k(out_f * in_f, 244);
+    let mut xs = rand_f32(m * in_f, 245);
+    for r in [3usize, 43, 83, 123] {
+        for c in 0..in_f {
+            xs[r * in_f + c] *= 1.0e5;
+        }
+    }
+    let wref: Vec<f32> = dequant_block(dtype, &wbytes)
+        .unwrap()
+        .into_iter()
+        .map(|v| half::f16::from_f32(v).to_f32())
+        .collect();
+    let xs_ref = f16_row_rounded(&xs, m, in_f);
+    let reference = ref_linear(&xs_ref, &wref, m, in_f, out_f);
+
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![out_f, in_f], dtype));
+    let dst = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x,
+        weight: w,
+        dst,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    let bound = vec![(x, f32_bytes(&xs)), (w, wbytes)];
+    let be = MetalBackend::new_with(Arc::new(Config::default())).expect("metal backend");
+    be.observe_dispatches(true);
+    let mtl = run(&be, &g, &bound, dst, m * out_f);
+    let names = be.dispatched_kernel_names();
+    for k in ["row_scale_f16", "linear_q4k_cmm"] {
+        assert!(
+            names.contains(&k),
+            "expected Metal kernel `{k}` to dispatch; saw {names:?}"
+        );
+    }
+    for (i, (&r, &mm)) in reference.iter().zip(mtl.iter()).enumerate() {
+        assert!(
+            mm.is_finite(),
+            "{dtype:?} elem {i}: non-finite metal={mm} (ref={r})"
+        );
+        let err = (r - mm).abs() / r.abs().max(1.0);
+        assert!(
+            err <= 2.5e-3,
+            "{dtype:?} elem {i}: ref={r} metal={mm} err={err} > 2.5e-3"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
 fn linear_large_activations_cmm_ks_parity() {
     // m=12 with deep k=2048 and out_f=256 engages split-K `linear_q4k_cmm_ks` + `cmm_ks_reduce`
     // when SMM is switched off.

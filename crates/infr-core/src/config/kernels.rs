@@ -97,6 +97,9 @@ cfg_struct! {
         /// `INFR_FUSE_ADD` — reaches the shared fusion pass as
         /// `FusionCfg.linear_add.enabled`, not as a direct read.
         fuse_add: bool = true,
+        /// `INFR_FUSE_SOFTCAP` — reaches the shared fusion pass as
+        /// `FusionCfg.softcap.enabled`, not as a direct read.
+        fuse_softcap: bool = true,
 
         /// `INFR_BDA_CHUNK_ELEMS`: element cap per BDA addressing unit. `None` =
         /// `BDA_CHUNK_UNIT_MAX`. Values below [`MIN_BDA_CHUNK_SIZE`] (`0` and `1`) are

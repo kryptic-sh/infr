@@ -19,6 +19,7 @@ pub(in crate::adapter) fn linear(
         op_idx,
         rec,
         fused_add,
+        fused_softcap,
         pool,
         mmv_memo,
         wsub,
@@ -55,6 +56,11 @@ pub(in crate::adapter) fn linear(
     }
     let (w, xb, y) = (r(*weight)?, r(*x)?, r(*dst)?);
     let dt = graph.desc(*weight).dtype;
+    // A fused in-place `Op::Softcap` after this `Linear` (`fusion.rs`'s `softcap` plan): the
+    // route that has the `-DSOFTCAP` epilogue folds it; any other route records the pair split
+    // (the Linear, then the standalone softcap below) so a device or dtype without the epilogue
+    // stays correct.
+    let softcap = fused_softcap.get(&op_idx).copied();
     let call = LinearCall {
         be_,
         graph,
@@ -70,6 +76,7 @@ pub(in crate::adapter) fn linear(
         out_f,
         rec,
         memo_prev,
+        softcap: softcap.map(|(_, cap)| cap),
     };
     // An EXL3 trellis weight is resident and never streamed: the rotations around it are
     // graph ops, so this is the product in the rotated basis alone.
@@ -138,19 +145,27 @@ pub(in crate::adapter) fn linear(
         *mmv_memo = None;
         return Ok(());
     }
-    linear_weighted(call, w, wsub, pool, mmv_memo)
+    let applied = linear_weighted(call, w, wsub, pool, mmv_memo)?;
+    if let Some((sc_dst, cap)) = softcap
+        && !applied
+    {
+        let yf = r(sc_dst)?;
+        rec.softcap(yf, yf, cap, m * out_f);
+    }
+    Ok(())
 }
 
 /// The non-residual Linear routing: a streamed weight runs the arena-addressed route its
 /// resident twin would for the same shape, device and switches, and a resident weight reads its
-/// own BDA address (explicit refusal only when no device address exists).
+/// own BDA address (explicit refusal only when no device address exists). `true` when the route
+/// recorded the fused in-place softcap epilogue (`LinearCall::softcap`), `false` otherwise.
 fn linear_weighted(
     call: LinearCall<'_, '_, ()>,
     w: &dyn Buffer,
     wsub: Option<u64>,
     pool: &mut ScratchPool,
     mmv_memo: &mut Option<MmvMemo>,
-) -> Result<()> {
+) -> Result<bool> {
     let LinearCall { dt, .. } = call;
     // Dense layer streaming: the weight lives in a `bufferDeviceAddress` arena pool (see
     // the `LowerCtx::wsub` doc). The op reads the arena by 64-bit address (`arena_addr`),
@@ -162,7 +177,7 @@ fn linear_weighted(
         // A float weight runs the resident float dispatch with the slot's address in place
         // of the resident buffer's: the same kernels, the same routing, the same bytes.
         if matches!(dt, infr_core::DType::F16 | infr_core::DType::F32) {
-            return float_linear(
+            float_linear(
                 call.with_weight(QuantWeight {
                     addr: arena_addr,
                     buffer: None,
@@ -170,7 +185,8 @@ fn linear_weighted(
                 pool,
                 mmv_memo,
                 true,
-            );
+            )?;
+            return Ok(false);
         }
         // Placement admits only `dense_stream_supported` dtypes, and everything past the
         // float arm above is a native one — anything else here would read the wrong bytes.
@@ -194,7 +210,7 @@ fn linear_weighted(
         let w_addr = w
             .device_addr()
             .ok_or_else(|| be("vulkan adapter: a float Linear weight without a device address"))?;
-        return float_linear(
+        float_linear(
             call.with_weight(QuantWeight {
                 addr: w_addr,
                 buffer: Some(w),
@@ -202,7 +218,8 @@ fn linear_weighted(
             pool,
             mmv_memo,
             true,
-        );
+        )?;
+        return Ok(false);
     }
     let w_addr = w
         .device_addr()
@@ -214,8 +231,7 @@ fn linear_weighted(
         }),
         pool,
         mmv_memo,
-    )?;
-    Ok(())
+    )
 }
 
 /// What [`fused_add_gemv`] records: the Linear's weight address and input, the residual it adds
@@ -599,6 +615,7 @@ fn fused_prefill_gemm(
                 out_f,
                 rec,
                 memo_prev,
+                softcap: None,
             };
             return coopmat_gemm_fused(call, cm8_ok, rr, pool, mmv_memo);
         }
@@ -622,6 +639,7 @@ fn fused_prefill_gemm(
                 out_f,
                 rec,
                 memo_prev,
+                softcap: None,
             };
             return nc_prefill_gemm(call, kind, Some(rr), pool, mmv_memo);
         }
@@ -670,6 +688,7 @@ fn fused_prefill_gemm(
             out_f,
             rec,
             memo_prev,
+            softcap: None,
         };
         return coopmat_gemm_fused(call, cm8_ok, rr, pool, mmv_memo);
     }
@@ -689,6 +708,7 @@ fn fused_prefill_gemm(
             out_f,
             rec,
             memo_prev,
+            softcap: None,
         };
         return nc_prefill_gemm(call, kind, Some(rr), pool, mmv_memo);
     }

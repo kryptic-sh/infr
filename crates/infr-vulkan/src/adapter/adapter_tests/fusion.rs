@@ -1,7 +1,7 @@
 //! Fusion-plan preconditions, arena-aliasing unfusing and GPU parity for the fused `Add + RmsNorm`
 //! and `MoeFfn + Add` paths.
 
-use super::quant_blocks::q4k;
+use super::quant_blocks::{deq_q8, q4k, q8_0};
 use super::*;
 use infr_core::graph::{ArenaPlan, ArenaSlot, TensorKind};
 use std::sync::Arc;
@@ -59,6 +59,7 @@ fn arena_overlap_unfuses_add_rms_norm() {
                 shared_expert_add: false,
                 rmsnorm_act_quant: false,
                 mla_indexer: infr_core::fusion::MlaIndexerFolds::default(),
+                softcap: None,
             },
         )
     };
@@ -172,6 +173,7 @@ fn arena_overlap_unfuses_moe_add_and_zero_fill_blocks() {
                 shared_expert_add: false,
                 rmsnorm_act_quant: false,
                 mla_indexer: infr_core::fusion::MlaIndexerFolds::default(),
+                softcap: None,
             },
         )
     };
@@ -217,6 +219,7 @@ fn arena_overlap_unfuses_moe_add_and_zero_fill_blocks() {
                 shared_expert_add: false,
                 rmsnorm_act_quant: false,
                 mla_indexer: infr_core::fusion::MlaIndexerFolds::default(),
+                softcap: None,
             },
         )
     };
@@ -1010,4 +1013,107 @@ fn moe_ffn_add_fusion_matches_unfused_path_small_m_and_batched() {
         !ref_names.iter().any(|k| k.ends_with("_res")),
         "unfused MoE + Add built a residual epilogue kernel: {ref_names:?}"
     );
+}
+
+/// A `Linear(dst = logits)` followed by `Softcap(x = logits, dst = logits)` folds into the n128
+/// A_GLOBAL warp tile's `-DSOFTCAP` epilogue: one `native_gemm_warp_q8_0_n128_ag_softcap`
+/// dispatch and no standalone `softcap`, its output softcapped in place
+/// (`cap · tanh(y / cap)`) and matching the split pair and an f64 reference; with
+/// `INFR_FUSE_SOFTCAP=0` the pair runs as two dispatches and writes the same values.
+#[test]
+#[ignore = "requires a Vulkan GPU with f16 cooperative matrix"]
+fn a_softcapped_linear_folds_its_softcap_into_the_warp_epilogue() {
+    use infr_core::graph::Op;
+    const M: usize = 64;
+    const IN_F: usize = 128;
+    const OUT_F: usize = 128;
+    const CAP: f32 = 30.0;
+    let open = |fuse: bool| {
+        let mut cfg = crate::test_config();
+        cfg.kernels.vulkan.fuse_softcap = fuse;
+        infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg)))
+    };
+    let Some(be) = open(true) else {
+        return;
+    };
+    if !be.caps().f16_coopmat() {
+        infr_testkit::note_skip(&"this device has no f16 cooperative matrix");
+        return;
+    }
+    let Some(be_split) = open(false) else {
+        return;
+    };
+    let x: Vec<f32> = (0..M * IN_F)
+        .map(|i| ((i % 89) as f32 - 44.0) * 0.013)
+        .collect();
+    let w: Vec<f32> = (0..OUT_F * IN_F)
+        .map(|i| (i as f32 * 0.031).sin() * 0.4)
+        .collect();
+    let wq = q8_0(&w);
+    let deq = deq_q8(&wq);
+    let gemm = infr_testkit::ref_linear(&x, &deq, M, IN_F, OUT_F);
+    let want: Vec<f64> = gemm
+        .iter()
+        .map(|&v| f64::from(CAP) * (f64::from(v) / f64::from(CAP)).tanh())
+        .collect();
+    let run = |be: &VulkanBackend| -> (Vec<f32>, Vec<&'static str>) {
+        let mut g = Graph::new();
+        let xi = g.input(TensorDesc::new(vec![M, IN_F], DType::F32));
+        let wi = g.weight(TensorDesc::new(vec![OUT_F, IN_F], DType::Q8_0));
+        let yi = g.output(TensorDesc::new(vec![M, OUT_F], DType::F32));
+        g.push(Op::Linear {
+            x: xi,
+            weight: wi,
+            dst: yi,
+            m: M as u32,
+            in_f: IN_F as u32,
+            out_f: OUT_F as u32,
+            w_off: 0,
+        });
+        g.push(Op::Softcap {
+            x: yi,
+            dst: yi,
+            cap: CAP,
+            n: (M * OUT_F) as u32,
+        });
+        let (got, grids) = crate::recorder::capture_test_grids(|| {
+            infr_testkit::run_graph(
+                be,
+                &g,
+                &[(xi, infr_testkit::f32_bytes(&x)), (wi, wq.clone())],
+                yi,
+                M * OUT_F,
+            )
+        });
+        (got, grids.iter().map(|&(k, _)| k).collect())
+    };
+    let (fused, fused_names) = run(&be);
+    let (split, split_names) = run(&be_split);
+    assert_eq!(
+        fused_names,
+        ["store_f16", "native_gemm_warp_q8_0_n128_ag_softcap"],
+        "the folded pair must be one softcap-epilogue dispatch"
+    );
+    assert_eq!(
+        split_names,
+        ["store_f16", "native_gemm_warp_q8_0_n128_ag", "softcap"],
+        "with the fusion off the pair runs split"
+    );
+    for (r, o) in (0..M).flat_map(|r| (0..OUT_F).map(move |o| (r, o))) {
+        let (i, w64) = (r * OUT_F + o, want[r * OUT_F + o]);
+        let f = f64::from(fused[i]);
+        // The GEMM rounds its f16 A operand (A_GLOBAL's `store_f16`), so the reference bound
+        // allows half an f16 step of the scale.
+        assert!(
+            fused[i].is_finite() && (f - w64).abs() < 1e-3 + 2e-3 * w64.abs(),
+            "row {r} col {o}: fused {} against reference {w64}",
+            fused[i]
+        );
+        assert!(
+            (fused[i] - split[i]).abs() <= 1e-5 * fused[i].abs().max(1.0),
+            "row {r} col {o}: folded epilogue {} against split pair {}",
+            fused[i],
+            split[i]
+        );
+    }
 }

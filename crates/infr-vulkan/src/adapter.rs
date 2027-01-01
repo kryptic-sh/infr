@@ -765,9 +765,21 @@ fn linear_add_weight_ok_no_f16(dt: infr_core::DType) -> bool {
 }
 static LINEAR_ADD_WEIGHT_OK_NO_F16: fn(infr_core::DType) -> bool = linear_add_weight_ok_no_f16;
 
+/// Weight-dtype predicate for the shared `Linear→Softcap` epilogue fusion (see
+/// [`infr_core::fusion::plan_fusions`]): the native quant formats whose `native_gemm_warp` n128
+/// A_GLOBAL tile carries a `-DSOFTCAP` build (the opt-in ternary Q2_0/PQ2_0 tiles have none). A
+/// route without that build (float weights, the wide/direct/split-K/BM16/BM32 tiles, a non-warp
+/// fallback) keeps the pair split.
+fn softcap_weight_ok(dt: infr_core::DType) -> bool {
+    !matches!(dt, infr_core::DType::Q2_0 | infr_core::DType::Pq2_0)
+        && crate::kernels::native_gemm_warp_n128_ag_kernel_name(dt).is_some()
+}
+static SOFTCAP_WEIGHT_OK: fn(infr_core::DType) -> bool = softcap_weight_ok;
+
 /// This adapter's [`FusionCfg`](infr_core::fusion::FusionCfg): the `Linear→Add` residual fusion
-/// (`INFR_FUSE_ADD=0` hatch) and the `Rope/QkNormRope→WriteKv` KV-write fusion. The adapter
-/// hands it to `plan_fusions`, which returns the fused op indices and the absorbed ops to skip.
+/// (`INFR_FUSE_ADD=0` hatch), the `Linear→Softcap` epilogue fusion (`INFR_FUSE_SOFTCAP=0` hatch)
+/// and the `Rope/QkNormRope→WriteKv` KV-write fusion. The adapter hands it to `plan_fusions`,
+/// which returns the fused op indices and the absorbed ops to skip.
 fn fusion_cfg(be_: &VulkanBackend) -> infr_core::fusion::FusionCfg<'static> {
     fusion_cfg_for(be_.caps(), &be_.cfg().kernels.vulkan)
 }
@@ -801,6 +813,11 @@ fn fusion_cfg_for(
             rope_gain: true,
             indexer_mask: true,
         },
+        softcap: Some(infr_core::fusion::SoftcapCfg {
+            weight_ok: &SOFTCAP_WEIGHT_OK,
+            // `INFR_FUSE_SOFTCAP` (config `kernels.vulkan.fuse_softcap`): off, the fold is off.
+            enabled: vk.fuse_softcap,
+        }),
     }
 }
 
@@ -1008,6 +1025,8 @@ struct LowerCtx<'a, 'r> {
     fused_add_rms_norm: &'a HashMap<usize, usize>,
     /// `RmsNorm` op indices fused with their following in-place `ActQuant`.
     fused_rmsnorm_act_quant: &'a HashMap<usize, usize>,
+    /// `Linear` op indices with an absorbed in-place `Op::Softcap` (`(softcap dst, cap)`).
+    fused_softcap: &'a HashMap<usize, (TensorId, f32)>,
     /// `MoeFfn` op indices fused with their following residual `Add`.
     fused_moe_add: &'a HashMap<usize, FusedMoeAdd>,
     /// `MoeSharedExpertAdd` op indices fused with their following residual `Add`.

@@ -209,6 +209,7 @@ pub(super) fn graph_decode_refusal_with(
                 rope_gain: true,
                 indexer_mask: true,
             },
+            softcap: None,
         },
     );
     graph_decode_refusal_with_kv(graph, &kv_fused.skip, kv_inline_decode)

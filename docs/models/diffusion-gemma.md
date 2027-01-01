@@ -134,8 +134,14 @@ another sampler temperature, supplied logits, and seed logits (a full-length
 fallback for that, so such a block restarts from a self-conditioning-off step).
 The measurements are in
 [`plan/diffusion-gemma-beyond-vulkan.md`](../plan/diffusion-gemma-beyond-vulkan.md)'s
-S4 entry; the LM-head `softcap` is still a dispatch of its own
-([`backlog/dg-lmhead-softcap-epilogue.md`](../backlog/dg-lmhead-softcap-epilogue.md)).
+S4 entry. The LM-head `softcap` (`cap · tanh(x / cap)`) folds into the warp
+GEMM's `-DSOFTCAP` epilogue (`crates/infr-core/src/fusion.rs`'s `softcap`
+pattern, `kernels.vulkan.fuse_softcap` / `INFR_FUSE_SOFTCAP`) on the plain BM=64
+n128 A_GLOBAL warp tile only; wide, `_direct`, split-K, BM=16/32, float weights
+and the opt-in ternary formats keep the split op
+([`kernel-tuning/gemm.md`](../kernel-tuning/gemm.md), "Dense projections at
+`m = 256`"). Metal keeps the split op for now
+([`backlog/metal-s4-fused-softmax-and-softcap.md`](../backlog/metal-s4-fused-softmax-and-softcap.md)).
 
 ### Session start on the device (Vulkan)
 

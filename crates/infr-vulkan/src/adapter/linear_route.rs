@@ -34,6 +34,10 @@ pub(super) struct LinearCall<'a, 'r, W> {
     pub(super) out_f: usize,
     pub(super) rec: &'a Recorder<'r>,
     pub(super) memo_prev: Option<MmvMemo>,
+    /// The cap of an absorbed in-place `Op::Softcap` to fold into the matmul epilogue
+    /// (`FusionCfg::softcap`), or `None`. Only the A_GLOBAL n128 warp-tile route has the
+    /// `-DSOFTCAP` build; every other route ignores it and the caller records the standalone op.
+    pub(super) softcap: Option<f32>,
 }
 
 impl<'a, 'r, W> LinearCall<'a, 'r, W> {
@@ -53,6 +57,7 @@ impl<'a, 'r, W> LinearCall<'a, 'r, W> {
             out_f,
             rec,
             memo_prev,
+            softcap,
             w: _,
         } = self;
         LinearCall {
@@ -70,6 +75,7 @@ impl<'a, 'r, W> LinearCall<'a, 'r, W> {
             out_f,
             rec,
             memo_prev,
+            softcap,
         }
     }
 }

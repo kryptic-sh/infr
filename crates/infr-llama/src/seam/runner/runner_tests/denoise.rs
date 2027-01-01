@@ -969,7 +969,18 @@ pub(super) struct VulkanSlot<'m> {
 impl<'m> VulkanSlot<'m> {
     /// `None`, with the skip noted, where no Vulkan device opens.
     pub(super) fn new(g: &'m Gguf, cfg: &'m Config) -> Option<Self> {
-        let ec = std::sync::Arc::new(infr_testkit::env_device_config());
+        Self::new_configured(g, cfg, |_| {})
+    }
+
+    /// [`Self::new`] with the device config edited by `edit` before the backend opens.
+    pub(super) fn new_configured(
+        g: &'m Gguf,
+        cfg: &'m Config,
+        edit: impl FnOnce(&mut infr_core::config::Config),
+    ) -> Option<Self> {
+        let mut ec = infr_testkit::env_device_config();
+        edit(&mut ec);
+        let ec = std::sync::Arc::new(ec);
         let vk = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new_with(ec))?;
         vk.record_precision();
         let mut slot = Self {
@@ -1184,5 +1195,178 @@ fn a_canvas_routing_crosses_from_the_cpu_to_vulkan_and_back() {
             .ops
             .keys()
             .all(|k| !report.decode.ops.contains_key(k))
+    );
+}
+
+/// `final_logit_softcapping` of the softcapped synthetic DiffusionGemma fixtures.
+const SOFTCAP: f32 = 30.0;
+
+/// [`diffusion_gguf`] with a final-logit softcap (`final_logit_softcapping = 30`), whose LM head
+/// ends in `Op::Linear(logits) → Op::Softcap(x = logits, dst = logits)`.
+fn softcap_diffusion_gguf() -> SyntheticModel {
+    let mut model = diffusion_gguf();
+    model.meta.push((
+        "diffusion-gemma.final_logit_softcapping".to_string(),
+        Meta::F32(SOFTCAP),
+    ));
+    model
+}
+
+/// [`softcap_diffusion_gguf`] shaped to reach the LM head's `-DSOFTCAP` warp epilogue on the
+/// card: a 32-row canvas (past the BM=16/32 row-tile bands), a 128-column vocabulary (the n128
+/// A_GLOBAL tile) and a Q8_0 tied embedding weight, with the experts and canvas projections
+/// quantized so the batched routes read them.
+#[cfg(vulkan_backend)]
+fn softcap_wide_gguf() -> SyntheticModel {
+    let canvas = [
+        "self_cond_gate.",
+        "self_cond_up.",
+        "self_cond_down.",
+        "ffn_gate.",
+        "ffn_up.",
+        "ffn_down.",
+        "attn_q.",
+        "attn_k.",
+        "attn_v.",
+        "attn_output.",
+    ];
+    let mut model = softcap_diffusion_gguf();
+    for (key, value) in &mut model.meta {
+        if key == "diffusion.canvas_length" {
+            *value = Meta::U32(32);
+        }
+    }
+    for tensor in &mut model.tensors {
+        if tensor.name == "token_embd.weight" {
+            tensor.shape = vec![NE, 128];
+            tensor.fill = Fill::Quant(infr_core::DType::Q8_0);
+        } else if tensor.name.ends_with("_exps.weight") {
+            tensor.fill = Fill::Quant(infr_core::DType::Q8_0);
+        } else if canvas.iter().any(|c| tensor.name.contains(c)) {
+            tensor.fill = Fill::Quant(infr_core::DType::Q4_0);
+        }
+    }
+    model
+}
+
+/// A DiffusionGemma whose `final_logit_softcapping` is set emits the in-place LM-head pair
+/// `Op::Linear(logits) → Op::Softcap(x = logits, dst = logits)` over the whole logits, and its
+/// canvas logits are held to the cap.
+#[test]
+fn a_softcapped_lm_head_emits_the_in_place_softcap_pair() {
+    use infr_core::graph::Op;
+    let (g, cfg) = open_synthetic("denoise-softcap-pair", &softcap_diffusion_gguf());
+    assert_eq!(cfg.final_softcap, SOFTCAP);
+    let mut slot = Slot::new(&g, &cfg);
+    let logits = slot.plain_step().expect("softcapped step");
+    assert!(
+        logits
+            .iter()
+            .all(|v| v.is_finite() && v.abs() <= SOFTCAP + 1e-4),
+        "a softcapped logit left +-{SOFTCAP}: {logits:?}"
+    );
+    let graphs = slot.be.graphs.lock().unwrap();
+    let denoise = graphs
+        .iter()
+        .rev()
+        .find(|g| g.ops.iter().any(|op| matches!(op, Op::Softcap { .. })))
+        .expect("the denoise graph carries the LM-head softcap");
+    let i = denoise
+        .ops
+        .iter()
+        .position(|op| matches!(op, Op::Softcap { cap, .. } if (*cap - SOFTCAP).abs() < 1e-6))
+        .expect("the softcap runs at the configured cap");
+    assert!(i > 0, "the softcap follows no op");
+    match (&denoise.ops[i - 1], &denoise.ops[i]) {
+        (
+            Op::Linear { dst, m, out_f, .. },
+            Op::Softcap {
+                x, dst: sc_dst, n, ..
+            },
+        ) => {
+            assert_eq!(dst, x, "the softcap does not read the LM head's output");
+            assert_eq!(dst, sc_dst, "the softcap is not in place on the logits");
+            assert_eq!(*n, *m * *out_f, "the softcap covers another element count");
+        }
+        other => panic!("the op before the softcap is not its Linear: {other:?}"),
+    }
+}
+
+/// On the card the softcapped canvas step folds `Linear → Softcap` into the LM head's warp-tile
+/// epilogue: the step dispatches `native_gemm_warp_q8_0_n128_ag_softcap` and no standalone
+/// `softcap`, and its logits equal the same step with `INFR_FUSE_SOFTCAP` off (the split pair) —
+/// the epilogue computes the same `cap · tanh(y / cap)` on the GEMM's f32 output.
+#[cfg(vulkan_backend)]
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn a_softcapped_lm_head_denoise_step_folds_to_the_epilogue_on_the_card() {
+    let (g, cfg) = open_synthetic("denoise-softcap-fold-vulkan", &softcap_wide_gguf());
+    assert_eq!(cfg.final_softcap, SOFTCAP);
+    // A 32-row canvas (the fixture's `diffusion.canvas_length`), past the small-m row-tile bands,
+    // so the LM head takes the BM=64 n128 warp tile.
+    let canvas: Vec<u32> = (0..32u32).map(|i| i * 3 % 128).collect();
+    let step = |slot: &mut VulkanSlot<'_>| -> Vec<f32> {
+        let mut logits = Vec::new();
+        let mut reduced = None;
+        slot.forward(
+            &[],
+            0,
+            ForwardJob {
+                denoise_req: Some(DenoiseReq {
+                    canvas_tokens: &canvas,
+                    sc_logits: ScLogits::Off,
+                    temp_inv: TEMP_INV,
+                    out_logits: &mut logits,
+                    u: None,
+                    sample_temp_inv: 1.0,
+                    reduced: &mut reduced,
+                    device: None,
+                }),
+                ..Default::default()
+            },
+        )
+        .expect("softcapped canvas step");
+        logits
+    };
+    let Some(mut on) =
+        VulkanSlot::new_configured(&g, &cfg, |ec| ec.kernels.vulkan.fuse_softcap = true)
+    else {
+        return;
+    };
+    on.vk.reset_run_state();
+    let fused = step(&mut on);
+    let fused_names = on.vk.used_kernel_names();
+    assert!(
+        fused_names.contains(&"native_gemm_warp_q8_0_n128_ag_softcap"),
+        "the softcapped LM head did not take the epilogue build: {fused_names:?}"
+    );
+    assert!(
+        !fused_names.contains(&"softcap"),
+        "the fold left a standalone softcap dispatch: {fused_names:?}"
+    );
+
+    let Some(mut off) =
+        VulkanSlot::new_configured(&g, &cfg, |ec| ec.kernels.vulkan.fuse_softcap = false)
+    else {
+        return;
+    };
+    off.vk.reset_run_state();
+    let split = step(&mut off);
+    let split_names = off.vk.used_kernel_names();
+    assert!(
+        split_names.contains(&"native_gemm_warp_q8_0_n128_ag") && split_names.contains(&"softcap"),
+        "the split pair did not dispatch: {split_names:?}"
+    );
+    assert_eq!(fused.len(), 32 * 128);
+    assert!(
+        fused
+            .iter()
+            .all(|v| v.is_finite() && v.abs() <= SOFTCAP + 1e-4),
+        "a softcapped logit left +-{SOFTCAP}"
+    );
+    let rel = worst_relative(&split, &fused);
+    assert!(
+        rel < 1e-6,
+        "the folded epilogue differs from the split pair (relative {rel:e}): {fused:?} against {split:?}"
     );
 }

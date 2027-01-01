@@ -140,6 +140,40 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
                 fa.push("-DFRESH_ACC".to_string());
                 out.push((family, (base.0.clone(), format!("{}_fa", base.1), fa)));
             }
+            // Softcap-epilogue twin (`-DSOFTCAP`, suffix `_softcap`) of the plain BM=64 A_GLOBAL
+            // n128 warp tile (and its `_fa` twin; the `_srow` block below clones these too): the
+            // fused `Linear(dst) → Softcap(dst)` epilogue (`native_gemm_warp_*_n128_ag_softcap`),
+            // which is the LM-head prefill route of the final-logit-softcap models. The BM=16/32
+            // row tiles, `_direct`, split-K and the other tile families keep the split op; the
+            // opt-in ternary formats (Q2_0/PQ2_0) keep it too (their coopmat cases stay plain).
+            if src_stem == "native_gemm_warp" {
+                let twins: Vec<_> = out
+                    .iter()
+                    .filter_map(|(family, (src, dst, defines))| {
+                        let has = |flag: &str| defines.iter().any(|d| d == flag);
+                        if !has("-DNARROW_N")
+                            || !has("-DA_GLOBAL")
+                            || has("-DFMT_Q2_0")
+                            || has("-DSPLIT_K")
+                            || has("-DA_DIRECT")
+                            || has("-DUSE_RES")
+                            || has("-DSOFTCAP")
+                            || has("-DBM32")
+                            || has("-DBM16")
+                            || has("-DNARROW_N64")
+                            || has("-DCM_M=8")
+                            || has("-DBF16CM")
+                            || has("-DBATCHED_HEADS")
+                        {
+                            return None;
+                        }
+                        let mut sc = defines.clone();
+                        sc.push("-DSOFTCAP".to_string());
+                        Some((*family, (src.clone(), format!("{dst}_softcap"), sc)))
+                    })
+                    .collect();
+                out.extend(twins);
+            }
             // Row-scaled activation twin (`-DACT_SCALE`, suffix `_srow`) for the staged 64x64
             // `native_gemm` and float-weight `native_gemm_f16` / `native_gemm_warp_f16` builds
             // (including `_fa` twins): scales activations by `2^-e` in the staging loop and
@@ -169,6 +203,7 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
                     .filter_map(|(family, (src, dst, defines))| {
                         if defines.iter().any(|d| {
                             d == "-DUSE_RES"
+                                || d == "-DSOFTCAP"
                                 || d == "-DSPLIT_K"
                                 || d == "-DBF16CM"
                                 || d == "-DBATCHED_HEADS"

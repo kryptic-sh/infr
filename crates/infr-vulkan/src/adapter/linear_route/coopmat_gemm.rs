@@ -121,7 +121,7 @@ pub(super) fn coopmat_gemm(
     cm8_ok: bool,
     pool: &mut ScratchPool,
     mmv_memo: &mut Option<MmvMemo>,
-) -> Result<()> {
+) -> Result<bool> {
     coopmat_gemm_inner(c, cm8_ok, None, pool, mmv_memo)
 }
 
@@ -159,7 +159,7 @@ pub(in crate::adapter) fn coopmat_gemm_fused(
             if out_overlaps(residual) || out_overlaps(xb) {
                 return Ok(false);
             }
-            return coopmat_gemm_inner(c, cm8_ok, Some(residual), pool, mmv_memo).map(|()| true);
+            return coopmat_gemm_inner(c, cm8_ok, Some(residual), pool, mmv_memo).map(|_| true);
         }
         if el.f8cm_ok || el.i8cm_ok || el.bf16cm_ok {
             return Ok(false);
@@ -201,7 +201,7 @@ pub(in crate::adapter) fn coopmat_gemm_fused(
             return Ok(false);
         }
     }
-    coopmat_gemm_inner(c, cm8_ok, Some(residual), pool, mmv_memo).map(|()| true)
+    coopmat_gemm_inner(c, cm8_ok, Some(residual), pool, mmv_memo).map(|_| true)
 }
 
 fn coopmat_gemm_inner(
@@ -210,7 +210,7 @@ fn coopmat_gemm_inner(
     residual: Option<&dyn Buffer>,
     pool: &mut ScratchPool,
     mmv_memo: &mut Option<MmvMemo>,
-) -> Result<()> {
+) -> Result<bool> {
     let QuantCall {
         be_,
         graph,
@@ -242,29 +242,34 @@ fn coopmat_gemm_inner(
                 Some(r) => rec.matmul_native_cm8_res(dt, xb, wb, w_off, out, r, m, in_f, out_f),
                 None => rec.matmul_native_cm8(dt, xb, wb, w_off, out, m, in_f, out_f),
             }
+            Ok(false)
         } else if let Some(wb) = bound(el.f8cm_ok) {
             f8cm_q8_gemm(c, wb, out, pool)?;
+            Ok(false)
         } else if let Some(wb) = bound(el.i8cm_ok) {
             i8cm_q8_gemm(c, wb, out, pool)?;
+            Ok(false)
         } else if let Some(wb) = bound(el.bf16cm_ok) {
             rec.matmul_bf16cm(xb, wb, w_off, out, m, in_f, out_f);
+            Ok(false)
         } else if let Some(tile) = el.i8cm_kq_tile {
             i8cm_kq_gemm(c, tile, out, residual, pool, mmv_memo)?;
+            Ok(false)
         } else if matches!(dt, infr_core::DType::Q4K)
             && !el.warp_ok
             && be_.tuning().int8_dot_active(be_.caps())
             && be_.tuning().gemm_mmq
         {
             mmq_q4k_gemm(c, out, pool, mmv_memo)?;
+            Ok(false)
         } else {
             // A_GLOBAL f16-A cast / narrow-n split-K / direct tile (`native_warp_gemm`),
             // reading the weight by address. Occupancy note: dropping the As stage shrinks
             // LDS to Bs-only → ~1.5x on the 8B prefill shapes (o proj 29→44 TF). Pool pad
             // rows may hold stale garbage; GEMM rows are independent, and dst pad rows are
             // never read.
-            native_warp_gemm(c, out, residual, pool, mmv_memo)?;
+            native_warp_gemm(c, out, residual, pool, mmv_memo)
         }
-        Ok(())
     })
 }
 
@@ -573,7 +578,7 @@ fn native_warp_gemm(
     residual: Option<&dyn Buffer>,
     pool: &mut ScratchPool,
     mmv_memo: &mut Option<MmvMemo>,
-) -> Result<()> {
+) -> Result<bool> {
     let QuantCall {
         be_,
         dt,
@@ -588,6 +593,7 @@ fn native_warp_gemm(
         out_f,
         rec,
         memo_prev,
+        softcap,
         ..
     } = c;
     let w_addr = w.addr;
@@ -700,6 +706,41 @@ fn native_warp_gemm(
             None => rec.matmul_native_f32a(dt, xb, w_addr, w_off, out, m, in_f, out_f),
         }
     } else if let Some((k16, srow)) = &a16 {
+        // Fused in-place softcap epilogue (`Linear → Softcap`), only where the route is the plain
+        // BM=64 n128 A_GLOBAL tile whose `-DSOFTCAP` build exists; every other A_GLOBAL route
+        // (wide/BK32, BM=16/32, split-K, `_direct`) returns `false` and the caller records the
+        // standalone `Op::Softcap`.
+        if residual.is_none()
+            && let Some(cap) = softcap
+            && crate::recorder::gemm_warp_softcap_tile(be_.tuning(), dt, m, out_f)
+        {
+            match srow {
+                Some(sk) => rec.matmul_native_f16a_softcap_scaled(
+                    dt,
+                    pool[k16].as_ref(),
+                    pool[sk].as_ref(),
+                    w_addr,
+                    w_off,
+                    out,
+                    m,
+                    in_f,
+                    out_f,
+                    cap,
+                ),
+                None => rec.matmul_native_f16a_softcap(
+                    dt,
+                    pool[k16].as_ref(),
+                    w_addr,
+                    w_off,
+                    out,
+                    m,
+                    in_f,
+                    out_f,
+                    cap,
+                ),
+            }
+            return Ok(true);
+        }
         match (residual, srow) {
             (Some(r), Some(sk)) => {
                 rec.matmul_native_f16a_res_scaled(
@@ -780,5 +821,5 @@ fn native_warp_gemm(
             (None, None) => rec.matmul_native_off(dt, xb, w_addr, w_off, out, m, in_f, out_f),
         }
     }
-    Ok(())
+    Ok(false)
 }

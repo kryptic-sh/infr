@@ -120,8 +120,8 @@ canvas update.
 
 Expected gains are per steady step (104 ms) unless stated. Together S1–S9 target
 ~66 ms/step (~3,900 t/s steady in-step parallel, ~1.6×); S3 closed at no gain
-(measured, see S3), and S4 landed its fused SC softmax (~1.7 ms/step measured)
-with the LM-head softcap epilogue open.
+(measured, see S3), and S4 landed both halves (~1.7 ms/step from the fused SC
+softmax, and the LM-head softcap folded into the warp tile's epilogue).
 
 ### S1 — Session start on the GPU: `sc_embT` and the canvas embedding
 
@@ -427,12 +427,13 @@ with the LM-head softcap epilogue open.
 
 ### S4 — Fused self-conditioning softmax and LM-head softcap
 
-- **Status: partial (measured 2026-12-31 on the RX 7900 XTX, RADV Mesa 26.3.3,
-  `e578d23e0` + this change, #224).** The next step's self-conditioning softmax
-  is now one `Op::SoftmaxLinear` (asked for by `Backend::sc_softmax_linear`):
-  the dense in-graph SC plan reads the previous step's `Op::EbSample` row `max`
-  and `Z` and applies `exp(x·t − m) / z` to the `sc_embT` GEMM's activation as
-  it is loaded (`native_gemm_fma.comp` `-DWIDE -DFMT_F16 -DSC_SOFT`,
+- **Status: landed (Vulkan; measured 2026-12-31 and 2027-01-01 on the RX 7900
+  XTX, RADV Mesa 26.3.3, `e578d23e0` for the fused SC softmax and this tree for
+  the softcap epilogue, #224).** The next step's self-conditioning softmax is
+  now one `Op::SoftmaxLinear` (asked for by `Backend::sc_softmax_linear`): the
+  dense in-graph SC plan reads the previous step's `Op::EbSample` row `max` and
+  `Z` and applies `exp(x·t − m) / z` to the `sc_embT` GEMM's activation as it is
+  loaded (`native_gemm_fma.comp` `-DWIDE -DFMT_F16 -DSC_SOFT`,
   `native_gemm_fma_wide_f16_t64_sc`, split-K ×8), so `softmax_dyn` and the 268
   MB `probs` buffer are gone from the step. **ABBA (ON/OFF/OFF/ON)** with two
   release binaries (`e578d23e0` and this tree;
@@ -471,23 +472,65 @@ with the LM-head softcap epilogue open.
   `an_emulated_canvas_step_writes_what_the_card_wrote_op_by_op` drive denoise
   with `u: None` (no reducer, no statistics), so they build the split
   `Op::Softmax` + `Op::Linear` graph and do not exercise the fused op. **Softcap
-  not done:** the LM-head `softcap` still runs as its own dispatch (53
-  dispatches, 26.6 ms over the run, 0.55 ms/step over the 48 denoise steps) —
-  the epilogue fold is open in
-  [`dg-lmhead-softcap-epilogue`](../backlog/dg-lmhead-softcap-epilogue.md).
-  **Portability:** the op is backend-agnostic (`Op::SoftmaxLinear`,
-  `check_softmax_linear`); the CPU executes the reference, Vulkan lowers it to
-  the wide FMA tile only where its route for the shape is that tile (a coopmat
-  device or another shape keeps the split pair — the runner asks
-  `Backend::sc_softmax_linear(rows, vocab, ne)`), and Metal refuses the op in
-  `check_supported_graph` and keeps the split pair. The statistics belong to the
-  step whose logits the ping slot holds: any step that writes no statistics (no
-  reducer, or a backend without the stats outputs) clears them, so a fused step
-  whose previous step did not reduce, whose previous step reduced at another
-  sampler temperature, or that is handed supplied or seeded logits (a
-  full-length `Kept` seed after a reset or a failed step, which the fused path
-  has no host-side fallback for — such a block restarts from a
-  self-conditioning-off step) is refused with a message naming the statistics.
+  epilogue (second half, 2027-01-01):** the LM-head softcap
+  (`cap · tanh(x / cap)`, cap = 30) now folds into the warp tile's `-DSOFTCAP`
+  epilogue. A `softcap` pattern in `crates/infr-core/src/fusion.rs`
+  (`Linear(dst) → Softcap(x = dst, dst = dst)`, the hatch
+  `kernels.vulkan.fuse_softcap` / `INFR_FUSE_SOFTCAP`, on by default) plans the
+  fold, and the Vulkan adapter lowers it to the
+  `native_gemm_warp_*_n128_ag_softcap` builds (the plain BM=64 A_GLOBAL n128
+  tile and its `_fa`/`_srow` twins) where the route is that tile; every other
+  route records the pair split, so a device or dtype without the epilogue stays
+  correct. **ABBA (`INFR_FUSE_SOFTCAP=0|1`, OFF/ON/ON/OFF, one release binary —
+  it predated the final-tree Q2_0/PQ2_0 predicate exclusion, which leaves the
+  measured Q6_K route and its shader unchanged)**
+  (`INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr bench --dev Vulkan0 unsloth/diffusiongemma-26B-A4B-it-GGUF -p 0 -n 128 -r 1`):
+  in-step parallel 2837.1/2824.2 vs 2844.2/2842.0 t/s, gen128 29.6/29.4 vs
+  29.6/29.6 t/s, whole-run device total 4.42/4.45 vs 4.41/4.41 s, dispatches
+  68,166 vs 68,116 (−50). The op rows: off `native_gemm_warp_q6k_n128_ag`
+  361.3/364.5 ms over 50 calls (7.2–7.3 ms) + `softcap` 26.6/26.6 ms over 53
+  calls (502.0/501.3 µs); on `native_gemm_warp_q6k_n128_ag_softcap` 371.1/371.9
+  ms over 50 calls (7.4 ms) + `softcap` 158.2/41.8 µs over the 3 remaining
+  prefill calls — the epilogue adds ~0.15–0.2 ms/step to the GEMM and removes
+  the 0.55 ms/step standalone pass. Verified by
+  `a_softcapped_linear_folds_its_softcap_into_the_warp_epilogue` (Vulkan0: the
+  folded graph dispatches `store_f16` + `native_gemm_warp_q8_0_n128_ag_softcap`
+  only, and its output is within 1e-5 of the split pair (relative to
+  max(|value|, 1)) and within the f16-operand bound of an f64 reference;
+  `INFR_FUSE_SOFTCAP=0` dispatches the split pair),
+  `a_softcapped_lm_head_denoise_step_folds_to_the_epilogue_on_the_card`
+  (synthetic DG with `final_logit_softcapping = 30`, a 32-row canvas and a Q8_0
+  tied embedding: the step takes `native_gemm_warp_q8_0_n128_ag_softcap` with no
+  standalone `softcap`, and its logits are within 1e-6 relative of the fold-off
+  step), `a_softcapped_lm_head_emits_the_in_place_softcap_pair` (CPU: the graph
+  shape), `softcap_folds_an_in_place_pair_and_rejects_unsafe_shapes` and
+  `softcap_hatch_comes_from_the_config` (core fusion), the Feed attribution case
+  `an_in_place_fused_softcap_output_is_the_last_writers_with_the_units_bound`,
+  and the precision-token snapshot. The synthetic DG tolerance gate
+  (`gpu_seam_tolerance_synthetic_diffusion_gemma`, whose model has no
+  `final_logit_softcapping`) and the op-by-op canvas test still drive their
+  softcap-free fixtures (`u: None`), so they do not exercise the fold; the real
+  26B Q4_K_M `gpu_seam_tolerance_diffusion_gemma`
+  (`final_logit_softcapping = 30`) does, and is the pre-existing RADV failure
+  recorded in
+  [`diffusion-tolerance-case`](../backlog/diffusion-tolerance-case.md). The new
+  synthetic DG cases above do. **Portability:** the op is backend-agnostic
+  (`Op::SoftmaxLinear`, `check_softmax_linear`); the CPU executes the reference,
+  Vulkan lowers it to the wide FMA tile only where its route for the shape is
+  that tile (a coopmat device or another shape keeps the split pair — the runner
+  asks `Backend::sc_softmax_linear(rows, vocab, ne)`), and Metal refuses the op
+  in `check_supported_graph` and keeps the split pair. The `softcap` core
+  pattern is backend-agnostic too, and Metal keeps the split op; both Metal
+  ports are open in
+  [`metal-s4-fused-softmax-and-softcap`](../backlog/metal-s4-fused-softmax-and-softcap.md).
+  The statistics belong to the step whose logits the ping slot holds: any step
+  that writes no statistics (no reducer, or a backend without the stats outputs)
+  clears them, so a fused step whose previous step did not reduce, whose
+  previous step reduced at another sampler temperature, or that is handed
+  supplied or seeded logits (a full-length `Kept` seed after a reset or a failed
+  step, which the fused path has no host-side fallback for — such a block
+  restarts from a self-conditioning-off step) is refused with a message naming
+  the statistics.
 - **Code:** the next step's SC softmax uses the same temperature as this step's
   sampler (`prev_temp_inv = temp_inv` in `denoise_block`), so take S2's row
   `max` and `Z` and compute `exp(l·t − m) / Z` while S3's GEMM loads its
@@ -499,9 +542,12 @@ with the LM-head softcap epilogue open.
   reference must apply softcap where the card does.
 - **Verified by:** DG tolerance tests,
   `an_emulated_canvas_step_writes_what_the_card_wrote_op_by_op`, profile showing
-  no `softmax_dyn`/`softcap` dispatches.
+  no `softmax_dyn` dispatches and no `softcap` dispatch on the 48 denoise steps
+  (the 3 remaining calls are prefill rows the warp epilogue does not cover).
 - **Portability:** backend-agnostic graph change (a fused op or an epilogue flag
-  on `Op::Linear`); Metal adds the same epilogue to `linear_f16_cmm_ks`.
+  on `Op::Linear`); Vulkan folds the `softcap` where its warp-tile epilogue
+  build exists and Metal keeps the split op, its end of both S4 halves open in
+  [`metal-s4-fused-softmax-and-softcap`](../backlog/metal-s4-fused-softmax-and-softcap.md).
 
 ### S5 — MoE at ~16 rows per expert, with the Q8 quantize hoisted
 

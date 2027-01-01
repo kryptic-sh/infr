@@ -162,6 +162,7 @@ knobs! {
     "INFR_SEAM_REPLAY"     => "kernels.vulkan.replay",              Switch, Error, "1";
     "INFR_GPU_POS"         => "kernels.vulkan.gpu_pos",             Switch, Error, "1";
     "INFR_FUSE_ADD"        => "kernels.vulkan.fuse_add",            Switch, Error, "1";
+    "INFR_FUSE_SOFTCAP"    => "kernels.vulkan.fuse_softcap",        Switch, Error, "1";
 
     // ── kernels.vulkan — BDA chunk caps ──────────────────────────────────────
     "INFR_BDA_CHUNK_ELEMS" => "kernels.vulkan.bda_chunk_elems", Int, Error, "1024";

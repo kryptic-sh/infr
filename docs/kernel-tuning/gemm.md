@@ -467,6 +467,23 @@ were declined:
   DiffusionGemma that removes one 268 MB copy a step (571/568 µs measured) and
   leaves the f32 logits written once; over the whole run the dispatches fall
   68,213 → 68,163 (the 50 `copy_buffer` calls).
+- **Softcap epilogue fold (landed, `kernels.vulkan.fuse_softcap` /
+  `INFR_FUSE_SOFTCAP`, on by default):** the DiffusionGemma LM head's
+  `Linear(logits) → Softcap(x = logits, dst = logits)` pair folds into the
+  `native_gemm_warp_*_n128_ag_softcap` builds (`-DSOFTCAP` on the plain BM=64
+  A_GLOBAL n128 tile and its `_fa`/`_srow` twins: `cap · tanh(y / cap)` over the
+  stored tile). Other routes (wide, `_direct`, split-K, BM=16/32, float weights,
+  non-warp fallbacks, and the opt-in ternary formats) keep the split pair. ABBA
+  (`INFR_FUSE_SOFTCAP=0|1`, OFF/ON/ON/OFF, one release binary built before the
+  final-tree Q2_0/PQ2_0 predicate exclusion, which leaves the measured Q6_K
+  route and its shader unchanged) on the 26B Q4_K_M: in-step parallel
+  2837.1/2824.2 vs 2844.2/2842.0 t/s, gen128 29.6/29.4 vs 29.6/29.6 t/s, device
+  total 4.42/4.45 vs 4.41/4.41 s, dispatches 68,166 vs 68,116. Op rows: off
+  `native_gemm_warp_q6k_n128_ag` 361.3/364.5 ms over 50 calls (7.2–7.3 ms) plus
+  `softcap` 26.6/26.6 ms over 53 calls (502.0/501.3 µs); on
+  `native_gemm_warp_q6k_n128_ag_softcap` 371.1/371.9 ms over 50 calls (7.4 ms)
+  plus `softcap` 158.2/41.8 µs over the 3 remaining prefill calls. The epilogue
+  costs the GEMM ~0.15–0.2 ms/step and removes the 0.55 ms/step standalone pass.
 - **Wide BN=256 tile (declined):** `INFR_TUNE=gemm_warp.wide_tile=true`
   (`native_gemm_warp_q6k_ag`, BK=32) is slower on every LM-head row:
   `q6k_lm_head` 8122 → 10381 µs, `q6k_lm_head_k4096` 10034 → 16024,

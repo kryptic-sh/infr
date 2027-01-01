@@ -120,7 +120,7 @@ fn a_failed_recording_leaves_the_padded_destination_in_the_pool() {
         m,
         out_f,
         &mut pool,
-        |_, _| Err(crate::be("planted recording failure")),
+        |_, _| Err::<(), _>(crate::be("planted recording failure")),
     );
     let failed = failed.expect_err("the record closure's error comes back");
     assert!(

@@ -50,7 +50,7 @@ pub(super) fn padded_dst_direct(graph: &Graph, dst: &TensorId, m: usize, out_f: 
     clippy::too_many_arguments,
     reason = "where the padded scratch and the copy back go, the destination and its shape, and the dispatch to record"
 )]
-pub(in crate::adapter) fn with_padded_dst<F>(
+pub(in crate::adapter) fn with_padded_dst<F, R>(
     be_: &VulkanBackend,
     graph: &Graph,
     rec: &Recorder<'_>,
@@ -60,9 +60,9 @@ pub(in crate::adapter) fn with_padded_dst<F>(
     out_f: usize,
     pool: &mut ScratchPool,
     record: F,
-) -> Result<()>
+) -> Result<R>
 where
-    F: FnOnce(&mut ScratchPool, &dyn Buffer) -> Result<()>,
+    F: FnOnce(&mut ScratchPool, &dyn Buffer) -> Result<R>,
 {
     if padded_dst_direct(graph, dst, m, out_f) {
         return record(pool, y);

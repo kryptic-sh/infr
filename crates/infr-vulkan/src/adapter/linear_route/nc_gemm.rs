@@ -34,6 +34,7 @@ pub(in crate::adapter) fn nc_prefill_gemm(
         out_f,
         rec,
         memo_prev,
+        ..
     } = call;
     // The dp4a mmq arm's route is decided up front: the dense single-code tile is the one with
     // the `-DUSE_RES` residual epilogue, and a fused caller must fall back unfused before any

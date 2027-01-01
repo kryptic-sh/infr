@@ -1026,6 +1026,7 @@ fn execute_static_inner(
     let fused_add = plan.linear_add;
     let fused_add_rms_norm = plan.add_rms_norm;
     let fused_rmsnorm_act_quant = plan.rmsnorm_act_quant;
+    let fused_softcap = plan.softcap;
     let skip_op = plan.skip;
 
     // Transient buffers allocated inside the op loop (GEMM/attention/MoE scratch) must outlive the
@@ -1095,6 +1096,7 @@ fn execute_static_inner(
         fused_indexer_kv: &fused_indexer_kv,
         fused_rope_gain: &fused_rope_gain,
         fused_indexer_mask: &fused_indexer_mask,
+        fused_softcap: &fused_softcap,
         mode: &mode,
         live_kv_len: live_pos.map_or(0, kv_len_at),
         tap: &mut tap,
@@ -1171,6 +1173,7 @@ fn execute_static_inner(
                 || fused_rmsnorm_act_quant.contains_key(&op_idx)
                 || fused_moe_add.contains_key(&op_idx)
                 || fused_shared_expert_add.contains_key(&op_idx)
+                || fused_softcap.contains_key(&op_idx)
             {
                 covered_end = covered_end.max(op_idx + 1);
             }
@@ -1433,6 +1436,8 @@ pub(super) struct StaticLowering<'be, 'a> {
     pub(super) fused_indexer_kv: &'a HashMap<usize, infr_core::fusion::IndexerKvWrite>,
     pub(super) fused_rope_gain: &'a HashMap<usize, usize>,
     pub(super) fused_indexer_mask: &'a HashMap<usize, usize>,
+    /// `Linear` op indices with an absorbed in-place `Op::Softcap`.
+    pub(super) fused_softcap: &'a HashMap<usize, (TensorId, f32)>,
     mode: &'a RopeMode<'a>,
     live_kv_len: usize,
     tap: &'a mut Option<ForwardTap>,
@@ -1601,6 +1606,7 @@ impl<'be> StaticLowering<'be, '_> {
                 fused_indexer_kv: self.fused_indexer_kv,
                 fused_rope_gain: self.fused_rope_gain,
                 fused_indexer_mask: self.fused_indexer_mask,
+                fused_softcap: self.fused_softcap,
                 mode: self.mode,
                 live_kv_len: self.live_kv_len,
                 transient: self.transient,

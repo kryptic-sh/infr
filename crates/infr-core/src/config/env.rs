@@ -322,6 +322,7 @@ fn vulkan(get: Get, v: &mut PartialVulkanCfg) -> Result<(), ConfigError> {
     v.replay = switch(get, "INFR_SEAM_REPLAY")?;
     v.gpu_pos = switch(get, "INFR_GPU_POS")?;
     v.fuse_add = switch(get, "INFR_FUSE_ADD")?;
+    v.fuse_softcap = switch(get, "INFR_FUSE_SOFTCAP")?;
 
     // A cap below `MIN_BDA_CHUNK_SIZE` is refused like garbage.
     v.bda_chunk_elems = chunk_cap(get, "INFR_BDA_CHUNK_ELEMS")?;

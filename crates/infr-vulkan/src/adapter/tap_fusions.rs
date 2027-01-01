@@ -9,6 +9,7 @@ pub(in crate::adapter) struct TapFusions<'a> {
     pub(super) add: &'a HashMap<usize, (TensorId, TensorId)>,
     pub(super) add_rms_norm: &'a HashMap<usize, usize>,
     pub(super) rmsnorm_act_quant: &'a HashMap<usize, usize>,
+    pub(super) softcap: &'a HashMap<usize, (TensorId, f32)>,
     pub(super) moe_add: &'a HashMap<usize, FusedMoeAdd>,
     pub(super) shared_expert_add: &'a HashMap<usize, FusedMoeAdd>,
     pub(super) mla_kv: &'a HashMap<usize, infr_core::fusion::MlaKvNormRope>,
@@ -61,6 +62,7 @@ impl TapFusions<'_> {
         } else if self.add.contains_key(&op_idx)
             || self.moe_add.contains_key(&op_idx)
             || self.shared_expert_add.contains_key(&op_idx)
+            || self.softcap.contains_key(&op_idx)
         {
             (vec![op_idx, op_idx + 1], false)
         } else {
@@ -86,6 +88,7 @@ impl<'a> StaticLowering<'_, 'a> {
             add: self.fused_add,
             add_rms_norm: self.fused_add_rms_norm,
             rmsnorm_act_quant: self.fused_rmsnorm_act_quant,
+            softcap: self.fused_softcap,
             moe_add: self.fused_moe_add,
             shared_expert_add: self.fused_shared_expert_add,
             mla_kv: self.fused_mla_kv,

@@ -670,7 +670,7 @@ fn vulkan_resident_key_splits_construction_time_from_per_run_knobs() {
     type ConfigEdit = fn(&mut EngineConfig);
 
     // 1. Every audited per-run / dispatch-time knob must produce the exact same Vulkan key.
-    let per_run: [(&str, ConfigEdit); 16] = [
+    let per_run: [(&str, ConfigEdit); 17] = [
         ("device.ubatch", |c| {
             c.device.ubatch = Some(32);
             c.device.ubatch_specified = true;
@@ -701,6 +701,9 @@ fn vulkan_resident_key_splits_construction_time_from_per_run_knobs() {
         }),
         ("kernels.vulkan.fuse_add", |c| {
             c.kernels.vulkan.fuse_add = false;
+        }),
+        ("kernels.vulkan.fuse_softcap", |c| {
+            c.kernels.vulkan.fuse_softcap = false;
         }),
         ("kernels.vulkan.delta_strided", |c| {
             c.kernels.vulkan.delta_strided = true;

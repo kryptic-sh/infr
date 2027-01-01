@@ -221,6 +221,7 @@ pub fn plan_cpu_fusions(graph: &Graph) -> CpuFusionPlan {
                 rope_gain: true,
                 indexer_mask: true,
             },
+            softcap: None,
         },
     );
     for (i, (residual, dst)) in shared.linear_add {

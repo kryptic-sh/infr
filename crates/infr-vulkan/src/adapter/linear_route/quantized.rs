@@ -66,7 +66,7 @@ pub(in crate::adapter) fn quant_linear(
     call: QuantCall<'_, '_>,
     pool: &mut ScratchPool,
     mmv_memo: &mut Option<MmvMemo>,
-) -> Result<()> {
+) -> Result<bool> {
     let QuantCall {
         be_,
         graph,
@@ -109,10 +109,10 @@ pub(in crate::adapter) fn quant_linear(
     // decode int8-quantized. The int8 bands' own gates (an accelerated dot, a weight size
     // floor, an output width cutoff) likewise say nothing about what decode took.
     if kq_gemv_route(call, pool, mmv_memo)? {
-        return Ok(());
+        return Ok(false);
     }
     if q2_warp_route(call, pool, mmv_memo)? {
-        return Ok(());
+        return Ok(false);
     }
     // The multi-row GEMVs index the weight in u32 and are not chunked, so a weight past the
     // addressing cap leaves this tier for the chunked per-row GEMV (`mrow_arm` declines it).
@@ -129,7 +129,7 @@ pub(in crate::adapter) fn quant_linear(
     let nc_tier = NcTier::with_caps(be_, &route_caps);
     let mrow_tier = mrow_tier_of(nc_tier, graph, m);
     if mrow_route(call, mrow_tier, pool, mmv_memo)? {
-        return Ok(());
+        return Ok(false);
     }
     let gemm_ok = m > 1
         && !moe_verify_keep_float(be_.tuning(), graph, m)
@@ -215,7 +215,7 @@ pub(in crate::adapter) fn quant_linear(
         // whose own kernels declined the breaching weight above. A resident tiled GEMM past
         // that band stays loud.
         rec.linear_native_routed_at(dt, w.addr, w_off, xb, y, m, in_f, out_f);
-        return Ok(());
+        return Ok(false);
     }
     if tiled && crate::recorder::bda_weight_breaches(dt, in_f, out_f, vk) {
         return Err(be(format!(
@@ -226,7 +226,7 @@ pub(in crate::adapter) fn quant_linear(
         )));
     }
     if is_gemm {
-        coopmat_gemm(call, cm8_ok, pool, mmv_memo)?;
+        return coopmat_gemm(call, cm8_ok, pool, mmv_memo);
     } else if let Some(kind) = nc {
         // Non-coopmat prefill GEMM tier (see the NON-COOPMAT doc above), reading the weight by
         // address.
@@ -239,7 +239,7 @@ pub(in crate::adapter) fn quant_linear(
             "vulkan adapter: no Linear kernel reads a {dt:?} weight"
         )));
     }
-    Ok(())
+    Ok(false)
 }
 
 /// The K-quant GEMVs: `gemv.kq_warp`, on fp32 activations or, with `gemv.kq_warp_act = exp_int8`,

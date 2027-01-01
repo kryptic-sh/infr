@@ -248,6 +248,7 @@ fn construction_config(ec: &EngineConfig, on: ForcedOn) -> EngineConfig {
             key.kernels.vulkan.moe_sm_pool = def.kernels.vulkan.moe_sm_pool;
             key.kernels.vulkan.gpu_pos = def.kernels.vulkan.gpu_pos;
             key.kernels.vulkan.fuse_add = def.kernels.vulkan.fuse_add;
+            key.kernels.vulkan.fuse_softcap = def.kernels.vulkan.fuse_softcap;
             key.kernels.vulkan.delta_strided = def.kernels.vulkan.delta_strided;
             key.kernels.vulkan.vram_guard = def.kernels.vulkan.vram_guard;
             // Other backends' kernel configs never affect a Vulkan backend.

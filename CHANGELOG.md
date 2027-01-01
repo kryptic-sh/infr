@@ -1157,6 +1157,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **DiffusionGemma LM-head `softcap` folds into the warp-tile GEMM epilogue on
+  Vulkan** (`kernels.vulkan.fuse_softcap` / `INFR_FUSE_SOFTCAP`, default on): an
+  in-place `Softcap` on a `Linear`'s `dst` becomes one dispatch on the plain
+  BM=64 `A_GLOBAL` n128 route (`native_gemm_warp_*_n128_ag_softcap` twins);
+  other routes keep the split op. On the RX 7900 XTX the `softcap` row drops
+  from 503 µs a call (53 calls, 0.55 ms/step) to the epilogue's ~0.15–0.20
+  ms/step, whole-run device total 4.42/4.45 → 4.41/4.41 s, 50 fewer dispatches
+  (#224).
 - **Metal quantized split-K cooperative GEMM (`linear_*_cmm_ks`)** extended from
   `m < 16` to `m <= 64` (partial scratch `<= 1.25 MiB` via `TARGET_TGS=160` in
   `policy::quant_cmm_ksplit`, cap-gated at 128 threads) with `CMM_UNROLL` on

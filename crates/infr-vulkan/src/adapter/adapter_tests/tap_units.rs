@@ -30,6 +30,10 @@ fn with_fusions<R>(
                 rope_gain: true,
                 indexer_mask: true,
             },
+            softcap: Some(infr_core::fusion::SoftcapCfg {
+                weight_ok: &|_| true,
+                enabled: true,
+            }),
         },
     );
     let folds = exl3_linear::Exl3Folds::plan(g, fuse_had, true, &plan.add_rms_norm);
@@ -38,6 +42,7 @@ fn with_fusions<R>(
         add: &plan.linear_add,
         add_rms_norm: &plan.add_rms_norm,
         rmsnorm_act_quant: &plan.rmsnorm_act_quant,
+        softcap: &plan.softcap,
         moe_add: &fused_moe_add_map(&plan),
         shared_expert_add: &fused_shared_expert_add_map(&plan),
         mla_kv: &plan.mla_kv,
@@ -208,6 +213,31 @@ fn every_fused_dispatch_is_tapped_as_its_ops_and_what_it_writes() {
             },
         ],
         vec![o],
+    );
+
+    // Linear + in-place Softcap: one dispatch standing for both, writing the softcapped tensor.
+    let (x, w) = (f32s(&mut g), weight(&mut g, n * n, DType::F16));
+    let d = internal(&mut g, n, DType::F32);
+    unit(
+        &mut g,
+        vec![
+            Op::Linear {
+                x,
+                weight: w,
+                dst: d,
+                m: 1,
+                in_f: N,
+                out_f: N,
+                w_off: 0,
+            },
+            Op::Softcap {
+                x: d,
+                dst: d,
+                cap: 30.0,
+                n: N,
+            },
+        ],
+        vec![d],
     );
 
     // Add + RmsNorm keeps the residual.

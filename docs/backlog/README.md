@@ -139,7 +139,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [DeepSeek attention has one subgroup tier now; the occupancy arm is still missing](deepseek-mla-occupancy-arm.md)
 - [What is left of the dense projections at m = 256](dense-m256-left.md)
 - [Device-limit refusals are tested through overrides, not on such a device](device-limit-overrides-only.md)
-- [The DiffusionGemma LM-head softcap is still its own dispatch](dg-lmhead-softcap-epilogue.md)
 - [A shape rule for the BN=128 FMA-wide tile](dg-sc-embt-wide-tile-shape-rule.md)
 - [Dispatch-seam questions that were never measured](dispatch-seam-unknowns.md)
 - [Dma-buf sharing across Vulkan drivers: what is left](dmabuf-cross-driver.md)
@@ -303,6 +302,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Metal's prefill levers, in order, once a Mac can measure them](metal-prefill-levers.md)
 - [Metal: what the slice written without a Mac left](metal-replay-leftovers.md)
 - [Metal's notice for untimed replays awaits macOS CI execution](metal-replay-notice.md)
+- [Metal's S4 halves: the fused self-conditioning softmax and the LM-head softcap epilogue](metal-s4-fused-softmax-and-softcap.md)
 - [Measure what the MSL front end costs a real launch](metal-shader-front-end-cost.md)
 - [Metal shaders and tests: what the 2026-11-12 read left](metal-shader-read-leftovers.md)
 

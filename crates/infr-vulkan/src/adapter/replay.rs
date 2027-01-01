@@ -371,6 +371,7 @@ fn record_decode_replay(
     let fused_add = plan.linear_add;
     let fused_add_rms_norm = plan.add_rms_norm;
     let fused_rmsnorm_act_quant = plan.rmsnorm_act_quant;
+    let fused_softcap = plan.softcap;
     let fused_mla_kv = plan.mla_kv;
     let fused_indexer_kv = plan.indexer_kv;
     let fused_rope_gain = plan.rope_gain;
@@ -490,6 +491,7 @@ fn record_decode_replay(
                 add: &fused_add,
                 add_rms_norm: &fused_add_rms_norm,
                 rmsnorm_act_quant: &fused_rmsnorm_act_quant,
+                softcap: &fused_softcap,
                 moe_add: &fused_moe_add,
                 shared_expert_add: &fused_shared_expert_add,
                 mla_kv: &fused_mla_kv,
@@ -520,6 +522,7 @@ fn record_decode_replay(
                     fused_add: &fused_add,
                     fused_add_rms_norm: &fused_add_rms_norm,
                     fused_rmsnorm_act_quant: &fused_rmsnorm_act_quant,
+                    fused_softcap: &fused_softcap,
                     fused_moe_add: &fused_moe_add,
                     fused_shared_expert_add: &fused_shared_expert_add,
                     fused_mla_kv: &fused_mla_kv,

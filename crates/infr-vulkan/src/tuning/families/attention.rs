@@ -649,8 +649,8 @@ pub(super) const PARAMS: &[Param] = &[
               that memory, a workgroup for every 32 dims of a head, and scratch buffers packed to \
               the most chunks a token can count. Bit-identical on the Arc A750 under ANV (Mesa \
               26.3.3); another driver may fuse a multiply-add in one build and not the other",
-        rule: "false (its speed was measured on one card only; a row turns it on for discrete Xe1 \
-               under Mesa ANV, that card's class)",
+        rule: "false (its speed was measured on discrete Xe1 cards alone; a row turns it on for \
+               them under Mesa ANV)",
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.attn_combine_fast),
         set: |t, _, v| t.attn_combine_fast = v.flag(),

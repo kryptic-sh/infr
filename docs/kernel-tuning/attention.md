@@ -469,6 +469,32 @@ and `tg64` at depth 16,384 by under 1%
 depth 4,096, depth 32,768 and gemma-3 were not measured that way, so don't read
 a lead at depth from these cells. Prefill does not run this combine.
 
+On an Arc A770 16 GB (DG2, Linux `6.18.64-Unraid`, Mesa 26.2.4 ANV, `xe` KMD;
+`3abe5c0`, a commit on the contributor's fork, not in this repo, branch
+`measured/combine-fast-6` there), the same binary with
+`intel-xe1-discrete-decode-combine-fast` off and on
+(`--set kernels.vulkan.tuning.disable=intel-xe1-discrete-decode-combine-fast`),
+mean of the A1/A2 rounds of ABBA for the on arm (<0.1% variance there, none
+given for the off arm), `Q4_K_M` files, `tg64` t/s:
+
+| Model          | Shape         | off    | on     | on/off |
+| -------------- | ------------- | ------ | ------ | ------ |
+| Qwen3-1.7B     | `tg64@d4096`  | 122.35 | 127.37 | 1.041  |
+| Qwen3-1.7B     | `tg64@d16384` | 71.42  | 71.66  | 1.003  |
+| gemma-4-E2B-it | `tg64@d4096`  | 75.91  | 78.49  | 1.034  |
+| gemma-4-E2B-it | `tg64@d16384` | 52.35  | 53.57  | 1.023  |
+| gemma-3-1b-it  | `tg64@d4096`  | 136.29 | 135.24 | 0.992  |
+| gemma-3-1b-it  | `tg64@d16384` | 118.08 | 117.13 | 0.992  |
+
+gemma-3-1b-it loses 0.8% at both depths on the A770 (its two rounds agreed at
+117.13), while it gained 1.9% at depth 16,384 on the A750: that model goes
+different ways on the two cards.
+
+An earlier A770 run ([#208](https://github.com/kryptic-sh/infr/issues/208),
+`3c909d1`, a commit on the contributor's fork, not in this repo), off and on,
+agrees in direction: Qwen3-1.7B gained 2.4% at depth 16,384 and gemma-3-1b-it
+lost 1.4% there. No accuracy gate was reported for the A770.
+
 Earlier runs of the two decode cells, before `attn_combine.comp` was ported to
 native subgroup widths: `49270596e` against `5af77aff` (branch
 `measured/combine-fast-3`) gave 172.57 to 182.05 (1.055) and 119.28 to 122.00
@@ -502,12 +528,12 @@ on, off after one discarded run of each. A run has six repetitions (four from
 depth 16384), the first of them dropped for both tools; the two runs of an arm
 agree within 3%. What the restore does to llama.cpp's figures at depth holds
 here too, and on Qwen3-0.6B at depth 32768 it also has slow repetitions (39.1
-and 40.7 beside 45.7 to 46.2). Not measured: other cards. Accuracy, on
-`5af77aff` with the parameter on and off: `gpu_seam_tolerance_qwen3` and
-`gpu_seam_tolerance_gemma3` pass (18 and 24 cases of 32 decoded tokens, each
-also within its emulated bound), and so does `gpu_deep_tolerance_qwen3` at 8,192
-tokens (4 cases, against the f32 reference only). Every printed figure is the
-same on and off.
+and 40.7 beside 45.7 to 46.2). These older cells have no other card. Accuracy,
+on the A750 at `5af77aff` with the parameter on and off:
+`gpu_seam_tolerance_qwen3` and `gpu_seam_tolerance_gemma3` pass (18 and 24 cases
+of 32 decoded tokens, each also within its emulated bound), and so does
+`gpu_deep_tolerance_qwen3` at 8,192 tokens (4 cases, against the f32 reference
+only). Every printed figure is the same on and off.
 
 ### `attn_split.rows_x`
 

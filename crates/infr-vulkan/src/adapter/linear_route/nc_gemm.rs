@@ -343,9 +343,11 @@ fn wide_lo_form(t: &crate::tuning::Tuning, dt: infr_core::DType) -> crate::kerne
 /// Does the non-coopmat tier's dp4a GEMM take the wide, low-register `native_gemm_mmq_wide` tile
 /// (`gemm.mmq_wide`)? Requires `gemm.mmq_wide != off`, `m >= gemm.mmq_wide_min_m`, `in_f` aligned
 /// to 128 (`PQ2_0`, `Q1_0`, `PTQ1_0`), 256 (`TQ1_0`, `IQ4_XS`), or 64 (all other formats),
-/// `out_f % bn == 0`, `w_off` aligned to 256 (`Q4_K`, `Q6_K`, `TQ1_0`, `IQ4_XS`), 128 (`PQ2_0`,
-/// `Q1_0`, `PTQ1_0`), 64 (`Q2_0`, `PQ1_0`), or 32 (`Q5_0`, `Q5_1`, `Q8_0`, `Q4_0`, `IQ4_NL`,
-/// `MXFP4`), a compiled build for `(dt, tile, lo)`, and shared memory within the device's
+/// `out_f % bn == 0`, `w_off` aligned to 256 (`Q4_K`, `Q5_K`, `Q6_K`, `TQ1_0`, `IQ4_XS`,
+/// `IQ2_S`, `IQ3_S`), 128
+/// (`PQ2_0`, `Q1_0`, `PTQ1_0`), 64 (`Q2_0`, `PQ1_0`), or 32 (`Q5_0`, `Q5_1`, `Q8_0`, `Q4_0`,
+/// `Q4_1`, `IQ4_NL`, `MXFP4`), a compiled build for `(dt, tile, lo)`, and shared memory within
+/// the device's
 /// `max_shared_bytes`.
 #[expect(
     clippy::too_many_arguments,
@@ -367,6 +369,7 @@ pub(in crate::adapter) fn mmq_wide_ok(
     let lo = lo.then(|| wide_lo_form(t, dt));
     let w_align = match dt {
         infr_core::DType::Q4K
+        | infr_core::DType::Q5K
         | infr_core::DType::Q6K
         | infr_core::DType::Tq1_0
         | infr_core::DType::Iq4Xs

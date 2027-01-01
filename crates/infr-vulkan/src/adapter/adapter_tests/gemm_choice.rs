@@ -275,7 +275,7 @@ fn dp4a_kq_ok_gates_dtype_shape_and_rows() {
 fn mmq_wide_ok_gates_tile_min_m_dtype_shape_and_shared() {
     use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
     use infr_core::DType::{
-        Iq4Nl, Iq4Xs, Mxfp4, Pq2_0, Q2_0, Q4_0, Q4K, Q5_0, Q5_1, Q5K, Q6K, Q8_0,
+        Iq4Nl, Iq4Xs, Mxfp4, Pq2_0, Q2_0, Q2K, Q4_0, Q4K, Q5_0, Q5_1, Q5K, Q6K, Q8_0,
     };
     const SH32K: usize = 32 * 1024;
 
@@ -284,7 +284,7 @@ fn mmq_wide_ok_gates_tile_min_m_dtype_shape_and_shared() {
 
     let t64 = fixture_tuning_env("unknown", &[("INFR_TUNE", "gemm.mmq_wide=128x64")]);
     for dt in [
-        Q4K, Q6K, Q5_0, Q5_1, Q8_0, Q4_0, Iq4Nl, Iq4Xs, Mxfp4, Q2_0, Pq2_0,
+        Q4K, Q5K, Q6K, Q5_0, Q5_1, Q8_0, Q4_0, Iq4Nl, Iq4Xs, Mxfp4, Q2_0, Pq2_0,
     ] {
         for lo in [false, true] {
             assert!(mmq_wide_ok(&t64, SH32K, dt, lo, 65, 256, 64, 0));
@@ -292,7 +292,7 @@ fn mmq_wide_ok_gates_tile_min_m_dtype_shape_and_shared() {
         }
     }
     // Unsupported dtype, zero or unaligned k/n/w_off, and insufficient shared memory.
-    assert!(!mmq_wide_ok(&t64, SH32K, Q5K, false, 128, 256, 128, 0));
+    assert!(!mmq_wide_ok(&t64, SH32K, Q2K, false, 128, 256, 128, 0));
     assert!(!mmq_wide_ok(&t64, SH32K, Q4K, false, 128, 0, 128, 0));
     assert!(!mmq_wide_ok(&t64, SH32K, Q4K, false, 128, 256, 0, 0));
     assert!(!mmq_wide_ok(&t64, SH32K, Q8_0, false, 128, 96, 128, 0));
@@ -321,6 +321,16 @@ fn mmq_wide_ok_gates_tile_min_m_dtype_shape_and_shared() {
     assert!(mmq_wide_ok(&t64, SH32K, Pq2_0, true, 128, 1152, 64, 256));
     assert!(!mmq_wide_ok(&t64, SH32K, Pq2_0, false, 128, 1152, 64, 64));
     assert!(!mmq_wide_ok(&t64, SH32K, Pq2_0, true, 128, 192, 64, 0));
+    // Q5_K: its 256-element superblock gives it Q4_K's 64-element k and 256-element weight-offset
+    // alignment, and its 128x64 builds the same shared-memory sizes.
+    assert!(mmq_wide_ok(&t64, SH32K, Q5K, false, 128, 256, 128, 0));
+    assert!(mmq_wide_ok(&t64, SH32K, Q5K, true, 128, 256, 64, 256));
+    assert!(!mmq_wide_ok(&t64, SH32K, Q5K, false, 128, 256, 64, 128));
+    assert!(!mmq_wide_ok(&t64, SH32K, Q5K, false, 128, 512, 64, 192));
+    assert!(!mmq_wide_ok(&t64, SH32K, Q5K, false, 128, 96, 64, 0));
+    // Plain 128x64 (15,360 B) fits 16 KB, its split two-code build (24,576 B) does not.
+    assert!(mmq_wide_ok(&t64, 16 * 1024, Q5K, false, 128, 256, 128, 0));
+    assert!(!mmq_wide_ok(&t64, 16 * 1024, Q5K, true, 128, 256, 128, 0));
 
     let t128 = fixture_tuning_env(
         "unknown",
@@ -332,6 +342,8 @@ fn mmq_wide_ok_gates_tile_min_m_dtype_shape_and_shared() {
     // Tight shared-memory cap allows plain 128x128 (20,480 B) but rejects lo (29,696 B).
     assert!(mmq_wide_ok(&t128, 24 * 1024, Q4K, false, 128, 256, 128, 0));
     assert!(!mmq_wide_ok(&t128, 24 * 1024, Q4K, true, 128, 256, 128, 0));
+    assert!(mmq_wide_ok(&t128, SH32K, Q5K, true, 128, 256, 128, 256));
+    assert!(!mmq_wide_ok(&t128, 24 * 1024, Q5K, true, 128, 256, 128, 0));
     // The joint two-code build (`gemm.mmq_lo_joint`) stages half as much, so it fits where the
     // split one (24,576 B) does not; one code is not affected, and a format without a joint build
     // is held to its split one (22,016 B).
@@ -343,6 +355,9 @@ fn mmq_wide_ok_gates_tile_min_m_dtype_shape_and_shared() {
     assert!(!mmq_wide_ok(&t64, SH12K, Q4K, true, 128, 256, 128, 0));
     assert!(mmq_wide_ok(&joint, SH12K, Q4K, true, 128, 256, 128, 0));
     assert!(!mmq_wide_ok(&joint, SH12K, Q4K, false, 128, 256, 128, 0));
+    assert!(!mmq_wide_ok(&t64, SH12K, Q5K, true, 128, 256, 128, 0));
+    assert!(mmq_wide_ok(&joint, SH12K, Q5K, true, 128, 256, 128, 0));
+    assert!(!mmq_wide_ok(&joint, SH12K, Q5K, false, 128, 256, 128, 0));
     assert!(!mmq_wide_ok(&joint, SH12K, Q2_0, true, 128, 256, 128, 0));
     assert!(mmq_wide_ok(&joint, SH32K, Q2_0, true, 128, 256, 128, 0));
 }

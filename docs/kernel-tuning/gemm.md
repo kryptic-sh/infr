@@ -799,14 +799,14 @@ Picks how a dense `mmq` tile takes the two codes of `gemm.mmq_lo`. Off, each
 code has its own integer sum, conversion and scaled term. On, the tile sums
 `code1 * 254 + code2` as one integer and converts and scales it once
 (`-DACT_LO_JOINT`): the 64x64 tile in `Q4_K`, `Q6_K`, `Q5_0`, `Q5_1`, `Q8_0`,
-`Q4_1` and `Q5_K`, and `gemm.mmq_wide`'s `128x64` tile in `Q4_K`, `Q6_K`,
-`Q5_0`, `Q5_1` and `Q8_0`, which then stages one 32-element block at a time in
-about half the shared memory. `Q4_0` and `IQ4_XS` have a split `_lo` build only
-and keep it; other wide builds, the two-pass formats and `native_gemm_dp4a_kq`
-do not read it. The integer sum is exact; its conversion to `f32` is exact for
-`Q4_K`, `Q4_1`, `Q6_K` and `Q5_0` and rounds once for `Q5_K`, `Q5_1` and `Q8_0`.
-The last bits differ from the split form, so each form is bit-identical only
-between its own two tiles.
+`Q4_1` and `Q5_K`, and `gemm.mmq_wide`'s `128x64` tile in `Q4_K`, `Q5_K`,
+`Q6_K`, `Q5_0`, `Q5_1` and `Q8_0`, which then stages one 32-element block at a
+time in about half the shared memory. `Q4_0` and `IQ4_XS` have a split `_lo`
+build only and keep it; other wide builds, the two-pass formats and
+`native_gemm_dp4a_kq` do not read it. The integer sum is exact; its conversion
+to `f32` is exact for `Q4_K`, `Q4_1`, `Q6_K` and `Q5_0` and rounds once for
+`Q5_K`, `Q5_1` and `Q8_0`. The last bits differ from the split form, so each
+form is bit-identical only between its own two tiles.
 
 Measured on the Intel Arc A750 alone (Mesa ANV 26.3.3, Q4_K_M files; release
 builds of `530f74d28`, a commit on the contributor's fork, branch
@@ -863,12 +863,13 @@ codes). The floor of `64` was measured on Qwen3: `pp64` `139.3 t/s` on dp4a vs
   Xe1 under ANV.
 
 Selects the wide, register-cached, bank-conflict-free non-coopmat dp4a prefill
-MMQ GEMM (`native_gemm_mmq_wide`: `Q4_K`, `Q6_K`, `Q5_0`, `Q5_1`, `Q8_0`,
-`Q2_0`, `PQ2_0`, `Q1_0`, `PQ1_0`, `TQ1_0`, `PTQ1_0`, plain and `-DACT_LO`
-two-code alike) when `gemm.dp4a_kq` does not take the shape and
+MMQ GEMM (`native_gemm_mmq_wide`: `Q4_K`, `Q5_K`, `Q6_K`, `Q5_0`, `Q5_1`,
+`Q8_0`, `Q4_0`, `Q4_1`, `IQ4_NL`, `IQ4_XS`, `MXFP4`, `Q2_0`, `PQ2_0`, `Q1_0`,
+`PQ1_0`, `TQ1_0`, `PTQ1_0`, `IQ2_S`, `IQ3_S`, plain and `-DACT_LO` two-code
+alike) when `gemm.dp4a_kq` does not take the shape and
 `m >= gemm.mmq_wide_min_m`. Requires `in_f` a multiple of `64` (`128` for
 `PQ2_0`/`Q1_0`/`PTQ1_0`, `256` for `TQ1_0`), `out_f % bn == 0`, block-aligned
-weight offsets (`256` for `Q4_K`/`Q6_K`/`TQ1_0`, `128` for
+weight offsets (`256` for `Q4_K`/`Q5_K`/`Q6_K`/`TQ1_0`, `128` for
 `PQ2_0`/`Q1_0`/`PTQ1_0`, `64` for `Q2_0`/`PQ1_0`, `32` for
 `Q5_0`/`Q5_1`/`Q8_0`), and shared memory within the device's limit. On Arc A750,
 `Q4_K`, `Q6_K`, `Q5_0`, and `Q8_0` are measured; the others share the tile path

@@ -1180,6 +1180,8 @@ native_gemm_mmq_wide_q5_1_128x64_lo
 
 native_gemm_mmq_wide_q4k_128x128
 native_gemm_mmq_wide_q4k_128x128_lo
+native_gemm_mmq_wide_q5k_128x128
+native_gemm_mmq_wide_q5k_128x128_lo
   2 call unpackHalf2x16
   1 const BK_BLKS=2u
   1 const BLK=32u
@@ -1192,6 +1194,8 @@ native_gemm_mmq_wide_q4k_128x128_lo
 
 native_gemm_mmq_wide_q4k_128x64
 native_gemm_mmq_wide_q4k_128x64_lo
+native_gemm_mmq_wide_q5k_128x64
+native_gemm_mmq_wide_q5k_128x64_lo
   2 call unpackHalf2x16
   1 const BK_BLKS=2u
   1 const BLK=32u
@@ -1203,6 +1207,7 @@ native_gemm_mmq_wide_q4k_128x64_lo
   1 type int16_t
 
 native_gemm_mmq_wide_q4k_128x64_lo_joint
+native_gemm_mmq_wide_q5k_128x64_lo_joint
   2 call unpackHalf2x16
   1 const BK_BLKS=1u
   1 const BLK=32u

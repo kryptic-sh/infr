@@ -1,32 +1,32 @@
-# Q5_K has no `native_gemm_mmq_wide` tile: 18% of Qwen3.5-0.8B prefill on the Arc A770
+# Q5_K's new `native_gemm_mmq_wide` tiles have no Arc A770 timing cell
 
 2027-01-02.
 
 **Tag:** vulkan · perf · Intel
 
-`native_gemm_mmq_wide` (`gemm.mmq_wide`) covers `Q4_K`, `Q6_K`, `Q5_0`, `Q5_1`,
-`Q8_0` and the `Q2_0`/`Q1_0` family; `Q5_K` has no wide build, so a `Q5_K` dense
-`Linear` keeps the 64x64 `native_gemm_mmq_q5k` tile even where `gemm.mmq_wide`
-is on (it is by default on discrete Xe1, `128x64`).
+The code side of issue #246 is in: `native_gemm_mmq_wide` (`gemm.mmq_wide`) has
+a `Q5_K` arm, built as `native_gemm_mmq_wide_q5k_128x64`, `..._128x64_lo`,
+`..._128x64_lo_joint`, `..._128x128` and `..._128x128_lo`, selected beside
+`Q4_K`/`Q6_K` with `in_f % 64 == 0` and `w_off % 256 == 0`, and documented in
+`docs/kernel-tuning/gemm.md` (`gemm.mmq_wide`, `gemm.mmq_lo_joint`). A `Q5_K`
+dense `Linear` no longer keeps the 64x64 `native_gemm_mmq_q5k` tile where
+`gemm.mmq_wide` is on.
 
-Issue #246 (`@netkid4ever`, Arc A770 16 GB, Mesa 26.2.4 ANV, `main` `8990958`,
-`ubatch 1024`, `kv f16`, `-r 3`,
-`--set kernels.vulkan.tuning.disable=intel-xe1-discrete-gemm-mmq-lo` to expose
-the non-`_lo` kernels): on `Qwen3.5-0.8B-Q4_K_M` `pp2048` (`6433.0 t/s`, GPU
-`862.4 ms`) `native_gemm_mmq_q5k` + `_res` is `156.5 ms` with `216` dispatches,
-`18.1%` of the forward — the second-largest hotspot after `deltanet_seq`.
+What is left is the measurement on the card the report came from (no A770 or
+A750 on the dev host): `pp2048` on `Qwen3.5-0.8B-Q4_K_M` with the wide `Q5_K`
+tiles on and off, the prefill time of `native_gemm_mmq_wide_q5k_*` against the
+`156.5 ms` (`18.1%` of the forward) that `native_gemm_mmq_q5k` + `_res` took on
+`main` `8990958` with `gemm.mmq_wide` on, no `Q5_K` arm and
+`--set kernels.vulkan.tuning.disable=intel-xe1-discrete-gemm-mmq-lo`, and the
+`gemm.mmq_wide_min_m` sweep at `pp96`–`pp320` now that `Q5_K` takes the wide
+tile there. The shipped discrete Xe1 rows set `gemm.mmq_lo=true`, so the rerun
+measures the `_lo` kernels; to compare against the `156.5 ms` baseline the
+reporter either disables that row
+(`--set kernels.vulkan.tuning.disable=intel-xe1-discrete-gemm-mmq-lo`) or
+measures both. The `128x128` width is already known negative on discrete Xe1
+(`gemm.mmq_wide` stays `128x64` there).
 
-What it would take:
-
-- A `Q5_K` arm in `crates/infr-vulkan/shaders/native_gemm_mmq_wide.comp` and its
-  build set in `crates/infr-vulkan/build/shaders/gemm.rs` at `128x64`, with the
-  `-DACT_LO` two-code build and the `_lo_joint` variant the other formats carry.
-- Dispatch selection beside the other wide formats, and the format list in
-  `docs/kernel-tuning/gemm.md` (`gemm.mmq_wide`) updated with it.
-- Parity against the `native_gemm_mmq_q5k` path; the perf cell on the A770 is
-  the reporter's to run (no A770 or A750 on the dev host).
-
-Evidence: issue #246 table 1;
-
-Related: `mmq_wide`'s `128x128` width is already known negative on discrete Xe1,
-and the `64x64` `Q5_K` `mmq_lo`/`joint` builds already exist.
+Evidence: issue #246 table 1 (`@netkid4ever`, Arc A770 16 GB, Mesa 26.2.4 ANV,
+`ubatch 1024`, `kv f16`, `-r 3`); `Q5_K` parity against `native_gemm_mmq_q5k` in
+`mmq_wide_matches_mmq_and_decomposition_across_all_builds`, and the adapter
+routing in `mmq_lo_joint_picks_the_joint_builds_through_the_adapter`.

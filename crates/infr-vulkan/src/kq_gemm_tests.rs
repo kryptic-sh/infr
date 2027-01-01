@@ -2535,19 +2535,21 @@ mod tests {
         (got_plain, got_lo)
     }
 
-    /// All 28 SPIR-Vs of the wide, low-register non-coopmat dp4a prefill MMQ GEMM
-    /// (`native_gemm_mmq_wide.comp`: Q4_K, Q6_K, Q5_0, Q5_1, Q8_0, Q2_0, PQ2_0 × 128x64, 128x128
-    /// × plain, `-DACT_LO`) verified against BOTH the existing 64×64 `matmul_mmq_at` /
-    /// `matmul_mmq_lo_at` (two-pass `matmul_mmq_at` + `add_scaled` for Q2_0/PQ2_0, which have no
-    /// 64×64 `-DACT_LO` build) AND the exact host f64 decomposition across `m = 70, 128, 192`
-    /// (including `mpad < ceil(m/128)*128` at `m = 192`), `k = 64, 256, 512, 1152` (`k >= 128` for
-    /// PQ2_0), `n = 128, 256`, and non-zero `w_base` (`256` for Q4_K/Q6_K — exercising Q6_K's odd
-    /// 210 B block funnel; `128` and `256` for PQ2_0 — exercising odd and even 34 B block offsets;
-    /// `64` and `128` for Q2_0 — exercising odd and even 18 B block offsets; and `32` for
-    /// Q5_0/Q5_1/Q8_0 — exercising odd 2-byte block alignment on Q5_0/Q8_0 and 24-byte blocks on
-    /// Q5_1). Wide against 64×64, and each of the two against f64, are held to the bounds. Also
-    /// verifies bitwise identity against 64×64 MMQ plain (and fused `-DACT_LO` where one exists),
-    /// except on AMD's proprietary driver, and that rows `m..mpad` in `c` stay untouched.
+    /// The wide, low-register non-coopmat dp4a prefill MMQ GEMM SPIR-V
+    /// (`native_gemm_mmq_wide.comp`) for Q4_K, Q5_K, Q6_K, Q5_0, Q5_1, Q8_0, Q4_0, IQ4_NL,
+    /// IQ4_XS, MXFP4, Q2_0 and PQ2_0 — both tiles (`128x64`, `128x128`) in plain and `-DACT_LO`
+    /// form — verified against BOTH the
+    /// existing 64×64 `matmul_mmq_at` / `matmul_mmq_lo_at` (two-pass `matmul_mmq_at` + `add_scaled`
+    /// for Q2_0/PQ2_0, which have no 64×64 `-DACT_LO` build) AND the exact host f64 decomposition
+    /// across `m = 70, 128, 192` (including `mpad < ceil(m/128)*128` at `m = 192`), `k = 64, 256,
+    /// 512, 1152` (`k >= 128` for PQ2_0), `n = 128, 256`, and non-zero `w_base` (`256` for
+    /// Q4_K/Q5_K/Q6_K — exercising Q6_K's odd 210 B block funnel; `128` and `256` for PQ2_0 —
+    /// exercising odd and even 34 B block offsets; `64` and `128` for Q2_0 — exercising odd and
+    /// even 18 B block offsets; and `32` for Q5_0/Q5_1/Q8_0 — exercising odd 2-byte block
+    /// alignment on Q5_0/Q8_0 and 24-byte blocks on Q5_1). Wide against 64×64, and each of the two
+    /// against f64, are held to the bounds. Also verifies bitwise identity against 64×64 MMQ plain
+    /// (and fused `-DACT_LO` where one exists), except on AMD's proprietary driver, and that rows
+    /// `m..mpad` in `c` stay untouched.
     #[test]
     #[ignore = "requires a Vulkan GPU with int8 dot"]
     fn mmq_wide_matches_mmq_and_decomposition_across_all_builds() {
@@ -2609,6 +2611,7 @@ mod tests {
 
             for dt in [
                 DType::Q4K,
+                DType::Q5K,
                 DType::Q6K,
                 DType::Q5_0,
                 DType::Q5_1,
@@ -2627,7 +2630,7 @@ mod tests {
                     continue;
                 }
                 let blk_align = match dt {
-                    DType::Q4K | DType::Q6K | DType::Iq4Xs => 256,
+                    DType::Q4K | DType::Q5K | DType::Q6K | DType::Iq4Xs => 256,
                     DType::Pq2_0 => 128,
                     DType::Q2_0 => 64,
                     _ => 32,
@@ -2791,7 +2794,7 @@ mod tests {
         }
         assert_eq!(
             compared,
-            5 * shapes.len(),
+            6 * shapes.len(),
             "every joint build meets its 64x64 twin on every shape"
         );
     }

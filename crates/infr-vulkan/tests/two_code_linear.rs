@@ -216,7 +216,13 @@ fn mmq_lo_joint_picks_the_joint_builds_through_the_adapter() {
             "true",
             "native_gemm_mmq_wide_q8_0_128x64_lo_joint",
         ),
-        (DType::Q5K, "128x64", "true", "native_gemm_mmq_q5k_lo_joint"),
+        (DType::Q5K, "off", "true", "native_gemm_mmq_q5k_lo_joint"),
+        (
+            DType::Q5K,
+            "128x64",
+            "true",
+            "native_gemm_mmq_wide_q5k_128x64_lo_joint",
+        ),
         (
             DType::Q2_0,
             "128x64",

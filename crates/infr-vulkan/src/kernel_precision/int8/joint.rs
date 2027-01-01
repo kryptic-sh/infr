@@ -67,8 +67,9 @@ const STEMS: [(DType, &str); 7] = [
 ];
 
 /// The formats of the 128×64 tile's joint builds, and their stems.
-const WIDE_STEMS: [(DType, &str); 5] = [
+const WIDE_STEMS: [(DType, &str); 6] = [
     (DType::Q4K, "native_gemm_mmq_wide_q4k_128x64_lo_joint"),
+    (DType::Q5K, "native_gemm_mmq_wide_q5k_128x64_lo_joint"),
     (DType::Q6K, "native_gemm_mmq_wide_q6k_128x64_lo_joint"),
     (DType::Q5_0, "native_gemm_mmq_wide_q5_0_128x64_lo_joint"),
     (DType::Q5_1, "native_gemm_mmq_wide_q5_1_128x64_lo_joint"),

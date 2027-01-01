@@ -997,9 +997,10 @@ pub(super) const INT8: &[Entry] = &[
         ],
     ),
     // Wide, low-register, barrier-amortized non-coopmat dp4a prefill MMQ GEMM
-    // (`native_gemm_mmq_wide.comp`; `gemm.mmq_wide`): 7 formats x 2 widths (128x64, 128x128)
-    // x 2 modes (plain, -DACT_LO), and `gemm.mmq_lo_joint`'s -DACT_LO_JOINT builds of the 128x64
-    // two-code tile. Resident BDA only.
+    // (`native_gemm_mmq_wide.comp`; `gemm.mmq_wide`): the formats it covers are the arm list in
+    // that shader, each at both widths (128x64, 128x128) and both modes (plain, -DACT_LO), plus
+    // `gemm.mmq_lo_joint`'s -DACT_LO_JOINT builds of the 128x64 two-code tile for the formats its
+    // ACT_LO_JOINT gate admits. Resident BDA only.
     (
         "native_gemm_mmq_wide",
         "native_gemm_mmq_wide_q4k_128x64",
@@ -1049,6 +1050,31 @@ pub(super) const INT8: &[Entry] = &[
         "native_gemm_mmq_wide",
         "native_gemm_mmq_wide_q6k_128x128_lo",
         &["-DFMT_Q6K", "-DBN_TILE=128", "-DACT_LO"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_q5k_128x64",
+        &["-DFMT_Q5K", "-DBN_TILE=64"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_q5k_128x64_lo",
+        &["-DFMT_Q5K", "-DBN_TILE=64", "-DACT_LO"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_q5k_128x64_lo_joint",
+        &["-DFMT_Q5K", "-DBN_TILE=64", "-DACT_LO", "-DACT_LO_JOINT"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_q5k_128x128",
+        &["-DFMT_Q5K", "-DBN_TILE=128"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_q5k_128x128_lo",
+        &["-DFMT_Q5K", "-DBN_TILE=128", "-DACT_LO"],
     ),
     (
         "native_gemm_mmq_wide",

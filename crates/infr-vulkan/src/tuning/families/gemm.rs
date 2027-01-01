@@ -498,8 +498,8 @@ pub(super) const PARAMS: &[Param] = &[
         doc: "where gemm.mmq_lo runs a dense mmq tile on two int8 codes per activation, sum both \
               codes as one integer (code1 * 254 + code2) and convert and scale it once, instead of \
               adding a scaled term per code: the 64x64 tile in Q4_K, Q6_K, Q5_0, Q5_1, Q8_0, \
-              Q4_1 and Q5_K, gemm.mmq_wide's 128x64 tile in Q4_K, Q6_K, Q5_0, Q5_1 and Q8_0; \
-              formats without a joint build keep the split form",
+              Q4_1 and Q5_K, gemm.mmq_wide's 128x64 tile in Q4_K, Q5_K, Q6_K, Q5_0, Q5_1 and \
+              Q8_0; formats without a joint build keep the split form",
         rule: "false: rounds differently from the two-term form, and is measured on the Intel Arc \
                A750 alone (docs/kernel-tuning.md)",
         default: |_, _| Value::Bool(false),
@@ -513,9 +513,9 @@ pub(super) const PARAMS: &[Param] = &[
         ty: Ty::Choice(crate::kernels::MmqWideTile::NAMES),
         axis: Axis::None,
         doc: "wide, low-register, barrier-amortized non-coopmat dp4a prefill MMQ GEMM tile \
-              (native_gemm_mmq_wide: Q4_K, Q6_K, Q5_0, Q5_1, Q8_0, Q4_0, IQ4_NL, IQ4_XS, MXFP4, \
-              Q2_0, PQ2_0, Q1_0, PQ1_0, TQ1_0, PTQ1_0, plain and two-code); off keeps the 64x64 \
-              mmq tile",
+              (native_gemm_mmq_wide: Q4_K, Q5_K, Q6_K, Q5_0, Q5_1, Q8_0, Q4_0, Q4_1, IQ4_NL, \
+              IQ4_XS, MXFP4, Q2_0, PQ2_0, Q1_0, PQ1_0, TQ1_0, PTQ1_0, IQ2_S, IQ3_S, plain and \
+              two-code); off keeps the 64x64 mmq tile",
         rule: "off (rows set 128x64 on integrated Intel Xe1 under Mesa ANV via \
                intel-xe-lp-anv-integrated-gemm-mmq-wide, on discrete Intel Xe1 under Mesa ANV \
                via intel-xe1-discrete-gemm-mmq-wide, on integrated AMD RDNA2 under \

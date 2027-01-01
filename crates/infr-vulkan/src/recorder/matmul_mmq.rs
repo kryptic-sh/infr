@@ -366,6 +366,7 @@ impl<'a> Recorder<'a> {
         let bn = tile.bn().expect("enabled tile has bn");
         let w_align = match dtype {
             infr_core::DType::Q4K
+            | infr_core::DType::Q5K
             | infr_core::DType::Q6K
             | infr_core::DType::Tq1_0
             | infr_core::DType::Iq4Xs
@@ -391,7 +392,10 @@ impl<'a> Recorder<'a> {
         let [qa, dact, sact] = codes;
         let has_sact = matches!(
             dtype,
-            infr_core::DType::Q4K | infr_core::DType::Q5_1 | infr_core::DType::Q4_1
+            infr_core::DType::Q4K
+                | infr_core::DType::Q5K
+                | infr_core::DType::Q5_1
+                | infr_core::DType::Q4_1
         );
         let mut bufs = Vec::with_capacity(6);
         bufs.push(Self::vkb(qa));

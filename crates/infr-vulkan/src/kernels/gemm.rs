@@ -930,7 +930,7 @@ pub enum LoForm {
 /// SPIR-V for the wide non-coopmat dp4a prefill MMQ GEMM (`native_gemm_mmq_wide.comp`):
 /// `(kernel cache name, spv)` for `(dtype, tile, lo)`, or `None` when `tile == Off` or there is no
 /// such build. `lo` is `None` for one code per activation; [`LoForm::Joint`] is built for
-/// `Tile128x64` in Q4_K, Q6_K, Q5_0, Q5_1 and Q8_0.
+/// `Tile128x64` in Q4_K, Q5_K, Q6_K, Q5_0, Q5_1 and Q8_0.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn native_gemm_mmq_wide_spv(
     dtype: infr_core::DType,
@@ -956,6 +956,10 @@ pub fn native_gemm_mmq_wide_spv(
         (Q6K, Tile128x64, Some(Split)) => spv!("native_gemm_mmq_wide_q6k_128x64_lo"),
         (Q6K, Tile128x128, None) => spv!("native_gemm_mmq_wide_q6k_128x128"),
         (Q6K, Tile128x128, Some(Split)) => spv!("native_gemm_mmq_wide_q6k_128x128_lo"),
+        (Q5K, Tile128x64, None) => spv!("native_gemm_mmq_wide_q5k_128x64"),
+        (Q5K, Tile128x64, Some(Split)) => spv!("native_gemm_mmq_wide_q5k_128x64_lo"),
+        (Q5K, Tile128x128, None) => spv!("native_gemm_mmq_wide_q5k_128x128"),
+        (Q5K, Tile128x128, Some(Split)) => spv!("native_gemm_mmq_wide_q5k_128x128_lo"),
         (Q5_0, Tile128x64, None) => spv!("native_gemm_mmq_wide_q5_0_128x64"),
         (Q5_0, Tile128x64, Some(Split)) => spv!("native_gemm_mmq_wide_q5_0_128x64_lo"),
         (Q5_0, Tile128x128, None) => spv!("native_gemm_mmq_wide_q5_0_128x128"),
@@ -1021,6 +1025,7 @@ pub fn native_gemm_mmq_wide_spv(
         (Iq3S, Tile128x128, None) => spv!("native_gemm_mmq_wide_iq3_s_128x128"),
         (Iq3S, Tile128x128, Some(Split)) => spv!("native_gemm_mmq_wide_iq3_s_128x128_lo"),
         (Q4K, Tile128x64, Some(Joint)) => spv!("native_gemm_mmq_wide_q4k_128x64_lo_joint"),
+        (Q5K, Tile128x64, Some(Joint)) => spv!("native_gemm_mmq_wide_q5k_128x64_lo_joint"),
         (Q6K, Tile128x64, Some(Joint)) => spv!("native_gemm_mmq_wide_q6k_128x64_lo_joint"),
         (Q5_0, Tile128x64, Some(Joint)) => spv!("native_gemm_mmq_wide_q5_0_128x64_lo_joint"),
         (Q5_1, Tile128x64, Some(Joint)) => spv!("native_gemm_mmq_wide_q5_1_128x64_lo_joint"),
@@ -1047,7 +1052,10 @@ pub fn mmq_wide_shared_bytes(
         words += bm * act_words_per_row; // As2_4
     }
     match dtype {
-        infr_core::DType::Q4K | infr_core::DType::Q5_1 | infr_core::DType::Q4_1 => {
+        infr_core::DType::Q4K
+        | infr_core::DType::Q5K
+        | infr_core::DType::Q5_1
+        | infr_core::DType::Q4_1 => {
             words += bm * bk_blks + 2 * bn * bk_blks; // Asum, Bdl, Bmm
             if lo == Some(LoForm::Split) {
                 words += bm * bk_blks; // Alo

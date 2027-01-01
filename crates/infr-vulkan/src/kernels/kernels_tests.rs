@@ -918,12 +918,12 @@ fn mmq_wide_shared_matches_shader() {
         "native_gemm_mmq_wide.comp declares unexpected shared memory"
     );
     use infr_core::DType::{
-        Iq4Nl, Iq4Xs, Mxfp4, Pq1_0, Pq2_0, Ptq1_0, Q1_0, Q2_0, Q4_0, Q4K, Q5_0, Q5_1, Q6K, Q8_0,
-        Tq1_0,
+        Iq4Nl, Iq4Xs, Mxfp4, Pq1_0, Pq2_0, Ptq1_0, Q1_0, Q2_0, Q4_0, Q4K, Q5_0, Q5_1, Q5K, Q6K,
+        Q8_0, Tq1_0,
     };
     for dt in [
-        Q4K, Q6K, Q5_0, Q5_1, Q8_0, Q4_0, Iq4Nl, Iq4Xs, Mxfp4, Q2_0, Pq2_0, Q1_0, Pq1_0, Tq1_0,
-        Ptq1_0,
+        Q4K, Q5K, Q6K, Q5_0, Q5_1, Q8_0, Q4_0, Iq4Nl, Iq4Xs, Mxfp4, Q2_0, Pq2_0, Q1_0, Pq1_0,
+        Tq1_0, Ptq1_0,
     ] {
         assert_eq!(mmq_wide_shared_bytes(dt, MmqWideTile::Off, None), 0);
         for tile in [MmqWideTile::Tile128x64, MmqWideTile::Tile128x128] {
@@ -937,7 +937,7 @@ fn mmq_wide_shared_matches_shader() {
             }
         }
     }
-    for dt in [Q4K, Q5_1] {
+    for dt in [Q4K, Q5K, Q5_1] {
         assert_eq!(
             mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, None),
             15_360

@@ -1169,6 +1169,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Metal `DEC16_Q5_0`/`Q5_1`/`Q4_0`/`Q4_1` decode:** replaced the `bi & 1u`
+  branch and `hi4` ternary with branch-free shifts, unrolled the 8-iteration
+  loop, and folded the `-16`/`-8` offset into a single exact f32 FMA (only the
+  sign of zero can differ; `gemma-3-1b-it-Q4_K_M` on M3 Pro: `linear_q5_0_cmm`
+  `-8.3%`, `pp512@d0` `+5.1%`, `pp2048@d0` `+4.8%`, `pp512@d4096` `+4.7%`,
+  `pp512@d16384` `+3.7%`, `pp512@d32768` `+3.2%` by medians; decode flat)
+  (#250).
 - **Metal DeltaNet tiles four value columns per simdgroup**: the
   `deltanet_f32_t` and `deltanet_norm_f32_t` kernels now hold 4 value columns
   (`float4`) per simdgroup and index keys as `j * 32 + lane` for coalesced

@@ -342,7 +342,7 @@ makes a command buffer fail.
   `TQ2_0`/`Q1_0`/`PQ1_0`/`TQ1_0`/`PTQ1_0`, `F16`, and `BF16`);
   `moe_ffn_on_device` lifts `fused_gate_up` (Gemma 4 MoE, DiffusionGemma,
   `gpt-oss` — see
-  [`metal-diffusion-gemma-unvalidated`](../backlog/metal-diffusion-gemma-unvalidated.md)),
+  [`metal-diffusion-gemma-unvalidated`](../backlog/metal-dg-small-mac-untested.md)),
   `ungated` (`nemotron_h_moe`), `weight_before` (`llama4`), `down_scale`,
   non-256-multiple `ne`/`n_ff_exp` (per-format block alignment with bounds
   guards), `router_ne != ne`, and `n_used > 16`; and `policy.rs` + `exec/moe.rs`
@@ -432,8 +432,8 @@ makes a command buffer fail.
 
 ## Blocked on a Mac
 
-Listed, not sliced; each needs numbers or hardware a runner cannot give. The
-M3 Pro standard sweep landed in
+Listed, not sliced; each needs numbers or hardware a runner cannot give. The M3
+Pro standard sweep landed in
 [`apple-m3-pro-metal.md`](../perf/devices/apple-m3-pro-metal.md) (leaving
 [`metal-perf-sweep`](../backlog/metal-perf-sweep.md) for `Q2_K` and `Q3_K`
 `kernels.metal.kquant_native` on and off); next are

@@ -18,7 +18,7 @@ the host transpose (`build_sc_embt`, 0.99–1.01 s on the 26B — the same 0.9�
 [#224](https://github.com/kryptic-sh/infr/issues/224) reports) and the host
 canvas gather in `canvas_inputs`. That is correct and slow, not wrong; no MSL
 kernel exists and none has run on an Apple GPU
-([metal-diffusion-gemma-unvalidated](metal-diffusion-gemma-unvalidated.md)).
+([metal-diffusion-gemma-unvalidated](metal-dg-small-mac-untested.md)).
 
 Open:
 

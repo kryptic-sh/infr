@@ -22,7 +22,7 @@ GB) since 2026-12-30, from the reporter of issue
 at `63cba91` gave `pp1` 53.5 t/s, `gen128` 5.5 t/s, 48 steps, in-step parallel
 528.3 t/s and a device total of 26.4 s over 60,803 dispatches. A Mac that only
 just holds the model is untested:
-[`metal-diffusion-gemma-unvalidated`](../backlog/metal-diffusion-gemma-unvalidated.md).
+[`metal-diffusion-gemma-unvalidated`](../backlog/metal-dg-small-mac-untested.md).
 
 Block text-diffusion MoE on a **Gemma-4 backbone**. Reference implementation:
 llama.cpp PR #24423 (the author's checkout of the fork,
@@ -510,7 +510,7 @@ tests, `kernel_names`) run in the macOS CI job
 (`cargo test -p infr-metal -- --include-ignored`). The real-model runs are the
 M3 Max benches on `#224`; what they leave open (a Mac that only just holds the
 model) is in
-[`metal-diffusion-gemma-unvalidated`](../backlog/metal-diffusion-gemma-unvalidated.md).
+[`metal-diffusion-gemma-unvalidated`](../backlog/metal-dg-small-mac-untested.md).
 
 ## Oracle reference outputs (CPU, greedy `-s 42 --temp 0`, captured 2026-07-05)
 

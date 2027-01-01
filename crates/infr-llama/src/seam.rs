@@ -62,7 +62,7 @@ pub use runner::{
 };
 pub(crate) use runner::{generate_dense_backend, is_norm_weight, widen_to_f32_bytes};
 pub use sc::{DenoiseOutcome, EbReduced};
-pub(crate) use sc::{DenoiseReq, ScLogits};
+pub(crate) use sc::{DenoiseReq, DeviceStepReq, ScLogits};
 pub(crate) use weights::{BoundWeights, SeamKv};
 
 #[cfg(all(test, vulkan_backend))]

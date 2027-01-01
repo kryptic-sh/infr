@@ -16,6 +16,7 @@ pub(super) fn create_logical_device(
     let Features {
         has_int16,
         has_int64,
+        has_float64,
         has_ext_sem,
         host_query_reset,
         has_16bit_storage,
@@ -90,7 +91,8 @@ pub(super) fn create_logical_device(
     // slot for it).
     let core_features = vk::PhysicalDeviceFeatures::default()
         .shader_int16(has_int16)
-        .shader_int64(has_int64);
+        .shader_int64(has_int64)
+        .shader_float64(has_float64);
     let mut device_ci = vk::DeviceCreateInfo::default()
         .queue_create_infos(std::slice::from_ref(&queue_ci))
         .enabled_extension_names(ext_ptrs)

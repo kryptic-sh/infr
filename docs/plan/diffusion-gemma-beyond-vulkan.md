@@ -695,6 +695,99 @@ with the LM-head softcap epilogue open.
 
 ### S9 — A device-resident step loop
 
+- **Status: implemented experimental, off by default (measured 2026-12-31 on the
+  RX 7900 XTX, RADV Mesa 26.3.3, #224), behind `kernels.exp_device_step_loop`
+  (`INFR_EXP_DEVICE_STEP_LOOP`); no tuning-table row selects it.** The
+  acceptance, the renoise choice, the canvas update and the stop test run in one
+  256-thread workgroup (`dg_canvas_step.comp` behind `Backend::canvas_step`,
+  asked for by `Backend::device_canvas_step(rows)` — Vulkan where the device has
+  `shaderFloat64`), and the step loop enqueues step `s + 1` before the host
+  reads step `s`'s stop flag, discarding the speculative step on a stop. It is
+  **not on by default**: the measured net is ~0 on a full-schedule bench and
+  negative on a block that stops early.
+  - **What was added.** `infr_core::eb_step` is the step's reference — the
+    `total_cmp` entropy order with ties by position, `accept_by_entropy_bound`'s
+    f64 sum in the host's own `(cum + e) - e <= bound` sequence, the f32 mean
+    entropy in index order and the stability/confidence stop — and its
+    `canvas_step` is what the host loop (`denoise_block`) now runs (the two host
+    helpers moved there). The CPU backend's `canvas_step` runs that reference
+    over the bound buffers, so an emulated session executes the device loop's
+    buffers. Vulkan runs `dg_canvas_step.comp`: one workgroup, a bitonic sort of
+    the `(total_cmp key, position)` pairs in shared memory (padding last),
+    thread 0 the sequential f64 bound scan, then the renoise/canvas/accept
+    writes across the rows. `SeamKv::eb_bufs` gained ping-pong pairs (`argmax`,
+    `accepted`, `state`, `canvas` ids) and the per-step `renoise` upload; the
+    denoise forward binds `tok_ids` to `canvas[step % 2]` and dispatches
+    `Backend::canvas_step` after the forward (its own submit, 0.03 ms), and the
+    host reads only the step's state words and argmax canvas. On a stop or an
+    abort between steps the loop discards the speculative step exactly as the
+    host loop's own order does — the completed step's stop is honoured before
+    the abort latch is polled, so a stop and an abort at the same boundary are
+    the host's natural stop — restoring the generator snapshot (`Rng::restore`),
+    the ping slot and the sampler statistics, and returning the state of the
+    executed steps only (`DeviceBlockResult::rng_state`), which `denoise_block`
+    restores into the caller's generator. `device_step_loop` gates all of it —
+    the knob, the device session start and dense SC,
+    `Backend::device_canvas_step` — so Metal, a Vulkan device without f64, the
+    multi-GPU wrappers and the emulated host arm keep the host loop.
+  - **RADV's f64 NaN comparison:** the kernel's ordered compare answered true
+    for a NaN entropy, accepting the row the reference rejects
+    (`dg_canvas_step_matches_the_reference` caught it). The kernel now tests the
+    f32 inputs for NaN/inf and a NaN/`-inf`/`+inf` bound, the host's ordered
+    semantics; recorded in [`known-issues.md`](../known-issues.md) ("RADV
+    accepts a NaN in an ordered double comparison").
+  - **Measured — full-schedule bench**
+    (`INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 INFR_PROF_STAGES=1 infr bench --dev Vulkan0 unsloth/diffusiongemma-26B-A4B-it-GGUF -p 0 -n 128 -r 1`,
+    ABBA ON/OFF/OFF/ON, ON a build of this tree with the device loop active and
+    OFF the same tree with `device_step_loop` forced off — both built before the
+    knob made the default off; `INFR_EXP_DEVICE_STEP_LOOP=1` re-arms the same
+    loop in the shipped binary, checked by the 48 `dg_canvas_step` dispatches
+    appearing in its op profile): gen128 29.2 t/s in all four arms, in-step
+    parallel 2803.4/2801.7 ON against 2799.0/2800.3 OFF, whole-run device total
+    4.47/4.47 against 4.48/4.48 s, dispatches 68,214 against 68,166 (48
+    `dg_canvas_step`, one per step, 0.03 ms a call), steady wall per step
+    91.85/91.86 against 91.95/91.90 ms, whole-step device time 88.90/89.16
+    against 89.29/89.21 ms (the wall-minus-device gap ~2.7–2.9 ms/step in both
+    arms), `dl` 0.000 s in every arm (the device loop's own state/argmax
+    readback is outside `denoise_forward`'s `dl`; see
+    [`device-memory-submit`](../kernel-tuning/device-memory-submit.md)). This
+    block runs the full 48-step schedule, so it wastes no speculative step: what
+    the kernel removes (a 256-row sort and three mapped readbacks, ~0.1 ms/step)
+    about equals the extra submit.
+  - **Measured — a block that stops early**
+    (`infr run --dev Vulkan0 --temp 0 --seed 42 --max-new 64 unsloth/diffusiongemma-26B-A4B-it-GGUF "What is the capital of France?"`,
+    `INFR_PROF_STAGES=1`, ABBA): OFF 7 steps (sum of the steps' `exec`
+    0.641/0.642 s, decode 54 tok @ 65.7/65.7 tok/s), ON 8 steps (0.727/0.729 s,
+    59.5/59.3 tok/s) and the same answer — the arm means 65.7 → 59.4 tok/s,
+    −9.6%. The discarded speculative step is 1/7 of that block; the real model's
+    blocks are ~7 steps, not the ~48 the plan's ~1/48 estimate assumed, which is
+    why the knob ships off.
+  - **Verified by:** `dg_canvas_step_matches_the_reference` (Vulkan0: 1 to 256
+    rows, ties, a NaN, a negative fp-noise entropy, negative zero, bounds on the
+    sorted prefix sums),
+    `dg_canvas_step_holds_the_host_ordered_comparison_on_nan_and_inf`,
+    `dg_canvas_step_compares_the_whole_previous_argmax`;
+    `the_device_step_loop_matches_the_host_loop_step_for_step` (CPU emulation,
+    knob on: device against host over two blocks — every step's argmax canvas
+    and accepted mask, the tokens, steps and blocks — for a full schedule, a
+    stop at step 0, a mid-block stop at step 5 with `stability_threshold` 2, an
+    abort after step 0 (a poll-counting latch, so the polls themselves are
+    compared), and a stop at step 0 with the latch tripping at the next step's
+    boundary — that case is red under the old ordering, checked; knob off leaves
+    the state slots untouched);
+    `the_device_step_loop_returns_the_generator_state_of_the_executed_steps`
+    (fails without `Rng::restore`, checked);
+    `restoring_a_snapshot_discards_the_speculative_steps_draws`;
+    `the_vulkan_device_step_loop_matches_the_host_loop_step_for_step` (Vulkan0,
+    ignored: the same five cases on the card);
+    `exp_device_step_loop_is_off_by_default_and_read_from_the_environment`;
+    `diffusion_tests` and the `eb_step` reference tests; and the precision-token
+    snapshot (`precision_tokens/sample.snap` gained the `dg_canvas_step` stem).
+  - **Portability:** the loop's plumbing and `infr_core::eb_step` are
+    backend-agnostic; the f64 bound is not, so Metal has no `device_canvas_step`
+    and keeps the host loop — as does the default Vulkan path while the knob is
+    off. No Metal port is planned while the loop stays opt-in and measured
+    ~0/negative.
 - **Code:** after S1 and S2, everything a step needs is on the GPU except the
   acceptance (entropy sort + cumulative bound), the renoise choice and the stop
   test. Move acceptance and the canvas update to a small kernel (256 entries),
@@ -780,14 +873,14 @@ with the LM-head softcap epilogue open.
 
 S3 closed at no gain (measured, see S3), so it is not listed.
 
-| Slice | Gain per step                                                                                                                                                                                                                             |
-| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| S5    | ~12 ms                                                                                                                                                                                                                                    |
-| S6    | ~2 ms measured (Q5_0 A_GLOBAL; BM=128 and int8 declined)                                                                                                                                                                                  |
-| S2    | ~5.4 ms measured (0.60 ms shader, folded into the step submit)                                                                                                                                                                            |
-| S10   | ~20 ms measured (experimental, off by default)                                                                                                                                                                                            |
-| S7    | ~1.7 ms measured (grid swizzle + direct `sc_ping` write; wide tile and int8 declined)                                                                                                                                                     |
-| S8    | ~0.1 ms measured at kv 257, ~0.6 ms at kv 1025 (hd512 `_r32`; hd256 64-row tile declined)                                                                                                                                                 |
-| S4    | ~1.7 ms measured (SC softmax fused into the GEMM; LM-head softcap epilogue open, ~0.55 ms/step left)                                                                                                                                      |
-| S9    | ~1.3 ms gross, ~0 net (wasted step)                                                                                                                                                                                                       |
-| S1    | −0.90 s per session (setup 1.27/1.23 → 0.35/0.35 s; build 1.01 → 0.13 s wall, 7.5 ms on the card), ~4.4 GB less host RAM; gen128 and the step time: no gain expected since `eeb294dba` (measured 0.9% in-step drift, unexplained; see S1) |
+| Slice | Gain per step                                                                                                                                                                                                                                |
+| ----- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S5    | ~12 ms                                                                                                                                                                                                                                       |
+| S6    | ~2 ms measured (Q5_0 A_GLOBAL; BM=128 and int8 declined)                                                                                                                                                                                     |
+| S2    | ~5.4 ms measured (0.60 ms shader, folded into the step submit)                                                                                                                                                                               |
+| S10   | ~20 ms measured (experimental, off by default)                                                                                                                                                                                               |
+| S7    | ~1.7 ms measured (grid swizzle + direct `sc_ping` write; wide tile and int8 declined)                                                                                                                                                        |
+| S8    | ~0.1 ms measured at kv 257, ~0.6 ms at kv 1025 (hd512 `_r32`; hd256 64-row tile declined)                                                                                                                                                    |
+| S4    | ~1.7 ms measured (SC softmax fused into the GEMM; LM-head softcap epilogue open, ~0.55 ms/step left)                                                                                                                                         |
+| S9    | ~0 measured on the full-schedule bench (in-step parallel +0.1%, device total −0.01 s); −9.6% decode on a ~7-step block that stops early (one discarded speculative step); experimental, off by default behind `kernels.exp_device_step_loop` |
+| S1    | −0.90 s per session (setup 1.27/1.23 → 0.35/0.35 s; build 1.01 → 0.13 s wall, 7.5 ms on the card), ~4.4 GB less host RAM; gen128 and the step time: no gain expected since `eeb294dba` (measured 0.9% in-step drift, unexplained; see S1)    |

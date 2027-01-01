@@ -30,6 +30,7 @@ pub mod turbo;
 mod buffer;
 mod dequant;
 mod dequant_row;
+mod eb_step;
 pub mod emulation;
 mod exec;
 mod kernels;
@@ -797,6 +798,23 @@ impl Backend for CpuBackend {
             .ok_or_else(|| copy_error("build_sc_embt: the table is paged, and not resident"))?;
         let out = sc_embt_from_bytes(&bytes, dtype, ne, vocab)?;
         self.upload(dst, &out)
+    }
+
+    /// The device canvas step's reference over this backend's buffers: the acceptance, the canvas
+    /// update and the stop test run in [`infr_core::eb_step`] on the host, over the same buffers a
+    /// device's kernel binds. Any canvas the kernel takes, the reference takes.
+    fn device_canvas_step(&self, rows: usize) -> bool {
+        (1..=infr_core::eb_step::MAX_ROWS).contains(&rows)
+    }
+
+    /// [`Self::device_canvas_step`]'s step: the reference
+    /// ([`infr_core::eb_step::canvas_step`]) over the bound buffers.
+    fn canvas_step(
+        &self,
+        bufs: &infr_core::eb_step::CanvasStepBufs<'_>,
+        params: &infr_core::eb_step::StepParams,
+    ) -> Result<()> {
+        eb_step::canvas_step(self, bufs, params)
     }
 
     /// Kept for the emulated reference, whose table is keyed by phase.

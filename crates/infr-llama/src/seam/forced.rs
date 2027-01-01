@@ -487,6 +487,7 @@ pub fn forced_run_bound(
                     u: None,
                     sample_temp_inv: 1.0,
                     reduced: &mut reduced,
+                    device: None,
                 }),
                 route: step_tap.as_mut(),
                 ..Default::default()

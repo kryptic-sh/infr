@@ -236,6 +236,42 @@ pub trait Backend: Send + Sync {
         ))
     }
 
+    /// Whether this backend runs DiffusionGemma's entropy-bound canvas step — the acceptance
+    /// (entropy order and cumulative bound), the renoise choice, the canvas update and the
+    /// adaptive stop test — in its own kernel ([`Self::canvas_step`]) for a `rows`-row canvas,
+    /// so the step loop needs no host round trip for them.
+    ///
+    /// `false` by default (the host loop, `diffusion.rs`'s `denoise_block`). Vulkan answers `true`
+    /// where the device has `shaderFloat64` (the bound sums in f64 with the host's own operation
+    /// sequence) and `rows` is within the kernel's
+    /// [`MAX_ROWS`](crate::eb_step::MAX_ROWS); the CPU executes the reference over the same
+    /// buffers, so an emulated session can run the device loop; Metal has no f64 and keeps the
+    /// host step. `infr-llama`'s `device_step_loop` gates the loop further on the experimental
+    /// `kernels.exp_device_step_loop` knob, off by default.
+    fn device_canvas_step(&self, rows: usize) -> bool {
+        let _ = rows;
+        false
+    }
+
+    /// Run [`Self::device_canvas_step`]'s kernel: one entropy-bound canvas step over `bufs`,
+    /// writing the next canvas, the accepted mask and the state words (see
+    /// [`crate::eb_step::CanvasStepBufs`] for the layout and [`crate::eb_step`] for the
+    /// arithmetic it must reproduce).
+    ///
+    /// # Errors
+    ///
+    /// When the canvas is refused (`rows` outside `1..=MAX_ROWS`, the lengths the buffers carry)
+    /// or the dispatch fails. Never called where [`Self::device_canvas_step`] answered `false`.
+    fn canvas_step(
+        &self,
+        _bufs: &crate::eb_step::CanvasStepBufs<'_>,
+        _params: &crate::eb_step::StepParams,
+    ) -> crate::Result<()> {
+        Err(crate::Error::Backend(
+            "canvas_step: this backend has no device canvas step".into(),
+        ))
+    }
+
     /// Whether this backend's batched and paged MoE expert GEMMs may run on the packed int8 dot —
     /// the Vulkan tuning parameter `moe.int8_experts`, which is on by default.
     ///

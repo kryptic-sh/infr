@@ -24,6 +24,16 @@ sample_topk_chain
 sample_topk_part
 topk_mask
 
+dg_canvas_step
+  1 const N=256u
+  1 const STATE_ACCEPTED=6u
+  1 const STATE_CONFIDENT=5u
+  1 const STATE_HAVE_PREV=1u
+  1 const STATE_HELD=0u
+  1 const STATE_MEAN_ENTROPY=2u
+  1 const STATE_STABLE=4u
+  1 const STATE_STOP=3u
+
 dg_eb_sample
 index_pool_select
 index_pool_select_dyn

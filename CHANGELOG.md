@@ -1120,6 +1120,15 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Experimental DiffusionGemma device step loop
+  (`kernels.exp_device_step_loop`, off by default)** — `dg_canvas_step.comp`
+  runs the entropy-bound acceptance, renoise choice, canvas update and stop test
+  on the card, with step s+1 enqueued before step s's stop flag is read and the
+  RNG snapshotted so a stop discards the speculative step's draws. Measured net
+  is ~0 on a full 48-step schedule and −9.6% decode on an early-stopping 7-step
+  block (one discarded step), so the host loop stays the default;
+  `docs/known-issues.md` gains RADV's ordered `double` comparison accepting NaN
+  (#224).
 - **Metal's `dg_eb_sample` reads the logits once and writes the row `max`/`Z`
   statistics**: the shader is now the one-read simdgroup kernel (a rescan of
   only the drawn chunk for the sample) and writes `Op::EbSample`'s optional

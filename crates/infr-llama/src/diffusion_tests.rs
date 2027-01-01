@@ -1,4 +1,4 @@
-use super::{Rng, accept_by_entropy_bound, budget_take, entropy_order, trim_canvas};
+use super::{Rng, budget_take, trim_canvas};
 
 /// Adjacent seeds must give different streams (`seed | 1` mapped `2k` and `2k + 1` onto one
 /// state), and seed 0 must not seed the xorshift fixed point.
@@ -16,61 +16,33 @@ fn adjacent_seeds_give_distinct_streams() {
     );
 }
 
+/// The snapshot the device step loop takes before a speculative step's draws puts the generator
+/// back on stop: the next draw after a restored snapshot is the one a loop that never drew the
+/// discarded step takes, so a later block's draws do not shift.
 #[test]
-fn entropy_order_is_ascending_and_nan_safe() {
-    // A NaN row must NOT panic: total_cmp gives a total order and sorts NaN to the end.
-    let entropy = [0.5f32, f32::NAN, 0.1, 0.3];
-    let order = entropy_order(&entropy);
-    // The three finite values come out ascending; the NaN is last.
-    assert_eq!(order.len(), 4);
-    assert_eq!(&order[..3], &[2usize, 3, 0]);
-    assert!(entropy[order[3]].is_nan());
-}
-
-#[test]
-fn accept_bound_break_matches_unbroken_loop() {
-    // Reference (un-broken) acceptance to compare the early-out against.
-    fn reference(entropy: &[f32], order: &[usize], bound: f32) -> Vec<bool> {
-        let mut accepted = vec![false; entropy.len()];
-        let mut cum = 0f64;
-        for &pos in order {
-            cum += entropy[pos] as f64;
-            if cum - entropy[pos] as f64 <= bound as f64 {
-                accepted[pos] = true;
-            }
-        }
-        accepted
+fn restoring_a_snapshot_discards_the_speculative_steps_draws() {
+    let mut device = Rng::new(42);
+    let mut host = Rng::new(42);
+    // A block's executed step: both loops draw the initial canvas and the step's u/renoise.
+    let draws: Vec<u64> = (0..6).map(|_| device.next_u64()).collect();
+    let host_draws: Vec<u64> = (0..6).map(|_| host.next_u64()).collect();
+    assert_eq!(draws, host_draws);
+    let snapshot = device.state();
+    // The speculative step's draws (the device loop draws them before the stop is read)...
+    let spec: Vec<u64> = (0..6).map(|_| device.next_u64()).collect();
+    // ...are dropped when the step stops: the snapshot comes back, and the next block's draw is
+    // the host loop's next draw.
+    device.restore(snapshot);
+    assert_eq!(device.next_u64(), host.next_u64());
+    // Without the restore the stream would differ (the assertion above cannot pass by a no-op).
+    let mut unrewound = Rng::new(0);
+    unrewound.restore(snapshot);
+    for _ in &spec {
+        let _ = unrewound.next_u64();
     }
-    // Non-negative entropies (Shannon entropy is >= 0): exclusive prefix is monotonic, so the
-    // break drops nothing.
-    let entropy = [0.4f32, 0.4, 0.4, 0.4, 0.4];
-    let order = entropy_order(&entropy);
-    for &bound in &[0.0f32, 0.3, 0.8, 1.0, 1.6, 5.0] {
-        assert_eq!(
-            accept_by_entropy_bound(&entropy, &order, bound),
-            reference(&entropy, &order, bound),
-            "bound {bound}"
-        );
-    }
-    // Distinct values + a fp-noise negative (sorts to the front) — still identical.
-    let entropy = [0.1f32, -1e-6, 0.9, 0.2, 0.05];
-    let order = entropy_order(&entropy);
-    for &bound in &[0.0f32, 0.1, 0.35, 1.0] {
-        assert_eq!(
-            accept_by_entropy_bound(&entropy, &order, bound),
-            reference(&entropy, &order, bound),
-            "bound {bound}"
-        );
-    }
-}
-
-#[test]
-fn accept_bound_with_nan_does_not_panic() {
-    let entropy = [0.2f32, f32::NAN, 0.1];
-    let order = entropy_order(&entropy);
-    // NaN sorted last → its exclusive-prefix check is false → not accepted, no panic.
-    let accepted = accept_by_entropy_bound(&entropy, &order, 10.0);
-    assert!(!accepted[1]);
+    let mut host2 = Rng::new(0);
+    host2.restore(snapshot);
+    assert_ne!(unrewound.next_u64(), host2.next_u64());
 }
 
 /// `n_predict` bounds the tokens RETURNED, so a one-token request cannot come back with a whole

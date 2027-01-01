@@ -256,6 +256,23 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
 - **Upstream:** not reported.
 - **Delete when:** unknown, retry at the next upgrade.
 
+## RADV accepts a NaN in an ordered double comparison
+
+- **Affects:** Mesa RADV, RX 7900 XTX (RDNA3), Mesa 26.3.3, seen 2027-01-01.
+- **Looks like:** a `<=` on `double` whose operands came from a NaN answers
+  true; `dg_canvas_step.comp`'s entropy-bound scan accepted a NaN entropy row
+  the reference rejects (`dg_canvas_step_matches_the_reference`).
+- **Cause:** seen: the scan's
+  `cum = cum + double(e); (cum - e) <= double(bound)` compiles to
+  `OpFAdd`/`OpFSub`/`OpFOrdLessThanEqual` on `%double` with no fast-math, and
+  answers true for a NaN `e` while `finite <= NaN` answers false. Whether the
+  NaN is lost in the f64 arithmetic or in the comparison is not isolated. Vulkan
+  requires IEEE 754 doubles, so this is a driver fault.
+- **Avoid it:** test the f32 inputs for NaN and infinity before the f64 path
+  (`dg_canvas_step.comp`).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
 ## Mesa folds an f16 round trip back to f32
 
 - **Affects:** Mesa NIR, seen on ANV 26.3.1 (Raptor Lake-U iGPU), recorded

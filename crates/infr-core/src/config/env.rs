@@ -393,6 +393,7 @@ fn graph_shape(get: Get, p: &mut PartialKernelCfg) -> Result<(), ConfigError> {
     p.qkv_fuse = switch(get, "INFR_QKV_FUSE")?;
     p.gated_rmsnorm = switch(get, "INFR_GATED_RMSNORM")?;
     p.exp_sparse_sc = switch(get, "INFR_EXP_SPARSE_SC")?;
+    p.exp_device_step_loop = switch(get, "INFR_EXP_DEVICE_STEP_LOOP")?;
     Ok(())
 }
 

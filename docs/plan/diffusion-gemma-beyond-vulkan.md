@@ -505,6 +505,35 @@ with the LM-head softcap epilogue open.
 
 ### S5 — MoE at ~16 rows per expert, with the Q8 quantize hoisted
 
+- **Status: landed (measured 2026-12-31 on the RX 7900 XTX, RADV Mesa 26.3.3,
+  `ad02918cf`, #224).** Both parts in one change. **Hoisted quantize:** the
+  resident batched MoE arm quantizes each of the `rows` rows once (`quant_q8`)
+  and gathers them into the packed slot layout by `bucket_rows` (`gather_rows`)
+  instead of `quant_q8_gather` per `(row, expert)` pair — bit-identical, as a
+  row's Q8 codes do not depend on which expert reads it; `quant_q8_gather` 123.4
+  ms (2.57 ms/step) became `quant_q8` 18.9 ms + `gather_rows` 19.5 ms = 38.4 ms
+  (0.80 ms/step), gen128 26.2 → 26.7 t/s, device total 4.91 → 4.85 s. The paged
+  batched arm still uses the fused `quant_q8_gather`. **16-row expert tile:**
+  `native_gemm_i8cm_q4k_xp16` / `_q6k_xp16` (`TILE_BT=16`, one 16-row coopmat
+  fragment per subgroup) behind `moe_mmq.bm16_max_avg_rows` and the
+  `radv-rdna3-moe-xp16` table row; ABBA ON/OFF/OFF/ON
+  (`INFR_TUNE_DISABLE= radv-rdna3-moe-xp16`,
+  `INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 infr bench --dev Vulkan0 unsloth/diffusiongemma-26B-A4B-it-GGUF -p 0 -n 128 -r 1`):
+  `expert_gateup` 847.0/849.6 against 910.3/911.7 ms (17.65 against 18.97 ms per
+  timed step, −6.9%), gen128 27.2/27.1 against 26.9/26.9 t/s, device total
+  4.78/4.80 against 4.83/4.84 s. **Declined (measured):** the mmq `Q5_0`/`Q8_0`
+  down `BM=16` tile (regressed 19% / 16% — at a mean of 16 rows about 45% of
+  experts hold 17–32, so one weight re-read per row tile costs more than the
+  compute it saves) and `BT=16, BW=128, BKS=4` (635.6 against 564.7 µs at
+  `BW=64`). **Expected gain not met:** the ~12 ms/step did not happen — the two
+  measured parts came to −1.8 ms/step and −1.3 ms/step. **Left open:** the
+  down/overlap gap — `Q5_0`/`Q8_0` have no int8 coopmat `EXPERT_GRID` build, so
+  `expert_down` stays on the dp4a `xp32` path
+  ([`moe-gap-rx7900xtx`](../backlog/moe-gap-rx7900xtx.md)); the paged-arm hoist;
+  and re-measuring the `moe_mmq.bm32_max_avg_rows` crossover
+  ([`moe-bm32-crossover`](../backlog/moe-bm32-crossover.md)). The quantize
+  numbers and the parameter live in
+  [`kernel-tuning/moe.md`](../kernel-tuning/moe.md).
 - **Code:** 256 rows × top-8 spread over 128 experts is ~16 rows/expert, half a
   `xp32` tile. Add `xp16` builds (or a row-packed tile across experts) of
   `native_gemm_i8cm_q4k` and the `mmq_q5_0`/`mmq_q8_0` down kernels and tune

@@ -11,7 +11,7 @@ pub const DELTANET_KPL: [usize; 4] = [1, 2, 4, 8];
 
 /// Index into [`DELTANET_KPL`] of the DeltaNet kernel instantiation for key-head width `kd`, or
 /// `None` when no instantiation fits it and the op must take the host path. A wider instantiation
-/// is never a fallback: its lanes would walk `lane * KPL + j` past `kd`, into the next head's
+/// is never a fallback: its lanes would walk `j * 32 + lane` past `kd`, into the next head's
 /// state.
 pub fn deltanet_kpl_index(kd: usize) -> Option<usize> {
     DELTANET_KPL.iter().position(|&kpl| kpl * 32 == kd)

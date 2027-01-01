@@ -392,16 +392,21 @@ intermittently zero/garbage, suspect the tape fingerprint FIRST.
 
 ## Linear attention (DeltaNet / Qwen3-Next)
 
-`deltanet_f32_k{1,2,4,8}`: one SIMDGROUP per (value-dim, head) — 32 lanes split
-the k-dim with KPL = kd/32 state entries per lane held in REGISTERS across the
-whole chunk, so the token recurrence needs only `simd_sum`s (no threadgroup
-memory or barriers; the llama.cpp `kernel_gated_delta_net` parallelization). KPL
-is a compile-time template parameter because MSL cannot register-promote
+`deltanet_f32_k{1,2,4,8}` (plus `_gates_` and `_prepared_`): one SIMDGROUP owns
+4 adjacent value columns (`float4`) across all `kd` keys — 32 lanes split the
+k-dim with `KPL = kd/32` entries per lane held in REGISTERS across the whole
+chunk, indexed `j*32 + lane` so `q`/`k` reads are 128-byte coalesced and shared
+across the 4 columns (`deltanet_norm_k{1,2,4,8}` uses the same coalesced
+indexing). Four simdgroups (16 columns) share a threadgroup
+(`nv * vd.div_ceil(16)` threadgroups, with `if (d >= p.vd) return;` for
+`vd % 16 != 0`). No threadgroup memory or barriers are needed. KPL is a
+compile-time template parameter because MSL cannot register-promote
 runtime-indexed arrays — the runtime-bound version silently spilled the
 "register-resident" state to thread-private memory and ran 1.7× SLOWER than its
-predecessor; fixed-KPL unrolled is 1.6× faster (qwen35 prefill 0.73× → 0.80×;
-the residual is the Linear band). State updates the bound buffer in place;
-`conv1d_silu_f32` runs one thread per channel with the ring state in registers.
+predecessor; on the earlier one-column shape, fixed-KPL unrolled was 1.6× faster
+(qwen35 prefill 0.73× → 0.80×; the residual is the Linear band). State updates
+the bound buffer in place; `conv1d_silu_f32` runs one thread per channel with
+the ring state in registers.
 
 ## Speculative decoding (`--draft` / `--spec-ngram`)
 

@@ -1,7 +1,7 @@
 // ---- Gated DeltaNet (qwen35/Qwen3.5 linear attention) + its depthwise conv, ON DEVICE. Both are
 // sequential-over-rows recurrences; the parallelism is across CHANNELS (conv: each thread owns a
-// channel and its state column, no cross-thread deps) and across (value-dim, head) (deltanet:
-// one SIMDGROUP per state column S[:, d], the column register-resident across the chunk — see
+// channel and its state column, no cross-thread deps) and across (value-dim tile, head) (deltanet:
+// one SIMDGROUP per 4 adjacent value columns S[:, d..d+3], register-resident across the chunk — see
 // the kernel comment).
 // State lives in the BOUND buffer and is updated in place (no host round-trip per layer).
 struct Conv1dSiluParams { uint rows; uint channels; uint kwidth; uint has_bias; };
@@ -147,14 +147,9 @@ kernel void shortconv_shift_f32(device const float* bcx [[buffer(0)]],
     state[gid] = shortconv_in(bcx, p.rows - km1 + k, ch, p.channels);
 }
 
-// One SIMDGROUP per (value-dim d, value-head h) — the llama.cpp kernel_gated_delta_net
-// parallelization. The simdgroup's 32 lanes split the k-dim (KPL = kd/32 state entries per
-// lane, register-resident ls[] for the WHOLE chunk — the old shape re-read the state column
-// from device twice per token), so the token recurrence needs only simd_sums: no threadgroup
-// memory, no barriers. DN_VPT simdgroups share a threadgroup purely for occupancy (grid =
-// nv * vd/DN_VPT threadgroups of DN_VPT*32 threads — vd/DN_VPT times the old
-// one-threadgroup-per-head grid, which left the GPU idle at qwen35's 32 heads). State
-// reads/writes touch device memory once per chunk instead of 2*rows times.
+// Multi-pass gated DeltaNet kernels (the llama.cpp kernel_gated_delta_net parallelization):
+// optional gate prep (`deltanet_gates_f32`), optional q/k norm prep (`deltanet_norm_f32_t`), and
+// the 4-column-per-simdgroup scan (`deltanet_f32_t`) with register-resident state across the chunk.
 struct DeltaNetParams { uint rows; uint nv; uint nk; uint kd; uint vd; float eps; uint grouped_heads; uint src_stride; };
 struct DeltaNetGateParams { uint rows; uint nv; };
 
@@ -175,11 +170,13 @@ kernel void deltanet_gates_f32(device const float* b       [[buffer(0)]],
     gates[gid] = float2(beta, exp(a_coef[h] * sp));
 }
 
+// Simdgroups per threadgroup (4 * 32 = 128 threads; 16 value columns in deltanet_f32_t).
 #define DN_VPT 4u
 struct DeltaNetNormParams { uint rows; uint nk; uint kd; float eps; uint src_stride; };
 
 // Multi-row norm prep: one simdgroup per token/key-head computes q/k L2 norms once,
-// instead of repeating both reductions for every value-head state column.
+// instead of repeating both reductions for every value-head state column. Lanes step by
+// j*32 + lane so each 32-lane load and store is 128-byte coalesced.
 template<uint KPL>
 kernel void deltanet_norm_f32_t(device const float* q      [[buffer(0)]],
                                 device const float* k      [[buffer(1)]],
@@ -193,9 +190,9 @@ kernel void deltanet_norm_f32_t(device const float* q      [[buffer(0)]],
     if (i >= p.rows * p.nk) return;
     uint row = i / p.nk;
     uint kh = i - row * p.nk;
-    ulong out_base = (ulong)i * p.kd + lane * KPL;
+    ulong out_base = (ulong)i * p.kd + lane;
     ulong q_base = (p.src_stride > 0u)
-        ? ((ulong)row * p.src_stride + (ulong)kh * p.kd + lane * KPL)
+        ? ((ulong)row * p.src_stride + (ulong)kh * p.kd + lane)
         : out_base;
     ulong k_base = (p.src_stride > 0u)
         ? (q_base + (ulong)p.nk * p.kd)
@@ -204,8 +201,8 @@ kernel void deltanet_norm_f32_t(device const float* q      [[buffer(0)]],
     float sq = 0.0f, sk = 0.0f;
 #pragma unroll
     for (uint j = 0; j < KPL; j++) {
-        qv[j] = q[q_base + j];
-        kv[j] = k[k_base + j];
+        qv[j] = q[q_base + j * 32u];
+        kv[j] = k[k_base + j * 32u];
         sq += qv[j] * qv[j];
         sk += kv[j] * kv[j];
     }
@@ -214,8 +211,8 @@ kernel void deltanet_norm_f32_t(device const float* q      [[buffer(0)]],
     float qscale = rsqrt((float)p.kd);
 #pragma unroll
     for (uint j = 0; j < KPL; j++) {
-        q_norm[out_base + j] = qv[j] / qn * qscale;
-        k_norm[out_base + j] = kv[j] / kn;
+        q_norm[out_base + j * 32u] = qv[j] / qn * qscale;
+        k_norm[out_base + j * 32u] = kv[j] / kn;
     }
 }
 
@@ -225,12 +222,12 @@ template [[host_name("deltanet_norm_k2")]] kernel deltanet_norm_f32_k deltanet_n
 template [[host_name("deltanet_norm_k4")]] kernel deltanet_norm_f32_k deltanet_norm_f32_t<4>;
 template [[host_name("deltanet_norm_k8")]] kernel deltanet_norm_f32_k deltanet_norm_f32_t<8>;
 
-// KPL (k entries per lane, = kd/32) is a COMPILE-TIME template parameter: with a runtime
-// bound the ls[]/qv[]/kv[] arrays are runtime-indexed, the compiler cannot promote them to
-// registers, and the "register-resident" state silently spills to thread-private memory —
-// measured 1.7x SLOWER than the old threadgroup-staged shape (507 ms vs 302 per qwen35
-// prefill). Unrolled at fixed KPL the arrays genuinely live in registers: 185 ms, 1.6x
-// faster than the old shape.
+// One SIMDGROUP per 4 adjacent value columns (float4) and head; 4 simdgroups (16 columns) share
+// a threadgroup, with `if (d >= p.vd) return;` for vd % 16 != 0 (host enforces vd % 4 == 0, so
+// active simdgroups have d + 4 <= p.vd and 16-byte aligned state rows). Lanes index keys as
+// j*32 + lane so q/k reads are 128-byte coalesced and shared across all 4 columns, cutting q/k
+// bandwidth 4x. KPL (kd/32) is a compile-time template parameter so ls[]/qv[]/kv[] promote to
+// registers instead of spilling. Zero threadgroup memory, zero barriers.
 template<uint KPL, bool PREPARED_GATES, bool PREPARED_NORM>
 kernel void deltanet_f32_t(device const float* q       [[buffer(0)]],
                          device const float* k       [[buffer(1)]],
@@ -246,34 +243,49 @@ kernel void deltanet_f32_t(device const float* q       [[buffer(0)]],
                          uint   tgpig [[threadgroup_position_in_grid]],
                          uint   lane  [[thread_index_in_simdgroup]],
                          uint   sgid  [[simdgroup_index_in_threadgroup]]) {
-    uint dpg = p.vd / DN_VPT;                 // d-groups per head
+    uint dpg = (p.vd + 15u) / 16u;
     uint h = tgpig / dpg;
-    uint d = (tgpig % dpg) * DN_VPT + sgid;   // this simdgroup's value dim
+    uint d = ((tgpig % dpg) * DN_VPT + sgid) * 4u;
+    if (d >= p.vd) return;
     uint kh_idx = (p.grouped_heads != 0u) ? (h / (p.nv / p.nk)) : (h % p.nk);
     float qscale = rsqrt((float)p.kd);
+    float ac_h = a_coef[h];
+    float dtb_h = dt_bias[h];
 
-    // Lane `lane` owns k indices lane*kpl .. lane*kpl+kpl-1 of state column S[:, d],
-    // register-resident across the whole chunk.
+    // Lane `lane` owns k indices j*32 + lane across columns d..d+3 of state S, register-resident
+    // across the whole chunk.
     device float* S = state + (ulong)h * p.kd * p.vd;
-    float ls[KPL];
+    float4 ls[KPL];
 #pragma unroll
-    for (uint j = 0; j < KPL; j++) ls[j] = S[(ulong)(lane * KPL + j) * p.vd + d];
+    for (uint j = 0; j < KPL; j++) {
+        ls[j] = *(device const float4*)(S + (ulong)(j * 32u + lane) * p.vd + d);
+    }
+
+    ulong q_stride = (!PREPARED_NORM && p.src_stride > 0u)
+        ? (ulong)p.src_stride
+        : (ulong)p.nk * p.kd;
+    ulong k_stride = q_stride;
+    ulong v_stride = (p.src_stride > 0u) ? (ulong)p.src_stride : (ulong)p.nv * p.vd;
+    ulong d_stride = (ulong)p.nv * p.vd;
+    device const float* q_ptr = q + (ulong)kh_idx * p.kd + lane;
+    device const float* k_ptr = k
+        + ((!PREPARED_NORM && p.src_stride > 0u) ? (ulong)p.nk * p.kd : 0ul)
+        + (ulong)kh_idx * p.kd + lane;
+    device const float* v_ptr = v
+        + ((p.src_stride > 0u) ? 2ul * (ulong)p.nk * p.kd : 0ul)
+        + (ulong)h * p.vd + d;
+    device float* dst_ptr = dst + (ulong)h * p.vd + d;
+    device const float2* g_ptr = gates + h;
+    device const float* b_ptr = b + h;
+    device const float* a_ptr = a + h;
 
     for (uint t = 0; t < p.rows; t++) {
-        // This row's q/k head slice: each lane loads its kpl entries; L2 norms via simd_sum
-        // (q also x 1/sqrt(kd)) — same formulas as the CPU reference.
-        ulong qb = (!PREPARED_NORM && p.src_stride > 0u)
-            ? ((ulong)t * p.src_stride + (ulong)kh_idx * p.kd + lane * KPL)
-            : ((ulong)t * p.nk * p.kd + (ulong)kh_idx * p.kd + lane * KPL);
-        ulong kb = (!PREPARED_NORM && p.src_stride > 0u)
-            ? (qb + (ulong)p.nk * p.kd)
-            : qb;
         float qv[KPL], kv[KPL];
         float sq = 0.0f, sk = 0.0f;
 #pragma unroll
         for (uint j = 0; j < KPL; j++) {
-            qv[j] = q[qb + j];
-            kv[j] = k[kb + j];
+            qv[j] = q_ptr[j * 32u];
+            kv[j] = k_ptr[j * 32u];
             if (!PREPARED_NORM) {
                 sq += qv[j] * qv[j];
                 sk += kv[j] * kv[j];
@@ -290,44 +302,59 @@ kernel void deltanet_f32_t(device const float* q       [[buffer(0)]],
         }
         float beta, decay;
         if (PREPARED_GATES) {
-            float2 gd = gates[t * p.nv + h];
+            float2 gd = *g_ptr;
             beta = gd.x;
             decay = gd.y;
         } else {
             // Decode keeps one dispatch: these inputs are uniform across the simdgroup.
-            float bv = b[t * p.nv + h];
-            beta = 1.0f / (1.0f + exp(-bv));
-            float z = a[t * p.nv + h] + dt_bias[h];
+            beta = 1.0f / (1.0f + exp(-(*b_ptr)));
+            float z = (*a_ptr) + dtb_h;
             float sp = max(z, 0.0f) + log(1.0f + exp(-fabs(z)));
-            decay = exp(a_coef[h] * sp);
+            decay = exp(ac_h * sp);
         }
 
-        // Delta rule on the decayed state, fused with the output accumulation.
-        float s_k = 0.0f;
+        // Delta rule on the decayed state across all 4 columns, fused with output accumulation.
+        float4 s_k = float4(0.0f);
 #pragma unroll
         for (uint j = 0; j < KPL; j++) {
             ls[j] *= decay;
             s_k += ls[j] * kv[j];
         }
-        s_k = simd_sum(s_k);
-        ulong vb = (p.src_stride > 0u)
-            ? ((ulong)t * p.src_stride + 2ul * (ulong)p.nk * p.kd + (ulong)h * p.vd + d)
-            : ((ulong)t * p.nv * p.vd + (ulong)h * p.vd + d);
-        float delta = (v[vb] - s_k) * beta;
-        float y = 0.0f;
+        float4 sk_sum = float4(
+            simd_sum(s_k.x), simd_sum(s_k.y), simd_sum(s_k.z), simd_sum(s_k.w)
+        );
+        // Scalar loads keep unaligned `src_stride` values safe.
+        float4 vv = float4(v_ptr[0], v_ptr[1], v_ptr[2], v_ptr[3]);
+        float4 delta = (vv - sk_sum) * beta;
+        float4 y = float4(0.0f);
 #pragma unroll
         for (uint j = 0; j < KPL; j++) {
             ls[j] += kv[j] * delta;
             y += ls[j] * qv[j];
         }
-        y = simd_sum(y);
+        float y0 = simd_sum(y.x);
+        float y1 = simd_sum(y.y);
+        float y2 = simd_sum(y.z);
+        float y3 = simd_sum(y.w);
         if (lane == 0u) {
-            dst[(ulong)t * p.nv * p.vd + (ulong)h * p.vd + d] = y;
+            dst_ptr[0] = y0;
+            dst_ptr[1] = y1;
+            dst_ptr[2] = y2;
+            dst_ptr[3] = y3;
         }
+        q_ptr += q_stride;
+        k_ptr += k_stride;
+        v_ptr += v_stride;
+        dst_ptr += d_stride;
+        g_ptr += p.nv;
+        b_ptr += p.nv;
+        a_ptr += p.nv;
     }
 
 #pragma unroll
-    for (uint j = 0; j < KPL; j++) S[(ulong)(lane * KPL + j) * p.vd + d] = ls[j];
+    for (uint j = 0; j < KPL; j++) {
+        *(device float4*)(S + (ulong)(j * 32u + lane) * p.vd + d) = ls[j];
+    }
 }
 
 typedef decltype(deltanet_f32_t<4, false, false>) deltanet_f32_k;

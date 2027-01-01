@@ -101,8 +101,8 @@ pub(super) const PARAMS: &[Param] = &[
         kind: Kind::Host,
         ty: uint(0, 65536),
         axis: Axis::None,
-        doc: "smallest per-split depth k / splits a coopmat prefill GEMM whose plain tile grid \
-              reaches half the split-K window may split to (0 accepts every split)",
+        doc: "smallest per-split depth k / splits a coopmat prefill GEMM whose plain tile grid is \
+              above half the split-K window may split to (0 accepts every split)",
         rule: "0",
         default: |_, _| Value::Uint(0),
         get: |t, _| Value::Uint(t.split_k_min_k_per_split as u64),

@@ -39,13 +39,16 @@ author carries
 
 ## Slices
 
-**S1 — carry onto main (in progress).** The four commits cherry-picked after the
-merged axum bump onto `origin/main`, conflicts resolved with main's code and the
-PRs' behaviour (keep `check_serve_config`, `is_loopback` and the `Host` rules;
-pass `check_serve_config` the inherited listener's address; the lease attaches
-where `admit.rs` builds `ReqCtx` and the `503` uses `FailureKind::ShuttingDown`;
-`libc` stays out of `infr-server`; lockfile regenerated). Compiles and existing
-tests pass on Linux; the review items below are NOT fixed here.
+**S1 — carry onto main (done).** The four commits cherry-picked after the merged
+axum bump onto `origin/main`, conflicts resolved with main's code and the PRs'
+behaviour (keep `check_serve_config`, `is_loopback` and the `Host` rules; pass
+`check_serve_config` the inherited listener's address; the lease attaches where
+`admit.rs` builds `ReqCtx` and the `503` uses `FailureKind::ShuttingDown`;
+`libc` stays out of `infr-server`; lockfile regenerated). Review: 1 blocker —
+the carried `CHANGELOG.md` hunks sat under the released `0.11.0` — fixed by
+dropping the CHANGELOG changes from the carried commits entirely; the entries
+are added under `[Unreleased]` at landing (S4). The five nits are folded into S2
+and S3 below.
 
 **S2 — socket activation cleanup (#182 review blockers and nits).**
 
@@ -53,6 +56,9 @@ tests pass on Linux; the review items below are NOT fixed here.
    public API — a `cfg(target_os = "linux")` helper under `test_support` that
    starts a child with a listener on fd 3, with its `// SAFETY:` comment;
    `infr-plat` must keep compiling on Windows (`std::os::unix` behind a cfg).
+   `uds_tests.rs`'s local `dup2` no-ops when the listener already is fd 3, where
+   `TcpListener::bind`'s `FD_CLOEXEC` then survives the exec and fd 3 is lost:
+   clear `FD_CLOEXEC` in that case.
 2. Keep `libc` out of `infr-server` (manifest and `Cargo.lock`);
    `cargo metadata --no-deps --locked` and a `--locked` build stay green.
 3. `crates/infr-server/src/uds_tests.rs`: gate `ChildGuard`,
@@ -78,9 +84,15 @@ tests pass on Linux; the review items below are NOT fixed here.
 7. Units and docs: `infr@.service` drops the `-` in `EnvironmentFile=-`;
    `docs/systemd.md` notes `SocketGroup=` cannot work for the `%t` paths
    (normally 0700); a comment that `LISTEN_*` stays in the environment on
-   purpose; `NonBlocking=yes` stays in `[Service]`; a line in the README's
-   "Serving"; prettier 3.10.3 over `docs/systemd.md`, `docs/config.md`,
-   `docs/internals/infr-plat.md`.
+   purpose; a line in the README's "Serving"; prettier 3.10.3 over
+   `docs/systemd.md`, `docs/config.md`, `docs/internals/infr-plat.md`.
+   `docs/systemd.md` also claims `*.localhost` passes the loopback `Host`
+   policy, which `host.rs` refuses unless `serve.allowed_hosts` lists it (only
+   `localhost`, `127.0.0.1` and `[::1]` pass) — fix the sentence.
+   `NonBlocking=yes` sits in `[Service]` in `pkg/systemd/infr.service` and
+   `infr@.service`, where systemd ignores it, while `docs/systemd.md` correctly
+   says it is a `[Socket]` directive: move it to the socket units' `[Socket]`
+   section.
 
 **S3 — idle exit cleanup (#183 review blocker and nits).**
 
@@ -101,6 +113,12 @@ tests pass on Linux; the review items below are NOT fixed here.
    mention the `503`; `manifest.rs` and the changelog say what the key is, not
    what it is not; prettier. `http-body` as a direct `infr-server` dependency
    and `tokio/test-util` (dev, paused-clock tests) are owner-approved.
+5. `crates/infr-server/src/idle.rs` inserts a `Guard` clone into the request's
+   extensions that nothing reads (the lease is taken in `admit.rs`) — drop it.
+6. `runner_tests.rs` asserts `activity.busy() == 1` right after a blocking task
+   starts while `LoopGen` re-polls every 2 ms, so dropping the future can reach
+   `0` first — make the check deterministic (release flag) or drop the assert
+   and keep the bounded loop.
 
 **S4 — land and close the plan.** Light gate per slice; full gate on the final
 tree; one `CHANGELOG.md` entry per feature under `[Unreleased]`; push the
@@ -111,6 +129,23 @@ the last slice lands, retire this plan: delete this file, mark its
 `docs/backlog/` (each with its README line), and let the topic docs own the
 facts (`docs/systemd.md` for activation and the units, `docs/server.md` and
 `docs/config.md` for idle exit and its 503).
+
+The two entries the carried commits wrote (dropped from the branch because they
+sat under `0.11.0`; add them under `[Unreleased]` → `### Added` at landing):
+
+- **Idle exit for `infr serve`.** `serve.idle_exit_secs`
+  (`INFR_SERVE_IDLE_EXIT_SECS`, default `0`) exits the process after that many
+  seconds with no request in flight and no generation still running. It does not
+  set the process shutdown latch, so a request already running finishes. It is
+  not the SSE keep-alive (`INFR_SERVE_SSE_KEEPALIVE_SECS`).
+- **Linux systemd socket activation.** `infr_plat::socket::activated_listener`
+  imports one inherited TCP or filesystem Unix listener (`LISTEN_PID` /
+  `LISTEN_FDS` / `LISTEN_PIDFDID`). `infr serve` and `infr multi` pass it to
+  `serve_activated` / `serve_multi_activated` / `serve_manager_activated`;
+  `serve`, `serve_multi` and `serve_manager` still bind `--addr` and do not read
+  those variables. A keyless Unix listener keeps the loopback `Host` policy.
+  Abstract Unix sockets are refused. Off Linux, a `LISTEN_PID` that names this
+  process is an error. User units live in `pkg/systemd`; see `docs/systemd.md`.
 
 ## Verification
 

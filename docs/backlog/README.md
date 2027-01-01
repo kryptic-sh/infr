@@ -349,6 +349,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Multimodal and audio backbones: real-file sweeps, vision splicing and vocoders](multimodal-audio-real-file-sweeps.md)
 - [Qwen3.8-27B: streamed logits, tolerance rows, and RX 7900 XTX benchmark](qwen38-27b-real-file-checks.md)
 - [Qwen3.8-Flash-Next: 512-expert synthetic check and real UD-IQ1_S run](qwen38-flash-next-verification.md)
+- [Reranker classification heads: two local reranker GGUFs offered, none wired](reranker-classification-heads.md)
 - [What is left of applying every rope scaling our architectures' models declare](rope-scaling-left.md)
 - [Seam emitters against llama.cpp, 2026-11-12: fixed, capped, refused and left](seam-emitters-capped.md)
 

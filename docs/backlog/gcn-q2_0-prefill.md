@@ -18,9 +18,10 @@ Issue #248 (`@netkid4ever`, Vega 7 `RADV RENOIR`, `i8dot:n`, `main` `8990958`,
 `21.43`, with `native_q2_0` (`130.8 s`, `68.6%`) + `native_q2_0_res` (`57.3 s`,
 `30.0%`) at `98.6%` of prefill.
 
-What it would take: measure `gemm.q2_warp@q2_0=true` (with `gemm_warp.enabled`)
-on the Vega 7 — the warp tile is FMA, not dp4a, so it may serve there; if it
-wins and holds accuracy (`q2_gemm_coopmat_matches_its_emulation`), add an
-`AmdGcn` (or `intel/amd` non-dot) tuning row. Otherwise add `Q2_0`/`PQ2_0` to
-the `native_gemm_kq_fma` coverage. Either way the cell is the reporter's to
-measure on the Vega 7.
+What it would take: add `Q2_0`/`PQ2_0` to the `native_gemm_kq_fma` coverage. The
+`gemm.q2_warp@q2_0=true` option is closed: measured on the reporter's Vega 7
+(`main` `8c3ff2a`), `gemm_warp.enabled=true` + `gemm.q2_warp@q2_0=true` against
+`gemm.kq_fma=true` on `Ternary-Bonsai-2-2B-Q2_0` at `ub=512` was a no-op
+(`pp512` `32.29` vs `32.28`, `pp2048` `32.22` vs `32.22`, `tg64` `21.49` both,
+`tg64_d2048` `20.79` vs `20.78`), so a warp row is not the fix and the fp32
+K-quant tile must grow `Q2_0`.

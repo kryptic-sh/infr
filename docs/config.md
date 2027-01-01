@@ -707,16 +707,20 @@ with two limits: the context-fit line is not logged (the session's buffers wrap
 one buffer per device, which the line does not unwrap), and a device's forward
 number counts the segments of each forward it ran, not forwards.
 
-`ops` prints its process-exit aggregate under `== per-op device report: …`.
-Vulkan decode replays a recording that carries no timestamps, so a decode run
-needs `kernels.vulkan.replay` off (`INFR_SEAM_REPLAY=0`) to be timed. A decode
-the replay could serve then lowers as the replay does, so it times the replay's
-kernels, less the replay's own position advance. With `replay` on, the run logs
-one line saying so and the report says how many replayed forwards (decode steps
-and MTP draft-head forwards) it is missing. With `ops` on, a command that runs a
-model (`run`, `serve`, `multi`, `bench`, `tune check`, and `compare` for a
-diffusion-gemma model, the one it measures in its own process) always prints a
-device section, and says why when it is empty (Metal times the device only with
+`ops` prints its process-exit aggregate under `== per-op device report: …`, and
+the per-backend `[prof:<backend>]` table once at exit beside it: every submit
+folds into that one table, so an expert-parallel run prints one table for all
+its segments (the per-segment timestamp readback is still paid — each segment's
+query pool dies with its recorder). Vulkan decode replays a recording that
+carries no timestamps, so a decode run needs `kernels.vulkan.replay` off
+(`INFR_SEAM_REPLAY=0`) to be timed. A decode the replay could serve then lowers
+as the replay does, so it times the replay's kernels, less the replay's own
+position advance. With `replay` on, the run logs one line saying so and the
+report says how many replayed forwards (decode steps and MTP draft-head
+forwards) it is missing. With `ops` on, a command that runs a model (`run`,
+`serve`, `multi`, `bench`, `tune check`, and `compare` for a diffusion-gemma
+model, the one it measures in its own process) always prints a device section,
+and says why when it is empty (Metal times the device only with
 `metal_device_time`).
 
 Metal's two device-time modes name their rows differently. With `flush` a row is

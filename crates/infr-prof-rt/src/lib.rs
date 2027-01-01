@@ -22,7 +22,9 @@
 //! It ALSO hosts the process-wide **per-op device aggregate** ([`gpu_add`] / [`gpu_reset`]): every
 //! backend's per-op profiler folds its per-forward/per-submit rows in here through the shared
 //! reporter (`infr_core::prof::OpProf`), and the exit report prints them as a separate device
-//! section (and a `"gpu"` array in the `INFR_PROF_OUT` JSON). This path is runtime-gated
+//! section (and a `"gpu"` array in the `INFR_PROF_OUT` JSON). A dependent crate's extra report
+//! section (the per-backend `[prof:<backend>]` op tables) prints from the same exit report through
+//! [`set_report_section`]. This path is runtime-gated
 //! (`INFR_PROF_OPS`, via `prof.per_op()`), not build-gated — in a default build
 //! with the knob set, the exit report contains only the device section; in a
 //! `--features profile` build it merges with the host function table in one report.
@@ -32,11 +34,11 @@ mod report;
 mod span;
 
 pub use device::{
-    UntimedReplayKind, arm_device_report, gpu_add, gpu_reset, note_metal_untimed_replay,
-    note_untimed_replay, note_untimed_replay_for, profiling_suppressed, set_profiling_suppressed,
-    untimed_replays_for,
+    UntimedReplayKind, arm_device_report, device_report_armed, gpu_add, gpu_reset, gpu_rows,
+    note_metal_untimed_replay, note_untimed_replay, note_untimed_replay_for, profiling_suppressed,
+    set_profiling_suppressed, untimed_replays_for,
 };
-pub use report::{report, set_profile_out};
+pub use report::{report, set_profile_out, set_report_section};
 pub use span::{Guard, Site, enter};
 
 #[cfg(test)]

@@ -2,7 +2,7 @@ use super::*;
 use crate::device::{DEVICE_REPORT_ARMED, GPU, GPU_NONFINITE, UNTIMED_REPLAYS, untimed_replays};
 use crate::report::{
     DeviceNotes, PROFILE_OUT, device_report_note, json_escape, profile_out, write_json,
-    write_json_to, write_report,
+    write_json_to, write_report, write_report_section,
 };
 use crate::span::{DROPPED, MAX_SITES, collect, global, run_at_exit_guarded};
 use std::path::Path;
@@ -416,6 +416,40 @@ fn write_json_propagates_flush_errors() {
         .expect_err("write_json_to must flush and propagate flush errors");
     assert_eq!(err.kind(), std::io::ErrorKind::WriteZero);
     assert!(err.to_string().contains("injected flush error"), "{err}");
+}
+
+/// A dependent crate's section runs from `report` with the report's own writer, and only once one
+/// is installed: with none, or with a section that wrote nothing, it reports that it wrote nothing
+/// so `report` can still decide to print nothing at all.
+#[test]
+fn a_registered_report_section_writes_into_the_report_once() {
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    fn probe(out: &mut dyn std::io::Write) -> bool {
+        CALLS.fetch_add(1, Relaxed);
+        let _ = writeln!(out, "[section] probe");
+        true
+    }
+    fn silent(_out: &mut dyn std::io::Write) -> bool {
+        false
+    }
+
+    let mut out = Vec::new();
+    assert!(
+        !write_report_section(&mut out),
+        "nothing is registered before a crate asks for a section"
+    );
+    assert!(out.is_empty());
+
+    set_report_section(probe);
+    assert!(write_report_section(&mut out));
+    assert_eq!(CALLS.load(Relaxed), 1, "the section runs once per report");
+    assert_eq!(String::from_utf8(out).unwrap(), "[section] probe\n");
+
+    set_report_section(silent);
+    assert!(
+        !write_report_section(&mut Vec::new()),
+        "a section that wrote nothing says so"
+    );
 }
 
 #[test]

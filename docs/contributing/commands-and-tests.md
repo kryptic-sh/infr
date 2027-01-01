@@ -86,12 +86,14 @@ each flag to its config key and `INFR_*` variable. `--set <config.path>=V`
   is one shape per flag; repeat it for several (`--turn 8192,512` adds the large
   turn). Record both tools' `t/s`.
 - Per-op profiler: `INFR_PROF_OPS=1` prints per-kernel device time at exit
-  (`INFR_PROF_OP_SHAPES=1` itemizes by shape). Decode replays an untimed
-  recording, so add `INFR_SEAM_REPLAY=0` for decode op times.
-  `INFR_PROF_STAGES=1` prints host-side stage timing; `INFR_PROF_VRAM=1` logs
-  VRAM checkpoints, each costing a budget query and a mutex, with the live
-  `VkDeviceMemory` count (P2P and UMA-probe imports included) on every
-  checkpoint line and a
+  (`INFR_PROF_OP_SHAPES=1` itemizes by shape); every submit folds into one
+  `[prof:<backend>]` table printed once at exit, so an expert-parallel run (many
+  submits per forward) still prints one table, though each submit's timestamp
+  readback is still paid. Decode replays an untimed recording, so add
+  `INFR_SEAM_REPLAY=0` for decode op times. `INFR_PROF_STAGES=1` prints
+  host-side stage timing; `INFR_PROF_VRAM=1` logs VRAM checkpoints, each costing
+  a budget query and a mutex, with the live `VkDeviceMemory` count (P2P and
+  UMA-probe imports included) on every checkpoint line and a
   `vram forward N on <dev>: live memory objects BEFORE -> AFTER, opened K, empty kept X MiB`
   line per forward, taken around the backend's `execute` call only (each count
   takes the pool lock to sum its block counters): K is the blocks the pool made

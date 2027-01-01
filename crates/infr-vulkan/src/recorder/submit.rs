@@ -491,11 +491,19 @@ impl<'a> Recorder<'a> {
         Ok(RecordedCmd::from_shared_segments(shared, vec![seg]))
     }
 
-    /// Read back per-dispatch timestamps and print GPU time aggregated by label (the kernel
-    /// name, unless overridden via [`label_next`](Self::label_next) or the shape itemizers).
-    /// Each label's total also feeds the process-wide aggregate (`infr_prof_rt::gpu_add`),
-    /// printed once at exit — and merged with the host-side function table when the binary was
-    /// ALSO built with `--features profile`.
+    /// Read back per-dispatch timestamps and fold the GPU time aggregated by label (the kernel
+    /// name, unless overridden via [`label_next`](Self::label_next) or the shape itemizers) into
+    /// the process-wide `[prof:vulkan]` collector and the exit aggregate
+    /// (`infr_prof_rt::gpu_add`).
+    ///
+    /// Neither is printed here. Expert parallelism splits one decode step into a submit per
+    /// all-reduce boundary (`crate::ep`), so a table per segment was 56,121 lines of stderr on a
+    /// 2× Arc A770 world (#245); the rows fold into ONE table that prints once, at process exit,
+    /// with the aggregate (`infr_core::prof::write_tables`).
+    ///
+    /// The readback above stays: this recorder's query pool is destroyed by
+    /// [`Self::free_transient`] when the segment ends, so the timestamps have to be read before
+    /// that, and reading them blocks on the segment's fence. That cost is per segment and remains.
     fn report_timestamps(&self) {
         let labels = self.ts_labels.borrow();
         let n = labels.len();
@@ -503,10 +511,14 @@ impl<'a> Recorder<'a> {
             return;
         }
         if self.ts_dropped.get() > 0 {
-            tracing::warn!(
-                "[prof_ops] WARNING: {} dispatches past the {}-timestamp query pool went unstamped",
-                self.ts_dropped.get(),
-                Self::MAX_TS,
+            warn_once(
+                &TS_DROPPED_WARNED,
+                format_args!(
+                    "[prof_ops] WARNING: {} dispatches past the {}-timestamp query pool went \
+                     unstamped",
+                    self.ts_dropped.get(),
+                    Self::MAX_TS,
+                ),
             );
         }
         // Read without waiting, with availability: after a hang-watchdog reset the fence signals
@@ -526,10 +538,13 @@ impl<'a> Recorder<'a> {
         };
         let missing = stamps.iter().filter(|s| s[1] == 0).count();
         if !matches!(read, Ok(()) | Err(vk::Result::NOT_READY)) || missing > 0 {
-            tracing::warn!(
-                "[prof_ops] WARNING: no per-op report for this submit: {missing} of {} timestamps \
-                 were never written ({read:?})",
-                n + 1
+            warn_once(
+                &MISSING_STAMPS_WARNED,
+                format_args!(
+                    "[prof_ops] WARNING: no per-op report for this submit: {missing} of {} \
+                     timestamps were never written ({read:?})",
+                    n + 1,
+                ),
             );
             return;
         }
@@ -544,16 +559,34 @@ impl<'a> Recorder<'a> {
         }
         .limits
         .timestamp_period; // ns per tick
-        // Accounted, aggregated and printed by the shared reporter (`infr_core::prof::OpProf`),
-        // which is where the `gpu_add` fold into the process-wide exit table now happens too — the
-        // same code path metal and the cpu backend report through, so the three tables are
+        // Folded into the shared reporter's per-backend collector (`infr_core::prof::fold_segment`),
+        // which is where the `gpu_add` fold into the process-wide exit report happens too — the
+        // same seam metal and the cpu backend report through, so the three tables are
         // column-for-column comparable.
-        let mut p = infr_core::prof::OpProf::new("vulkan", infr_core::prof::Unit::Device);
-        for i in 0..n {
-            let us = (ticks[i + 1].wrapping_sub(ticks[i]) as f64) * period as f64 / 1000.0;
-            p.add(labels[i], us);
-        }
-        p.flush();
+        infr_core::prof::fold_segment(
+            "vulkan",
+            infr_core::prof::Unit::Device,
+            (0..n).map(|i| {
+                let us = (ticks[i + 1].wrapping_sub(ticks[i]) as f64) * period as f64 / 1000.0;
+                (labels[i], us, 1u64)
+            }),
+        );
+    }
+}
+
+/// Set once the "dispatches past the query pool went unstamped" warning has been logged.
+static TS_DROPPED_WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Set once the "no per-op report for this submit" warning has been logged.
+static MISSING_STAMPS_WARNED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Log `msg` at WARN the first time only. Both conditions the callers report hold for every
+/// segment of a run, and under expert parallelism a decode step is many segments: a per-segment
+/// warning is a flood on its own (#245), while one line per run still says what went wrong.
+fn warn_once(fired: &std::sync::atomic::AtomicBool, msg: std::fmt::Arguments<'_>) {
+    if !fired.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        tracing::warn!("{msg}");
     }
 }
 
@@ -564,5 +597,29 @@ impl Drop for Recorder<'_> {
         if !self.released.get() && !self.be.shared.poisoned() {
             self.free_transient();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A per-segment condition warns once per run: under expert parallelism one decode step is
+    /// many submits, and a warning per segment is a flood of its own (#245).
+    #[test]
+    fn warn_once_logs_a_repeated_condition_a_single_time() {
+        static FIRED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let ((), warns) = infr_testkit::log_capture::capture_warns(|| {
+            for _ in 0..3 {
+                warn_once(
+                    &FIRED,
+                    format_args!("[prof_ops] a condition that holds per segment"),
+                );
+            }
+        });
+        assert_eq!(
+            warns,
+            vec!["[prof_ops] a condition that holds per segment".to_string()]
+        );
     }
 }

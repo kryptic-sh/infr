@@ -265,10 +265,14 @@ rerun's (for example `pp8@16k` 705.95 against 718.48 t/s infr, 892.88 against
 Profile per-op GPU time (timestamp queries) with `INFR_PROF_OPS=1`. Every
 dispatch is timestamped and labeled **automatically with its kernel name** (plus
 a few role overrides like `expert_gateup`/`expert_down`); no manual stamping. It
-prints one `[prof:vulkan]` block per submit and ONE aggregate at process exit,
-headed `== per-op device report: …` (per-kernel totals, counts, avg, %GPU over
-all timed submits; warmup runs unprofiled). Add `INFR_PROF_OP_SHAPES=1` for
-shape-itemized GEMV/GEMM buckets (`mmvr:m4:1536x24576`). Details in
+prints ONE `[prof:vulkan]` table at process exit, folded over every submit of
+the run, beside ONE aggregate headed `== per-op device report: …` (per-kernel
+totals, counts, avg, %GPU over all timed submits; warmup runs unprofiled). Add
+`INFR_PROF_OP_SHAPES=1` for shape-itemized GEMV/GEMM buckets
+(`mmvr:m4:1536x24576`). Folding the table is what keeps a run readable when one
+forward is many submits (expert parallelism splits at each all-reduce boundary):
+the table prints once, while each segment's timestamp readback — the query pool
+belongs to the segment's recorder — is still paid on every segment. Details in
 [`playbook.md`](playbook.md).
 
 Prefill:

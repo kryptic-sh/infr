@@ -1,7 +1,7 @@
 //! The exit report: the two tables and the note as text, and the JSON.
 
 use crate::device::{
-    DEVICE_REPORT_ARMED, GPU, GPU_NONFINITE, UntimedReplayKind, untimed_replays,
+    GPU_NONFINITE, UntimedReplayKind, device_report_armed, gpu_rows, untimed_replays,
     untimed_replays_for,
 };
 #[cfg(doc)]
@@ -58,6 +58,35 @@ pub fn device_report_note(
     }
 }
 
+/// A [report section](set_report_section) contributed by a dependent crate, written to the exit
+/// report's own stderr writer; returns whether it wrote anything.
+type ReportSection = fn(&mut dyn std::io::Write) -> bool;
+
+/// The extra report section a dependent crate contributes, printed from [`report`] after its own
+/// two sections. `infr_core::prof` registers the per-backend `[prof:<backend>]` op tables here:
+/// their rows and format live there, and this crate cannot reach into it (the dependency runs the
+/// other way). The printer returns whether it wrote anything.
+static REPORT_SECTION: Mutex<Option<ReportSection>> = Mutex::new(None);
+
+/// Install `f` as [`report`]'s extra section, printed once at process exit with the report's own
+/// writer. Installs the exit report's `atexit` hook too, so a section is printed even in a run
+/// that never touched the device aggregate. A second call replaces the first, so re-registering can
+/// never double-print a section.
+///
+/// `infr_core::prof` is the one caller: it folds every backend's per-op rows into one table per
+/// backend across the whole run and prints that table here rather than once per submit.
+pub fn set_report_section(f: ReportSection) {
+    let _ = crate::span::global(); // the atexit hook that prints the section
+    *REPORT_SECTION.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+}
+
+/// Write the registered extra report section to `out`, if there is one. Returns whether it wrote
+/// anything — a section with no rows says so, and then [`report`] prints nothing on its behalf.
+pub fn write_report_section(out: &mut dyn std::io::Write) -> bool {
+    let section = *REPORT_SECTION.lock().unwrap_or_else(|e| e.into_inner());
+    section.is_some_and(|f| f(out))
+}
+
 /// Where [`report`] writes its JSON report — the resolved `prof.out` (`INFR_PROF_OUT`),
 /// PUSHED here at startup by whoever owns the `Config` (`infr-cli`'s `main`, beside
 /// `publish_thread_count`). `None`/empty = no JSON, stderr report only.
@@ -104,9 +133,11 @@ fn fmt_ns(ns: u64) -> String {
 /// table (build-time instrumentation, `--features profile` builds) and the GPU op aggregate
 /// (runtime `INFR_PROF_OPS` timestamps fed via [`gpu_add`]). Once profiling was asked for
 /// ([`arm_device_report`]), one more line says why the device section is empty, or how many
-/// replayed forwards it is missing; the JSON carries that count as `untimed_replays`. Runs
-/// automatically at process exit. It reports once per process: calling it ends the profile, and
-/// the exit-time report (or a second call) then prints nothing.
+/// replayed forwards it is missing; the JSON carries that count as `untimed_replays`. After both
+/// comes the extra section a dependent crate registered with [`set_report_section`] — the
+/// per-backend `[prof:<backend>]` op tables, folded over the whole run. Runs automatically at
+/// process exit. It reports once per process: calling it ends the profile, and the exit-time report
+/// (or a second call) then prints nothing.
 pub fn report() {
     // atexit may fire in odd states; never run twice.
     static DONE: AtomicBool = AtomicBool::new(false);
@@ -117,7 +148,7 @@ pub fn report() {
         return;
     }
     let (rows, n_threads, wall_ns) = collect();
-    let mut gpu: Vec<(String, f64, u64)> = GPU.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut gpu: Vec<(String, f64, u64)> = gpu_rows();
     // total_cmp, not partial_cmp().unwrap(): a bad timestamp delta can yield a NaN `us`, and
     // panicking here would abort the whole process from inside the atexit reporter. total_cmp
     // is a total order (NaN sorts deterministically) so the report always prints.
@@ -126,14 +157,15 @@ pub fn report() {
     let metal_untimed = untimed_replays_for(UntimedReplayKind::Metal);
     let untimed = untimed_replays();
     let nonfinite = GPU_NONFINITE.load(Relaxed);
-    let armed = DEVICE_REPORT_ARMED.load(Relaxed);
+    let armed = device_report_armed();
     // This is the REPORT the user asked for by building with the `profile` feature or setting
     // `INFR_PROF_OPS`, and it runs from a C `atexit` hook (see `report_at_exit`). Two reasons it
     // must not go through `tracing`: a per-line level/target prefix would destroy the column
     // alignment the table IS, and at `atexit` the CLI's subscriber guard may already be gone. A
     // failed write to stderr has nowhere to be reported, so the JSON below is still written.
+    let mut out = std::io::stderr().lock();
     let printed = write_report(
-        &mut std::io::stderr().lock(),
+        &mut out,
         &rows,
         &gpu,
         DeviceNotes {
@@ -146,7 +178,12 @@ pub fn report() {
         wall_ns,
     )
     .unwrap_or(true);
-    if !printed {
+    // A dependent crate's section (the per-backend `[prof:<backend>]` op tables, see
+    // `set_report_section`) prints after these two: one table per backend, folded over the whole
+    // run, never once per submit.
+    let section = write_report_section(&mut out);
+    drop(out);
+    if !printed && !section {
         return;
     }
     if let Some(path) = profile_out()

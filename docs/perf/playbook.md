@@ -232,8 +232,14 @@ Every backend prints the same table, tagged with its name, sorted by total time:
 [prof:vulkan]     1.14    6.4%       28      40.8  Attention rows=128 kv=128 h=16/8 d=128 causal
 ```
 
-and every backend also folds its rows into ONE process-exit aggregate over the
-whole run (`== per-op device report: …`), which is the same report the
+Vulkan's table prints ONCE, at process exit, with every submit folded into it
+(expert parallelism splits one forward at each all-reduce boundary, so a table
+per submit is a flood of stderr and a cost of its own). Each segment's timestamp
+readback is still paid — the query pool belongs to the segment's recorder — so
+the table is cheap to print but not free to collect.
+
+Every backend also folds its rows into ONE process-exit aggregate over the whole
+run (`== per-op device report: …`), which is the same report the
 `--features profile` host function table prints into and the same one
 `INFR_PROF_OUT` writes as JSON. So the host section tells you _that_ the GPU
 path waits in `replay_n`; the device section tells you which ops it waited on —

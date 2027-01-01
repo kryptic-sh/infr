@@ -19,6 +19,17 @@
 //! share a row), and `enabled` (the one predicate that decides whether to profile at all,
 //! including the warmup-suppression AND).
 //!
+//! ## One table per backend, printed once
+//!
+//! A backend that reports per submit or per segment ([`fold_segment`]) folds its rows into ONE
+//! process-wide collector per (backend, unit); the table prints once, from the exit report
+//! (`infr_prof_rt::set_report_section` → [`write_tables`]). Expert parallelism splits one decode
+//! step into a submit per all-reduce boundary, so a per-segment table is thousands of lines of
+//! stderr per second and costs more than the work it reports. A backend whose collector is
+//! session-scoped (metal's, printed beside its own summary) still reports through
+//! [`OpProf::flush`]; both paths render through [`OpProf::write_table`], so the columns, the sort
+//! and the units are one implementation.
+//!
 //! NOT shared, on purpose: **how a backend obtains a duration.** Those differ for hardware reasons,
 //! not drift, and flattening them would silently degrade two of the three:
 //!
@@ -38,6 +49,7 @@
 use crate::config::ProfCfg;
 use crate::graph::{AttnMask, Graph, Op};
 use std::collections::BTreeMap;
+use std::sync::{Mutex, Once};
 
 /// Should this backend profile per-op right now?
 ///
@@ -129,9 +141,12 @@ pub fn suppressed() -> bool {
 
 /// One profiling session's accumulated per-op time: label → (dispatches, total µs).
 ///
-/// Scope is the backend's choice — vulkan folds one per submit and metal one per forward, cpu
-/// one per `execute`. Whatever the scope, [`flush`](Self::flush) pushes the rows into the
-/// process-wide aggregate, so the exit report is over the whole run regardless.
+/// Scope is the backend's choice — metal folds one per forward, cpu one per `execute`, vulkan
+/// one per segment through [`fold_segment`]. Whatever the scope, the rows reach the process-wide
+/// aggregate, so the exit report is over the whole run regardless.
+///
+/// `Clone` is what lets [`write_tables`] snapshot the collector and render it outside its lock.
+#[derive(Clone)]
 pub struct OpProf {
     /// Which backend produced these rows — printed in the header so a multi-backend run (paged MoE
     /// with a cpu fallback, a multi-GPU split) stays readable.
@@ -209,8 +224,41 @@ impl OpProf {
         rows
     }
 
+    /// Write this collector's table to `out`: a header naming the backend, the unit, the total and
+    /// the dispatch count, then one row per [`ranked`](Self::ranked) op. The ONE renderer behind
+    /// both [`flush`](Self::flush) and the exit-time [`write_tables`], so the columns, the sort
+    /// order and the units cannot drift between them.
+    pub fn write_table(&self, out: &mut dyn std::io::Write) -> std::io::Result<()> {
+        let total = self.total_us();
+        writeln!(
+            out,
+            "[prof:{}] per-op {} time — {:.1} ms over {} dispatches",
+            self.backend,
+            self.unit.label(),
+            total / 1000.0,
+            self.rows.values().map(|(n, _)| n).sum::<u64>(),
+        )?;
+        writeln!(
+            out,
+            "[prof:{}] {:>10} {:>7} {:>8} {:>9}  op",
+            self.backend, "ms", "share", "count", "us/ea"
+        )?;
+        for (label, n, us) in self.ranked() {
+            let share = if total > 0.0 { us / total * 100.0 } else { 0.0 };
+            let each = if n > 0 { us / n as f64 } else { 0.0 };
+            writeln!(
+                out,
+                "[prof:{}] {:>10.2} {share:>6.1}% {n:>8} {each:>9.1}  {label}",
+                self.backend,
+                us / 1000.0,
+            )?;
+        }
+        Ok(())
+    }
+
     /// Push every row into the process-wide aggregate ([`infr_prof_rt::gpu_add`]) and print the
-    /// table. Consumes the collector: a session reports once.
+    /// table to stderr. Consumes the collector: a session reports once — use [`fold_segment`] for a
+    /// scope that repeats (every submit, every segment) and let the table print once at exit.
     ///
     /// Device-unit rows feed the aggregate; host-encode rows do NOT — mixing metal's encode time
     /// into the same exit table as vulkan's device time would produce a sum that means nothing.
@@ -219,34 +267,111 @@ impl OpProf {
         if self.rows.is_empty() {
             return;
         }
-        let total = self.total_us();
+        self.feed_aggregate();
         // print-ok: a column-aligned profiling REPORT the user asked for with `INFR_PROF_OPS`, not
         // a diagnostic — a per-line `tracing` prefix would destroy the columns it is made of.
-        eprintln!(
-            "[prof:{}] per-op {} time — {:.1} ms over {} dispatches",
-            self.backend,
-            self.unit.label(),
-            total / 1000.0,
-            self.rows.values().map(|(n, _)| n).sum::<u64>(),
-        );
-        // print-ok: report table header, see above.
-        eprintln!(
-            "[prof:{}] {:>10} {:>7} {:>8} {:>9}  op",
-            self.backend, "ms", "share", "count", "us/ea"
-        );
-        for (label, n, us) in self.ranked() {
-            if self.unit == Unit::Device {
-                infr_prof_rt::gpu_add(label, us, n);
-            }
-            let share = if total > 0.0 { us / total * 100.0 } else { 0.0 };
-            let each = if n > 0 { us / n as f64 } else { 0.0 };
-            // print-ok: report table row, see above.
-            eprintln!(
-                "[prof:{}] {:>10.2} {share:>6.1}% {n:>8} {each:>9.1}  {label}",
-                self.backend,
-                us / 1000.0,
-            );
+        let _ = self.write_table(&mut std::io::stderr().lock());
+    }
+
+    /// Push this collector's rows into the process-wide device aggregate. Device-unit rows only:
+    /// host-encode rows never enter a table summed against device microseconds.
+    fn feed_aggregate(&self) {
+        if self.unit != Unit::Device {
+            return;
         }
+        for (label, n, us) in self.ranked() {
+            infr_prof_rt::gpu_add(label, us, n);
+        }
+    }
+}
+
+/// Process-wide collector for the per-backend tables: one [`OpProf`] per (backend, unit), folded
+/// from every segment of the run and printed once, from the exit report ([`write_tables`]).
+static TABLES: Mutex<Vec<OpProf>> = Mutex::new(Vec::new());
+
+/// Empty the process-wide collector. Tests only: the collector is process-global state, and what
+/// they assert is what ONE fold set leaves in it.
+#[cfg(test)]
+fn clear_tables() {
+    TABLES.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+/// Fold one segment's already-aggregated rows into the process-wide collector for (`backend`,
+/// `unit`), where the table prints once at process exit instead of once per segment.
+///
+/// Each row is `(label, total microseconds, dispatch count)`. Device-unit rows also feed the exit
+/// aggregate ([`infr_prof_rt::gpu_add`]) here, exactly as an [`OpProf::flush`] of that segment
+/// would have, so the aggregate sees the same rows over the same window.
+///
+/// Vulkan calls this from every finished submit (`Recorder::report_timestamps`), and expert
+/// parallelism splits one decode step into a submit per all-reduce boundary: the timestamp
+/// readback that produces these rows is still paid per segment (its query pool belongs to the
+/// segment's recorder), while the stderr flood and the per-segment table render are not.
+pub fn fold_segment<'a>(
+    backend: &'static str,
+    unit: Unit,
+    rows: impl IntoIterator<Item = (&'a str, f64, u64)>,
+) {
+    ensure_exit_hook(unit);
+    let mut tables = TABLES.lock().unwrap_or_else(|e| e.into_inner());
+    let idx = match tables
+        .iter()
+        .position(|t| t.backend == backend && t.unit == unit)
+    {
+        Some(i) => i,
+        None => {
+            tables.push(OpProf::new(backend, unit));
+            tables.len() - 1
+        }
+    };
+    let collector = &mut tables[idx];
+    let feeds_aggregate = unit == Unit::Device;
+    for (label, us, count) in rows {
+        collector.add_n(label, us, count);
+        // Same rows, same window as the segment's own `flush` fed the aggregate; host-encode rows
+        // never enter a table summed against device microseconds (see `OpProf::flush`).
+        if feeds_aggregate {
+            infr_prof_rt::gpu_add(label, us, count);
+        }
+    }
+}
+
+/// Write every collected per-backend table to `out`, in the order the backends first folded rows.
+/// Returns whether it wrote a table. This is the ONE print of the folded tables: it is registered
+/// with the exit report by [`fold_segment`]'s first call, so it runs at process exit with the
+/// aggregate, never per segment.
+pub fn write_tables(out: &mut dyn std::io::Write) -> bool {
+    // Snapshot under the lock and render outside it: the exit report's writer is a stream, and no
+    // other thread folding a segment should wait on its I/O.
+    let tables: Vec<OpProf> = {
+        let tables = TABLES.lock().unwrap_or_else(|e| e.into_inner());
+        tables.iter().filter(|t| !t.is_empty()).cloned().collect()
+    };
+    let mut wrote = false;
+    for t in &tables {
+        // A failed write has nowhere to be reported from a report, and there is no point going on
+        // writing tables into a stream that just refused one. Only a table that landed counts as
+        // written.
+        if t.write_table(out).is_err() {
+            break;
+        }
+        wrote = true;
+    }
+    wrote
+}
+
+/// Register [`write_tables`] with the exit report once — the table prints at process exit for every
+/// unit — and arm the device report for device rows only, the only rows that reach the aggregate.
+/// Arming is what makes the exit report print its "no dispatch was device-timed" note when it has
+/// no device rows, so a host-encode-only fold must not arm it: the note would call the run
+/// unprofiled next to the table it just wrote.
+fn ensure_exit_hook(unit: Unit) {
+    static REGISTERED: Once = Once::new();
+    REGISTERED.call_once(|| {
+        infr_prof_rt::set_report_section(write_tables);
+    });
+    if unit == Unit::Device {
+        infr_prof_rt::arm_device_report();
     }
 }
 
@@ -443,6 +568,176 @@ mod tests {
         p.add_n("k", 90.0, 3);
         p.add("k", 10.0);
         assert_eq!(p.ranked(), vec![("k", 4, 100.0)]);
+    }
+
+    /// Serializes the tests that fold into or render the process-wide per-backend tables, which a
+    /// plain `cargo test` runs on parallel threads of one process.
+    static TABLES_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Render the collected tables into a string, the way the exit report writes them.
+    fn render() -> String {
+        let mut out = Vec::new();
+        write_tables(&mut out);
+        String::from_utf8(out).expect("ASCII table")
+    }
+
+    /// Expert parallelism splits one decode step into a submit per all-reduce boundary, so a run
+    /// folds many segments into ONE table: counts and totals add up across the segments (and the
+    /// per-dispatch average with them), the rows keep `ranked()`'s order, the fold itself writes
+    /// nothing, and one table covers the whole run.
+    #[test]
+    fn many_segments_fold_into_one_table_printed_once() {
+        let _lock = TABLES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_tables();
+        infr_prof_rt::gpu_reset();
+        assert!(
+            !write_tables(&mut Vec::new()),
+            "nothing folded yet, so there is no table to write"
+        );
+        for _ in 0..3 {
+            fold_segment(
+                "test-fold",
+                Unit::Device,
+                [("matmul", 1000.0, 2u64), ("norm", 500.0, 4)],
+            );
+        }
+        // The same rows reach the exit aggregate, once per segment: folding replaces the per-segment
+        // `flush` for the table without changing what the aggregate sees.
+        let gpu = infr_prof_rt::gpu_rows();
+        infr_prof_rt::gpu_reset();
+        assert_eq!(
+            gpu,
+            vec![
+                ("matmul".to_string(), 3000.0, 6),
+                ("norm".to_string(), 1500.0, 12),
+            ],
+            "every segment's device rows land in the aggregate once"
+        );
+
+        let text = render();
+        clear_tables();
+        assert_eq!(
+            text.matches("[prof:test-fold] per-op device time").count(),
+            1,
+            "ONE table for every segment folded, not one per segment:\n{text}"
+        );
+        assert_eq!(
+            text.lines().collect::<Vec<_>>(),
+            vec![
+                "[prof:test-fold] per-op device time — 4.5 ms over 18 dispatches",
+                "[prof:test-fold]         ms   share    count     us/ea  op",
+                "[prof:test-fold]       3.00   66.7%        6     500.0  matmul",
+                "[prof:test-fold]       1.50   33.3%       12     125.0  norm",
+            ],
+            "the folded table is one flush's table with the segments added up"
+        );
+    }
+
+    /// Rendering leaves the collector in place — unlike `flush`, which consumed its `OpProf` — so a
+    /// later segment folds into the SAME table. The collector is keyed by (backend, unit): a second
+    /// unit under one backend and a second backend each get a table of their own with only their own
+    /// rows, and only device rows ever reach the aggregate (metal's host-encode rows must never be
+    /// summed against device microseconds).
+    #[test]
+    fn rendering_keeps_the_collector_and_each_unit_has_its_own_table() {
+        let _lock = TABLES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_tables();
+        infr_prof_rt::gpu_reset();
+        fold_segment("test-a", Unit::Device, [("matmul", 1000.0, 2u64)]);
+        fold_segment("test-a", Unit::HostEncode, [("encode", 400.0, 2u64)]);
+        fold_segment("test-b", Unit::Device, [("norm", 500.0, 2u64)]);
+        let first = render();
+        fold_segment("test-a", Unit::HostEncode, [("encode", 400.0, 2u64)]);
+        let second = render();
+        let gpu = infr_prof_rt::gpu_rows();
+        clear_tables();
+        infr_prof_rt::gpu_reset();
+
+        // One table per key, in the order the keys first folded rows: `test-a`'s device table, its
+        // host-encode table beside it, then `test-b`'s device table. Neither unit nor backend rows
+        // leak into another table's header or total.
+        assert_eq!(
+            first.lines().collect::<Vec<_>>(),
+            vec![
+                "[prof:test-a] per-op device time — 1.0 ms over 2 dispatches",
+                "[prof:test-a]         ms   share    count     us/ea  op",
+                "[prof:test-a]       1.00  100.0%        2     500.0  matmul",
+                "[prof:test-a] per-op host-encode time — 0.4 ms over 2 dispatches",
+                "[prof:test-a]         ms   share    count     us/ea  op",
+                "[prof:test-a]       0.40  100.0%        2     200.0  encode",
+                "[prof:test-b] per-op device time — 0.5 ms over 2 dispatches",
+                "[prof:test-b]         ms   share    count     us/ea  op",
+                "[prof:test-b]       0.50  100.0%        2     250.0  norm",
+            ],
+        );
+        assert_eq!(
+            second.lines().collect::<Vec<_>>(),
+            vec![
+                "[prof:test-a] per-op device time — 1.0 ms over 2 dispatches",
+                "[prof:test-a]         ms   share    count     us/ea  op",
+                "[prof:test-a]       1.00  100.0%        2     500.0  matmul",
+                "[prof:test-a] per-op host-encode time — 0.8 ms over 4 dispatches",
+                "[prof:test-a]         ms   share    count     us/ea  op",
+                "[prof:test-a]       0.80  100.0%        4     200.0  encode",
+                "[prof:test-b] per-op device time — 0.5 ms over 2 dispatches",
+                "[prof:test-b]         ms   share    count     us/ea  op",
+                "[prof:test-b]       0.50  100.0%        2     250.0  norm",
+            ],
+            "a segment folded after a render adds to the same table, and only to its own"
+        );
+        assert_eq!(
+            gpu,
+            vec![
+                ("matmul".to_string(), 1000.0, 2),
+                ("norm".to_string(), 500.0, 2),
+            ],
+            "only device rows feed the aggregate, across backends"
+        );
+    }
+
+    /// A writer that refuses the first byte: [`write_tables`] reports that it wrote no table rather
+    /// than claiming one that never landed.
+    #[test]
+    fn write_tables_reports_nothing_written_when_the_stream_refuses() {
+        struct Refuses;
+        impl std::io::Write for Refuses {
+            fn write(&mut self, _data: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "refused",
+                ))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let _lock = TABLES_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_tables();
+        infr_prof_rt::gpu_reset();
+        fold_segment("test-refused", Unit::HostEncode, [("encode", 400.0, 2u64)]);
+        let wrote = write_tables(&mut Refuses);
+        clear_tables();
+        assert!(!wrote, "a refused write is not a table written");
+    }
+
+    /// A host-encode-only fold never touches the aggregate, so it must not arm the exit report's
+    /// device section either: armed with no device rows, the report prints "no dispatch was
+    /// device-timed" right beside the table that fold wrote. Its own process, because the flag is
+    /// process-wide and one Device fold sets it for good.
+    #[test]
+    fn a_host_encode_fold_leaves_the_device_report_unarmed() {
+        infr_testkit::own_process::in_a_process_of_its_own(
+            module_path!(),
+            "a_host_encode_fold_leaves_the_device_report_unarmed",
+            || {
+                fold_segment("test-only-hx", Unit::HostEncode, [("encode", 400.0, 2u64)]);
+                assert!(
+                    !infr_prof_rt::device_report_armed(),
+                    "a host-encode fold armed the device report, whose empty-section note would \
+                     then call the run unprofiled next to the table it wrote"
+                );
+            },
+        );
     }
 
     /// A tiny graph with the three itemized ops plus one that falls back to its kind.

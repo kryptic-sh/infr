@@ -1120,6 +1120,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Metal `attnflash2` prefill (`f16` KV, `hd 64/128/256`, `c128`, `canvas`)**:
+  base-2 softmax (`exp2`), `2^15`-scaled `half` `P` (`FLASH2_P_EXP_BIAS=15.0f`,
+  summing stored `half2` into `S`) for `half`×`half`→`f32` P·V, paired QK^T with
+  two barriers per KV step (plus one post-loop barrier), and `q_reg[hd/8]` in
+  registers for `hd=64` (`pp512@d32768`: `+5.0%` Llama32-1B-Q8, `+5.0%`
+  Qwen3-1.7B, `+1.7%` gemma-3-1b, `+3.2%` Qwen3.5-0.8B; `Qwen3-0.6B`
+  `pp4@d16384`: `+3.3%`, `pp16@d4096`: `+3.6%` on M3 Pro) (#235).
 - **Experimental DiffusionGemma device step loop
   (`kernels.exp_device_step_loop`, off by default)** — `dg_canvas_step.comp`
   runs the entropy-bound acceptance, renoise choice, canvas update and stop test

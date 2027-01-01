@@ -49,9 +49,9 @@ int sgn8(uint byte) { return int(byte) - int(byte >= 128u ? 256u : 0u); }
 // saddr base — see native_weight_addr.glsl) instead of per-word scalar NW() loads the vectorizer
 // can't fuse (distinct arena_word pointers), which lowered a run of ru32u/rb() reads to many
 // unfused global_load_b32. A +N-misaligned block funnels in one neighbor word (the tail). Aligned
-// blocks (sh==0) skip the funnel entirely. Used by the odd-stride native dqblk formats (Q3_K,
-// Q4_0, Q5_0/1, IQ4_NL) to get the descriptor path's b128 vectorization on the arena path too;
-// word-aligned formats (Q2_K, Q4_K/Q5_K/Q6_K, IQ4_XS) call NW4 directly.
+// blocks (sh==0) skip the funnel entirely. Used by the odd-stride native dqblk formats (BF16,
+// Q4_0, Q5_0, Q3_K, MXFP4, TQ1_0, TQ2_0) to get the descriptor path's b128 vectorization on the
+// arena path too; word-aligned formats (Q2_K, Q4_K/Q5_K/Q6_K, IQ4_XS) call NW4 directly.
 uvec4 rw4(uint bo) {
     uint wb = bo >> 2u; uint sh = (bo & 3u) << 3u;
     uvec4 a = NW4(wb);
@@ -253,11 +253,24 @@ float dq(uint g) {
 void dqblk(uint gstart, out float v[32]) {
     uint bd = (gstart / 32u) * 22u;
     float d = f16tof32(ru16(bd)); uint qh = ru32b(bd + 2u);
-    for (uint w = 0u; w < 32u; w++) {
-        uint val;
-        if (w < 16u) { uint xh0 = ((qh >> w) << 4u) & 0x10u; val = (rb(bd + 6u + w) & 0xFu) | xh0; }
-        else { uint jj = w - 16u; uint xh1 = (qh >> (jj + 12u)) & 0x10u; val = (rb(bd + 6u + jj) >> 4u) | xh1; }
-        v[w] = d * (float(val) - 16.0);
+    // qs is 16 bytes at bd+6; the 22-byte stride makes it word-aligned on odd blocks (sh=0) and +2
+    // on even (sh=16, funnel tail at bd+22 — only its low 16 bits are used, and its 2 bytes past the
+    // block sit inside the 4-byte-rounded buffer, the same overhang Q4_0's 18-byte rw4(bd+2) reads),
+    // so one rw4 quad replaces the 16 rb() byte-extract chains — same words. Bit 5 of element j is
+    // qh bit j and of element j+16 is qh bit j+16 (the old `(qh >> (j+12u)) & 0x10u` reads that same
+    // bit at position 4), and the d * (float(val) - 16.0) product is unchanged — bit-identical.
+    uvec4 q = rw4(bd + 6u);
+    for (uint w4 = 0u; w4 < 4u; w4++) {
+        uint qw = q[w4];
+        for (uint b = 0u; b < 4u; b++) {
+            uint j = w4 * 4u + b;
+            uint lo = bitfieldExtract(qw, int(8u * b), 4);
+            uint hi = bitfieldExtract(qw, int(8u * b) + 4, 4);
+            uint hlo = bitfieldExtract(qh, int(j), 1);
+            uint hhi = bitfieldExtract(qh, int(j) + 16, 1);
+            v[j]       = d * (float(lo | (hlo << 4u)) - 16.0);
+            v[j + 16u] = d * (float(hi | (hhi << 4u)) - 16.0);
+        }
     }
 }
 #endif

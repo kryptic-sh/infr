@@ -198,8 +198,9 @@ pub(crate) use placement::{
     dense_act_reserve_with_kv, extra_slot_logits_rows, host_layer_major, host_ple_pinned,
     host_tier_bytes, kv_spill_priced, layer_major_act_bytes, layer_major_prefill,
     layer_major_row_bytes, layer_major_segment_rows, layer_major_segments, layer_major_this_prompt,
-    pin_model_chunk_cap, placement_room, room_with_reclaimable, session_layer_major_bytes,
-    ubatch_candidates, ubatch_rows, ubatch_rows_parallel, user_pinned_ubatch,
+    moe_chunk_cap, pin_model_chunk_cap, placement_room, room_with_reclaimable,
+    session_layer_major_bytes, ubatch_candidates, ubatch_rows, ubatch_rows_parallel,
+    user_pinned_ubatch,
 };
 #[cfg(vulkan_backend)]
 use placement::{VRAM_SETTLE_STEP, backend_chunk_scope, pin_host_tier, settle_vram_reading};

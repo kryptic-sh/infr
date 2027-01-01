@@ -56,8 +56,24 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
         written_end,
         build,
     } = cx;
-    if c.moe.is_some() || ple.is_some() {
-        return Err(anyhow!("speculative verify: dense non-E2B models only"));
+    // Gemma E2B's per-layer embeddings have their own prefill and decode paths and no verify
+    // branch. MoE layers run here as any other layer (`Op::MoeFfn` at `rows = m` is the same op
+    // prefill dispatches) for ONE arch, `qwen35moe`; every other MoE arch keeps the refusal this
+    // guard used to give all of them (their verify path is unaudited, and DeepSeek V4's rings
+    // cannot rewind under verify's prefix-diff state contract, `docs/models/deepseek-v4.md`).
+    // The widened gate reaches EVERY verify caller — `SeamModel::verify_dense_*` /
+    // `verify_rows_cpu_with_h`, `SpecChat`'s `target.verify_suffix` (`--draft`, `--spec-ngram`,
+    // the specialized drafters) — not only the MTP loop; only the MTP arm has actually been run
+    // against a `qwen35moe` target (`docs/models/mtp.md`, "Validation").
+    if ple.is_some() {
+        return Err(anyhow!(
+            "speculative verify: gemma E2B models are not supported"
+        ));
+    }
+    if c.moe.is_some() && !c.qwen35_moe {
+        return Err(anyhow!(
+            "speculative verify: MoE models other than qwen35moe are not supported"
+        ));
     }
     let vf_scale = if c.dflash && build.has_tok_norm {
         1.0
@@ -66,6 +82,28 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
     };
     let out_vocab = c.effective_output_vocab();
     let m = prompt.len() - start;
+    // A MoE verify batch is ONE `Op::MoeFfn` at `m` rows. Where this run's placement pins the
+    // small-m expert row cap (`moe_small_m_chunk_cap`, Vulkan only: expert widths that fail
+    // `moe_expert_gemm_widths_ok`, or a backend that runs no packed int8 expert GEMM), every
+    // prefill chunk is held under `infr_core::tensor::MOE_SMALL_M_CHUNK_MAX_ROWS` for it — the
+    // top of the range the small-m path was measured at, past which it hangs the GPU. This
+    // forward is not chunked (the MTP prime feeds the whole un-cached prompt as one batch), so a
+    // batch past the cap is refused by name rather than scheduled at that height. A run with no
+    // cap (the batched expert arm, CPU, Metal) passes. The guard keys on the pinned cap and not on
+    // the `MOE_MMQ_DTYPES` dtype scan: a model whose banks all fall outside that set pins no cap
+    // and fails loudly in the adapter's batched arm instead — `docs/backlog/mtp-moe-verify-chunking.md`.
+    if let Some(cap) = crate::seam::moe_chunk_cap()
+        && m > cap
+    {
+        return Err(anyhow!(
+            "speculative verify: this model's Vulkan expert path is capped at {cap} rows per \
+             forward (the small-m MoE path, `MOE_SMALL_M_CHUNK_MAX_ROWS`), and this verify \
+             batch is {m} rows — chunked MoE verify is not built, so a prompt of at most {} \
+             tokens primes under MTP here; use a shorter prompt, or a quant/device that takes \
+             the batched MoE expert arm (see docs/models/mtp.md)",
+            cap + 1,
+        ));
+    }
     let mut vf_hidden: Vec<f32> = Vec::with_capacity(m * ne);
     let token_embd = token_embd.get()?; // host embed gather → materialize the table
     for &tok in &prompt[start..] {

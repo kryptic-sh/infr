@@ -51,6 +51,8 @@ mod shutdown;
 mod snapshot;
 #[path = "runner_tests/turns.rs"]
 mod turns;
+#[path = "runner_tests/verify.rs"]
+mod verify;
 #[path = "runner_tests/weight_scales.rs"]
 mod weight_scales;
 #[path = "runner_tests/weights.rs"]

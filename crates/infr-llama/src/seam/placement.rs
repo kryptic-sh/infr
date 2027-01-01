@@ -810,6 +810,19 @@ pub fn pin_model_chunk_cap(cfg: &Config, be: &dyn Backend) {
     });
 }
 
+/// The small-m expert row cap pinned in the current placement scope, or `None` when this run has
+/// none — the value [`pin_model_chunk_cap`] pins, read back by a caller that has to respect it
+/// without going through [`ubatch_rows`]: every prefill chunk goes through that reader, but a
+/// speculative VERIFY forward is one `Op::MoeFfn` at `m` rows that no chunking bounds, so it asks
+/// directly (`seam/runner/verify.rs`).
+pub fn moe_chunk_cap() -> Option<usize> {
+    use std::sync::atomic::Ordering::Relaxed;
+    with_placement_pins(|p| match p.moe_chunk_cap.load(Relaxed) {
+        0 => None,
+        cap => Some(cap),
+    })
+}
+
 /// Pin on `pins` the [`moe_small_m_chunk_cap`] of `cfg` on a backend whose `moe.int8_experts` fact
 /// is `moe_experts_int8` (a no-op for a model that needs none).
 fn pin_moe_chunk_cap(pins: &PlacementPins, cfg: &Config, moe_experts_int8: bool) {

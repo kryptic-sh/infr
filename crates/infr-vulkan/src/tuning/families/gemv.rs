@@ -694,8 +694,8 @@ pub(super) const PARAMS: &[Param] = &[
               Linear on the f32 per-row GEMV; off keeps that GEMV. With gemm.mmq_lo on for Q8_0, \
               a Q8_0 one runs on two activation codes",
         rule: "false; true on Intel Xe1 under Mesa ANV (its two table.toml rows: integrated, \
-               and discrete, of which only the Arc A750 was measured); the NVIDIA MX550 row is \
-               held for an accuracy margin; off elsewhere: unmeasured on the other non-coopmat \
+               and discrete, measured on the Arc A750 and in part on the A770); the NVIDIA MX550 \
+               row is held for an accuracy margin; off elsewhere: unmeasured on the other non-coopmat \
                devices (Raphael's RDNA2 iGPU among them), and on a cooperative-matrix device it \
                swaps an f32 Linear for an int8 one inside a phase that stays f16-operand mixed",
         default: |_, _| Value::Bool(false),

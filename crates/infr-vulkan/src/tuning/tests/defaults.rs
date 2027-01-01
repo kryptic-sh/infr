@@ -3,8 +3,9 @@ use super::*;
 /// The generic defaults and rows reproduce, on every fixture, exactly the value each migrated
 /// rule computed before the table existed (copied here from the pre-table code), except the int8
 /// coopmat K-quant GEMM on RDNA4 under the AMD proprietary driver, which a later row keeps off,
-/// and the discrete RADV RDNA3 rows `radv-rdna3-flash-few-rows` and
-/// `radv-rdna3-mrows-gqa4`.
+/// the discrete RADV RDNA3 rows `radv-rdna3-flash-few-rows` and `radv-rdna3-mrows-gqa4`, and
+/// `intel-xe1-discrete-mrow-untiled-int8`, which turns `mmv_mrow.untiled_int8` on for discrete
+/// Intel Xe1 under Mesa ANV.
 #[test]
 fn defaults_are_the_pre_table_rules() {
     for (id, f) in fixtures() {

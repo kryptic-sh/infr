@@ -371,13 +371,13 @@ impl MetalBackend {
                 )));
             }
         }
-        // Device path: one SIMDGROUP per (value-dim, head) — 32 lanes split the k-dim
-        // (kd/32 state entries per lane, register-resident for the whole chunk), so the
-        // row scan needs only simd_sums; 4 simdgroups share a threadgroup for occupancy
-        // (grid = nv * vd/4 threadgroups vs the old nv). State updates the BOUND buffer
-        // in place. Gates match the kernel's register/split budgets (a compiled lane
-        // width that is exactly kd/32, see `policy::deltanet_kpl_index`; vd % 4 for the
-        // simdgroup packing).
+        // Device path: one SIMDGROUP owns 4 adjacent value dims (float4) across all `kd` keys
+        // (KPL = kd/32 entries per lane, indexed j*32 + lane, register-resident for the whole
+        // chunk), sharing q/k loads across the 4 columns; 4 simdgroups (16 value dims) share a
+        // threadgroup (`grid = nv * vd.div_ceil(16)` threadgroups, with `if (d >= p.vd) return;`
+        // for tails). State updates the BOUND buffer in place. Gates match the kernel's
+        // register/split budgets (compiled lane width kd/32, see `policy::deltanet_kpl_index`;
+        // vd % 4 == 0 for the float4 column tile).
         let kpl = policy::deltanet_kpl_index(kd)
             .filter(|_| vd.is_multiple_of(4) && vd <= 1024 && self.metal().deltanet);
         if let Some(kpl) = kpl
@@ -519,7 +519,7 @@ impl MetalBackend {
                     ],
                     (1 << 8) | (1 << 9),
                     &p,
-                    nv * (vd / 4) * 128,
+                    nv * vd.div_ceil(16) * 128,
                     128,
                 );
                 r.loc[dst.0 as usize] = Loc::Device;

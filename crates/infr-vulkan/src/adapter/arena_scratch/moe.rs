@@ -104,6 +104,9 @@ pub(super) fn collect_moe_ffn(
                 b.add_op_local(op_idx, "moe_pgb_qa", npad * ne);
                 b.add_op_local(op_idx, "moe_pgb_qda", npad * (ne / 32) * 2);
                 b.add_op_local(op_idx, "moe_pgb_qsa", npad * (ne / 32) * 2);
+                b.add_op_local(op_idx, "moe_pgb_qa_row", rows * ne);
+                b.add_op_local(op_idx, "moe_pgb_qda_row", rows * (ne / 32) * 2);
+                b.add_op_local(op_idx, "moe_pgb_qsa_row", rows * (ne / 32) * 2);
             }
             b.add_op_local(op_idx, "moe_pgb_ge", npad * gu_width * 4);
             if !single_gu {

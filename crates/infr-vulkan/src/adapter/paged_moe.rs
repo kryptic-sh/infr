@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::recorder::{ActBias, DownBias, GateUp, Q8Out};
+use infr_core::precision::Rounds;
 
 mod kq_fma;
 
@@ -774,6 +775,24 @@ fn paged_batched_ffn(
     } else {
         Some(pooled(pool, be_, "moe_pgb_qsa", npad * (ne / 32) * 2)?)
     };
+    // The gate/up input rows quantized once each (`rows`), then gathered into the packed
+    // `n_pairs` slots: the same Q8 codes a per-slot quantize would write, at `rows` rows of work
+    // instead of `n_pairs`.
+    let qa_row = if float_tiles {
+        None
+    } else {
+        Some(pooled(pool, be_, "moe_pgb_qa_row", rows * ne)?)
+    };
+    let qda_row = if float_tiles {
+        None
+    } else {
+        Some(pooled(pool, be_, "moe_pgb_qda_row", rows * (ne / 32) * 2)?)
+    };
+    let qsa_row = if float_tiles {
+        None
+    } else {
+        Some(pooled(pool, be_, "moe_pgb_qsa_row", rows * (ne / 32) * 2)?)
+    };
     // Fused: `ge` holds the single wide [n_pairs, 2*nff] gate|up GEMM output (the
     // resident batched fused arm's shape); `ue` is unused/unallocated.
     let ge = pooled(pool, be_, "moe_pgb_ge", npad * gu_width * 4)?;
@@ -861,15 +880,33 @@ fn paged_batched_ffn(
             qda.expect("int8 paged batched qda"),
             qsa.expect("int8 paged batched qsa"),
         );
-        rec.quant_q8_gather(
+        let (qa_row, qda_row, qsa_row) = (
+            qa_row.expect("int8 paged batched qa_row"),
+            qda_row.expect("int8 paged batched qda_row"),
+            qsa_row.expect("int8 paged batched qsa_row"),
+        );
+        // Quantize every input row ONCE (`rows`, not the `n_pairs` slot rows), then gather the
+        // codes and scales into the packed layout by `bucket_rows`: a row's Q8 codes do not depend
+        // on which expert reads it, so each packed row gets the bits the per-slot
+        // `quant_q8_gather` wrote, at a fraction of the rows (the resident batched arm's hoist).
+        rec.quant_q8(
             xb,
-            pool[&bucket_rows].as_ref(),
-            pool[&qa].as_ref(),
-            pool[&qda].as_ref(),
-            pool[&qsa].as_ref(),
-            n_pairs,
+            pool[&qa_row].as_ref(),
+            pool[&qda_row].as_ref(),
+            pool[&qsa_row].as_ref(),
+            rows,
             ne,
         );
+        let gather = lower::moe::QuantRowGather {
+            rec,
+            bucket_rows: pool[&bucket_rows].as_ref(),
+            n_slots: n_pairs,
+            n_tokens: rows,
+            q: Rounds::ActInt8(crate::precision::Q8_PLAIN),
+        };
+        gather.copy(pool[&qa_row].as_ref(), pool[&qa].as_ref(), ne / 4);
+        gather.copy(pool[&qda_row].as_ref(), pool[&qda].as_ref(), ne / 64);
+        gather.copy(pool[&qsa_row].as_ref(), pool[&qsa].as_ref(), ne / 64);
         // Same `MOE_MMQ_SACT_DTYPES` split as the resident arm (gate/up can each independently be
         // any `paged_mmq_ok` member).
         let gate_needs_sact = infr_core::tensor::moe_mmq_needs_sact(gdt);

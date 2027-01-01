@@ -417,23 +417,23 @@ struct ExpertPass<'s> {
 /// Gather the MoE per-token quantized buffers into the packed slot layout by `bucket_rows`:
 /// packed row `r` copies token `bucket_rows[r]`'s row, through `gather_rows` (its group/stride
 /// push constants pick row `r` for row `r`, and the token count bounds the index the shader
-/// reads). The widths the batched arm's `moe_expert_gemm_widths_ok` gate (`ne % 64 == 0`)
-/// guarantees keep every row a whole number of 4-byte words: `ne / 4` for the int8 codes,
+/// reads). The widths both batched arms' `moe_expert_gemm_widths_ok` gate (`ne % 64 == 0`)
+/// guarantee keep every row a whole number of 4-byte words: `ne / 4` for the int8 codes,
 /// `ne / 64` for an f16 scale row (`ne / 32` scale values), and `ne / 16` for an
 /// outlier-remainder row (`ne / 32` `vec2`). The copy is declared to round what it writes as the
 /// quantizer that produced its source did (`q`), so the GEMMs' precision report traces the
 /// packed rows to that quantizer as it did to the fused `quant_q8_gather`.
-struct QuantRowGather<'a, 'r> {
-    rec: &'a Recorder<'r>,
-    bucket_rows: &'a dyn Buffer,
-    n_slots: usize,
-    n_tokens: usize,
-    q: Rounds,
+pub(in crate::adapter) struct QuantRowGather<'a, 'r> {
+    pub(in crate::adapter) rec: &'a Recorder<'r>,
+    pub(in crate::adapter) bucket_rows: &'a dyn Buffer,
+    pub(in crate::adapter) n_slots: usize,
+    pub(in crate::adapter) n_tokens: usize,
+    pub(in crate::adapter) q: Rounds,
 }
 
 impl QuantRowGather<'_, '_> {
     /// Copy one `n_tokens`-row buffer of `words` 4-byte words per row into `n_slots` packed rows.
-    fn copy(&self, src: &dyn Buffer, dst: &dyn Buffer, words: usize) {
+    pub(in crate::adapter) fn copy(&self, src: &dyn Buffer, dst: &dyn Buffer, words: usize) {
         self.rec.gather_rows_rounded(
             src,
             self.bucket_rows,

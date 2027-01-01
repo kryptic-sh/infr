@@ -4,6 +4,7 @@ use super::*;
 
 mod batched;
 mod small_m;
+pub(in crate::adapter) use batched::QuantRowGather;
 use batched::{batched_ffn, batched_ffn_kq_fma};
 use small_m::small_m_ffn;
 pub(in crate::adapter) use small_m::{small_m_int8_dtype_ok, small_m_int8_roles};

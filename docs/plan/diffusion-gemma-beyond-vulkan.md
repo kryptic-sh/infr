@@ -552,14 +552,30 @@ softmax, and the LM-head softcap folded into the warp tile's epilogue).
 ### S5 — MoE at ~16 rows per expert, with the Q8 quantize hoisted
 
 - **Status: landed (measured 2026-12-31 on the RX 7900 XTX, RADV Mesa 26.3.3,
-  `ad02918cf`, #224).** Both parts in one change. **Hoisted quantize:** the
-  resident batched MoE arm quantizes each of the `rows` rows once (`quant_q8`)
-  and gathers them into the packed slot layout by `bucket_rows` (`gather_rows`)
-  instead of `quant_q8_gather` per `(row, expert)` pair — bit-identical, as a
-  row's Q8 codes do not depend on which expert reads it; `quant_q8_gather` 123.4
-  ms (2.57 ms/step) became `quant_q8` 18.9 ms + `gather_rows` 19.5 ms = 38.4 ms
-  (0.80 ms/step), gen128 26.2 → 26.7 t/s, device total 4.91 → 4.85 s. The paged
-  batched arm still uses the fused `quant_q8_gather`. **16-row expert tile:**
+  `ad02918cf`, #224; paged-arm hoist landed 2027-01-02).** Both parts in one
+  change. **Hoisted quantize:** the resident batched MoE arm quantizes each of
+  the `rows` rows once (`quant_q8`) and gathers them into the packed slot layout
+  by `bucket_rows` (`gather_rows`) instead of `quant_q8_gather` per
+  `(row, expert)` pair — bit-identical, as a row's Q8 codes do not depend on
+  which expert reads it; `quant_q8_gather` 123.4 ms (2.57 ms/step) became
+  `quant_q8` 18.9 ms + `gather_rows` 19.5 ms = 38.4 ms (0.80 ms/step), gen128
+  26.2 → 26.7 t/s, device total 4.91 → 4.85 s. **Paged-arm hoist (landed
+  2027-01-02):** the paged batched int8 arm (`paged_moe.rs`) quantizes each of
+  the `rows` rows once into `moe_pgb_q*_row` and gathers them into the packed
+  slots through the resident arm's shared `QuantRowGather`
+  (`gather_rows_rounded`), replacing the fused `quant_q8_gather`. The 24 GB card
+  keeps DiffusionGemma Q4_K_M's expert banks resident by default, so the paged
+  arm needs a paged placement: `INFR_CACHE=8g` paged 30/30 expert layers (3821
+  blocks, 7.52 GB budget). ABBA before/after/after/before on DiffusionGemma
+  Q4_K_M, RX 7900 XTX RADV, `INFR_CACHE=8g`, `-p 0 -n 16 -r 1`,
+  `INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1`: `quant_q8_gather` 240.9/247.5 ms
+  (1500 calls, 2.89/2.92% of device) became `quant_q8` 35.9/36.4 ms +
+  `gather_rows` 32.5/32.2 ms = 68.4/68.6 ms (0.82/0.81%), device total 8.35/8.47
+  → 8.34/8.29 s; the paged end-to-end `gen` stayed 0.2 t/s (serving the expert
+  blocks dominates it, so the hoist shows only in the device report). Pinned by
+  `paged_batched_ffn_hoists_q8_quantize_and_matches_host` (one `quant_q8` +
+  three `gather_rows` dispatches, no `quant_q8_gather`, host-reference output)
+  and `paged_batched_ffn_fuses_act_q8`. **16-row expert tile:**
   `native_gemm_i8cm_q4k_xp16` / `_q6k_xp16` (`TILE_BT=16`, one 16-row coopmat
   fragment per subgroup) behind `moe_mmq.bm16_max_avg_rows` and the
   `radv-rdna3-moe-xp16` table row; ABBA ON/OFF/OFF/ON
@@ -583,8 +599,8 @@ softmax, and the LM-head softcap folded into the warp tile's epilogue).
   29.8/29.8 against 29.4/29.5 t/s, in-step parallel 2864.2/2860.2 against
   2823.9/2830.3 t/s, device total 4.39/4.40 against 4.45/4.44 s. The
   `moe_mmq.bm32_max_avg_rows` crossover re-measure closed 2027-01-01 on both
-  `Vulkan0` and `Vulkan1` with the default kept at 24. **Left open:** the
-  paged-arm hoist. The quantize and down-tier numbers and the parameters live in
+  `Vulkan0` and `Vulkan1` with the default kept at 24. The quantize and
+  down-tier numbers and the parameters live in
   [`kernel-tuning/moe.md`](../kernel-tuning/moe.md).
 - **Code:** 256 rows × top-8 spread over 128 experts is ~16 rows/expert, half a
   `xp32` tile. Add `xp16` builds (or a row-packed tile across experts) of

@@ -133,6 +133,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`attn_decode.g4_rowsplit` Vulkan tuning parameter** (default `false`;
+  enabled on discrete Intel Arc Xe1 (DG2) under Mesa ANV via
+  `intel-xe1-discrete-decode-g4-rowsplit`) selecting two-phase row-split 4-head
+  decode attention (`attn_decode_g4_rowsplit{,_dynac}`, 4×SIMD32, 1 head per
+  subgroup) at head dim 128 without SWA. Resolves `false` without pinned SIMD32
+  or on wave64. Arc A750 `tg64` is 1.013×–1.320× as fast on Qwen3-8B,
+  ERNIE-4.5-0.3B-PT (to 32k), and Ternary-Bonsai-8B (to 32k) (#213).
 - **Opt-in F16/BF16 matrix prefill GEMMs for Intel Arc Alchemist**
   (`gemm.float_cm8`, default `false`): `native_gemm_warp_f16_cm8_sg8` and
   `native_gemm_warp_bf16_cm8_sg8` run float-weight prefill on the 8x8x16

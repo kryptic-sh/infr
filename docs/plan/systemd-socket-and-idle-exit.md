@@ -1,0 +1,124 @@
+# systemd socket activation and idle exit: finish #182 and #183
+
+2027-01-02. **Status:** in progress — the two PRs' commits are carried on branch
+`mxaddict-pc/socket-activation-idle-exit`; slices S2–S4 below finish the work.
+
+## Why
+
+Two stacked external PRs from `@korewaChino` (`KessokuNet/infr`) add what a
+third-party integration and a systemd user need from `infr serve`:
+
+- **#182 — serve a systemd-inherited socket.** `infr serve` and `infr multi`
+  accept one Linux systemd-inherited listener (TCP or a filesystem Unix socket,
+  from `LISTEN_FDS`/`LISTEN_PID`, optional `LISTEN_PIDFDID`), plus systemd units
+  in `pkg/systemd/` (`infr.service`/`.socket`, `infr@.service`/`.socket`),
+  `docs/systemd.md`, and the `Host`-policy rules for a keyless inherited
+  listener (loopback policy kept for a filesystem UDS, abstract sockets
+  refused).
+- **#183 — exit after an idle interval.** `serve.idle_exit_secs`
+  (`INFR_SERVE_IDLE_EXIT_SECS`, default `0`) stops accepting once that many
+  seconds pass with no request in flight and no generation running; in-flight
+  work finishes through the ordinary stop path, new requests get `503`. `0`
+  never exits for idle.
+
+Both sat with `CHANGES_REQUESTED` since 2026-12-27/28 and main moved well past
+their base (the Anthropic Messages API, refusals through `error::response_for`,
+the `runner.rs` split into `runner/{admission,stream,unary}.rs`, `ReqCtx` built
+only in `admit.rs`, `drain.rs`, `FailureKind::ShuttingDown`, the axum 0.8 bump
+merged as #181). The owner asked (2027-01-02) to carry the commits onto main,
+finish the work through the usual coder→reviewer loop, and close #182/#183 as
+superseded rather than wait on the contributor.
+
+## Credit
+
+The four carried commits keep `@korewaChino`'s authorship and messages
+(`Cappy Ishihara <cappy@cappuchino.xyz>`): `4ea929544`, `4bedba221` (#182) and
+`37f00a965`, `c8e7d245c` (#183). Every follow-up commit this plan's slices
+author carries
+`Co-authored-by: korewaChino <38139192+korewaChino@users.noreply.github.com>`.
+
+## Slices
+
+**S1 — carry onto main (in progress).** The four commits cherry-picked after the
+merged axum bump onto `origin/main`, conflicts resolved with main's code and the
+PRs' behaviour (keep `check_serve_config`, `is_loopback` and the `Host` rules;
+pass `check_serve_config` the inherited listener's address; the lease attaches
+where `admit.rs` builds `ReqCtx` and the `503` uses `FailureKind::ShuttingDown`;
+`libc` stays out of `infr-server`; lockfile regenerated). Compiles and existing
+tests pass on Linux; the review items below are NOT fixed here.
+
+**S2 — socket activation cleanup (#182 review blockers and nits).**
+
+1. `crates/infr-plat/src/socket.rs`: take the test-only `dup2` helper out of the
+   public API — a `cfg(target_os = "linux")` helper under `test_support` that
+   starts a child with a listener on fd 3, with its `// SAFETY:` comment;
+   `infr-plat` must keep compiling on Windows (`std::os::unix` behind a cfg).
+2. Keep `libc` out of `infr-server` (manifest and `Cargo.lock`);
+   `cargo metadata --no-deps --locked` and a `--locked` build stay green.
+3. `crates/infr-server/src/uds_tests.rs`: gate `ChildGuard`,
+   `socket_activate_bin`, `socket_activate` and `wait_for_note` to Linux (or
+   move the tests into a Linux-only module) so macOS clippy sees no dead code;
+   `socket_activate_bin` returns `Option`, skips with a printed line when
+   `systemd-socket-activate` is absent.
+4. Remove the parts the review proved removable with every test green — the
+   `check_pidfd_identity` call, `activated_listener` returning `None` for
+   someone else's `LISTEN_PID`, and the abstract-socket check in `serve_unix` —
+   and cover what stays with tests that fail without it: a valid
+   `LISTEN_PIDFDID` that is not this process gives `Ok(None)`
+   (`sd_listen_fds(3)`, typed syscall arguments); off Linux, `LISTEN_PID` naming
+   this process is an error.
+5. `cmd_serve`: import the inherited listener before `resolve` and before
+   `start_template_worker`, as `cmd_multi` does; pass `check_serve_config` the
+   inherited listener's address in both `cmd_serve` and `cmd_multi` before the
+   model loads, with tests (keyless inherited listener keeps the loopback `Host`
+   policy, a filesystem UDS has no `getpeername`, an abstract socket is
+   refused).
+6. `activated_listener` takes fd 3 over instead of leaving it open beside its
+   duplicate, guarding against a second call.
+7. Units and docs: `infr@.service` drops the `-` in `EnvironmentFile=-`;
+   `docs/systemd.md` notes `SocketGroup=` cannot work for the `%t` paths
+   (normally 0700); a comment that `LISTEN_*` stays in the environment on
+   purpose; `NonBlocking=yes` stays in `[Service]`; a line in the README's
+   "Serving"; prettier 3.10.3 over `docs/systemd.md`, `docs/config.md`,
+   `docs/internals/infr-plat.md`.
+
+**S3 — idle exit cleanup (#183 review blocker and nits).**
+
+1. Tests that fail without the wiring (today most of it can be removed and all
+   `infr-server` tests stay green): a real-listener test where a request
+   outlasts the interval; hang-ups on both routes (streamed and unary) and one
+   during preparation; a time limit on the test that would hang forever if
+   `notify_one` is missing. Prove each red by removing the middleware or lease.
+2. Wire the lease where main builds `ReqCtx` (`admit.rs`) and keep
+   `idle::track`/`TrackedBody`; the `503` goes through `error::response_for`
+   with `FailureKind::ShuttingDown`.
+3. `start_serving()` sets a clock `Activity::default()` already set — keep one;
+   one `lock()` helper instead of the repeated
+   `unwrap_or_else(PoisonError::into_inner)`; `prepare_bounded`'s comment says
+   the clone matters after a hang-up.
+4. Docs: `docs/server.md` and `docs/config.md` say `/health`, `/metrics` and
+   `/status` count as activity (a frequent probe keeps the server up) and
+   mention the `503`; `manifest.rs` and the changelog say what the key is, not
+   what it is not; prettier. `http-body` as a direct `infr-server` dependency
+   and `tokio/test-util` (dev, paused-clock tests) are owner-approved.
+
+**S4 — land and close the plan.** Light gate per slice; full gate on the final
+tree; one `CHANGELOG.md` entry per feature under `[Unreleased]`; push the
+branch, rebase onto main and fast-forward; close #182 and #183 as superseded
+with a comment crediting `@korewaChino`; delete the branch and worktree. When
+the last slice lands, retire this plan: delete this file, mark its
+`docs/plan/README.md` row done without the link, move anything still open to
+`docs/backlog/` (each with its README line), and let the topic docs own the
+facts (`docs/systemd.md` for activation and the units, `docs/server.md` and
+`docs/config.md` for idle exit and its 503).
+
+## Verification
+
+Light gate per slice: `cargo fmt --all -- --check`, clippy on the touched crates
+(`infr-plat`, `infr-server`, `infr-cli`, `infr-core`), `cargo nextest run` those
+crates (`uds_tests`, `idle` tests included),
+`cargo nextest run -p infr-core --locked --test no_local_file_citations` and the
+backlog-list test when docs change, rustdoc with
+`-D rustdoc::broken_intra_doc_links`. Full gate on the final tree (the project's
+CI command list). Windows/macOS cfg paths stay CI's to confirm; no GPU work is
+involved.

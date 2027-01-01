@@ -1157,6 +1157,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **K-aware split-K depth gate for the coopmat prefill GEMM on Vulkan**
+  (`split_k.min_k_per_split`, `0..=65536`, default `0`; set to `1152` by the new
+  `radv-rdna3-split-k-depth` row on discrete RDNA3 under Mesa RADV): a grid
+  above half the split-K window must keep `k / splits` at or above the
+  parameter, while a grid at or below half the window still always splits. With
+  the default `0` the plan is unchanged. On the RX 7900 XTX DiffusionGemma 26B's
+  88-workgroup `k = 2112` dense FFN down shapes take the direct A_GLOBAL tile
+  (gen128 29.9 vs 30.2 t/s, device total 4.36 vs 4.32 s, 68,116 → 66,568
+  dispatches), while `k = 4096`/`8192` and the 64-workgroup shapes keep their
+  split (#224).
 - **Q5_0/Q8_0 int8 cooperative-matrix expert tier on Vulkan**
   (`moe.coopmat_q5_0_q8_0`, default off; on for discrete RDNA3 RADV through
   `radv-rdna3-moe-coopmat-legacy`): batched MoE `expert_down` for Q5_0/Q8_0

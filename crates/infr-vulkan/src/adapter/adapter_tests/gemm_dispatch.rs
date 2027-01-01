@@ -302,15 +302,16 @@ fn quant_coopmat_switch_flips_the_quant_gemm() {
 
 /// A backend with f16 coopmat, `gemm_warp.q5_0_ag` pinned to `on`, the int8 coopmat K-quant
 /// route pinned off (it would otherwise take the shape first on a device whose row enables it),
-/// the default split-K window pinned (so the 88-workgroup shape splits whatever the device's
-/// rows say) and `split_k.min_k_per_split` pinned to `min_k_per_split`; `None` without such a
-/// GPU.
+/// the split-K window pinned (both `split_k.fixed_grid` 128 and `split_k.scale_by_cu` off, so
+/// the 88-workgroup shape splits whatever the device's rows say) and
+/// `split_k.min_k_per_split` pinned to `min_k_per_split`; `None` without such a GPU.
 fn q5_0_ag_backend(on: bool, min_k_per_split: &str) -> Option<VulkanBackend> {
     let mut cfg = crate::test_config();
     let tune = &mut cfg.kernels.vulkan.tune;
     tune.pin("gemm_warp.q5_0_ag", if on { "true" } else { "false" });
     tune.pin("gemm_i8cm_kq.enabled", "false");
     tune.pin("split_k.fixed_grid", "128");
+    tune.pin("split_k.scale_by_cu", "false");
     tune.pin("split_k.min_k", "1024");
     tune.pin("split_k.max_splits", "8");
     tune.pin("split_k.min_k_per_split", min_k_per_split);

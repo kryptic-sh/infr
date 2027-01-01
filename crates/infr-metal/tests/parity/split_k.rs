@@ -7,14 +7,13 @@ use super::*;
 // ─── Split-K coop-GEMM at REAL verify shapes ──────────────────────────────────────
 //
 // The m >= 2 cmm gate routes small multi-row batches (spec verify's k+1 candidate rows, a chat
-// turn's short suffix prefill) through the cooperative tile, and m <= 64 with deep k engages the
-// split-K variants (`linear_*_cmm_ks` + `cmm_ks_reduce`): ks_split = min(160/(nto*ntm), 8,
+// turn's short suffix prefill) through the cooperative tile, and m <= 64 with deep k engages
+// the split-K variants (`linear_*_cmm_ks` + `cmm_ks_reduce`): ks_split = min(160/(nto*ntm), 8,
 // in_f/128) partial planes reduced in fixed order (partial scratch <= 1.25 MiB via the 160-TG
-// target). The shapes below make
-// ks_split collapse to its cap of 8 (out_f/64 threadgroups few, k deep), so the k-partition
-// arithmetic, the f32 partial plane, and the fixed-order reduce are all on the tested path. With
-// `kernels.metal.smm = false`, K-quants at m in
-// 2..=8 route to `_mrv` instead, so the cases below use m in 9..15 to keep exercising `cmm_ks`.
+// target). The shapes below make ks_split collapse to its cap of 8 (out_f/64 threadgroups few,
+// k deep), so the k-partition arithmetic, the f32 partial plane, and the fixed-order reduce
+// are all on the tested path. With `kernels.metal.smm = false`, K-quants at m in 2..=8 route
+// to `_mrv` instead, so the cases below use m in 9..=15 to keep exercising `cmm_ks`.
 //
 // Tolerance 2.5e-3 (not the shallow tests' 1e-3): the reference mirrors the f16 OPERAND
 // rounding but computes f32 products, while the MMA rounds per-product at ~2^-11 relative —

@@ -473,6 +473,20 @@ fn serve_max_reply_tokens_reads_the_config_and_rejects_non_positive() {
     assert_eq!(max_reply_tokens(&cfg), DEFAULT_MAX_REPLY_TOKENS);
 }
 
+/// The launch overlays mirror [`max_reply_tokens`]'s `> 0` grammar by mapping a zero budget to
+/// `serve.max_reply_tokens`'s own default, so the fallback for `0` must be that same number:
+/// changing either alone turns this red.
+#[test]
+fn a_zero_reply_budget_falls_back_to_the_fields_own_default() {
+    let mut cfg = Config::default();
+    cfg.serve.max_reply_tokens = 0;
+    assert_eq!(
+        max_reply_tokens(&cfg),
+        Config::default().serve.max_reply_tokens
+    );
+    assert_eq!(max_reply_tokens(&cfg), 131_072);
+}
+
 /// End to end through the router: a state built with `serve.api_keys` set answers 401 without a
 /// bearer token and gets past auth with one. Proves the handler reads the state's config, not
 /// the process environment.

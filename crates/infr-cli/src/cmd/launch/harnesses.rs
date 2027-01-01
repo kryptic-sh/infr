@@ -20,6 +20,10 @@ const OPENCODE_MAX_OUTPUT_TOKENS: usize = 4096;
 /// the slot context.
 const CRUSH_DEFAULT_MAX_TOKENS: usize = 4096;
 
+/// Default reply budget written to hrdr's top-level `max_tokens`, mirroring the fallback hrdr's
+/// own Anthropic path applies; the overlay clamps it to the slot context and `serve.max_reply_tokens`.
+const HRDR_MAX_TOKENS: usize = 8192;
+
 /// Placeholder API key for harnesses that require an API key variable when `serve.api_keys` is
 /// unset; the server ignores it while no key is configured.
 pub(super) const PLACEHOLDER_API_KEY: &str = "unused";
@@ -145,11 +149,21 @@ pub(super) fn has_cli_flag(args: &[OsString], names: &[&str]) -> bool {
     })
 }
 
+/// The reply budget a harness reservation may use: `serve.max_reply_tokens`, where `0` (from a
+/// config file or `--set`) means the server's own default — the `> 0` grammar `infr-server`'s
+/// `max_reply_tokens` applies — and never a one-token reply.
+fn resolve_reply_budget(max_reply_tokens: u32) -> u32 {
+    match max_reply_tokens {
+        0 => Config::default().serve.max_reply_tokens,
+        cap => cap,
+    }
+}
+
 /// Clamp a default output-token reservation below half the slot context and `max_reply_tokens`.
 fn clamped_output_tokens(cap: usize, ctx_per_slot: usize, max_reply_tokens: u32) -> usize {
     let half_ctx = (ctx_per_slot / 2).max(1);
     cap.min(half_ctx)
-        .min((max_reply_tokens as usize).max(1))
+        .min((resolve_reply_budget(max_reply_tokens) as usize).max(1))
         .max(1)
 }
 
@@ -333,12 +347,14 @@ pub(super) fn hrdr_source_config_dir(
 
 /// Build `hrdr`'s `config.toml` content, preserving any existing user settings while pointing
 /// `[providers.local]` at the ephemeral loopback endpoint. Any `[providers.infr]` alias entry is
-/// removed because `hrdr` rejects defining both `local` and `infr`.
+/// removed because `hrdr` rejects defining both `local` and `infr`. A top-level `max_tokens`
+/// reply budget is written from the launch reservation unless the user's config already sets one.
 pub(super) fn hrdr_config_toml(
     existing: Option<&str>,
     model_id: &str,
     addr: SocketAddr,
     ctx_per_slot: Option<usize>,
+    max_reply_tokens: u32,
 ) -> anyhow::Result<String> {
     let mut root = match existing {
         Some(text) => toml::from_str::<toml::Table>(text)
@@ -373,6 +389,19 @@ pub(super) fn hrdr_config_toml(
         local.insert("context_window".to_string(), toml::Value::Integer(ctx_i64));
     }
     providers.insert("local".to_string(), toml::Value::Table(local));
+
+    if !root.contains_key("max_tokens") {
+        let max_tokens = ctx_per_slot.map_or_else(
+            || (HRDR_MAX_TOKENS as u32).min(resolve_reply_budget(max_reply_tokens)) as usize,
+            |ctx| clamped_output_tokens(HRDR_MAX_TOKENS, ctx, max_reply_tokens),
+        );
+        let max_tokens_i64 = i64::try_from(max_tokens)
+            .context("hrdr output reservation exceeds TOML integer range")?;
+        root.insert(
+            "max_tokens".to_string(),
+            toml::Value::Integer(max_tokens_i64),
+        );
+    }
     toml::to_string(&root).context("serializing hrdr launch config.toml")
 }
 
@@ -415,6 +444,7 @@ pub(super) fn prepare_hrdr_launch(
     addr: SocketAddr,
     api_key: Option<&str>,
     ctx_per_slot: Option<usize>,
+    max_reply_tokens: u32,
     harness_args: &[OsString],
 ) -> anyhow::Result<LaunchSpec> {
     let temp = TempConfigDir::new("launch-hrdr")?;
@@ -444,7 +474,13 @@ pub(super) fn prepare_hrdr_launch(
         }
     }
 
-    let rendered = hrdr_config_toml(existing_toml.as_deref(), model_id, addr, ctx_per_slot)?;
+    let rendered = hrdr_config_toml(
+        existing_toml.as_deref(),
+        model_id,
+        addr,
+        ctx_per_slot,
+        max_reply_tokens,
+    )?;
     temp.write_file("hrdr/config.toml", &rendered)?;
 
     let mut env = vec![
@@ -934,6 +970,7 @@ pub(super) fn prepare_harness_launch(
                 addr,
                 api_key,
                 ctx_per_slot,
+                cfg.serve.max_reply_tokens,
                 harness_args,
             )
         }

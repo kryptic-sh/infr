@@ -242,8 +242,14 @@ base_url = "http://localhost:8080/v1"
 [providers.go]
 base_url = "https://opencode.ai/zen/go/v1"
 "#;
-    let rendered = hrdr_config_toml(Some(existing), "Qwen3-8B-Q4_K_M", addr, Some(32768))
-        .expect("merges valid TOML");
+    let rendered = hrdr_config_toml(
+        Some(existing),
+        "Qwen3-8B-Q4_K_M",
+        addr,
+        Some(32768),
+        131_072,
+    )
+    .expect("merges valid TOML");
     let parsed: toml::Table = toml::from_str(&rendered).expect("valid TOML");
     assert_eq!(parsed.get("vim"), Some(&toml::Value::Boolean(true)));
     let providers = parsed["providers"].as_table().expect("providers table");
@@ -269,6 +275,96 @@ base_url = "https://opencode.ai/zen/go/v1"
     assert_eq!(local["context_window"], toml::Value::Integer(32768));
 }
 
+/// Each input that can bind the reply budget does: the half-context clamp, `HRDR_MAX_TOKENS`, and
+/// `serve.max_reply_tokens`.
+#[test]
+fn hrdr_overlay_writes_max_tokens_clamped_by_context_and_reply_budget() {
+    let addr: SocketAddr = "127.0.0.1:43117".parse().expect("loopback addr");
+    let max_tokens = |ctx_per_slot: Option<usize>, max_reply_tokens: u32| {
+        let rendered = hrdr_config_toml(None, "m", addr, ctx_per_slot, max_reply_tokens)
+            .expect("renders config.toml");
+        let parsed: toml::Table = toml::from_str(&rendered).expect("valid TOML");
+        assert!(
+            !parsed["providers"]["local"]
+                .as_table()
+                .expect("local table")
+                .contains_key("max_tokens"),
+            "max_tokens belongs at the top level, not under [providers.local]"
+        );
+        parsed
+            .get("max_tokens")
+            .cloned()
+            .expect("max_tokens is always written")
+    };
+
+    // Half of an 8,192-token slot context is below HRDR_MAX_TOKENS.
+    assert_eq!(max_tokens(Some(8192), 131_072), toml::Value::Integer(4096));
+    // A slot wide enough leaves HRDR_MAX_TOKENS binding.
+    assert_eq!(max_tokens(Some(32768), 131_072), toml::Value::Integer(8192));
+    // A smaller serve.max_reply_tokens binds over both.
+    assert_eq!(max_tokens(Some(32768), 1024), toml::Value::Integer(1024));
+}
+
+/// A reply budget the user's own config already sets is left alone.
+#[test]
+fn hrdr_overlay_keeps_a_user_set_max_tokens() {
+    let addr: SocketAddr = "127.0.0.1:43117".parse().expect("loopback addr");
+    let rendered = hrdr_config_toml(Some("max_tokens = 1000\n"), "m", addr, Some(8192), 1024)
+        .expect("renders config.toml");
+    let parsed: toml::Table = toml::from_str(&rendered).expect("valid TOML");
+    assert_eq!(parsed["max_tokens"], toml::Value::Integer(1000));
+}
+
+/// Without a reported slot context the half-context clamp has nothing to bind it, so the cap is
+/// `HRDR_MAX_TOKENS` clamped by `serve.max_reply_tokens`.
+#[test]
+fn hrdr_overlay_writes_max_tokens_without_a_slot_context() {
+    let addr: SocketAddr = "127.0.0.1:43117".parse().expect("loopback addr");
+    let max_tokens = |max_reply_tokens: u32| {
+        let rendered =
+            hrdr_config_toml(None, "m", addr, None, max_reply_tokens).expect("renders config.toml");
+        let parsed: toml::Table = toml::from_str(&rendered).expect("valid TOML");
+        parsed["max_tokens"].clone()
+    };
+    assert_eq!(max_tokens(131_072), toml::Value::Integer(8192));
+    assert_eq!(max_tokens(2048), toml::Value::Integer(2048));
+}
+
+/// `serve.max_reply_tokens = 0` means the server's own default, so every harness's reservation is
+/// clamped by that budget rather than cut to one token.
+#[test]
+fn a_zero_reply_budget_means_the_server_default_for_every_harness() {
+    let addr: SocketAddr = "127.0.0.1:43117".parse().expect("loopback addr");
+    assert!(
+        Config::default().serve.max_reply_tokens > 1,
+        "the server default is a real reply budget"
+    );
+
+    let hrdr = |ctx_per_slot: Option<usize>| {
+        let rendered =
+            hrdr_config_toml(None, "m", addr, ctx_per_slot, 0).expect("renders config.toml");
+        let parsed: toml::Table = toml::from_str(&rendered).expect("valid TOML");
+        parsed["max_tokens"].clone()
+    };
+    assert_eq!(hrdr(Some(32768)), toml::Value::Integer(8192));
+    assert_eq!(hrdr(None), toml::Value::Integer(8192));
+
+    let opencode: serde_json::Value =
+        serde_json::from_str(&opencode_config_json("m", addr, None, Some(32768), 0))
+            .expect("valid JSON");
+    assert_eq!(
+        opencode["provider"]["infr"]["models"]["m"]["limit"]["output"],
+        4096
+    );
+
+    let crush: serde_json::Value =
+        serde_json::from_str(&crush_config_json("m", addr, Some(32768), 0)).expect("valid JSON");
+    assert_eq!(
+        crush["providers"]["infr"]["models"][0]["default_max_tokens"],
+        4096
+    );
+}
+
 #[test]
 fn hrdr_launch_writes_overlay_preserves_siblings_and_sets_env_and_args() {
     let scratch = ScratchDir::new("hrdr-launch-overlay");
@@ -284,6 +380,7 @@ fn hrdr_launch_writes_overlay_preserves_siblings_and_sets_env_and_args() {
         addr,
         Some("hunter2"),
         Some(16384),
+        131_072,
         &[OsString::from("--trust")],
     )
     .expect("prepares hrdr overlay");
@@ -313,6 +410,8 @@ fn hrdr_launch_writes_overlay_preserves_siblings_and_sets_env_and_args() {
         std::fs::read_to_string(overlay_hrdr.join("config.toml")).expect("written config.toml");
     assert!(written_toml.contains("vim = true"));
     assert!(written_toml.contains("http://127.0.0.1:43117/v1"));
+    let written: toml::Table = toml::from_str(&written_toml).expect("written config.toml is TOML");
+    assert_eq!(written["max_tokens"], toml::Value::Integer(8192));
 
     let overlay_root = xdg_root.to_path_buf();
     drop(spec);

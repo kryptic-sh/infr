@@ -1389,9 +1389,12 @@ not installed. CI does not run it.
 a temporary `XDG_CONFIG_HOME` overlay carrying `[providers.local]` (preserving
 your existing `config.toml` settings and sibling files such as `auth.json` and
 themes, because `hrdr` resolves endpoints strictly from `[providers.<name>]`).
-It sets `HRDR_MODEL=local://<model>`, passes `--model local://<model>` unless
-your trailing arguments after `--` already pass `--model`, and sets
-`HRDR_API_KEY` when `serve.api_keys` is configured.
+The overlay also sets `hrdr`'s top-level `max_tokens` from the launch
+reservation, capped by the slot context and `serve.max_reply_tokens`, unless
+your own `config.toml` already sets one, so a long reasoning reply is not cut at
+the server's default reply budget. It sets `HRDR_MODEL=local://<model>`, passes
+`--model local://<model>` unless your trailing arguments after `--` already pass
+`--model`, and sets `HRDR_API_KEY` when `serve.api_keys` is configured.
 
 ### Using opencode
 

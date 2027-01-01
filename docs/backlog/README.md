@@ -267,6 +267,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Qwen3.5-0.8B prefill mixes F32 `native_q8_0` with int8 on the MX550](qwen35-mx550-mixed-prefill.md)
 - [Intel Xe1: register spills not yet audited](xe-anv-register-spills.md)
 - [Turns of 9 to 16 rows are slower on the integrated Xe1 since v0.11.0](xe1-16-row-prefill-width.md)
+- [Discrete Xe1 prefill mixes int8 and f32 Linears, failing the emulated gate](xe1-all-int8-or-float-lineup.md)
 - [`attn_flash_cm8` stops at head dim 256: Gemma-4's hd=512 attention is 13.6% of its A770 prefill](xe1-attn-hd512-cm8.md)
 - [`deltanet_seq` is 24% to 35% of Xe1 prefill on hybrid models](xe1-deltanet-prefill.md)
 - [Discrete Xe1 cards other than the A750 are untimed for the four discrete rows](xe1-discrete-rows-untimed.md)

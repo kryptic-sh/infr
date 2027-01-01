@@ -504,8 +504,8 @@ replay = true # false records no decode replay tape
 # Whether a Linear past the multi-row bands whose shape the tiled GEMMs cannot take
 # (out_f not a multiple of 64) runs the int8 multi-row GEMV instead of
 # the per-row f32 GEMV, so an int8 prefill has no f32 Linear. Default: false; true on
-# integrated Intel Xe1 under Mesa ANV only (the NVIDIA MX550 row is held for an accuracy
-# margin).
+# Intel Xe1 under Mesa ANV only, integrated and discrete (the NVIDIA MX550 row is held for
+# an accuracy margin).
 # "mmv_mrow.untiled_int8" = true
 # Whether one-row decode of a Q4_K or Q6_K weight takes the int8 GEMV built for one row
 # instead of four. The output was the same on the one card tested (Arc A750, Mesa ANV); elsewhere

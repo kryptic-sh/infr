@@ -693,11 +693,11 @@ pub(super) const PARAMS: &[Param] = &[
               (Q8_0 in one dispatch, other formats in row chunks), so an int8 prefill has no \
               Linear on the f32 per-row GEMV; off keeps that GEMV. With gemm.mmq_lo on for Q8_0, \
               a Q8_0 one runs on two activation codes",
-        rule: "false; true on integrated Intel Xe1 under Mesa ANV (its table.toml row), the \
-               device class it was measured on; the NVIDIA MX550 row is held for an accuracy \
-               margin; off elsewhere: unmeasured on the other non-coopmat devices (Raphael's \
-               RDNA2 iGPU among them), and on a cooperative-matrix device it swaps an f32 \
-               Linear for an int8 one inside a phase that stays f16-operand mixed",
+        rule: "false; true on Intel Xe1 under Mesa ANV (its two table.toml rows: integrated, \
+               and discrete, of which only the Arc A750 was measured); the NVIDIA MX550 row is \
+               held for an accuracy margin; off elsewhere: unmeasured on the other non-coopmat \
+               devices (Raphael's RDNA2 iGPU among them), and on a cooperative-matrix device it \
+               swaps an f32 Linear for an int8 one inside a phase that stays f16-operand mixed",
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.mmv_mrow_untiled_int8),
         set: |t, _, v| t.mmv_mrow_untiled_int8 = v.flag(),

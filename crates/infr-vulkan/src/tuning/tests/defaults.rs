@@ -116,8 +116,6 @@ fn defaults_are_the_pre_table_rules() {
             "{id}"
         );
         assert!(t.mmv_q4k_packed_meta, "{id}");
-        // Off by default; on only where the table's measured rows say so.
-        assert_eq!(t.mmv_mrow_untiled_int8, id == "intel-rplu-igpu-anv", "{id}");
         assert_eq!(t.attn_nc_fa_gqa_heads, 2, "{id}");
         assert_eq!(t.attn_nc_fa_rows, 32, "{id}");
         // Off by default; `radv-rdna3-canvas-attn-tile` turns it on for discrete RDNA3 under RADV.
@@ -132,7 +130,13 @@ fn defaults_are_the_pre_table_rules() {
             super::ShortPipeline::Off
         };
         assert_eq!(t.attn_decode_short_pipeline, short, "{id}");
-        // The same cards (`intel-xe1-discrete-one-row-decode`).
+        // Off by default; on for Xe1 under ANV, integrated and discrete (their two table rows).
+        assert_eq!(
+            t.mmv_mrow_untiled_int8,
+            xe1_anv_igpu || xe1_anv_discrete,
+            "{id}"
+        );
+        // The discrete ones alone (`intel-xe1-discrete-one-row-decode`).
         assert_eq!(t.mmv_m1_decode, xe1_anv_discrete, "{id}");
         assert_eq!(t.attn_mrows_mode, super::AttnMrowsMode::Auto, "{id}");
         assert_eq!(

@@ -526,6 +526,17 @@ impl Backend for VulkanBackend {
         Some(self.tuning().moe_int8_experts && !self.tuning().float_lineup(&self.shared.caps))
     }
 
+    /// The batched fp32 K-quant expert GEMM (`gemm.kq_fma`): the seam's prefill chunk cap asks for
+    /// it beside [`Self::moe_experts_int8`], since a device without an accelerated int8 dot serves
+    /// its MoE chunks from this arm instead of the small-m path the cap bounds.
+    fn moe_experts_kq_fma(&self, gemm: &infr_core::backend::MoeExpertGemm) -> Option<bool> {
+        Some(adapter::moe_experts_kq_fma_ok(
+            self.tuning(),
+            self.shared.caps.max_shared_memory_bytes,
+            gemm,
+        ))
+    }
+
     fn sc_softmax_linear(&self, rows: usize, vocab: usize, ne: usize) -> bool {
         adapter::sc_softmax_linear_plan(self, rows, vocab, ne).is_some()
     }

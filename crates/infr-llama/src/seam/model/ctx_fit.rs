@@ -746,7 +746,7 @@ impl SeamModel {
     ) -> Result<usize> {
         // The fit below prices the prefill chunk this model's sessions will run: capped when its
         // expert widths need it (`seam::moe_small_m_chunk_cap`), in the caller's scope.
-        crate::seam::pin_model_chunk_cap(&self.cfg, vk);
+        crate::seam::pin_model_chunk_cap(&self.cfg, &self.gguf, vk);
         let n_slots = n_slots.max(1);
         // An explicit token count is the user's demand — honour it verbatim, at any N; the cache
         // keeps the session's formats and spills what does not fit (`kv.overflow`).

@@ -133,7 +133,7 @@ impl SeamModel {
         let max_ctx = session.max_ctx;
         let budget = reply_budget(max_new, max_ctx, prompt_tokens.len());
         let be = session.be.as_backend();
-        let _scope = crate::seam::backend_chunk_scope(be, &self.cfg);
+        let _scope = crate::seam::backend_chunk_scope(be, &self.cfg, &self.gguf);
         let warm = crate::seam::warm_binder();
         let cold_bind;
         let binder: &crate::seam::BindWeight<'_> = if session.state.is_some() {
@@ -395,7 +395,7 @@ impl SeamModel {
         reps: usize,
         rep_pause: std::time::Duration,
     ) -> Result<(Vec<f64>, BenchPlacement, BenchDevice)> {
-        let _scope = crate::seam::backend_chunk_scope(be, &self.cfg);
+        let _scope = crate::seam::backend_chunk_scope(be, &self.cfg, &self.gguf);
         let warm = crate::seam::warm_binder();
         let (samples, state) = self.bench_backend_loop(
             be,

@@ -37,9 +37,10 @@ filter on `coopmat_f16`).
   500.47 / 53.47, gemma-4-E2B-it-Q4_K_M 154.04 / 23.74, Ternary-Bonsai-2-2B-Q2_0
   31.68 / 21.43. MoEs at `ubatch=64`: LFM2-8B-A1B 85.78 / ~29, gemma-4-26B-A4B
   36.76 / 9.18, Qwen3-30B-A3B 40.01 / 12.52. Still no tolerance gate on GCN. The
-  two prefill gaps this shows are
-  [`moe-chunk-cap-not-int8-only`](moe-chunk-cap-not-int8-only.md) and
-  [`gcn-q2_0-prefill`](gcn-q2_0-prefill.md).
+  open prefill gap this shows is [`gcn-q2_0-prefill`](gcn-q2_0-prefill.md); the
+  MoE chunk cap is fixed and
+  [`moe-chunk-cap-not-int8-only`](moe-chunk-cap-not-int8-only.md) now holds only
+  its unrun Vega 7 measurement.
 - **E4B's slow prefill there** has its cause and its fix in
   [`kq-fma-gemm-default`](kq-fma-gemm-default.md).
 - **Verified here (2026-11-16/17):** the same path on RDNA, forced with

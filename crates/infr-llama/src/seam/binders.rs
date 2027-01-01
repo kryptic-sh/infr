@@ -293,7 +293,7 @@ pub(super) fn run_dense_oneshot(
     max_new: usize,
     on_token: impl FnMut(u32),
 ) -> AResult<(Vec<u32>, GenStats)> {
-    let _chunk = backend_chunk_scope(be, cfg);
+    let _chunk = backend_chunk_scope(be, cfg, g);
     super::run_one_shot(
         cfg,
         ec,

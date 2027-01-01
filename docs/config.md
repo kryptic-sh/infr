@@ -212,6 +212,15 @@ parameter, `gemv_sg.width` for the dense subgroup GEMV, and the submit
 splitter's starting cap and kill switch live under `submit.initial_dispatches`
 (see [Vulkan kernel tuning](kernel-tuning.md)).
 
+`device.ubatch` is the ceiling, not always the height: a MoE model whose routed
+experts no batched expert GEMM serves — the packed int8 arm off or unavailable
+and the batched fp32 K-quant arm not covering its banks either — runs its
+prefill chunks on the small-m expert path, and the seam holds that model's chunk
+at the height that path was measured at regardless of the requested value. A
+device whose experts take the batched fp32 K-quant arm keeps the chunk it asked
+for, with or without an accelerated int8 dot (see
+[MoE kernels](kernel-tuning/moe.md#expert-routing-path-and-small-batch-threshold)).
+
 **`device.gpu_wait_timeout_ms`** (`INFR_GPU_WAIT_TIMEOUT_MS`, default 120000) is
 the longest the Vulkan backend waits for one piece of submitted GPU work. A wait
 that runs past it, or meets a lost device, is an error naming the submit it

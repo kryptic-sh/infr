@@ -1001,7 +1001,7 @@ impl<'m> VulkanSlot<'m> {
         max_new: usize,
         job: ForwardJob,
     ) -> anyhow::Result<()> {
-        let _scope = crate::seam::enter_model_scope(&self.vk, self.cfg);
+        let _scope = crate::seam::enter_model_scope(&self.vk, self.cfg, self.g);
         generate_dense_backend(
             &self.vk,
             &crate::seam::vulkan_upload_bind(&self.vk, self.g, self.cfg),

@@ -84,12 +84,13 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
     let m = prompt.len() - start;
     // A MoE verify batch is ONE `Op::MoeFfn` at `m` rows. Where this run's placement pins the
     // small-m expert row cap (`moe_small_m_chunk_cap`, Vulkan only: expert widths that fail
-    // `moe_expert_gemm_widths_ok`, or a backend that runs no packed int8 expert GEMM), every
-    // prefill chunk is held under `infr_core::tensor::MOE_SMALL_M_CHUNK_MAX_ROWS` for it — the
-    // top of the range the small-m path was measured at, past which it hangs the GPU. This
+    // `moe_expert_gemm_widths_ok`, or a backend serving the model's chunks from no batched expert
+    // GEMM — neither the packed int8 arm nor the batched fp32 K-quant one), every prefill chunk is
+    // held under `infr_core::tensor::MOE_SMALL_M_CHUNK_MAX_ROWS` for it — the top of the range the
+    // small-m path was measured at, past which it hangs the GPU. This
     // forward is not chunked (the MTP prime feeds the whole un-cached prompt as one batch), so a
     // batch past the cap is refused by name rather than scheduled at that height. A run with no
-    // cap (the batched expert arm, CPU, Metal) passes. The guard keys on the pinned cap and not on
+    // cap (a batched expert arm, CPU, Metal) passes. The guard keys on the pinned cap and not on
     // the `MOE_MMQ_DTYPES` dtype scan: a model whose banks all fall outside that set pins no cap
     // and fails loudly in the adapter's batched arm instead — `docs/backlog/mtp-moe-verify-chunking.md`.
     if let Some(cap) = crate::seam::moe_chunk_cap()

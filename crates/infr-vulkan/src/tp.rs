@@ -340,6 +340,17 @@ impl Backend for TensorParallelBackend {
         )
     }
 
+    /// One rank that does not serve the layer from its batched fp32 K-quant expert GEMM keeps the
+    /// small-batch expert path, whose chunk caps the world's (the same conservative rule as the
+    /// merged `i8_dot`).
+    fn moe_experts_kq_fma(&self, gemm: &infr_core::backend::MoeExpertGemm) -> Option<bool> {
+        Some(
+            self.ranks
+                .iter()
+                .all(|b| b.moe_experts_kq_fma(gemm).unwrap_or(false)),
+        )
+    }
+
     fn mla_native_q8_weights(
         &self,
         n_head: u32,

@@ -734,7 +734,7 @@ pub fn forced_run_vulkan_on(
 ) -> AResult<ForcedLogits> {
     vk.reset_run_state();
     vk.record_precision();
-    let _scope = enter_model_scope(vk, cfg);
+    let _scope = enter_model_scope(vk, cfg, g);
     let bind: Box<BindWeight<'_>> = if bound.is_some() {
         warm_binder()
     } else {
@@ -887,7 +887,7 @@ pub fn forced_ctx_vulkan(
     let vk = infr_vulkan::VulkanBackend::new_with(ec.clone())
         .map_err(|e| anyhow!("vulkan init: {e}"))?;
     settle_vram(&vk);
-    let _scope = enter_model_scope(&vk, cfg);
+    let _scope = enter_model_scope(&vk, cfg, g);
     let bind = vulkan_upload_bind(&vk, g, cfg);
     let mut state = None;
     runner::generate_dense_backend_bound(
@@ -997,7 +997,7 @@ pub fn greedy_tail_vulkan_on(
     vk.reset_run_state();
     vk.record_precision();
     // One scope over the generation and the step after it, which reuses its session.
-    let _scope = enter_model_scope(vk, cfg);
+    let _scope = enter_model_scope(vk, cfg, g);
     let want_ctx = prompt.len() + n + 2;
     let mut state = None;
     let mut generate = |state: &mut _| {

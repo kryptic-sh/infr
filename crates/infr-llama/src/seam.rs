@@ -35,6 +35,7 @@ mod kv_size;
 mod kv_spill;
 pub(crate) mod logits;
 pub mod model;
+mod moe_banks;
 #[cfg(vulkan_backend)]
 mod moe_fit;
 mod moe_promote;
@@ -156,6 +157,10 @@ pub(crate) use kv_spill::{KvSplit, refuse_unhostable_kv, spill_split_held};
 #[cfg(all(test, vulkan_backend))]
 pub(crate) use kv_spill::{LiveCtx, refuse_unpriced_kv};
 pub(crate) use kv_spill::{kv_spill_reserve, reclamp_ctx_to_live_room};
+#[cfg(test)]
+pub(crate) use moe_banks::MoeLayerBanks;
+pub use moe_banks::{MoeExpertArm, moe_expert_arm, moe_experts_run_kq_fma};
+pub(crate) use moe_banks::{moe_layer_banks, moe_layer_ungated};
 #[cfg(all(test, vulkan_backend))]
 use moe_fit::moe_resident_load_held_for;
 #[cfg(all(test, vulkan_backend))]
@@ -715,7 +720,7 @@ pub(crate) fn generate_dense_vulkan(
     max_new: usize,
     on_token: impl FnMut(u32),
 ) -> AResult<(Vec<u32>, GenStats)> {
-    let _scope = enter_model_scope(vk, cfg);
+    let _scope = enter_model_scope(vk, cfg, g);
     run_one_shot(
         cfg,
         ec,
@@ -791,7 +796,7 @@ pub(crate) fn generate_dense_vulkan_session_bound(
     debug_assert_scope_for(vk);
     // The model's chunk cap, for a caller whose scope was made without it. Before placement,
     // which prices the chunk.
-    pin_model_chunk_cap(cfg, vk);
+    pin_model_chunk_cap(cfg, g, vk);
     // Placement can allocate + upload (the pager arenas, a weight re-bind), i.e. it RECORDS on the
     // Vulkan command pool — so it takes a turn on the baton like any other GPU region. Scoped: the
     // baton is released before the runner starts stepping. See `StepGate`.
@@ -860,7 +865,7 @@ pub(crate) fn embed_dense_vulkan_session(
     req: Option<&crate::sampling::RequestCtx>,
 ) -> AResult<(Vec<f32>, usize)> {
     debug_assert_scope_for(vk);
-    pin_model_chunk_cap(cfg, vk);
+    pin_model_chunk_cap(cfg, g, vk);
     let bind = if state.is_some() {
         warm_binder()
     } else {
@@ -918,7 +923,7 @@ pub(crate) fn text_diffusion_logits_vulkan_session(
     req: Option<&crate::sampling::RequestCtx>,
 ) -> AResult<Vec<f32>> {
     debug_assert_scope_for(vk);
-    pin_model_chunk_cap(cfg, vk);
+    pin_model_chunk_cap(cfg, g, vk);
     let bind = if state.is_some() {
         warm_binder()
     } else {

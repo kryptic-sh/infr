@@ -56,10 +56,12 @@ fn ubatch_value_and_presence_are_separate_readers() {
 /// the small-m expert path, so its chunk is capped at
 /// [`infr_core::tensor::MOE_SMALL_M_CHUNK_MAX_ROWS`]: the default, a placement pin and an explicit
 /// `INFR_UBATCH` alike, and through every candidate height the fit sweeps price. An aligned
-/// model, fused or split, keeps the default on a backend with the packed int8 dot, and is
-/// capped on one without it, which takes the small-m path for every chunk.
+/// model, fused or split, keeps the default when a batched expert GEMM covers it, and is capped
+/// when only the small-m path serves its chunks ([`MoeExpertArm::SmallM`]); the arm a device
+/// actually serves is [`super::moe_expert_arm`]'s call and is tested in the `moe_banks` module.
 #[test]
 fn a_width_failing_moe_model_gets_the_capped_chunk() {
+    use infr_core::graph::Activation;
     use infr_core::tensor::{MOE_EXPERT_GEMM_TILE_N, MOE_SMALL_M_CHUNK_MAX_ROWS};
     let moe = |n_ff_exp| crate::MoeConfig {
         n_expert: 16,
@@ -78,6 +80,7 @@ fn a_width_failing_moe_model_gets_the_capped_chunk() {
         n_embd,
         moe: Some(moe(n_ff_exp)),
         gemma4_moe: fused,
+        ffn_act: Some(Activation::Silu),
         ..Default::default()
     };
     let aligned = [
@@ -121,24 +124,24 @@ fn a_width_failing_moe_model_gets_the_capped_chunk() {
     );
     for cfg in aligned.iter().chain([&dense]) {
         assert_eq!(
-            super::moe_small_m_chunk_cap(cfg, true),
+            super::moe_small_m_chunk_cap(cfg, MoeExpertArm::Batched),
             None,
             "{:?}",
             cfg.moe
         );
-        let pins = PlacementPins::for_model(&dot, cfg, true);
+        let pins = PlacementPins::for_model(&dot, cfg, MoeExpertArm::Batched);
         let _scope = PlacementScope::enter(std::sync::Arc::new(pins));
         assert_eq!(super::ubatch_rows(&unset), default_rows, "{:?}", cfg.moe);
         assert_eq!(super::ubatch_rows(&explicit), 512, "{:?}", cfg.moe);
     }
     for cfg in &failing {
         assert_eq!(
-            super::moe_small_m_chunk_cap(cfg, true),
+            super::moe_small_m_chunk_cap(cfg, MoeExpertArm::Batched),
             Some(MOE_SMALL_M_CHUNK_MAX_ROWS),
             "{:?}",
             cfg.moe
         );
-        let pins = PlacementPins::for_model(&dot, cfg, true);
+        let pins = PlacementPins::for_model(&dot, cfg, MoeExpertArm::Batched);
         let _scope = PlacementScope::enter(std::sync::Arc::new(pins));
         assert_eq!(super::ubatch_rows(&unset), MOE_SMALL_M_CHUNK_MAX_ROWS);
         assert_eq!(super::ubatch_rows(&explicit), MOE_SMALL_M_CHUNK_MAX_ROWS);
@@ -151,28 +154,30 @@ fn a_width_failing_moe_model_gets_the_capped_chunk() {
             "a fit sweep would price a chunk past the cap"
         );
     }
-    // Without the packed int8 dot the batched expert GEMMs are out whatever the widths, so an
-    // aligned MoE model is capped too; a dense model is not.
-    let no_dot = infr_core::backend::Capabilities::default();
-    assert!(!no_dot.i8_dot);
+    // With no batched arm covering the model (the small-m path serves every chunk), an aligned
+    // MoE model is capped too; a dense model is not.
     for cfg in &aligned {
         assert_eq!(
-            super::moe_small_m_chunk_cap(cfg, false),
+            super::moe_small_m_chunk_cap(cfg, MoeExpertArm::SmallM),
             Some(MOE_SMALL_M_CHUNK_MAX_ROWS),
             "{:?}",
             cfg.moe
         );
-        let pins = PlacementPins::for_model(&no_dot, cfg, false);
+        let pins = PlacementPins::for_model(&dot, cfg, MoeExpertArm::SmallM);
         let _scope = PlacementScope::enter(std::sync::Arc::new(pins));
         assert_eq!(super::ubatch_rows(&unset), MOE_SMALL_M_CHUNK_MAX_ROWS);
         assert_eq!(super::ubatch_rows(&explicit), MOE_SMALL_M_CHUNK_MAX_ROWS);
     }
-    assert_eq!(super::moe_small_m_chunk_cap(&dense, false), None);
-    // The scope a one-shot Vulkan entry point enters for a model carries the cap too, over a
-    // scope the caller made without it.
+    assert_eq!(
+        super::moe_small_m_chunk_cap(&dense, MoeExpertArm::SmallM),
+        None
+    );
+    // The scope a one-shot entry point enters for a model carries the cap too, over a scope the
+    // caller made without it: the CPU has neither the int8 dot nor a batched fp32 K-quant arm.
+    let (_tmp, g) = moe_bank_gguf("cap-entry-scope", 1);
     let _outer = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
     let cpu = infr_cpu::CpuBackend::new();
-    let inner = super::enter_model_scope(&cpu, &failing[0]);
+    let inner = super::enter_model_scope(&cpu, &failing[0], &g);
     assert!(inner.is_none(), "an active scope is reused");
     assert_eq!(super::ubatch_rows(&unset), MOE_SMALL_M_CHUNK_MAX_ROWS);
     // A backend with no tuning layer reports no `moe.int8_experts` switch, and the CPU has no

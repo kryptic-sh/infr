@@ -772,40 +772,43 @@ pub fn ubatch_rows(ec: &EngineConfig) -> usize {
 
 /// Whether a run on `be` puts its MoE expert GEMMs on the packed int8 dot: the device has it
 /// (`caps.i8_dot`) and the backend's `moe.int8_experts` tuning switch is on (`None` from a backend
-/// without a tuning layer, read as the parameter's default, on). The batched and paged expert
-/// GEMMs are dp4a only, so this is the one fact [`moe_small_m_chunk_cap`] needs.
+/// without a tuning layer, read as the parameter's default, on). The batched and paged int8 expert
+/// GEMMs are dp4a only, so this is one of the two batched arms [`moe_small_m_chunk_cap`] reads —
+/// the other is the backend's batched fp32 K-quant expert GEMM
+/// ([`crate::seam::moe_experts_run_kq_fma`]).
 pub fn moe_experts_run_int8(be: &dyn Backend) -> bool {
     be.capabilities().i8_dot && be.moe_experts_int8().unwrap_or(true)
 }
 
-/// The prefill chunk cap a model needs on a Vulkan backend whose `moe.int8_experts` fact is
-/// `moe_experts_int8` ([`moe_experts_run_int8`]), or `None`: an MoE model runs every `Op::MoeFfn`
-/// through the small-m expert path, at any chunk height, when its expert widths fail
-/// [`infr_core::tensor::moe_expert_gemm_widths_ok`] or when the backend runs no batched/paged int8
-/// expert GEMM (`moe_experts_int8` false: `caps.i8_dot` off, or the `moe.int8_experts` tuning
-/// switch turned off), so its chunks are held to
+/// The prefill chunk cap a model needs on a backend whose expert arm is `arm`
+/// ([`crate::seam::moe_expert_arm`]), or `None`: an MoE model runs every `Op::MoeFfn` through the
+/// small-m expert path, at any chunk height, when no batched expert GEMM covers it
+/// ([`MoeExpertArm::SmallM`]: the device's `caps.i8_dot` and `moe.int8_experts` run no batched
+/// int8 expert GEMM, and no batched fp32 K-quant expert GEMM serves its routed layers) or when its
+/// expert widths fail [`infr_core::tensor::moe_expert_gemm_widths_ok`], so its chunks are held to
 /// [`infr_core::tensor::MOE_SMALL_M_CHUNK_MAX_ROWS`], the rows that path was measured at. Gate/up
 /// are one GEMM of twice `n_ff_exp` when fused ([`Config::gate_up_experts_fused`], as the runner
 /// emits them).
-pub fn moe_small_m_chunk_cap(cfg: &Config, moe_experts_int8: bool) -> Option<usize> {
+pub fn moe_small_m_chunk_cap(cfg: &Config, arm: crate::seam::MoeExpertArm) -> Option<usize> {
     let mc = cfg.moe.as_ref()?;
     let gate_up_width = if cfg.gate_up_experts_fused() {
         2 * mc.n_ff_exp
     } else {
         mc.n_ff_exp
     };
-    (!moe_experts_int8 || !infr_core::tensor::moe_expert_gemm_widths_ok(gate_up_width, cfg.n_embd))
-        .then_some(infr_core::tensor::MOE_SMALL_M_CHUNK_MAX_ROWS)
+    (arm == crate::seam::MoeExpertArm::SmallM
+        || !infr_core::tensor::moe_expert_gemm_widths_ok(gate_up_width, cfg.n_embd))
+    .then_some(infr_core::tensor::MOE_SMALL_M_CHUNK_MAX_ROWS)
 }
 
 /// Pin [`moe_small_m_chunk_cap`] of `cfg` on a backend `be` on the current scope's pins: for a
 /// Vulkan run of `cfg` whose scope was made without it. A scope serves one model; the cap only ever
 /// lowers. Outside any scope it does nothing: the process-wide [`FALLBACK_PINS`] serve the CPU and
 /// Metal, which this cap is not for, and every Vulkan entry point runs in a scope of its own.
-pub fn pin_model_chunk_cap(cfg: &Config, be: &dyn Backend) {
+pub fn pin_model_chunk_cap(cfg: &Config, g: &Gguf, be: &dyn Backend) {
     CURRENT_PINS.with(|c| {
         if let Some(p) = c.borrow().as_ref() {
-            pin_moe_chunk_cap(p, cfg, moe_experts_run_int8(be));
+            pin_moe_chunk_cap(p, cfg, crate::seam::moe_expert_arm(cfg, g, be));
         }
     });
 }
@@ -823,10 +826,10 @@ pub fn moe_chunk_cap() -> Option<usize> {
     })
 }
 
-/// Pin on `pins` the [`moe_small_m_chunk_cap`] of `cfg` on a backend whose `moe.int8_experts` fact
-/// is `moe_experts_int8` (a no-op for a model that needs none).
-fn pin_moe_chunk_cap(pins: &PlacementPins, cfg: &Config, moe_experts_int8: bool) {
-    if let Some(cap) = moe_small_m_chunk_cap(cfg, moe_experts_int8) {
+/// Pin on `pins` the [`moe_small_m_chunk_cap`] of `cfg` on a backend serving its experts from
+/// `arm` (a no-op for a model that needs no cap).
+fn pin_moe_chunk_cap(pins: &PlacementPins, cfg: &Config, arm: crate::seam::MoeExpertArm) {
+    if let Some(cap) = moe_small_m_chunk_cap(cfg, arm) {
         lower_moe_chunk_cap(pins, cap);
     }
 }
@@ -909,9 +912,9 @@ pub(super) fn default_ubatch_rows(caps: &infr_core::backend::Capabilities) -> us
 /// chunk lowered to the backend's default when that is smaller. The model `cfg`'s chunk cap
 /// ([`moe_small_m_chunk_cap`]) applies, as does one the enclosing scope held.
 #[cfg(vulkan_backend)]
-pub(super) fn backend_chunk_scope(be: &dyn Backend, cfg: &Config) -> PlacementScope {
+pub(super) fn backend_chunk_scope(be: &dyn Backend, cfg: &Config, g: &Gguf) -> PlacementScope {
     use std::sync::atomic::Ordering::Relaxed;
-    let pins = PlacementPins::for_model(&be.capabilities(), cfg, moe_experts_run_int8(be))
+    let pins = PlacementPins::for_model(&be.capabilities(), cfg, moe_expert_arm(cfg, g, be))
         .with_act_arena(be.act_arena())
         .with_score_tile(be.attn_score_tile())
         .with_flash_hd256(be.attn_flash_hd256());
@@ -1090,25 +1093,30 @@ impl PlacementPins {
         self
     }
 
-    /// [`for_caps`](Self::for_caps) for a Vulkan session of the model `cfg` on a backend whose
-    /// `moe.int8_experts` fact is `moe_experts_int8` ([`moe_experts_run_int8`]): its prefill chunk
-    /// is capped as that model needs ([`moe_small_m_chunk_cap`]).
+    /// [`for_caps`](Self::for_caps) for a Vulkan session of the model `cfg` on a backend serving its
+    /// experts from `arm` ([`crate::seam::moe_expert_arm`]): its prefill chunk is capped as that
+    /// model needs ([`moe_small_m_chunk_cap`]).
     #[cfg(any(test, vulkan_backend))]
     pub(crate) fn for_model(
         caps: &infr_core::backend::Capabilities,
         cfg: &Config,
-        moe_experts_int8: bool,
+        arm: crate::seam::MoeExpertArm,
     ) -> Self {
         let pins = Self::for_caps(caps);
-        pin_moe_chunk_cap(&pins, cfg, moe_experts_int8);
+        pin_moe_chunk_cap(&pins, cfg, arm);
         pins
     }
 
-    /// Session pins for a Vulkan session of `cfg` on `vk`, wiring the decode logits mode,
-    /// planned activation arena, score-tile support, hd256 flash prefill, and model chunk cap.
+    /// Session pins for a Vulkan session of `cfg` (loaded from `g`) on `vk`, wiring the decode
+    /// logits mode, planned activation arena, score-tile support, hd256 flash prefill, and model
+    /// chunk cap.
     #[cfg(vulkan_backend)]
-    pub(crate) fn for_vulkan_session(vk: &infr_vulkan::VulkanBackend, cfg: &Config) -> Self {
-        Self::for_model(&vk.capabilities(), cfg, moe_experts_run_int8(vk))
+    pub(crate) fn for_vulkan_session(
+        vk: &infr_vulkan::VulkanBackend,
+        cfg: &Config,
+        g: &Gguf,
+    ) -> Self {
+        Self::for_model(&vk.capabilities(), cfg, moe_expert_arm(cfg, g, vk))
             .with_decode_logits_of(vk)
             .with_act_arena(vk.act_arena())
             .with_score_tile(vk.attn_score_tile())
@@ -1243,13 +1251,14 @@ pub fn enter_backend_scope(be: &dyn Backend) -> Option<PlacementScope> {
     }
 }
 
-/// [`enter_backend_scope`] for a Vulkan run of the model `cfg`: the scope in force (the caller's,
-/// or a fresh one for `be`) gets that model's prefill chunk cap ([`moe_small_m_chunk_cap`]) before
-/// anything reads a chunk height. A scope serves one model; the cap only ever lowers it.
+/// [`enter_backend_scope`] for a Vulkan run of the model `cfg` (loaded from `g`): the scope in
+/// force (the caller's, or a fresh one for `be`) gets that model's prefill chunk cap
+/// ([`moe_small_m_chunk_cap`]) before anything reads a chunk height. A scope serves one model; the
+/// cap only ever lowers it.
 #[cfg(any(test, vulkan_backend))]
-pub fn enter_model_scope(be: &dyn Backend, cfg: &Config) -> Option<PlacementScope> {
+pub fn enter_model_scope(be: &dyn Backend, cfg: &Config, g: &Gguf) -> Option<PlacementScope> {
     let scope = enter_backend_scope(be);
-    pin_model_chunk_cap(cfg, be);
+    pin_model_chunk_cap(cfg, g, be);
     scope
 }
 

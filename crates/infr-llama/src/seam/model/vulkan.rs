@@ -141,7 +141,7 @@ impl SeamModel {
         // The fit may pin this session's prefill chunk, so it runs under THIS session's
         // placement scope, as in `vulkan_session_default_on`.
         let pins = std::sync::Arc::new(crate::seam::PlacementPins::for_vulkan_session(
-            &vk, &self.cfg,
+            &vk, &self.cfg, &self.gguf,
         ));
         let scope = crate::seam::PlacementScope::enter(pins.clone());
         let rung = self.fit_explicit_ctx(&vk, max_ctx, 1);
@@ -180,7 +180,7 @@ impl SeamModel {
         // The clamp may pin this session's prefill chunk — do it under THIS session's placement
         // scope so the decision lands on its own pins, not a process-global cell.
         let pins = std::sync::Arc::new(crate::seam::PlacementPins::for_vulkan_session(
-            &vk, &self.cfg,
+            &vk, &self.cfg, &self.gguf,
         ));
         let scope = crate::seam::PlacementScope::enter(pins.clone());
         let max_ctx = self.clamp_default_ctx(&vk, self.session_ctx(self.cfg.n_ctx_train));
@@ -216,7 +216,7 @@ impl SeamModel {
         crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "vulkan")?;
         let vk = open_backend(dev, self.ecfg.clone())?;
         let pins = std::sync::Arc::new(crate::seam::PlacementPins::for_vulkan_session(
-            &vk, &self.cfg,
+            &vk, &self.cfg, &self.gguf,
         ));
         let scope = crate::seam::PlacementScope::enter(pins.clone());
         // A pure recurrent-state arch has no per-token KV to size a fraction of — fall back to
@@ -530,7 +530,7 @@ impl SeamModel {
         rep_pause: std::time::Duration,
     ) -> Result<(Vec<f64>, BenchPlacement, BenchDevice)> {
         // One scope over every rep: they share one session, sized against these pins.
-        let _scope = crate::seam::enter_model_scope(vk, &self.cfg);
+        let _scope = crate::seam::enter_model_scope(vk, &self.cfg, &self.gguf);
         let (samples, state) = self.bench_backend_loop(
             vk,
             workload,

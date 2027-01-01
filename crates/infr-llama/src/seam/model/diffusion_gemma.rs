@@ -783,7 +783,7 @@ impl SeamModel {
         let vk = infr_vulkan::VulkanBackend::new_with(self.ecfg.clone())
             .map_err(|e| anyhow!("vulkan init: {e}"))?;
         let pins = std::sync::Arc::new(crate::seam::PlacementPins::for_vulkan_session(
-            &vk, &self.cfg,
+            &vk, &self.cfg, &self.gguf,
         ));
         Ok(DiffusionGemmaSession::new_vulkan(vk, pins, max_ctx))
     }

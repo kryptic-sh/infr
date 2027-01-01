@@ -319,7 +319,7 @@ pub fn verify_dense_vulkan_session_with_taps(
     req: Option<&crate::sampling::RequestCtx>,
 ) -> AResult<VerifyOutput> {
     debug_assert_scope_for(vk);
-    pin_model_chunk_cap(cfg, vk);
+    pin_model_chunk_cap(cfg, g, vk);
     let bind = if state.is_some() {
         warm_binder()
     } else {
@@ -403,7 +403,7 @@ pub fn prefill_logits_vulkan_session(
     req: Option<&crate::sampling::RequestCtx>,
 ) -> AResult<(Vec<f32>, GenStats)> {
     debug_assert_scope_for(vk);
-    pin_model_chunk_cap(cfg, vk);
+    pin_model_chunk_cap(cfg, g, vk);
     let bind = if state.is_some() {
         warm_binder()
     } else {
@@ -721,7 +721,7 @@ pub fn verify_dense_vulkan(
     ple: Option<&PerLayerEmbd>,
     tokens: &[u32],
 ) -> AResult<Vec<f32>> {
-    let _scope = enter_model_scope(vk, cfg);
+    let _scope = enter_model_scope(vk, cfg, g);
     let mut logits = Vec::new();
     let mut state = None;
     generate_dense_backend(
@@ -760,7 +760,7 @@ pub fn verify_rows_vulkan(
     ple: Option<&PerLayerEmbd>,
     tokens: &[u32],
 ) -> AResult<Vec<f32>> {
-    let _scope = enter_model_scope(vk, cfg);
+    let _scope = enter_model_scope(vk, cfg, g);
     let mut logits = Vec::new();
     let mut state = None;
     generate_dense_backend(

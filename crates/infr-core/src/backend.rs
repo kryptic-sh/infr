@@ -13,8 +13,8 @@
 //!    writes results into the bound `Output` buffers. `Internal`/`Output` scratch is transient.
 
 use crate::error::{Error, Result};
-use crate::graph::Graph;
-use crate::tensor::TensorId;
+use crate::graph::{Activation, Graph};
+use crate::tensor::{DType, TensorId};
 
 mod bench;
 pub use bench::{BenchReport, BenchSegments, run_segmented};
@@ -170,6 +170,42 @@ impl<'a> Bindings<'a> {
     }
 }
 
+/// One routed layer's expert GEMM inputs: the facts a backend's batched fp32 K-quant MoE expert
+/// GEMM gate reads about an `Op::MoeFfn` (see [`Backend::moe_experts_kq_fma`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MoeExpertGemm {
+    /// The gate bank's dtype: `ffn_gate_exps`, or the up bank an `ungated` layer runs alone.
+    pub gate_dtype: DType,
+    /// The up bank's dtype: `ffn_up_exps`, or the fused `ffn_gate_up_exps` bank.
+    pub up_dtype: DType,
+    /// The down bank's dtype: `ffn_down_exps`.
+    pub down_dtype: DType,
+    /// The expert FFN's activation (`Config::ffn_act`).
+    pub act: Activation,
+    /// Gate and up are one GEMM of twice `nff` (`Op::MoeFfn::fused_gate_up`).
+    pub fused_gate_up: bool,
+    /// No gate bank: the up bank runs alone (`Op::MoeFfn::ungated`).
+    pub ungated: bool,
+    /// The expert-row width of the banks (the `Op::MoeFfn`'s `ne`).
+    pub ne: usize,
+    /// Per-expert FFN width (the `Op::MoeFfn`'s `n_ff_exp`).
+    pub nff: usize,
+    /// The rows the question is about.
+    pub rows: usize,
+}
+
+impl MoeExpertGemm {
+    /// The width of the gate/up expert GEMM: twice `nff` when the two are one fused bank, else
+    /// `nff`.
+    pub fn gate_up_width(&self) -> usize {
+        if self.fused_gate_up {
+            2 * self.nff
+        } else {
+            self.nff
+        }
+    }
+}
+
 /// A compute device. Implementations: `infr-vulkan`, `infr-cpu`, `infr-metal`.
 pub trait Backend: Send + Sync {
     fn name(&self) -> &str;
@@ -285,6 +321,22 @@ pub trait Backend: Send + Sync {
     /// expert GEMMs are off must be held to the small-batch path's measured chunk exactly as one on
     /// a device without the dot.
     fn moe_experts_int8(&self) -> Option<bool> {
+        None
+    }
+
+    /// Whether this backend's batched fp32 K-quant MoE expert GEMM (`gemm.kq_fma` on Vulkan) serves
+    /// one routed layer's `Op::MoeFfn`, whose expert banks, activation, shape and rows are `gemm`.
+    ///
+    /// `None` for a backend with no tuning layer (the CPU and Metal backends), which every caller
+    /// reads as "no such arm": the seam's prefill chunk cap
+    /// ([`crate::tensor::MOE_SMALL_M_CHUNK_MAX_ROWS`]) then stands, as it does where the parameter
+    /// is off. A wrapper over several devices answers conservatively: `Some(false)` when any of
+    /// its ranks would not serve the layer from that arm.
+    ///
+    /// The seam's prefill chunk cap reads this beside [`Self::moe_experts_int8`]: the cap bounds
+    /// chunks the small-m expert path would run, and this arm serves them at any height.
+    fn moe_experts_kq_fma(&self, gemm: &MoeExpertGemm) -> Option<bool> {
+        let _ = gemm;
         None
     }
 

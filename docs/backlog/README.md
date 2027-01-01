@@ -171,7 +171,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Long-context performance is a priority: infr should serve coding agents](long-context-priority.md)
 - [GLM's shallow decode is faster with a dispatch cap than at the defaults](mla-decode-early-submit.md)
 - [No MoE model above 256 experts has ever been run](moe-above-256-experts.md)
-- [The MoE chunk cap fires on devices whose experts take the batched f32 arm](moe-chunk-cap-not-int8-only.md)
+- [Unrun Vega 7 cell of the MoE chunk cap fix](moe-chunk-cap-not-int8-only.md)
 - [What still separates Vulkan MoE prefill and decode from llama.cpp on the RX 7900 XTX](moe-gap-rx7900xtx.md)
 - [The int8 coopmat expert GEMM's `BM=32` tile is unmeasured on the RX 7900 XTX](moe-i8cm-bm32-tile-unmeasured.md)
 - [Owner's decisions on the MoE switches and accuracy](moe-switch-decisions-queued.md)

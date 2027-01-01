@@ -390,3 +390,201 @@ fn coopmat_experts_and_mxfp4_gate_disjoint_formats() {
     assert!(!rx7900_amdwin.moe_coopmat_mxfp4);
     assert!(!rx7900_amdwin.moe_coopmat_q5_0_q8_0);
 }
+
+/// [`crate::adapter::moe_experts_kq_fma_ok`] — the answer `Backend::moe_experts_kq_fma` gives the
+/// seam's prefill chunk cap — is [`crate::adapter::lower::moe::batched_kq_fma_ok`] over the model
+/// facts `MoeExpertGemm` carries, for the tunings a non-int8-dot card (fp32 arm on), a
+/// dot-accelerated card (off) and a forced-float lineup (on) resolve, across representative bank
+/// shapes: split, fused gate+up (whose one GEMM is twice `n_ff_exp`), ungated, an activation the
+/// arm does not implement, a format outside the arm, a row count at and below `moe.small_m`,
+/// failing widths and too little shared memory. Either side moving alone fails here.
+#[test]
+fn the_backends_kq_fma_answer_is_the_lowerings_arm_gate() {
+    use crate::adapter::lower::moe::batched_kq_fma_ok;
+    use crate::adapter::moe_experts_kq_fma_ok;
+    use infr_core::DType;
+    use infr_core::backend::MoeExpertGemm;
+
+    let shared = 64 * 1024;
+    let gemm = |gate_dtype, up_dtype, down_dtype, act, fused_gate_up, ungated, ne, nff, rows| {
+        MoeExpertGemm {
+            gate_dtype,
+            up_dtype,
+            down_dtype,
+            act,
+            fused_gate_up,
+            ungated,
+            ne,
+            nff,
+            rows,
+        }
+    };
+    // `(gemm, gate/up GEMM width)`: the width is written out here rather than read back from
+    // `MoeExpertGemm::gate_up_width`, so a wrong derivation shows up as a disagreement.
+    let cases = [
+        // Split SwiGLU Q4_K at a prefill chunk.
+        (
+            gemm(
+                DType::Q4K,
+                DType::Q4K,
+                DType::Q4K,
+                Activation::Silu,
+                false,
+                false,
+                1024,
+                512,
+                1024,
+            ),
+            512,
+        ),
+        // Fused gate|up: one GEMM of twice `n_ff_exp`. `n_ff_exp` alone is half a column tile, so
+        // the widths check passes only on the doubled width; the Q8_0 down bank only needs the
+        // per-expert width itself.
+        (
+            gemm(
+                DType::Q4K,
+                DType::Q4K,
+                DType::Q8_0,
+                Activation::Silu,
+                true,
+                false,
+                256,
+                32,
+                64,
+            ),
+            64,
+        ),
+        // Mixed banks whose only passing Q4_K block alignment is the row width's: reading the
+        // widths the wrong way round (rows against `n_ff_exp`) refuses it.
+        (
+            gemm(
+                DType::Q4K,
+                DType::Q8_0,
+                DType::Q8_0,
+                Activation::Silu,
+                false,
+                false,
+                256,
+                64,
+                1024,
+            ),
+            64,
+        ),
+        // Ungated ReLU² (nemotron_h_moe) and an activation the ungated stage lacks.
+        (
+            gemm(
+                DType::Q4K,
+                DType::Q4K,
+                DType::Q6K,
+                Activation::ReluSquared,
+                false,
+                true,
+                512,
+                256,
+                512,
+            ),
+            256,
+        ),
+        (
+            gemm(
+                DType::Q4K,
+                DType::Q4K,
+                DType::Q6K,
+                Activation::SwigluOai,
+                false,
+                true,
+                512,
+                256,
+                512,
+            ),
+            256,
+        ),
+        // A format the fp32 arm has no build for.
+        (
+            gemm(
+                DType::Iq2S,
+                DType::Iq2S,
+                DType::Iq2S,
+                Activation::Silu,
+                false,
+                false,
+                1024,
+                512,
+                1024,
+            ),
+            512,
+        ),
+        // Rows the arm declines: at the small-m ceiling, and widths the tile does not divide.
+        (
+            gemm(
+                DType::Q4K,
+                DType::Q4K,
+                DType::Q4K,
+                Activation::Silu,
+                false,
+                false,
+                1024,
+                512,
+                64,
+            ),
+            512,
+        ),
+        (
+            gemm(
+                DType::Q4K,
+                DType::Q4K,
+                DType::Q4K,
+                Activation::Silu,
+                false,
+                false,
+                96,
+                512,
+                1024,
+            ),
+            512,
+        ),
+    ];
+    let tunings = [
+        crate::tuning::tests::fixture_tuning("rx580-gcn-radv"),
+        crate::tuning::tests::fixture_tuning("rx7900xtx-radv"),
+        crate::tuning::tests::fixture_tuning_env(
+            "rx7900xtx-radv",
+            &[("INFR_TUNE", "linear.lineup=float")],
+        ),
+        // `moe.small_m` at the chunk cap's own height: the arm serves nothing taller than itself.
+        crate::tuning::tests::fixture_tuning_env(
+            "rx580-gcn-radv",
+            &[("INFR_TUNE", "moe.small_m=64")],
+        ),
+    ];
+    for tuning in &tunings {
+        for (g, gu_width) in &cases {
+            assert_eq!(
+                moe_experts_kq_fma_ok(tuning, shared, g),
+                batched_kq_fma_ok(
+                    tuning,
+                    shared,
+                    g.gate_dtype,
+                    g.up_dtype,
+                    g.down_dtype,
+                    g.act,
+                    g.fused_gate_up,
+                    g.ungated,
+                    g.ne,
+                    g.nff,
+                    *gu_width,
+                    g.rows,
+                ),
+                "{tuning:?} {g:?}"
+            );
+        }
+    }
+    // Too little shared memory for the expert tile: refused whatever the tunings say.
+    let small_shared = crate::kernels::native_gemm_kq_fma_expert_shared_bytes(
+        crate::kernels::KQ_FMA_EXPERT_BM,
+        64,
+    ) - 1;
+    let (fused, _) = cases[1];
+    assert!(!moe_experts_kq_fma_ok(&tunings[0], small_shared, &fused));
+    assert!(moe_experts_kq_fma_ok(&tunings[0], shared, &fused));
+}

@@ -894,13 +894,7 @@ pub(super) fn session_stable(
         })
         .collect();
     let has_ungated_exps: Vec<bool> = (0..c.n_layer)
-        .map(|l| {
-            c.moe.is_some()
-                && c.is_moe_layer(l)
-                && (c.nemotron_h
-                    || c.nomic_bert_moe
-                    || (c.granite_hybrid && !tensor_present(l, "ffn_gate_exps.weight")))
-        })
+        .map(|l| crate::seam::moe_layer_ungated(c, g, l))
         .collect();
     let has_type_embd = c.is_bert_encoder()
         && !c.kokoro
@@ -1086,45 +1080,20 @@ pub(super) fn session_stable(
     // split form. INFR_QKV_FUSE=0 forces the split form for A/B (default unset = fuse; the split
     // form is bit-identical — same dots, same fixed-order sums).
     let fuse_qkv = fuse_qkv_decision(caps.combined_gu, g, c, ec);
-    // Batched-prefill eligibility for MoE: every layer's expert banks must have a dp4a-mmq kernel
-    // (`MOE_MMQ_DTYPES`) — see the decode_start call site's comment for the full rationale.
-    // Scanned over the layers that actually HOLD expert banks (`Config::is_moe_layer`), not every
-    // layer: DeepSeek's leading `n_layer_dense_lead` blocks (and llama4's non-interleaved ones)
-    // ship a plain `ffn_gate/up/down` and no `_exps` tensor at all, so an unfiltered scan looked
-    // up a name that does not exist, read `None`, and disqualified the whole model — which is what
-    // made every DeepSeek prefill run one token per submit (see the CHANGELOG entry for the
-    // before/after prefill throughput that fixing it bought).
-    let moe_mmq_ok = |d: Option<DType>| d.is_some_and(infr_core::tensor::moe_mmq_ok);
-    let moe_batched_ok = c.moe.is_some() && {
-        let dt = |n: String| g.tensors().iter().find(|t| t.name == n).map(|t| t.dtype);
-        let moe_layers = || (0..c.n_layer).filter(|&l| c.is_moe_layer(l));
-        // `all` over an EMPTY iterator is `true`, and this filter can be empty on a file whose
-        // metadata disagrees with itself — `leading_dense_block_count >= block_count`, or an
-        // interleave step past the last layer. That would enable batched expert prefill for a model
-        // carrying no expert banks, so require at least one MoE layer to have been scanned. The
-        // pre-filter `(0..n_layer)` scan could not be vacuous; this one can.
-        moe_layers().next().is_some()
-            && if c.dual_moe() {
-                moe_layers().all(|l| {
-                    moe_mmq_ok(dt(format!("blk.{l}.ffn_gate_up_exps.weight")))
-                        && moe_mmq_ok(dt(format!("blk.{l}.ffn_down_exps.weight")))
-                })
-            } else {
-                moe_layers().all(|l| {
-                    let gate_up: &[&str] = if has_ungated_exps[l] {
-                        &["ffn_up_exps"]
-                    } else if c.is_fused_exps_layer(l) {
-                        &["ffn_gate_up_exps"]
-                    } else {
-                        &["ffn_gate_exps", "ffn_up_exps"]
-                    };
-                    gate_up
-                        .iter()
-                        .chain(&["ffn_down_exps"])
-                        .all(|bank| moe_mmq_ok(dt(format!("blk.{l}.{bank}.weight"))))
-                })
-            }
-    };
+    // Batched-prefill eligibility for MoE: every routed layer's expert banks must have a
+    // dp4a-mmq kernel (`MOE_MMQ_DTYPES`) — see the decode_start call site's comment for the full
+    // rationale. `moe_layer_banks` resolves the banks each routed layer's `Op::MoeFfn` reads
+    // (`Config::is_moe_layer`: DeepSeek's leading `n_layer_dense_lead` blocks and llama4's
+    // non-interleaved ones ship a plain `ffn_gate/up/down` and no `_exps` tensor at all), and
+    // answers `None` for a bank the file does not carry, which disqualifies the model.
+    let moe_batched_ok = c.moe.is_some()
+        && crate::seam::moe_layer_banks(c, g).is_some_and(|banks| {
+            banks.iter().all(|b| {
+                [b.gate, b.up, b.down]
+                    .into_iter()
+                    .all(infr_core::tensor::moe_mmq_ok)
+            })
+        });
     let d2t: Option<Vec<i64>> = if (c.eagle3 || c.dflash) && c.draft_vocab > 0 {
         let info = g
             .tensors()

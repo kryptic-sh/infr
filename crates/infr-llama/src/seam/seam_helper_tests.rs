@@ -12,6 +12,8 @@ mod kv_size;
 #[cfg(vulkan_backend)]
 #[path = "seam_helper_tests/kv_spill.rs"]
 mod kv_spill;
+#[path = "seam_helper_tests/moe_banks.rs"]
+mod moe_banks;
 #[cfg(vulkan_backend)]
 #[path = "seam_helper_tests/moe_fit.rs"]
 mod moe_fit;
@@ -22,6 +24,33 @@ mod placement;
 #[cfg(vulkan_backend)]
 #[path = "seam_helper_tests/stream_fit.rs"]
 mod stream_fit;
+
+/// A synthetic GGUF carrying only the split `Q4_K` expert banks of `n_layer` routed layers
+/// (`blk.{l}.ffn_{gate,up,down}_exps.weight`) — the tensors the seam's bank scan reads, and no
+/// metadata, so it is not a loadable model.
+fn moe_bank_gguf(tag: &str, n_layer: usize) -> (infr_testkit::gguf::TempGguf, infr_gguf::Gguf) {
+    use infr_testkit::gguf::{Fill, SyntheticModel, TempGguf, TensorSpec};
+    let tensors = (0..n_layer)
+        .flat_map(|l| {
+            ["ffn_gate_exps", "ffn_up_exps", "ffn_down_exps"].map(move |role| {
+                TensorSpec::new(
+                    format!("blk.{l}.{role}.weight"),
+                    vec![256, 256],
+                    Fill::Quant(DType::Q4K),
+                )
+            })
+        })
+        .collect();
+    let tmp = TempGguf::write(
+        tag,
+        &SyntheticModel {
+            meta: Vec::new(),
+            tensors,
+        },
+    );
+    let g = infr_gguf::Gguf::open(tmp.path()).expect("open the synthetic expert banks");
+    (tmp, g)
+}
 
 /// An `EngineConfig` with these KV sides named (`None` leaves a side unset).
 fn kv_ec(k: Option<DType>, v: Option<DType>) -> EngineConfig {
@@ -158,6 +187,10 @@ struct RoomOnly {
     caps_i8_dot: bool,
     /// What it reports for `Backend::moe_experts_int8`; `None` = no tuning layer.
     moe_experts: Option<bool>,
+    /// What it reports for `Backend::moe_experts_kq_fma`; `None` = no tuning layer.
+    kq_fma: Option<bool>,
+    /// Every `MoeExpertGemm` the seam has asked it about, in order.
+    kq_fma_asked: std::sync::Mutex<Vec<infr_core::backend::MoeExpertGemm>>,
     /// Whether it reports the planned activation arena (`Backend::act_arena`).
     act_arena: bool,
     /// Whether it reports `Backend::attn_score_tile`.
@@ -186,6 +219,8 @@ impl RoomOnly {
             armed: false,
             caps_i8_dot: false,
             moe_experts: None,
+            kq_fma: None,
+            kq_fma_asked: std::sync::Mutex::new(Vec::new()),
             act_arena: false,
             score_tile: true,
             held: None,
@@ -202,6 +237,8 @@ impl RoomOnly {
             armed: false,
             caps_i8_dot: false,
             moe_experts: None,
+            kq_fma: None,
+            kq_fma_asked: std::sync::Mutex::new(Vec::new()),
             act_arena: false,
             score_tile: true,
             held: None,
@@ -222,6 +259,11 @@ impl RoomOnly {
             moe_experts: experts,
             ..self
         }
+    }
+
+    /// This backend reporting its batched fp32 K-quant expert GEMM arm (`None` = no tuning layer).
+    fn with_kq_fma(self, kq_fma: Option<bool>) -> Self {
+        Self { kq_fma, ..self }
     }
 
     /// This backend reporting `Backend::act_arena`.
@@ -324,6 +366,13 @@ impl infr_core::backend::Backend for RoomOnly {
     }
     fn moe_experts_int8(&self) -> Option<bool> {
         self.moe_experts
+    }
+    fn moe_experts_kq_fma(&self, gemm: &infr_core::backend::MoeExpertGemm) -> Option<bool> {
+        self.kq_fma_asked
+            .lock()
+            .expect("the recorder is never poisoned")
+            .push(*gemm);
+        self.kq_fma
     }
     fn act_arena(&self) -> bool {
         self.act_arena

@@ -1126,6 +1126,32 @@ pub fn sc_softmax_linear_plan(
     )
 }
 
+/// Whether the device `tuning` tunes, with shared-memory limit `max_shared`, serves one routed
+/// layer's `Op::MoeFfn` — whose expert banks, activation, shape and rows are `gemm` — from its
+/// batched fp32 K-quant MoE expert GEMM (`gemm.kq_fma`): the arm gate the lowering picks the arm
+/// with ([`lower::moe::batched_kq_fma_ok`]) and the seam's prefill chunk cap asks
+/// ([`Backend::moe_experts_kq_fma`]), so the two cannot disagree about which arm runs a chunk.
+pub fn moe_experts_kq_fma_ok(
+    tuning: &crate::tuning::Tuning,
+    max_shared: u32,
+    gemm: &infr_core::backend::MoeExpertGemm,
+) -> bool {
+    lower::moe::batched_kq_fma_ok(
+        tuning,
+        max_shared,
+        gemm.gate_dtype,
+        gemm.up_dtype,
+        gemm.down_dtype,
+        gemm.act,
+        gemm.fused_gate_up,
+        gemm.ungated,
+        gemm.ne,
+        gemm.nff,
+        gemm.gate_up_width(),
+        gemm.rows,
+    )
+}
+
 /// Lower ONE graph op into the recorder. Shared by the static (`execute_static`) and record-once
 /// (`record_decode_replay`) paths — only the three pos-dependent ops branch on `mode`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]

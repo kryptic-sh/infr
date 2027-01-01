@@ -49,7 +49,7 @@ pub(in crate::adapter) fn batched_act_ok(
     clippy::too_many_arguments,
     reason = "the tuning, device caps, and layer dtype/activation/shape facts the arm gate reads"
 )]
-pub(in crate::adapter) fn batched_kq_fma_ok(
+pub fn batched_kq_fma_ok(
     tuning: &crate::tuning::Tuning,
     max_shared: u32,
     gdt: infr_core::DType,

@@ -15,8 +15,9 @@ that leaves open:
 - **A prompt longer than cap + 1 tokens refuses MTP on such a model.** The MTP
   prime feeds the whole un-cached prompt as one verify batch (`mtp/spec.rs`), so
   on Vulkan a MoE model whose experts take the small-m path (widths failing
-  `moe_expert_gemm_widths_ok`, a device without `i8_dot`,
-  `moe.int8_experts = 0`) gets the refusal and no self-speculative run past that
+  `moe_expert_gemm_widths_ok`, or no batched expert GEMM covering them: the
+  packed int8 arm off or unavailable and the batched fp32 K-quant arm not
+  serving their banks) gets the refusal and no self-speculative run past that
   length. Test:
   `a_moe_verify_past_the_small_m_cap_is_refused_where_the_scope_pins_it`
   (`crates/infr-llama/src/mtp/moe_tests.rs`).

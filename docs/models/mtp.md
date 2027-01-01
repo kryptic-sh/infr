@@ -147,13 +147,14 @@ Parts, all under `crates/infr-llama/src/`:
   and the MTP loop — now accepts a `qwen35moe` target, and only the MTP loop has
   been run on one. The one height limit: a verify batch is one `Op::MoeFfn` at
   `m` rows, not chunked, so where the placement scope pins the small-m expert
-  row cap (Vulkan only — expert widths that fail `moe_expert_gemm_widths_ok`, a
-  device without `i8_dot`, or `moe.int8_experts = 0`) a batch taller than
-  `MOE_SMALL_M_CHUNK_MAX_ROWS` is refused by name instead of scheduled at that
-  height (`seam::moe_chunk_cap`); since the prime feeds the whole un-cached
-  prompt as one batch, such a model runs MTP only on prompts up to cap + 1
-  tokens. What that guard does not cover (the trunk's `MOE_MMQ_DTYPES` dtype
-  scan) and why is in
+  row cap (Vulkan only — expert widths that fail `moe_expert_gemm_widths_ok`, or
+  no batched expert GEMM serving the model's experts: the packed int8 arm off or
+  unavailable and the batched fp32 K-quant arm not covering their banks) a batch
+  taller than `MOE_SMALL_M_CHUNK_MAX_ROWS` is refused by name instead of
+  scheduled at that height (`seam::moe_chunk_cap`); since the prime feeds the
+  whole un-cached prompt as one batch, such a model runs MTP only on prompts up
+  to cap + 1 tokens. What that guard does not cover (the trunk's
+  `MOE_MMQ_DTYPES` dtype scan) and why is in
   [`backlog/mtp-moe-verify-chunking.md`](../backlog/mtp-moe-verify-chunking.md).
   `RequestCtx` sampling overrides (penalties, `logit_bias`, `min_p`,
   `logprobs`), stop sequences, and `natural_stop` propagate through

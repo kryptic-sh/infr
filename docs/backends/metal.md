@@ -791,7 +791,8 @@ a new evidence class or new hardware:
   `ffn_down_exps.scale`, and the real 26B file ran them on an M3 Max (`#224`).
   Still unported there: the fused self-conditioning softmax
   (`Op::SoftmaxLinear`), the LM-head softcap epilogue, and the GPU session start
-  (`metal-s4-fused-softmax-and-softcap`, `metal-device-session-start`).
+  ([`metal-s4-fused-softmax-and-softcap`](../backlog/metal-s4-fused-softmax-and-softcap.md),
+  [`metal-device-session-start`](../backlog/metal-device-session-start.md)).
 
 **Declined: multi-GPU on Metal** (tensor, expert or pipeline parallel; recorded
 2026-12-12). Apple Silicon has one GPU per machine, so Vulkan's `tp*.rs`,

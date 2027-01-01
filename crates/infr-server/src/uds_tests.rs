@@ -1,10 +1,6 @@
 //! HTTP over a filesystem Unix socket, and the systemd activation launcher.
 
-use std::{
-    path::Path,
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{path::Path, sync::Arc};
 
 use infr_core::config::Config;
 use infr_plat::socket::ActivatedListener;
@@ -69,8 +65,40 @@ async fn an_allow_list_still_gates_a_unix_socket() {
     server.abort();
 }
 
-/// Launched by [`socket_activate`] with `--ignored`. A blanket ignored run has no address file
-/// and is not an activation, so it does not pretend to have served anything.
+/// The address `check_serve_config`'s exposure rule reads for an inherited listener: a TCP
+/// listener's bound address, and a loopback stand-in for a filesystem Unix socket — which has no
+/// TCP address and no peer to ask (`getpeername` names no host). So a keyless non-loopback TCP
+/// listener is refused, and a keyless filesystem Unix socket is not.
+#[tokio::test]
+async fn an_inherited_listeners_address_is_what_the_exposure_rule_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("infr.sock");
+    let unix = activated_unix(&path);
+    let addr = crate::activated_addr(&unix).unwrap();
+    assert!(addr.ip().is_loopback(), "{addr}");
+    crate::check_serve_config(&Config::default(), addr).unwrap();
+
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let bound = tcp.local_addr().unwrap();
+    tcp.set_nonblocking(true).unwrap();
+    assert_eq!(
+        crate::activated_addr(&ActivatedListener::Tcp(tcp)).unwrap(),
+        bound
+    );
+
+    let exposed = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+    let bound = exposed.local_addr().unwrap();
+    exposed.set_nonblocking(true).unwrap();
+    let addr = crate::activated_addr(&ActivatedListener::Tcp(exposed)).unwrap();
+    assert_eq!(addr, bound);
+    let err = crate::check_serve_config(&Config::default(), addr).unwrap_err();
+    assert!(err.to_string().contains(&addr.to_string()), "{err}");
+}
+
+/// Launched by [`socket_activate`] and [`spawn_inheriting_tcp`] with `--ignored`. A blanket ignored
+/// run has no address file and is not an activation, so it does not pretend to have served
+/// anything.
+#[cfg(target_os = "linux")]
 #[ignore = "launched by the socket-activation tests, not by itself"]
 #[tokio::test]
 async fn socket_activation_child() {
@@ -104,8 +132,11 @@ async fn socket_activation_child() {
     .unwrap();
 }
 
+/// A child process killed and reaped when the test drops it, however the test ends.
+#[cfg(target_os = "linux")]
 struct ChildGuard(std::process::Child);
 
+#[cfg(target_os = "linux")]
 impl Drop for ChildGuard {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -113,30 +144,34 @@ impl Drop for ChildGuard {
     }
 }
 
-fn socket_activate_bin() -> std::path::PathBuf {
+/// `systemd-socket-activate`, or `None` when this host has none.
+#[cfg(target_os = "linux")]
+fn socket_activate_bin() -> Option<std::path::PathBuf> {
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
             let candidate = dir.join("systemd-socket-activate");
             if candidate.is_file() {
-                return candidate;
+                return Some(candidate);
             }
         }
     }
-    for candidate in [
+    [
         "/usr/bin/systemd-socket-activate",
         "/usr/lib/systemd/systemd-socket-activate",
         "/lib/systemd/systemd-socket-activate",
-    ] {
-        let candidate = std::path::PathBuf::from(candidate);
-        if candidate.is_file() {
-            return candidate;
-        }
-    }
-    panic!("systemd-socket-activate was not found");
+    ]
+    .into_iter()
+    .map(std::path::PathBuf::from)
+    .find(|candidate| candidate.is_file())
 }
 
-fn socket_activate(listen: &str, note: &Path) -> std::io::Result<std::process::Child> {
-    std::process::Command::new(socket_activate_bin())
+#[cfg(target_os = "linux")]
+fn socket_activate(
+    launcher: &Path,
+    listen: &str,
+    note: &Path,
+) -> std::io::Result<std::process::Child> {
+    std::process::Command::new(launcher)
         .arg("--now")
         .arg(format!("--listen={listen}"))
         .arg(std::env::current_exe().unwrap())
@@ -154,7 +189,10 @@ fn socket_activate(listen: &str, note: &Path) -> std::io::Result<std::process::C
 }
 
 /// `--now` starts the child immediately; it writes the bound address before serving.
+#[cfg(target_os = "linux")]
 async fn wait_for_note(note: &Path, child: &mut ChildGuard) -> String {
+    use std::time::{Duration, Instant};
+
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if let Ok(text) = std::fs::read_to_string(note)
@@ -181,8 +219,7 @@ fn spawn_inheriting_tcp(
     listener: &std::net::TcpListener,
     note: &Path,
 ) -> std::io::Result<std::process::Child> {
-    use std::os::unix::{io::AsRawFd, process::CommandExt};
-    let raw = listener.as_raw_fd();
+    use std::os::unix::io::AsRawFd;
     let mut cmd = std::process::Command::new("sh");
     cmd.arg("-c")
         .arg(
@@ -193,30 +230,15 @@ fn spawn_inheriting_tcp(
         .arg(note)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    // SAFETY: runs in the forked child, before exec. `raw` is the listening socket inherited
-    // across the fork. `dup2` installs it as fd 3, which is the descriptor `LISTEN_FDS` counts
-    // from, and clears cloexec so the following exec keeps it.
-    unsafe {
-        cmd.pre_exec(move || {
-            if dup2(raw, 3) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    infr_plat::test_support::pass_as_listen_fd(&mut cmd, listener.as_raw_fd());
     cmd.spawn()
-}
-
-// `dup2(2)` from the C library, declared here so that this crate's tests need no `libc`
-// dependency: it is the one call this launcher makes outside `std`.
-#[cfg(target_os = "linux")]
-unsafe extern "C" {
-    fn dup2(oldfd: i32, newfd: i32) -> i32;
 }
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn an_inherited_tcp_listener_serves_without_rebind() {
+    use std::time::Duration;
+
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let dir = tempfile::tempdir().unwrap();
@@ -241,11 +263,18 @@ async fn an_inherited_tcp_listener_serves_without_rebind() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn systemd_socket_activation_serves_a_unix_socket() {
+    use std::time::Duration;
+
+    let Some(launcher) = socket_activate_bin() else {
+        infr_testkit::note_skip(&"systemd-socket-activate is not installed");
+        return;
+    };
     let dir = tempfile::tempdir().unwrap();
     let sock = dir.path().join("infr.sock");
     let note = dir.path().join("addr");
     let mut child = ChildGuard(
-        socket_activate(&sock.display().to_string(), &note).expect("start systemd-socket-activate"),
+        socket_activate(&launcher, &sock.display().to_string(), &note)
+            .expect("start systemd-socket-activate"),
     );
     let path = wait_for_note(&note, &mut child).await;
     let mut stream = tokio::net::UnixStream::connect(path.trim()).await.unwrap();

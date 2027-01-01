@@ -456,16 +456,11 @@ pub(crate) async fn serve_state_listener(
 }
 
 /// Run the axum server over a fully-built [`AppState`] on an already-bound filesystem Unix
-/// `listener`. See [`serve_state_listener`]. A socket with no filesystem path — abstract or
-/// unnamed — is refused: nothing on the filesystem can mode-restrict it.
+/// `listener`. See [`serve_state_listener`]. Abstract and unnamed sockets are refused at the import
+/// ([`infr_plat::socket::activated_listener`]), not here: nothing on the filesystem can mode-restrict
+/// them.
 #[cfg(unix)]
 async fn serve_unix(state: AppState, listener: tokio::net::UnixListener) -> anyhow::Result<()> {
-    let addr = listener.local_addr()?;
-    if addr.as_pathname().is_none() {
-        anyhow::bail!(
-            "abstract or unnamed unix sockets are refused; they have no filesystem permissions"
-        );
-    }
     serve_incoming(state, listener, host::Bind::Unix, std::future::pending()).await
 }
 

@@ -126,7 +126,9 @@ streaming, a persistent KV prefix cache (common-prefix diff), tool calling,
 `infr launch <harness> <model>` starts the server and opens the chosen harness
 already pointed at it (`claude`, `codex`, `hrdr`, `opencode`, `aider`, `goose`,
 `qwen`, `openhands`, `hermes`, `pi`, `omp`, `crush`, `vibe`, or
-`exec -- <cmd>`).
+`exec -- <cmd>`). On Linux, systemd can own the listening socket (TCP or a
+filesystem Unix socket) and start the server on the first connection
+([`docs/systemd.md`](docs/systemd.md)).
 
 Everything else is one typed value resolved from four layers, later wins:
 `defaults < TOML < INFR_* env < CLI flags / --set`. The config file is the first

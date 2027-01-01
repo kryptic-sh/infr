@@ -28,6 +28,7 @@ http-body = "1"
 
 [dev-dependencies]
 infr-testkit.workspace = true
+infr-plat = { path = "../infr-plat", features = ["test-support"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
 tokio = { workspace = true, features = ["test-util"] }

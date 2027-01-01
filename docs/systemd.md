@@ -9,8 +9,9 @@ quiet seconds; the next connection starts it again. A request that is still
 generating, including one whose client already hung up, keeps it up.
 
 Socket activation is Linux-only. On any other platform, a `LISTEN_PID` that
-names this process is an error. An unset or foreign `LISTEN_PID` means "no
-inherited socket", and infr binds `--addr` as usual.
+names this process is an error. An unset or foreign `LISTEN_PID`, like a
+`LISTEN_PIDFDID` naming another process, means "no inherited socket", and infr
+binds `--addr` as usual.
 
 ## Install user units
 
@@ -67,7 +68,9 @@ curl --unix-socket "$XDG_RUNTIME_DIR/infr/YOUR_NAME.sock" http://localhost/healt
 
 The socket is `%t/infr/%i.sock`, mode `0600`, owned by your user. `MODEL` is the
 variable the template's `ExecStart` expands. It is not an `INFR_` setting: infr
-never reads it. As above, enable the **socket**, not the service.
+never reads it. The service requires that file, so a missing one stops it
+instead of starting `infr serve` with an empty model. As above, enable the
+**socket**, not the service.
 
 User units normally stop when the user manager exits. If the server must remain
 available while you are logged out, enable lingering for your user:
@@ -104,21 +107,25 @@ curl --unix-socket "$XDG_RUNTIME_DIR/infr.sock" http://localhost/v1/models
 ```
 
 A keyless Unix listener keeps the loopback `Host` policy: `localhost`,
-`127.0.0.1`, `[::1]`, and `*.localhost` pass, and any other name is a `403`
-unless `serve.allowed_hosts` lists it. `curl --unix-socket` sends
-`Host: localhost`, which passes. An explicit allow-list still applies, and so
-does `*` to turn the check off. See [config.md](config.md).
+`127.0.0.1` and `[::1]` pass, and any other name is a `403` unless
+`serve.allowed_hosts` lists it. That includes a name under `localhost`:
+`app.localhost` needs `serve.allowed_hosts` like any other. `curl --unix-socket`
+sends `Host: localhost`, which passes. An explicit allow-list still applies, and
+so does `*` to turn the check off. See [config.md](config.md).
 
 To let another user or a group connect, set `SocketMode=` and `SocketGroup=` in
-the socket unit.
+the socket unit. Neither can open the way to a `%t` socket: `$XDG_RUNTIME_DIR`
+is normally `0700`, so a socket under it is unreachable for anyone but your user
+whatever its own mode. Put the socket in a directory the group can reach instead
+(a system socket unit's `ListenStream=/run/infr/infr.sock`, with
+`DirectoryMode=` for the directory systemd creates) if other users must connect.
 
 ## Unit requirements
 
 - Use `Accept=no`: infr serves every connection on one shared listener.
 - Pass exactly one listening stream socket: TCP on IPv4 or IPv6, or a filesystem
-  Unix-domain socket. Several listeners are rejected. `NonBlocking=yes` belongs
-  in the socket unit, so systemd passes a nonblocking listener; it is a
-  `[Socket]` directive (`systemd.socket(5)`), not a service key. infr also sets
-  nonblocking mode when it imports the listener.
+  Unix-domain socket. Several listeners are rejected.
+- `NonBlocking=yes` belongs in the service. infr also sets nonblocking mode when
+  it imports the listener.
 - Use `Restart=on-failure`, not `always`. A clean exit should stay stopped until
   another connection arrives.

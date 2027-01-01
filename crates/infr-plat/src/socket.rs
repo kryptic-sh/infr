@@ -24,12 +24,18 @@ pub enum ActivatedListener {
     Unix(UnixListener),
 }
 
-/// Duplicate systemd's sole inherited listener on Linux.
+/// Take systemd's sole inherited listener on Linux: the descriptor on fd 3, taken over — duplicated
+/// with `FD_CLOEXEC` and then closed here — so the process keeps one descriptor of its own.
+///
+/// `Ok(None)` when this process was not socket-activated: `LISTEN_PID` unset or naming another
+/// process, `LISTEN_FDS` `0`, or `LISTEN_PIDFDID` naming another process's pidfd. Those are
+/// `sd_listen_fds(3)`'s rules: someone else's activation is no listener, not an error.
 ///
 /// # Errors
 ///
-/// `LISTEN_PID` names this process but the listener is missing, not exactly one fd, the wrong
-/// kind of socket, an abstract Unix socket, or — off Linux — socket activation is unsupported.
+/// `LISTEN_PID` names this process but a variable is malformed, the listener is missing, not
+/// exactly one fd, the wrong kind of socket, or an abstract Unix socket; a second call in the same
+/// process, whose fd 3 the first one closed; or — off Linux — socket activation is unsupported.
 pub fn activated_listener() -> io::Result<Option<ActivatedListener>> {
     platform::activated_listener()
 }
@@ -77,7 +83,8 @@ mod platform {
     use std::io;
 
     pub(super) fn activated_listener() -> io::Result<Option<ActivatedListener>> {
-        // Literal names, so the env-read guard sees them. Off Linux the fds are never imported.
+        // Literal names, inline so a grep and infr-core's env-name scan find every read. Off
+        // Linux the fds are never imported.
         let pid = optional_var(std::env::var("LISTEN_PID"), "LISTEN_PID")?;
         let _fds = optional_var(std::env::var("LISTEN_FDS"), "LISTEN_FDS")?;
         let _pidfd = optional_var(std::env::var("LISTEN_PIDFDID"), "LISTEN_PIDFDID")?;
@@ -102,7 +109,23 @@ mod platform {
                 net::{SocketAddr, UnixListener},
             },
         },
+        sync::atomic::{AtomicBool, Ordering},
     };
+
+    /// The descriptor systemd passes the first listening socket on: `LISTEN_FDS` counts from 3.
+    const LISTEN_FD: RawFd = 3;
+
+    /// Whether fd 3 was taken over already. [`activated_listener`] closes it as it takes it, so a
+    /// second call would find whatever descriptor the process has put there since.
+    static TAKEN: AtomicBool = AtomicBool::new(false);
+
+    /// Record that the inherited descriptor is being taken, or refuse a second import.
+    fn take_once() -> io::Result<()> {
+        if TAKEN.swap(true, Ordering::SeqCst) {
+            return Err(invalid("the systemd listener was already imported"));
+        }
+        Ok(())
+    }
 
     fn activation_fds(fds: Option<&str>) -> io::Result<bool> {
         let fds = fds
@@ -184,30 +207,67 @@ mod platform {
         }
     }
 
-    fn check_pidfd_identity(value: &str) -> io::Result<()> {
-        let expected = value
-            .parse::<u64>()
-            .map_err(|_| invalid("invalid systemd LISTEN_PIDFDID"))?;
-        // SAFETY: `pidfd_open` of our own pid allocates a new descriptor. The flags argument is 0.
-        let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, std::process::id(), 0) };
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
+    /// The inode of a pidfd for this process: what `LISTEN_PIDFDID` names (systemd 259+).
+    /// `Ok(None)` where the kernel has no `pidfd_open(2)` to ask with, which `sd_listen_fds(3)`
+    /// skips the check for as well.
+    fn own_pidfd_inode() -> io::Result<Option<u64>> {
+        // SAFETY: `pidfd_open(2)` of our own pid allocates a new descriptor. The flags argument is 0.
+        let raw = unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_open,
+                std::process::id() as libc::pid_t,
+                0 as libc::c_uint,
+            )
+        };
+        if raw < 0 {
+            let err = io::Error::last_os_error();
+            return match err.raw_os_error() {
+                Some(libc::ENOSYS) => Ok(None),
+                _ => Err(err),
+            };
         }
         // SAFETY: a non-negative `pidfd_open` result is a fresh descriptor owned only by this call.
-        let fd = unsafe { OwnedFd::from_raw_fd(fd as RawFd) };
-        if std::fs::File::from(fd).metadata()?.ino() != expected {
-            return Err(invalid(
-                "systemd LISTEN_PIDFDID does not identify this process",
-            ));
+        let fd = unsafe { OwnedFd::from_raw_fd(raw as RawFd) };
+        Ok(Some(std::fs::File::from(fd).metadata()?.ino()))
+    }
+
+    /// `fd`'s flags plus `FD_CLOEXEC`, so a child's `exec` cannot inherit the socket.
+    fn set_cloexec(fd: RawFd) -> io::Result<()> {
+        // SAFETY: `F_GETFD` reads descriptor flags. It does not allocate or close `fd`.
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        if flags < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: `F_SETFD` replaces the flags of `fd` with the value just read, plus cloexec. It
+        // does not close the fd.
+        if unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
+            return Err(io::Error::last_os_error());
         }
         Ok(())
     }
 
+    /// Take the inherited descriptor over: duplicate it, then close it, so the process holds one
+    /// descriptor of its own and fd 3 is free again.
+    fn take_listener(fd: RawFd) -> io::Result<ActivatedListener> {
+        set_cloexec(fd)?;
+        let listener = duplicate_listener(fd)?;
+        // SAFETY: the duplicate is a descriptor of its own, so closing the inherited one leaves the
+        // socket open through it. `fd` is not used again.
+        if unsafe { libc::close(fd) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(listener)
+    }
+
     pub(super) fn activated_listener() -> io::Result<Option<ActivatedListener>> {
-        // Literals, not a helper argument: the env-read guard only sees string literals.
+        // Literal names, inline so a grep and infr-core's env-name scan find every read.
         let pid = optional_var(std::env::var("LISTEN_PID"), "LISTEN_PID")?;
         let fds = optional_var(std::env::var("LISTEN_FDS"), "LISTEN_FDS")?;
         let pidfd = optional_var(std::env::var("LISTEN_PIDFDID"), "LISTEN_PIDFDID")?;
+        // The `LISTEN_*` variables stay in the environment on purpose: this workspace's production
+        // code never mutates the environment (`crates/infr-core/tests/no_env_mutation.rs`), so
+        // nothing unsets them the way `sd_listen_fds(1, …)` does. A child that inherits them sees a
+        // `LISTEN_PID` that is not its own, and imports nothing.
         if !matches!(
             classify_pid(pid.as_deref(), std::process::id())?,
             PidClass::ThisProcess
@@ -218,19 +278,15 @@ mod platform {
             return Ok(None);
         }
         if let Some(identity) = pidfd {
-            check_pidfd_identity(&identity)?;
+            let expected = identity
+                .parse::<u64>()
+                .map_err(|_| invalid("invalid systemd LISTEN_PIDFDID"))?;
+            if own_pidfd_inode()?.is_some_and(|own| own != expected) {
+                return Ok(None);
+            }
         }
-        // SAFETY: `F_GETFD` reads descriptor flags. It does not allocate or close fd 3.
-        let flags = unsafe { libc::fcntl(3, libc::F_GETFD) };
-        if flags < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: `F_SETFD` replaces the flags of fd 3 with the value we just read, plus cloexec,
-        // so the inherited socket is not leaked across a later exec. It does not close the fd.
-        if unsafe { libc::fcntl(3, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        duplicate_listener(3).map(Some)
+        take_once()?;
+        take_listener(LISTEN_FD).map(Some)
     }
 
     #[cfg(test)]
@@ -238,7 +294,10 @@ mod platform {
         use super::*;
         use std::{
             net::{TcpStream, UdpSocket},
-            os::unix::net::{UnixDatagram, UnixStream},
+            os::{
+                fd::IntoRawFd,
+                unix::net::{UnixDatagram, UnixStream},
+            },
         };
 
         fn expect_tcp(listener: ActivatedListener) -> std::net::TcpListener {
@@ -308,6 +367,7 @@ mod platform {
             // SAFETY: `fd` is a fresh socket owned only by this call.
             let owned = unsafe { OwnedFd::from_raw_fd(fd) };
             let name = format!("infr-abs-{}", std::process::id());
+            // SAFETY: `sockaddr_un` is a plain C struct, for which all zeroes is a valid value.
             let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
             addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
             addr.sun_path[0] = 0;
@@ -371,10 +431,111 @@ mod platform {
             assert!(stream.peer_addr().is_ok());
         }
 
+        /// Taking the inherited descriptor closes it: the process is left with the duplicate alone,
+        /// which is the same listening socket, and the descriptor it took is free again.
         #[test]
-        fn a_pidfd_id_that_is_not_ours_is_rejected() {
-            assert!(check_pidfd_identity("bad").is_err());
-            assert!(check_pidfd_identity("0").is_err());
+        fn taking_the_inherited_listener_closes_the_descriptor_it_took() {
+            let original = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = original.local_addr().unwrap();
+            let raw = original.into_raw_fd();
+            let listener = expect_tcp(take_listener(raw).unwrap());
+            assert_eq!(listener.local_addr().unwrap(), addr);
+            assert_ne!(listener.as_raw_fd(), raw);
+            // SAFETY: `take_listener` closed `raw`; `F_GETFD` only reads its flags, and reports EBADF
+            // for a descriptor the process no longer holds.
+            assert_eq!(unsafe { libc::fcntl(raw, libc::F_GETFD) }, -1);
+            // The duplicate is the listener: a client reaches it.
+            assert!(TcpStream::connect(addr).is_ok(), "{addr} answers");
+        }
+
+        /// The inherited descriptor is taken once: after the first import closed fd 3, a second
+        /// would read a descriptor the process has put there since.
+        #[test]
+        fn the_inherited_listener_is_taken_once() {
+            take_once().unwrap();
+            let err = take_once().unwrap_err();
+            assert!(err.to_string().contains("already imported"), "{err}");
+        }
+
+        /// Sets `LISTEN_*` for one case and puts the previous values back on drop. The variables are
+        /// process-wide, so every env-driven case lives in the one test below.
+        struct ListenEnv(Vec<(&'static str, Option<std::ffi::OsString>)>);
+
+        impl ListenEnv {
+            fn set(vars: &[(&'static str, Option<&str>)]) -> Self {
+                let saved = vars
+                    .iter()
+                    .map(|(name, value)| {
+                        let previous = std::env::var_os(name);
+                        // SAFETY: this is the only test in the binary that touches these variables.
+                        unsafe {
+                            match value {
+                                Some(value) => std::env::set_var(name, value),
+                                None => std::env::remove_var(name),
+                            }
+                        }
+                        (*name, previous)
+                    })
+                    .collect();
+                Self(saved)
+            }
+        }
+
+        impl Drop for ListenEnv {
+            fn drop(&mut self) {
+                for (name, previous) in self.0.drain(..) {
+                    // SAFETY: undoes this test's own writes.
+                    unsafe {
+                        match previous {
+                            Some(value) => std::env::set_var(name, value),
+                            None => std::env::remove_var(name),
+                        }
+                    }
+                }
+            }
+        }
+
+        /// Another process's activation is no listener, not an error: a foreign `LISTEN_PID`, and a
+        /// valid `LISTEN_PIDFDID` naming another process. `sd_listen_fds(3)` returns zero for both.
+        #[test]
+        fn another_processes_activation_is_no_listener() {
+            let pid = std::process::id();
+            let own_pid = pid.to_string();
+            let foreign_pid = pid.wrapping_add(1).to_string();
+            {
+                let _env = ListenEnv::set(&[
+                    ("LISTEN_PID", Some(&foreign_pid)),
+                    ("LISTEN_FDS", Some("1")),
+                    ("LISTEN_PIDFDID", None),
+                ]);
+                assert!(
+                    activated_listener().unwrap().is_none(),
+                    "foreign LISTEN_PID"
+                );
+            }
+            // A pidfdid that is not a number is a broken activation, not "no listener".
+            {
+                let _env = ListenEnv::set(&[
+                    ("LISTEN_PID", Some(&own_pid)),
+                    ("LISTEN_FDS", Some("1")),
+                    ("LISTEN_PIDFDID", Some("bad")),
+                ]);
+                let err = activated_listener().unwrap_err();
+                assert!(err.to_string().contains("LISTEN_PIDFDID"), "{err}");
+            }
+            let Some(own) = own_pidfd_inode().unwrap() else {
+                return;
+            };
+            let foreign_pidfd = own.wrapping_add(1).to_string();
+            let _env = ListenEnv::set(&[
+                ("LISTEN_PID", Some(&own_pid)),
+                ("LISTEN_FDS", Some("1")),
+                ("LISTEN_PIDFDID", Some(&foreign_pidfd)),
+            ]);
+            assert!(
+                activated_listener().unwrap().is_none(),
+                "another process's LISTEN_PIDFDID"
+            );
         }
     }
 }
@@ -396,5 +557,27 @@ mod tests {
         ));
         assert!(classify_pid(Some("bad"), 42).is_err());
         assert!(classify_pid(Some("-1"), 42).is_err());
+    }
+
+    /// Off Linux, socket activation is unsupported: a `LISTEN_PID` naming this process says so
+    /// instead of reporting "no listener". The variables are process-wide, and this is the one test
+    /// in the binary that touches them.
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn a_listen_pid_that_names_this_process_is_an_error() {
+        // SAFETY: no other test in this binary reads or writes the `LISTEN_*` variables.
+        unsafe {
+            std::env::set_var("LISTEN_PID", std::process::id().to_string());
+            std::env::set_var("LISTEN_FDS", "1");
+            std::env::remove_var("LISTEN_PIDFDID");
+        }
+        let got = activated_listener();
+        // SAFETY: undoes this test's own writes.
+        unsafe {
+            std::env::remove_var("LISTEN_PID");
+            std::env::remove_var("LISTEN_FDS");
+        }
+        let err = got.expect_err("this platform cannot import a systemd listener");
+        assert!(err.to_string().contains("only supported on Linux"), "{err}");
     }
 }

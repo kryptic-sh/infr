@@ -115,10 +115,13 @@ case is documented at its definition rather than smoothed over:
 - **`proc::pid_alive`** answers `true` where there is no probe — losing a
   tripwire rather than reporting a live process as dead. A new platform should
   get a real probe, not inherit that arm.
-- **`socket::activated_listener`** imports one systemd listener on Linux (TCP,
-  or a filesystem Unix socket; an abstract or unnamed socket is an error). Off
-  Linux, a `LISTEN_PID` that names this process is an error, not `Ok(None)`. An
-  unset or foreign pid is "no listener" everywhere.
+- **`socket::activated_listener`** takes the one inherited systemd listener over
+  on Linux — fd 3 duplicated with `FD_CLOEXEC` and closed — for a TCP port or a
+  filesystem Unix socket; an abstract or unnamed socket is an error. Off Linux,
+  a `LISTEN_PID` that names this process is an error, not `Ok(None)`. An unset
+  or foreign `LISTEN_PID` is "no listener" everywhere. On Linux a
+  `LISTEN_PIDFDID` naming another process is "no listener" too, as
+  `sd_listen_fds(3)` returns zero; off Linux the variable is read and discarded.
 - **`cache::available`** is `std::thread::available_parallelism`, and 1 when
   that errs. It is the processor count of `Caches::fallback` and of the CPUID
   reading, and off Windows it is also the affinity: `cpu::allowed_logical` is

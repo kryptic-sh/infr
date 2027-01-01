@@ -587,14 +587,16 @@ impl MetalBackend {
         // and serialize the whole k loop. ksplit tiles share the k-dim into an
         // f32 partial plane, reduced in fixed order (`policy::quant_cmm_ksplit`).
         let ks = crate::policy::quant_cmm_ksplit(m, in_f, out_f);
-        let ks_pso = match ks {
-            Some(_) => {
-                let pso = self.pipelines.get(kerns.cmm_ks)?;
-                (pso.max_total_threads_per_threadgroup() >= 128).then_some(pso)
-            }
-            None => None,
-        };
-        if let (Some((ks_split, kchunk)), Some(pso)) = (ks, ks_pso) {
+        let ks_psos = ks.and_then(|_| {
+            let pso = self
+                .pipelines
+                .get(kerns.cmm_ks)
+                .ok()
+                .filter(|p| p.max_total_threads_per_threadgroup() >= 128)?;
+            let rp_pso = self.pipelines.get("cmm_ks_reduce").ok()?;
+            Some((pso, rp_pso))
+        });
+        if let (Some((ks_split, kchunk)), Some((pso, rp_pso))) = (ks, ks_psos) {
             let ntm = m.div_ceil(32);
             let nto = out_f / 64;
             let parts = self.scratch_buf(ks_split * m * out_f, 8)?;
@@ -617,7 +619,6 @@ impl MetalBackend {
                 ntm * nto * ks_split * 128,
                 128,
             );
-            let rp_pso = self.pipelines.get("cmm_ks_reduce")?;
             let bd = self.dev_dst(r, dst, m * out_f)?;
             let mut rp = ((m * out_f) as u32).to_ne_bytes().to_vec();
             rp.extend_from_slice(&(ks_split as u32).to_ne_bytes());
@@ -892,8 +893,9 @@ impl MetalBackend {
 
     /// Split-K cooperative F16 GEMM (`linear_f16_cmm_ks` + `cmm_ks_reduce_unscaled`) for deep-K
     /// shapes. Activations stay in `float` (matching `linear_f16_cmm`), so no `row_scale_f16`
-    /// pass is needed. Returns `Ok(false)` when the pipeline cap is below 128 threads, letting
-    /// `linear_float` fall back cleanly to single-pass `linear_f16_cmm`.
+    /// pass is needed. Returns `Ok(false)` when either pipeline lookup fails or the split pipeline
+    /// cap is below 128 threads, letting `linear_float` fall back cleanly to single-pass
+    /// `linear_f16_cmm` without encoding a partial pass.
     fn linear_f16_cmm_ks(
         &self,
         r: &mut Resident,
@@ -903,10 +905,17 @@ impl MetalBackend {
         bd: &MtlBuffer,
         (ksplit, kchunk): (usize, usize),
     ) -> Result<bool> {
-        let ks_pso = self.pipelines.get("linear_f16_cmm_ks")?;
-        if ks_pso.max_total_threads_per_threadgroup() < 128 {
+        let Some(ks_pso) = self
+            .pipelines
+            .get("linear_f16_cmm_ks")
+            .ok()
+            .filter(|p| p.max_total_threads_per_threadgroup() >= 128)
+        else {
             return Ok(false);
-        }
+        };
+        let Ok(rp_pso) = self.pipelines.get("cmm_ks_reduce_unscaled") else {
+            return Ok(false);
+        };
         let LinearArgs {
             ref bx,
             ref p,
@@ -938,7 +947,6 @@ impl MetalBackend {
             ntm * nto * ksplit * 128,
             128,
         );
-        let rp_pso = self.pipelines.get("cmm_ks_reduce_unscaled")?;
         let mut rp = ((m * out_f) as u32).to_ne_bytes().to_vec();
         rp.extend_from_slice(&(ksplit as u32).to_ne_bytes());
         self.encode_w(r, &rp_pso, &[parts.as_ref(), bd], 1 << 1, &rp, m * out_f);

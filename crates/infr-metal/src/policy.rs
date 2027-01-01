@@ -1083,7 +1083,7 @@ pub fn quant_cmm_ksplit(m: usize, in_f: usize, out_f: usize) -> Option<(usize, u
     let nto = out_f / 64;
     let ntm = m.div_ceil(32);
     let base_tgs = nto.checked_mul(ntm)?;
-    let ksplit = (TARGET_TGS / base_tgs.max(1))
+    let ksplit = (TARGET_TGS / base_tgs)
         .min(MAX_SPLITS)
         .min(in_f / 32 / MIN_K_STEPS);
     if ksplit < 2 {

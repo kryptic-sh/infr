@@ -6,7 +6,14 @@ Unix-domain socket. The first request waits while the model loads. With
 `serve.idle_exit_secs` at `0` (the default) the process stays up until it is
 stopped. Set `INFR_SERVE_IDLE_EXIT_SECS` to give the model back after that many
 quiet seconds; the next connection starts it again. A request that is still
-generating, including one whose client already hung up, keeps it up.
+generating, including one whose client already hung up, keeps it up. The
+variable goes in the service unit, for example in a drop-in opened with
+`systemctl --user edit infr.service`:
+
+```ini
+[Service]
+Environment=INFR_SERVE_IDLE_EXIT_SECS=600
+```
 
 Socket activation is Linux-only. On any other platform, a `LISTEN_PID` that
 names this process is an error. An unset or foreign `LISTEN_PID`, like a

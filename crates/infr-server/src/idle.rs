@@ -6,7 +6,7 @@
 
 use std::{
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
     task::{Context, Poll},
     time::Duration,
 };
@@ -29,6 +29,8 @@ struct State {
 }
 
 impl Default for Activity {
+    /// The idle clock starts here: the activity is built with the state the server listens on, so
+    /// it never counts the time the model spent loading.
     fn default() -> Self {
         Self {
             state: Mutex::new(State {
@@ -42,34 +44,22 @@ impl Default for Activity {
 }
 
 impl Activity {
-    /// The listener is open. The idle clock starts here, not while the model was loading.
-    pub fn start_serving(&self) {
-        let mut state = self
-            .state
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.busy == 0 {
-            state.idle_since = Instant::now();
-        }
-        self.changed.notify_one();
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     #[cfg(test)]
     pub fn busy(&self) -> usize {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .busy
+        self.lock().busy
     }
 
     /// Take a lease, or `None` once [`Self::wait_idle`] has decided to stop. A request that arrives
     /// after that is a `503`: the process is about to exit and a socket supervisor will start a new
     /// one.
     pub fn enter(self: &Arc<Self>) -> Option<Guard> {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.lock();
         if state.stopping {
             return None;
         }
@@ -86,10 +76,7 @@ impl Activity {
         loop {
             let changed = self.changed.notified();
             let deadline = {
-                let mut state = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut state = self.lock();
                 if state.busy == 0 && state.idle_since.elapsed() >= timeout {
                     state.stopping = true;
                     return;
@@ -124,11 +111,7 @@ struct Lease(Arc<Activity>);
 
 impl Drop for Lease {
     fn drop(&mut self) {
-        let mut state = self
-            .0
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.0.lock();
         state.busy -= 1;
         if state.busy == 0 {
             state.idle_since = Instant::now();
@@ -137,19 +120,18 @@ impl Drop for Lease {
     }
 }
 
-/// Count this request until its body ends, and hand the handler a [`Guard`] to move into the
-/// generation task. Every route is counted, including `/health` and a refused `Host`: a probe is
-/// a reason to stay up, and so is a request waiting for a slot.
+/// Count this request until its body ends. Every route is counted, including `/health` and a
+/// refused `Host`: a probe is a reason to stay up, and so is a request waiting for a slot. The
+/// lease the request's generation holds is taken where [`ReqCtx`](crate::runner::ReqCtx) is built.
 pub async fn track(
     Extension(activity): Extension<Arc<Activity>>,
-    mut request: Request,
+    request: Request,
     next: Next,
 ) -> Response {
     let Some(guard) = activity.enter() else {
         let refused = super::FailureKind::ShuttingDown.into();
         return super::error::response_for(request.uri().path(), &refused);
     };
-    request.extensions_mut().insert(guard.clone());
     let response = next.run(request).await;
     response.map(|body| {
         let guard = (!body.is_end_stream()).then_some(guard);
@@ -191,9 +173,164 @@ impl HttpBody for TrackedBody {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::{HeldAt, HeldGen, wait_for};
     use axum::{Router, routing::get};
     use http_body_util::BodyExt;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpStream,
+        task::JoinHandle,
+    };
     use tower::ServiceExt;
+
+    /// `future`'s output, or a panic naming `what` after ten seconds.
+    async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(10), future)
+            .await
+            .unwrap_or_else(|_| panic!("timed out: {what}"))
+    }
+
+    struct Served {
+        port: u16,
+        activity: Arc<Activity>,
+        server: JoinHandle<anyhow::Result<()>>,
+    }
+
+    /// A real server on a loopback port, through the same listen path as `infr serve`.
+    async fn serve(state: crate::AppState) -> Served {
+        let activity = state.activity.clone().expect("idle exit is on");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(crate::serve_state_listener(
+            state,
+            listener,
+            std::future::pending(),
+        ));
+        Served {
+            port,
+            activity,
+            server,
+        }
+    }
+
+    /// A lease of the test's own on `state`'s activity.
+    fn lease(state: &crate::AppState) -> Guard {
+        state.activity.as_ref().unwrap().enter().unwrap()
+    }
+
+    fn config(idle_exit_secs: u64) -> Arc<infr_core::config::Config> {
+        let mut cfg = infr_core::config::Config::default();
+        cfg.serve.idle_exit_secs = idle_exit_secs;
+        Arc::new(cfg)
+    }
+
+    async fn send(port: u16, bytes: &[u8]) -> TcpStream {
+        let mut stream = within("connect", TcpStream::connect(("127.0.0.1", port)))
+            .await
+            .unwrap();
+        within("write", stream.write_all(bytes)).await.unwrap();
+        stream
+    }
+
+    async fn reply(mut stream: TcpStream) -> String {
+        let mut buf = Vec::new();
+        within("the reply", stream.read_to_end(&mut buf))
+            .await
+            .unwrap();
+        String::from_utf8_lossy(&buf).into_owned()
+    }
+
+    async fn assert_healthy(port: u16) {
+        let stream = send(
+            port,
+            b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        let reply = reply(stream).await;
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    }
+
+    fn chat_request(stream: bool) -> (String, String) {
+        let body =
+            format!(r#"{{"messages":[{{"role":"user","content":"hi"}}],"stream":{stream}}}"#);
+        let head = format!(
+            "POST /v1/chat/completions HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        (head, body)
+    }
+
+    /// A slow upload and then a slow generation, each longer than the idle interval.
+    #[tokio::test]
+    async fn a_request_longer_than_the_idle_interval_keeps_the_server_up() {
+        let held = HeldGen::new(HeldAt::Generation);
+        let state = crate::AppState::new(held.clone(), "m", 1, config(1));
+        // The interval runs from the state's creation: hold it off until the request is counted.
+        let early = lease(&state);
+        let served = serve(state).await;
+        let past_the_interval = Duration::from_millis(1500);
+        let (head, body) = chat_request(false);
+        let mut stream = send(served.port, head.as_bytes()).await;
+        wait_for("the request to be counted", || served.activity.busy() == 2).await;
+        drop(early);
+        assert_eq!(served.activity.busy(), 1, "the request's own lease");
+        tokio::time::sleep(past_the_interval).await;
+        assert_healthy(served.port).await;
+
+        within("the body", stream.write_all(body.as_bytes()))
+            .await
+            .unwrap();
+        held.entered().await;
+        tokio::time::sleep(past_the_interval).await;
+        assert_healthy(served.port).await;
+        assert!(!served.server.is_finished(), "exited under a request");
+
+        held.release();
+        let reply = reply(stream).await;
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        within("the idle exit", served.server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    /// Hang up on a chat request while `at` is held: the lease must last until that step returns,
+    /// and no longer.
+    async fn hang_up_while_held(at: HeldAt, stream: bool) {
+        let held = HeldGen::new(at);
+        let served = serve(crate::AppState::new(held.clone(), "m", 1, config(3600))).await;
+        let (head, body) = chat_request(stream);
+        let client = send(served.port, format!("{head}{body}").as_bytes()).await;
+        held.entered().await;
+        assert_eq!(served.activity.busy(), 2, "the request and its work");
+        drop(client);
+        wait_for("only the work's lease to be left", || {
+            served.activity.busy() == 1
+        })
+        .await;
+        held.release();
+        wait_for("the lease to end with the work", || {
+            served.activity.busy() == 0
+        })
+        .await;
+        served.server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_hang_up_on_a_unary_request_keeps_the_lease_until_generation_ends() {
+        hang_up_while_held(HeldAt::Generation, false).await;
+    }
+
+    #[tokio::test]
+    async fn a_hang_up_on_a_stream_keeps_the_lease_until_generation_ends() {
+        hang_up_while_held(HeldAt::Generation, true).await;
+    }
+
+    #[tokio::test]
+    async fn a_hang_up_during_preparation_keeps_the_lease_until_it_ends() {
+        hang_up_while_held(HeldAt::Preparation, false).await;
+    }
 
     #[tokio::test(start_paused = true)]
     async fn idle_exit_closes_admission() {
@@ -206,7 +343,7 @@ mod tests {
         tokio::time::advance(Duration::from_secs(4)).await;
         assert!(!waiter.is_finished());
         tokio::time::advance(Duration::from_secs(1)).await;
-        waiter.await.unwrap();
+        within("the idle stop", waiter).await.unwrap();
         assert!(activity.enter().is_none());
     }
 
@@ -229,7 +366,7 @@ mod tests {
         tokio::time::advance(Duration::from_secs(4)).await;
         assert!(!waiter.is_finished());
         tokio::time::advance(Duration::from_secs(1)).await;
-        waiter.await.unwrap();
+        within("the idle stop", waiter).await.unwrap();
     }
 
     /// The generation task's clone of the lease, after the response body has been dropped.
@@ -249,7 +386,7 @@ mod tests {
         drop(generation);
         tokio::task::yield_now().await;
         tokio::time::advance(Duration::from_secs(5)).await;
-        waiter.await.unwrap();
+        within("the idle stop", waiter).await.unwrap();
     }
 
     #[tokio::test(start_paused = true)]
@@ -261,14 +398,7 @@ mod tests {
         tokio::time::advance(Duration::from_secs(50)).await;
         assert_eq!(activity.busy(), 1);
         drop(second);
-        assert_eq!(
-            activity
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .idle_since,
-            Instant::now()
-        );
+        assert_eq!(activity.lock().idle_since, Instant::now());
     }
 
     #[tokio::test]
@@ -299,41 +429,25 @@ mod tests {
         assert_eq!(activity.busy(), 0);
     }
 
-    /// The server task returns once the idle interval passes, and a request during that interval
-    /// postpones it. Headless: this is the listen/exit wiring, not a model's generation.
+    /// The server task returns once the idle interval passes, and not before. Headless: this is
+    /// the listen/exit wiring, not a model's generation.
     #[tokio::test]
     async fn a_headless_server_exits_after_one_quiet_interval() {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let mut cfg = infr_core::config::Config::default();
-        cfg.serve.idle_exit_secs = 1;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(crate::serve_state_listener(
-            crate::AppState::headless("m", Arc::new(cfg)),
-            listener,
-            std::future::pending(),
-        ));
-        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        let state = crate::AppState::headless("m", config(1));
+        // Held until the request is answered, so a slow start cannot end the server before it.
+        let early = lease(&state);
+        let served = serve(state).await;
+        let asked = std::time::Instant::now();
+        assert_healthy(served.port).await;
+        drop(early);
+        within("the idle exit", served.server)
             .await
+            .unwrap()
             .unwrap();
-        stream
-            .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
-            .await
-            .unwrap();
-        let mut buf = Vec::new();
-        stream.read_to_end(&mut buf).await.unwrap();
         assert!(
-            buf.starts_with(b"HTTP/1.1 200"),
-            "{}",
-            String::from_utf8_lossy(&buf)
+            asked.elapsed() >= Duration::from_secs(1),
+            "exited before the idle interval"
         );
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        assert!(!server.is_finished(), "exited before the idle interval");
-        let joined = tokio::time::timeout(Duration::from_secs(5), server)
-            .await
-            .expect("the server did not exit")
-            .unwrap();
-        assert!(joined.is_ok(), "{joined:?}");
     }
 
     #[tokio::test]

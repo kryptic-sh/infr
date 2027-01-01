@@ -11,8 +11,8 @@ pub async fn prepare_bounded<T: Send + 'static>(
     ctx: &ReqCtx,
     f: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, Failure> {
-    // Hold the idle lease across the blocking preparation (tokenization, template render) so a
-    // slow client prompt does not read as idle while that work runs.
+    // The blocking task takes its own clone of the idle lease: a client that hangs up drops this
+    // future and `ctx`, but not the task, and preparation still running is not idle.
     let activity = ctx.activity.clone();
     // A client that hangs up while waiting here drops this future, and its place in the queue
     // with it; the permit is held for exactly the preparation. The guard is the wait's part of

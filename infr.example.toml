@@ -826,8 +826,9 @@ stats_interval_secs = 5
 
 # Exit after this many seconds with nothing in flight: no request, and no
 # generation still running after a client hung up. 0 (the default) never exits
-# for idle. This is not `sse_keepalive_secs`, which only keeps a quiet stream
-# open. A socket-activated server sets it so the next connection starts a fresh
+# for idle. Every request counts, `/health`, `/metrics` and `/status` included,
+# so a probe that comes more often than this keeps the server up. A
+# socket-activated server sets it so the next connection starts a fresh
 # process. `INFR_SERVE_IDLE_EXIT_SECS`.
 idle_exit_secs = 0
 

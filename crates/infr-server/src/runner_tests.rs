@@ -1,8 +1,9 @@
 use super::*;
 use crate::chat::{non_streaming, streaming};
 use crate::tests::{
-    EchoGen, FormatProbe, TEST_VOCAB, body_json, capture_log, cpu_status, deadline_entry, logged,
-    post_chat, router_for, sse_frames, test_count, test_ctx, user_msg,
+    EchoGen, FormatProbe, HeldAt, HeldGen, TEST_VOCAB, body_json, capture_log, cpu_status,
+    deadline_entry, logged, post_chat, router_for, sse_frames, test_count, test_ctx, user_msg,
+    wait_for,
 };
 use axum::{body::Body, http::Request};
 use futures_util::FutureExt as _;
@@ -47,8 +48,8 @@ impl ChatGenerator for LoopGen {
     }
 }
 
-/// Dropping the handler (a client hang-up) must not drop the idle lease while `LoopGen` is
-/// still in its decode loop. The task holds the clone; the lease ends when that loop does.
+/// Dropping the handler (a client hang-up) must not drop the idle lease while the generation is
+/// still running. The task holds the clone; the lease ends when the generation does.
 #[tokio::test]
 async fn generation_after_hangup_keeps_the_idle_lease() {
     let activity = Arc::new(crate::idle::Activity::default());
@@ -56,23 +57,59 @@ async fn generation_after_hangup_keeps_the_idle_lease() {
         activity: Some(activity.enter().unwrap()),
         ..test_ctx(None, false)
     };
-    let entry = deadline_entry(Arc::new(LoopGen));
+    let held = HeldGen::new(HeldAt::Generation);
+    let entry = deadline_entry(held.clone());
     {
-        let mut fut = std::pin::pin!(run_unary(&entry, &ctx, "messages", |engine, cancel| {
+        let fut = run_unary(&entry, &ctx, "messages", |engine, cancel| {
             engine.chat(&[], None, None, &GenParams::default(), cancel, &mut |_| {})
-        }));
-        let _ = tokio::time::timeout(Duration::from_millis(100), &mut fut).await;
+        });
+        tokio::select! {
+            _ = fut => panic!("the held generation returned"),
+            () = held.entered() => {}
+        }
     }
     drop(ctx);
     assert_eq!(activity.busy(), 1, "the generation still holds the lease");
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    while activity.busy() != 0 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the lease outlived the generation"
+    held.release();
+    wait_for("the lease to end with the generation", || {
+        activity.busy() == 0
+    })
+    .await;
+}
+
+/// The same for a stream whose job keeps nothing of the request's context: the runner's own clone
+/// of the lease is what holds it.
+#[tokio::test]
+async fn streamed_generation_after_hangup_keeps_the_idle_lease() {
+    let activity = Arc::new(crate::idle::Activity::default());
+    let ctx = ReqCtx {
+        activity: Some(activity.enter().unwrap()),
+        ..test_ctx(None, true)
+    };
+    let held = HeldGen::new(HeldAt::Generation);
+    let entry = deadline_entry(held.clone());
+    let response = run_streamed(&entry, &ctx, Wire::OPENAI, |mut job| {
+        let engine = job.engine.clone().unwrap();
+        let _ = engine.chat(
+            &[],
+            None,
+            None,
+            &GenParams::default(),
+            &job.cancel,
+            &mut |_| {},
         );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+        job.done.settled();
+    })
+    .await;
+    held.entered().await;
+    drop(response);
+    drop(ctx);
+    assert_eq!(activity.busy(), 1, "the generation still holds the lease");
+    held.release();
+    wait_for("the lease to end with the generation", || {
+        activity.busy() == 0
+    })
+    .await;
 }
 
 /// The non-streaming deadline: it fires, the client still gets what was generated, and the

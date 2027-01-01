@@ -523,8 +523,6 @@ where
     let models = state.manager.models_arc();
     let mut router = build_router(state);
     if let Some(activity) = &activity {
-        // The model is loaded. The idle clock starts at listen, not at process start.
-        activity.start_serving();
         // Extension is the outer layer (added last) so `track` can read it.
         router = router
             .layer(middleware::from_fn(idle::track))

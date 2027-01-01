@@ -25,8 +25,12 @@ An `infr serve` and `curl` example is in the README's
 On Linux, systemd can pass in the listening socket (a TCP port or a filesystem
 Unix socket) instead of `--addr`. See [systemd.md](systemd.md). Set
 `serve.idle_exit_secs` (`INFR_SERVE_IDLE_EXIT_SECS`) to exit after that many
-seconds with nothing in flight, so the next connection starts the process again.
-The default, `0`, stays up.
+seconds with nothing in flight. Under socket activation the next connection then
+starts the process again; without it the server stays down. The default, `0`,
+never exits for idle. Every request counts as activity, `/health`, `/metrics`
+and `/status` included, so a probe that comes more often than the interval keeps
+the server up. Once the server has decided to stop, a new request that still
+reaches it is answered `503`.
 
 ### Multi-model serving (`infr serve A B` and `[serve.models.<id>]`)
 

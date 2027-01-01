@@ -39,6 +39,101 @@ async fn health_returns_200() {
     assert_eq!(resp.status(), StatusCode::OK);
 }
 
+/// Poll until `done`, panicking with `what` after ten seconds.
+pub async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {what}"));
+}
+
+/// Where a [`HeldGen`] holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum HeldAt {
+    Preparation,
+    Generation,
+}
+
+/// A generator whose preparation or generation does not return until released, whatever `cancel`
+/// says: work that goes on after its client left.
+pub struct HeldGen {
+    at: HeldAt,
+    entered: AtomicBool,
+    released: AtomicBool,
+}
+
+impl HeldGen {
+    pub fn new(at: HeldAt) -> Arc<Self> {
+        Arc::new(Self {
+            at,
+            entered: AtomicBool::new(false),
+            released: AtomicBool::new(false),
+        })
+    }
+
+    /// Resolve once the held step has started.
+    pub async fn entered(&self) {
+        wait_for("the held step to start", || {
+            self.entered.load(Ordering::SeqCst)
+        })
+        .await;
+    }
+
+    pub fn release(&self) {
+        self.released.store(true, Ordering::SeqCst);
+    }
+
+    /// Bounded, so a failed test does not hang on the runtime waiting for this thread.
+    fn hold(&self, at: HeldAt) {
+        if self.at != at {
+            return;
+        }
+        self.entered.store(true, Ordering::SeqCst);
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        while !self.released.load(Ordering::SeqCst) {
+            assert!(std::time::Instant::now() < deadline, "never released");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+impl ChatGenerator for HeldGen {
+    fn status(&self) -> GeneratorStatus {
+        cpu_status()
+    }
+
+    fn vocab_size(&self) -> usize {
+        TEST_VOCAB
+    }
+
+    fn prepare(
+        &self,
+        _messages: &[ChatMessage],
+        _tools: Option<&serde_json::Value>,
+        _tool_choice: Option<&ToolChoice>,
+        _params: &GenParams,
+    ) -> anyhow::Result<Option<PreparedRequest>> {
+        self.hold(HeldAt::Preparation);
+        Ok(None)
+    }
+
+    fn chat(
+        &self,
+        _messages: &[ChatMessage],
+        _tools: Option<&serde_json::Value>,
+        _tool_choice: Option<&ToolChoice>,
+        _params: &GenParams,
+        _cancel: &Arc<AtomicBool>,
+        _on_delta: &mut dyn FnMut(Delta),
+    ) -> anyhow::Result<ChatOutcome> {
+        self.hold(HeldAt::Generation);
+        Ok(ChatOutcome::default())
+    }
+}
+
 /// A generator whose backend the test poisons.
 struct PoisonableGen(Arc<AtomicBool>);
 impl ChatGenerator for PoisonableGen {

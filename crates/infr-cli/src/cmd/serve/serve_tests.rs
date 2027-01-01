@@ -1900,6 +1900,7 @@ async fn a_real_model_exits_after_it_goes_idle() {
         &[],
     ));
     let (port, server) = serve_on_cpu(&gguf, &cfg).await;
+    let asked = std::time::Instant::now();
     let (status, _) = http_post(
         port,
         "/v1/completions",
@@ -1907,13 +1908,15 @@ async fn a_real_model_exits_after_it_goes_idle() {
     )
     .await;
     assert_eq!(status, 200);
-    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    assert!(!server.is_finished(), "exited before the idle interval");
     let joined = tokio::time::timeout(std::time::Duration::from_secs(8), server)
         .await
         .expect("the server did not exit")
         .expect("join");
     assert!(joined.is_ok(), "{joined:?}");
+    assert!(
+        asked.elapsed() >= std::time::Duration::from_secs(1),
+        "exited before the idle interval"
+    );
 }
 
 /// `/v1/completions` served by the real serve adapter on the CPU reference backend continues a

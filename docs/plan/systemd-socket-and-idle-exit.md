@@ -67,12 +67,14 @@ and S3 below.
    `socket_activate_bin` returns `Option`, skips with a printed line when
    `systemd-socket-activate` is absent.
 4. Remove the parts the review proved removable with every test green — the
-   `check_pidfd_identity` call, `activated_listener` returning `None` for
-   someone else's `LISTEN_PID`, and the abstract-socket check in `serve_unix` —
-   and cover what stays with tests that fail without it: a valid
-   `LISTEN_PIDFDID` that is not this process gives `Ok(None)`
-   (`sd_listen_fds(3)`, typed syscall arguments); off Linux, `LISTEN_PID` naming
-   this process is an error.
+   `check_pidfd_identity` call and the abstract-socket check in `serve_unix`
+   (`duplicate_listener` refuses an abstract socket on every path) — and cover
+   what stays with tests that fail without it: a valid `LISTEN_PIDFDID` that is
+   not this process gives `Ok(None)` (`sd_listen_fds(3)`, typed syscall
+   arguments); off Linux, `LISTEN_PID` naming this process is an error. The
+   foreign-`LISTEN_PID` → `Ok(None)` branch stays: the S2 review confirmed
+   against `sd-daemon.c` that a foreign pid means "no listener", and removing it
+   would let a child of an activated process import an arbitrary fd 3.
 5. `cmd_serve`: import the inherited listener before `resolve` and before
    `start_template_worker`, as `cmd_multi` does; pass `check_serve_config` the
    inherited listener's address in both `cmd_serve` and `cmd_multi` before the

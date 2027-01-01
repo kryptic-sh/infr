@@ -518,6 +518,12 @@ Has the one-row int8 decode GEMV quantize its activations inline (the `_fuseq`
 builds) instead of a separate `quant_q8` dispatch, for the formats that have a
 fused build.
 
+Discrete Intel Xe1 (Arc A770, Mesa 26.2.4 ANV, `#246`, `8990958`,
+`@netkid4ever`): `true` costs decode — `Qwen3.5-0.8B-Q4_K_M` `tg64` `246 -> 164`
+t/s (`-33.5%`; `@d2048` `-31.9%`) and `gemma-4-E2B-it-Q4_K_M` `96 -> 59` t/s
+(`-38.2%`; `@d2048` `-34.0%`), with `Ternary-Bonsai-2-2B-Q2_0` unaffected — so
+no discrete Xe1 row sets it.
+
 ### `mmv_mw.q2_warp`
 
 - **Type / default:** `{"off", "nr2", "k16_nr1", "k16_nr2"}`, default `"off"`.

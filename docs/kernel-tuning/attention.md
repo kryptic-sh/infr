@@ -539,3 +539,10 @@ stays discrete-only.
   - `serial`: one-token recurrence per row (as in decode).
 - **`deltanet_seq.ncol`:** fixed at `2` (`deltanet_seq.comp`'s `NCOL`). State
   columns one `deltanet_seq` workgroup owns.
+
+**Discrete Intel Xe1 (Arc A770, Mesa 26.2.4 ANV, `#246`, `8990958`,
+`@netkid4ever`):** `seq` is the only mode that holds up there. On
+`Qwen3.5-0.8B-Q4_K_M` `pp2048` (`6433.0 t/s`) `deltanet_seq` is `303.8 ms`
+(`35.2%`); `chunked_split` drops `pp2048` `-39.4%` (`deltanet_scan` `899.3 ms` +
+`deltanet_prep_nc` `41.9 ms`) and `chunked` `-50.1%` (`deltanet_chunked`
+`1287.5 ms`).

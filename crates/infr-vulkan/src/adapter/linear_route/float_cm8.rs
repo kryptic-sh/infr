@@ -20,8 +20,13 @@ use super::mrow::moe_verify_keep_float;
 /// cannot split into chunks. It also declines the verify batch [`moe_verify_keep_float`] keeps on
 /// f32 activations: this kernel rounds them to the weight's type, and one-row decode does not. A
 /// declined Linear takes the route it has with the parameter off: with `gemm.cm8` off, the fma GEMM
-/// for `out_f % 64 == 0` and `in_f % 32 == 0`, else the GEMV. Shared by the two routes that ask it
-/// (`float_linear` for F16, `quant_linear` for BF16) and by the scratch plans that mirror them.
+/// for `out_f % 64 == 0` and `in_f % 32 == 0`, else the GEMV.
+///
+/// Shared by the two routes that dispatch the kernel (`float_linear` for F16, `quant_linear` for
+/// BF16) and by everything that has to agree with them: their scratch plans, the activation-layout
+/// prediction (`linear_q8_consumer_for`), the fused Linear-and-add, which stays unfused here
+/// (`fused_prefill_gemm`), and the fused self-conditioning softmax, which is then not planned
+/// (`sc_softmax_linear_plan`).
 pub(in crate::adapter) fn float_cm8_ok(
     caps: &Capabilities,
     vk: &infr_core::config::VulkanCfg,

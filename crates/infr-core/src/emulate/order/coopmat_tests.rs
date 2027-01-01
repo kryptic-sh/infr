@@ -324,12 +324,13 @@ fn the_xe1_coopmat_accumulate_follows_its_rule_on_hand_worked_steps() {
     assert_eq!(coopmat_xe1_dot(&x, &w, 1), large + 4.0);
 }
 
-/// The Xe1 model stops on a value the rule was not measured on, also where a zero partner takes
-/// the product out of the sum (an infinity times zero, a bf16 subnormal beside a zero), and as the
-/// accumulator with no product to add. The bad factor is in the last pair of the first sum, where
-/// no later step would trip over what it left.
+/// The Xe1 model stops on a value the rule was not measured on: as an operand, also where a zero
+/// partner takes the product out of the sum (an infinity times zero, a bf16 subnormal beside a
+/// zero); as the accumulator with no product to add; as either of the two sums a step ends with;
+/// and as the result of two normal sums. The factors are in the last pair of a sum, where no later
+/// pair would trip over what they left.
 #[test]
-fn the_xe1_coopmat_accumulate_refuses_unmeasured_values_beside_zeros() {
+fn the_xe1_coopmat_accumulate_refuses_unmeasured_values() {
     let refuses = |acc: f32, x: [f32; 16], w: [f32; 16]| {
         std::panic::catch_unwind(|| coopmat_xe1_step(acc, &x, &w)).is_err_and(|why| {
             why.downcast_ref::<String>()

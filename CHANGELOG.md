@@ -1557,6 +1557,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`infr launch hrdr` no longer leaves hrdr's replies capped at the server's
+  2048-token default** — the temporary `config.toml` overlay now writes hrdr's
+  top-level `max_tokens` from the launch reservation (`HRDR_MAX_TOKENS`, capped
+  by half the slot context and `serve.max_reply_tokens`), keeping a value the
+  user's config already sets; `serve.max_reply_tokens = 0` now means the
+  server's default for every harness overlay instead of a one-token reply
+  (#240).
 - **`moe_mmq.bm32_max_avg_rows = 0` no longer selects the BM=32 expert tile on
   the int8 coopmat expert GEMM** (it falls to BM=64, or `_xp16` where that
   tile's threshold admits it): a decode shape with zero mean rows per active

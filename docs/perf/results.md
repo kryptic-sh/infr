@@ -39,6 +39,7 @@ tree has moved (AGENTS.md, "Performance claims").
 | Ryzen iGPU (Raphael, RDNA2)  | Mesa RADV 26.3.1   | [`devices/raphael-radv-ddr5-5600-32gb.md`](devices/raphael-radv-ddr5-5600-32gb.md)     | no sweep                                                                                                                                                                                                                                                                                       |
 | Intel Xe1 (RPL-U iGPU)       | Mesa ANV 26.3.1    | [`devices/xe1-anv.md`](devices/xe1-anv.md)                                             | 2026-12-28 (`--standard` at `5aa099387`: Qwen3-0.6B `Q4_K_M` and `Q4_0`); the other models 2026-12-05 to 07                                                                                                                                                                                    |
 | Intel Arc A750 (DG2, 8 GB)   | Mesa ANV 26.3.3    | [`devices/arc-a750-anv.md`](devices/arc-a750-anv.md)                                   | 2026-12-31 (partial, at `4b6542248`: `pp512` and `tg64` to d32k, four `Q4_K_M` models); other shapes and quants 2026-12-26 to 28                                                                                                                                                               |
+| Intel Arc A770 (DG2, 16 GB)  | Mesa ANV 26.2.4    | [`devices/arc-a770-anv.md`](devices/arc-a770-anv.md)                                   | 2027-01-01 (`--standard` at `e1444ac9` (v0.12.0): `Qwen3-1.7B` `Q4_K_M` and `gemma-4-E2B-it-qat-UD` `Q4_K_XL`; llama.cpp `96585a55b` build 13741)                                                                                                                                              |
 | NVIDIA MX550 (TU117, 2 GB)   | NVIDIA 620.85.02   | [`devices/mx550.md`](devices/mx550.md)                                                 | 2026-12-28 (`--standard` at `1a45735d4`, nine model files; five `Qwen3-0.6B` cells at `544593e7f`)                                                                                                                                                                                             |
 | Apple M3 Pro (18 GB unified) | Metal 4            | [`devices/apple-m3-pro-metal.md`](devices/apple-m3-pro-metal.md)                       | 2026-12-30 (`--standard` at `50733b6bc`, six model files; llama.cpp `ggml-org/llama.cpp` 1.2.0 build 13368 `7b923e60a` packaged by Homebrew)                                                                                                                                                   |
 
@@ -261,8 +262,8 @@ because llama-bench restores state with no shader work while infr did not pause)
 and below 1.0 on 127. By model (Runs 1–6): Qwen3-0.6B 9 of 27, Qwen3-1.7B 9 of
 27, gemma-3-1b-it `Q4_K_M` 0 of 19, Qwen3.5-0.8B 8 of 27, Llama-3.2-1B-Instruct
 `Q4_K_M` 1 of 27 (`pp2@d0`, 1.260x) and Llama-3.2-1B-Instruct `Q8_0` 0 of 27.
-`pp512@d0` ratios (Runs 1–6): 0.958, 0.961, 0.908, 0.975, 0.919 and 0.883. At depth
-the long cells record ratios above 1.0 on the Qwen3 0.6B/1.7B files
+`pp512@d0` ratios (Runs 1–6): 0.958, 0.961, 0.908, 0.975, 0.919 and 0.883. At
+depth the long cells record ratios above 1.0 on the Qwen3 0.6B/1.7B files
 (`pp512`/`pp4k@d32k` 1.034/1.063 and 1.009/1.056; `tg256@d16k` 1.200/1.160;
 subject to the #199 depth caveat, where llama-bench restores state with no
 shader work and infr did not pause), while short turns record below 1.0

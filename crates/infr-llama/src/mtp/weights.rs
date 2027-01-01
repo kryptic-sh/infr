@@ -26,9 +26,8 @@ pub struct MtpHeadWeights {
     pub attn_k_norm: MtpTensor,
     pub attn_output: MtpTensor,
     pub post_attention_norm: MtpTensor,
-    pub ffn_gate: MtpTensor,
-    pub ffn_up: MtpTensor,
-    pub ffn_down: MtpTensor,
+    /// Dense SwiGLU (`qwen35`) or the routed-expert bank + shared expert (`qwen35moe`).
+    pub ffn: MtpFfnWeights,
     // ── NextN bridge (the tensors that make this an MTP head, not just another trunk layer) ──
     /// `[2*n_embd, n_embd]`: projects `concat(rmsnorm(embed(t)), rmsnorm(h_target))` down to
     /// `n_embd` before the layer's own attention (see `docs/models/mtp.md`'s forward pseudocode).
@@ -78,9 +77,51 @@ fn optional(g: &Gguf, cfg: &crate::Config, name: &str) -> Result<Option<MtpTenso
     }
 }
 
+/// A `qwen35moe` MTP head's shared expert: a dense SwiGLU FFN over the SAME post-attention-normed
+/// input as the routed bank, summed with it — per-token sigmoid-gated when the file carries
+/// `ffn_gate_inp_shexp` (`seam/runner/ffn.rs`'s `emit_moe` shared-expert arm, which this mirrors).
+pub struct MtpSharedExpert {
+    /// `ffn_gate_inp_shexp [ne]`: the raw gate logit a per-token sigmoid scales the shared output
+    /// by (`Op::Linear` with `out_f = 1`). `None` when `Config::shexp_gated` is off — an ungated
+    /// sum, which no qwen35moe file is.
+    pub gate_inp: Option<MtpTensor>,
+    pub gate: MtpTensor,
+    pub up: MtpTensor,
+    pub down: MtpTensor,
+}
+
+/// The MTP head's FFN: the dense SwiGLU a `qwen35` file carries, or the routed-expert bank (plus
+/// its optional shared expert) a `qwen35moe` one does.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one MtpHeadWeights per loaded model, never in a collection: boxing the MoE arm would only add indirection"
+)]
+pub enum MtpFfnWeights {
+    /// `qwen35`: `ffn_gate`/`ffn_up`/`ffn_down`, one SwiGLU FFN.
+    Dense {
+        gate: MtpTensor,
+        up: MtpTensor,
+        down: MtpTensor,
+    },
+    /// `qwen35moe`: the router and the stacked per-expert banks `Op::MoeFfn` routes over.
+    Moe {
+        /// `ffn_gate_inp [ne, n_expert]`: the router's projection to one logit per expert.
+        router: MtpTensor,
+        /// `[ne, n_ff_exp, n_expert]`; expert `e` is the `e`-th equal byte slice (`Op::MoeFfn`).
+        gate_exps: MtpTensor,
+        up_exps: MtpTensor,
+        /// `[n_ff_exp, ne, n_expert]`: each expert's down projection.
+        down_exps: MtpTensor,
+        /// `None` when `Config::shexp_ff == 0`: the file ships no `ffn_*_shexp` tensors.
+        shared: Option<MtpSharedExpert>,
+    },
+}
+
 /// Locate + shape-check the qwen35 MTP head's tensors (see the module doc). Requires
 /// `cfg.n_layer_nextn == 1` (the only supported case — `Config::from_gguf` already rejects
-/// anything else) and dense `cfg.qwen35`.
+/// anything else) and `cfg.qwen35` (a `qwen35moe` file sets it too). A `qwen35moe` head's FFN is
+/// its router, its stacked per-expert banks and, when `Config::shexp_ff > 0`, its shared expert;
+/// a dense `qwen35` head's is `ffn_gate`/`ffn_up`/`ffn_down`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn load_mtp_head(g: &Gguf, cfg: &crate::Config) -> Result<MtpHeadWeights> {
     if cfg.hy_v4_flash {
@@ -94,9 +135,6 @@ pub fn load_mtp_head(g: &Gguf, cfg: &crate::Config) -> Result<MtpHeadWeights> {
             cfg.n_layer_nextn,
         );
     }
-    if cfg.moe.is_some() {
-        bail!("load_mtp_head: MoE qwen35 MTP head is not supported");
-    }
     // A Bonsai 2 file's latent embedding and folded weights reach the head through a transform
     // this head's graph does not apply.
     if cfg.hadamard.is_some() {
@@ -104,6 +142,51 @@ pub fn load_mtp_head(g: &Gguf, cfg: &crate::Config) -> Result<MtpHeadWeights> {
     }
     let il = cfg.n_layer; // the MTP head sits immediately after the trunk (see Config::n_layer_nextn)
     let p = |s: &str| format!("blk.{il}.{s}");
+    let ffn = match cfg.moe {
+        None => MtpFfnWeights::Dense {
+            gate: require(g, cfg, &p("ffn_gate.weight"))?,
+            up: require(g, cfg, &p("ffn_up.weight"))?,
+            down: require(g, cfg, &p("ffn_down.weight"))?,
+        },
+        Some(_) => {
+            // A fused `ffn_gate_up_exps` bank and per-expert `.scale` vectors both have trunk
+            // paths (`Op::MoeFfn::fused_gate_up`, `seam/runner/weight_order.rs`'s
+            // `upload_moe_scales`) this head's `Op::MoeFfn` does not run: refuse them by name
+            // rather than read the separate banks beside them and silently drop the rest.
+            // `ffn_gate_inp.scale` is the same trap through `apply_weight_scales`, which rewrites
+            // `Op::Linear` only — the trunk wraps its router input in an `Op::Scale` instead.
+            for name in [
+                p("ffn_gate_up_exps.weight"),
+                p("ffn_gate_inp.scale"),
+                p("ffn_gate_exps.scale"),
+                p("ffn_up_exps.scale"),
+                p("ffn_down_exps.scale"),
+            ] {
+                if find(g, &name).is_some() {
+                    bail!("load_mtp_head: {name} is not supported by the MTP head");
+                }
+            }
+            MtpFfnWeights::Moe {
+                router: require(g, cfg, &p("ffn_gate_inp.weight"))?,
+                gate_exps: require(g, cfg, &p("ffn_gate_exps.weight"))?,
+                up_exps: require(g, cfg, &p("ffn_up_exps.weight"))?,
+                down_exps: require(g, cfg, &p("ffn_down_exps.weight"))?,
+                shared: (cfg.shexp_ff > 0)
+                    .then(|| -> Result<MtpSharedExpert> {
+                        Ok(MtpSharedExpert {
+                            gate_inp: cfg
+                                .shexp_gated
+                                .then(|| require(g, cfg, &p("ffn_gate_inp_shexp.weight")))
+                                .transpose()?,
+                            gate: require(g, cfg, &p("ffn_gate_shexp.weight"))?,
+                            up: require(g, cfg, &p("ffn_up_shexp.weight"))?,
+                            down: require(g, cfg, &p("ffn_down_shexp.weight"))?,
+                        })
+                    })
+                    .transpose()?,
+            }
+        }
+    };
     Ok(MtpHeadWeights {
         il,
         attn_norm: require(g, cfg, &p("attn_norm.weight"))?,
@@ -114,9 +197,7 @@ pub fn load_mtp_head(g: &Gguf, cfg: &crate::Config) -> Result<MtpHeadWeights> {
         attn_k_norm: require(g, cfg, &p("attn_k_norm.weight"))?,
         attn_output: require(g, cfg, &p("attn_output.weight"))?,
         post_attention_norm: require(g, cfg, &p("post_attention_norm.weight"))?,
-        ffn_gate: require(g, cfg, &p("ffn_gate.weight"))?,
-        ffn_up: require(g, cfg, &p("ffn_up.weight"))?,
-        ffn_down: require(g, cfg, &p("ffn_down.weight"))?,
+        ffn,
         eh_proj: require(g, cfg, &p("nextn.eh_proj.weight"))?,
         enorm: require(g, cfg, &p("nextn.enorm.weight"))?,
         hnorm: require(g, cfg, &p("nextn.hnorm.weight"))?,
@@ -124,6 +205,24 @@ pub fn load_mtp_head(g: &Gguf, cfg: &crate::Config) -> Result<MtpHeadWeights> {
         shared_head_head: optional(g, cfg, &p("nextn.shared_head_head.weight"))?,
         shared_head_norm: optional(g, cfg, &p("nextn.shared_head_norm.weight"))?,
     })
+}
+
+/// The number of weight buffers the head's graph binds for `cfg`, in [`upload_mtp_head_bufs`]'s
+/// push order — the length that fn returns and [`build_mtp_graph`](super::graph::build_mtp_graph)'s
+/// `wspecs`.
+pub(super) fn head_weight_count(cfg: &crate::Config) -> usize {
+    // The attention layer's norm + projections + post-attention norm ...
+    const ATTN_LAYER: usize = 8;
+    // ... the NextN bridge's eh_proj/enorm/hnorm ...
+    const BRIDGE: usize = 3;
+    // ... and the head norm + lm_head pair that ends the push order.
+    const HEAD: usize = 2;
+    let ffn = match cfg.moe {
+        None => 3,
+        Some(_) if cfg.shexp_ff == 0 => 4,
+        Some(_) => 4 + 3 + usize::from(cfg.shexp_gated),
+    };
+    ATTN_LAYER + ffn + BRIDGE + HEAD
 }
 
 // ─── The head forward + the draft primitives (issue #33 — see `docs/models/mtp.md`) ───────────────────
@@ -179,7 +278,7 @@ pub fn resolve_own_embed_table(g: &Gguf, head: &MtpHeadWeights) -> Result<Option
     }
 }
 
-/// Upload the head's graph weights (attention-layer set + NextN bridge; the order MUST match
+/// Upload the head's graph weights (attention-layer set + FFN + NextN bridge; the order MUST match
 /// `HeadWeights::declare` in `graph.rs` 1:1) through the caller's `bind_weight` — the
 /// SAME binder shape `seam`'s `BindWeight` uses (zero-copy mmap on CPU, padded upload on
 /// Vulkan — see `MtpHeadSession::new_cpu`/`new_vulkan`), so the head's tensors land in memory
@@ -195,9 +294,10 @@ pub(super) fn upload_mtp_head_bufs(
     head: &MtpHeadWeights,
 ) -> Result<WBufs> {
     let _ = be; // kept for symmetry with the seam's `LoadCtx`; binder itself owns `be`
-    let mut bufs = Vec::with_capacity(16);
-    let mut specs = Vec::with_capacity(16);
-    let mut scales = Vec::with_capacity(16);
+    let n_weights = head_weight_count(cfg);
+    let mut bufs = Vec::with_capacity(n_weights);
+    let mut specs = Vec::with_capacity(n_weights);
+    let mut scales = Vec::with_capacity(n_weights);
     let mut push = |t: &MtpTensor| -> Result<()> {
         let tb = g.tensor_bytes_arc(&t.name).map_err(|e| anyhow!("{e}"))?;
         let numel: usize = t.shape.iter().product();
@@ -224,9 +324,33 @@ pub(super) fn upload_mtp_head_bufs(
     push(&head.attn_k_norm)?;
     push(&head.attn_output)?;
     push(&head.post_attention_norm)?;
-    push(&head.ffn_gate)?;
-    push(&head.ffn_up)?;
-    push(&head.ffn_down)?;
+    match &head.ffn {
+        MtpFfnWeights::Dense { gate, up, down } => {
+            push(gate)?;
+            push(up)?;
+            push(down)?;
+        }
+        MtpFfnWeights::Moe {
+            router,
+            gate_exps,
+            up_exps,
+            down_exps,
+            shared,
+        } => {
+            push(router)?;
+            push(gate_exps)?;
+            push(up_exps)?;
+            push(down_exps)?;
+            if let Some(s) = shared {
+                if let Some(gate_inp) = &s.gate_inp {
+                    push(gate_inp)?;
+                }
+                push(&s.gate)?;
+                push(&s.up)?;
+                push(&s.down)?;
+            }
+        }
+    }
     push(&head.eh_proj)?;
     push(&head.enorm)?;
     push(&head.hnorm)?;

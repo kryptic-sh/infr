@@ -45,9 +45,15 @@ fn mtp_gguf_loads() {
         "  post_attention_norm    {:?}",
         head.post_attention_norm.shape
     );
-    println!("  ffn_gate               {:?}", head.ffn_gate.shape);
-    println!("  ffn_up                 {:?}", head.ffn_up.shape);
-    println!("  ffn_down               {:?}", head.ffn_down.shape);
+    match &head.ffn {
+        infr_llama::mtp::MtpFfnWeights::Dense { gate, up, down } => println!(
+            "  ffn_gate {:?} ffn_up {:?} ffn_down {:?}",
+            gate.shape, up.shape, down.shape
+        ),
+        infr_llama::mtp::MtpFfnWeights::Moe { .. } => {
+            unreachable!("Qwen3.5-4B-MTP is a dense qwen35 head")
+        }
+    }
     println!("  nextn.eh_proj          {:?}", head.eh_proj.shape);
     println!("  nextn.enorm            {:?}", head.enorm.shape);
     println!("  nextn.hnorm            {:?}", head.hnorm.shape);

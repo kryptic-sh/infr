@@ -508,9 +508,10 @@ re-prefills from position 0), its SWA-ring fallback and debug assertion, the
 slot re-prefills). Audited and left alone: the prefill-boundary snapshot
 (`snapshot_delta` covers recurrent layers only, so a V4 session has no snapshot
 to resume from), `dense_multi_gpu_guard` (V4 is MoE, refused before) and
-speculative verify (MoE refused). The record-once tape excludes V4 by name, and
-a graph with per-step inputs is never replayed. Batched prefill reaches V4 on
-the CPU ([deepseek-v4-prefill.md](deepseek-v4-prefill.md)).
+speculative verify (MoE models are refused there, `qwen35moe` aside — and no V4
+file is one). The record-once tape excludes V4 by name, and a graph with
+per-step inputs is never replayed. Batched prefill reaches V4 on the CPU
+([deepseek-v4-prefill.md](deepseek-v4-prefill.md)).
 
 The invariant this keeps: every ring row and compressed row a graph reads was
 written since the last reset by the one contiguous sequence the session holds.

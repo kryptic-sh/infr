@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Deterministic values in `[base - 0.5, base + 0.5)` from a 64-bit LCG.
-fn synth_values(n: usize, seed: u64, base: f32) -> Vec<f32> {
+pub(super) fn synth_values(n: usize, seed: u64, base: f32) -> Vec<f32> {
     let mut rng = rngr::Lcg64::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     (0..n)
         .map(|_| base + ((rng.next_u64() >> 40) as f32 / (1u64 << 24) as f32) - 0.5)
@@ -23,7 +23,7 @@ fn synth_values(n: usize, seed: u64, base: f32) -> Vec<f32> {
 /// GPT-2 byte-level tokenizer, small enough to run full MTP CPU cycles in milliseconds in
 /// debug mode. When `lead_byte_tail` is true, tokens `1..VOCAB` are incomplete UTF-8 lead
 /// bytes (`0xE0..`) and `output.weight` ensures argmax picks token 1 or 2 (never token 0 `"a"`).
-fn tiny_qwen35_mtp_model(lead_byte_tail: bool) -> SyntheticModel {
+pub(super) fn tiny_qwen35_mtp_model(lead_byte_tail: bool) -> SyntheticModel {
     qwen35_mtp_model_with(32, 2, 2, 16, 16, lead_byte_tail)
 }
 
@@ -200,7 +200,7 @@ fn qwen35_mtp_model_with(
     SyntheticModel { meta, tensors }
 }
 
-fn load_tiny_mtp(
+pub(super) fn load_tiny_mtp(
     tag: &str,
     lead_byte_tail: bool,
 ) -> (TempGguf, crate::SeamModel, super::MtpHeadWeights) {

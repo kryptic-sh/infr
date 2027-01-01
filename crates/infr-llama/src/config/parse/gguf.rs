@@ -1256,6 +1256,7 @@ impl Config {
             moe,
             n_ctx_train,
             qwen35,
+            qwen35_moe,
             qwen3next,
             qwen4exp,
             hc_low_rank,

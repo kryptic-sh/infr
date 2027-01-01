@@ -194,7 +194,11 @@ prompt, any position but the last on Q4_K_M, and Q4_K_M's logits on a GPU, where
 Fine-tunes on `qwen35` / `qwen35moe` run unchanged. **Ornith-1.0**
 (DeepReinforce.AI, agentic coding) was validated 2026-07-09: the 9B rides
 `qwen35` and the 35B rides `qwen35moe` with no code changes
-(`infr run ornith-ai/Ornith-1.0-9B-GGUF:Q4_K_M "..."`). Prism ML's
+(`infr run ornith-ai/Ornith-1.0-9B-GGUF:Q4_K_M "..."`). A `qwen35moe` file with
+an MTP head (`nextn_predict_layers = 1`) self-speculates through the same
+`INFR_MTP=1` path as `qwen35`'s, its head layer's FFN being the MoE one, and
+speculative verify accepts a `qwen35moe` target (only the MTP loop has been run
+on one; every other MoE arch stays refused) ([`mtp.md`](mtp.md)). Prism ML's
 Ternary-Bonsai 2 also rides `qwen35`, through the `prism.hadamard` weight
 contract ([bonsai.md](bonsai.md)).
 

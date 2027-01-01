@@ -400,7 +400,7 @@ fn dense_weight_scales_vulkan_matches_cpu() {
 /// 1-layer synthetic `qwen3moe` model (`ne=32`, `nff=32`, `4` experts, `2` used). When `dtype` is
 /// `DType::Q8_0`, projections are encoded from `0.25`-amplitude `q35_values` via
 /// `quantize_q8_0_row` so multi-stage int8 activations stay well-conditioned against F32 CPU.
-fn qwen3moe_model(dtype: DType) -> SyntheticModel {
+pub(super) fn qwen3moe_model(dtype: DType) -> SyntheticModel {
     let n_expert = 4usize;
     let k = |s: &str| format!("qwen3moe.{s}");
     let u = |s: &str, v: usize| (k(s), Meta::U32(v as u32));

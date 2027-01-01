@@ -129,6 +129,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **MTP**: `qwen35moe` MTP head support — a `qwen35moe` file with
+  `nextn_predict_layers = 1` (e.g. `ornith-ai/Ornith-1.5-35B-A3B-GGUF`) now
+  loads its head and self-speculates under `INFR_MTP=1`: the head's FFN is the
+  routed-expert bank (`ffn_gate_inp`, `ffn_gate_exps`, `ffn_up_exps`,
+  `ffn_down_exps`) plus the sigmoid-gated shared expert (`ffn_gate_inp_shexp`,
+  `ffn_gate_shexp`, `ffn_up_shexp`, `ffn_down_shexp`). Checked on a synthetic
+  qwen35moe fixture on CPU and Vulkan; untested on Metal, and the real
+  Ornith-1.5-35B file is still to be run (#230).
 - **Matrix-unit prefill attention for Intel Arc Alchemist (`attn_flash.cm8`)** —
   prompt attention on the card's XMX units for 128- and 256-wide heads, off by
   default except on discrete Intel Xe1 (below) (#227).
@@ -1128,6 +1136,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **MTP**: speculative verify runs MoE layers for a `qwen35moe` trunk (every
+  other MoE arch keeps the refusal), and refuses a verify batch taller than the
+  placement scope's small-m expert row cap (`MOE_SMALL_M_CHUNK_MAX_ROWS`) by
+  name instead of scheduling one at that height (#230).
 - **Metal `attnflash2` prefill (`f16` KV, `hd 64/128/256`, `c128`, `canvas`)**:
   base-2 softmax (`exp2`), `2^15`-scaled `half` `P` (`FLASH2_P_EXP_BIAS=15.0f`,
   summing stored `half2` into `S`) for `half`×`half`→`f32` P·V, paired QK^T with

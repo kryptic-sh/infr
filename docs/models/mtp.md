@@ -10,7 +10,9 @@ families). llama.cpp reports ~1.5-2× generation speedup.
 
 > **Status: ENABLED.** `mtp_enabled()` in `crates/infr-llama/src/mtp.rs` returns
 > `true`, so `INFR_MTP=1` drives self-speculative MTP on `qwen35` head-bearing
-> GGUFs across CPU, Vulkan, and Metal. Greedy target-identity
+> GGUFs across CPU, Vulkan, and Metal, and on `qwen35moe` ones on CPU and Vulkan
+> (the MoE head's graph compiles and cross-clippy-checks for Metal, but has not
+> been executed on an Apple GPU yet). Greedy target-identity
 > (`mtp_spec_matches_target_only_greedy` on CPU and Vulkan), `RequestCtx`
 > sampling/penalties/`logprobs`/`natural_stop`, cached `MtpHeadCache` VRAM
 > reuse, and `hy_v4_flash` NextN skip are all landed. Unified speculative
@@ -32,6 +34,18 @@ full standard qwen35 ATTENTION-layer tensor set at the same index:
   — the EXACT layer shape infr's unified runner already executes for qwen35
   full-attention layers (interleaved per-head q/gate split, sigmoid out-gate,
   qk-norm, m-rope sections ≡ NEOX at a single position, SwiGLU).
+
+A **`qwen35moe` head** (Ornith-1.5-35B-A3B, issue #230) is the same layer with
+the trunk's MoE FFN in place of the dense one: `ffn_gate_inp [ne, n_expert]`,
+the stacked per-expert banks `ffn_gate_exps`/`ffn_up_exps`
+`[ne, n_ff_exp, n_expert]` and `ffn_down_exps` `[n_ff_exp, ne, n_expert]`, plus
+— when the file's `expert_shared_feed_forward_length` is nonzero — the shared
+expert `ffn_gate_inp_shexp [ne]` (the per-token sigmoid gate logit),
+`ffn_gate_shexp`/`ffn_up_shexp` `[ne, shexp_ff]` and `ffn_down_shexp`
+`[shexp_ff, ne]`. Everything else (attention, `nextn.*` bridge, the three
+optional fallbacks) is identical, and its routing is the trunk's: softmax over
+experts, top-`n_used` renormalized, SwiGLU experts, weight after the FFN
+(`seam/runner/ffn.rs`'s `emit_moe`).
 
 Forward for one draft row `(token t_{p+1}, target hidden h_p, position p+1)`:
 
@@ -77,27 +91,38 @@ Parts, all under `crates/infr-llama/src/`:
 
 - **Config and weights.** `Config::from_gguf` splits the GGUF's `block_count`
   into the trunk (`n_layer = block_count − nextn_predict_layers`) and
-  `n_layer_nextn`. Only a single `qwen35` head is driven (`mtp::load_mtp_head`);
-  `deepseek32` and `hy_v4_flash` (plus other NextN-carrying families) load
-  trailing `nextn.*` tensors as skipped/optional so trunk logits match
-  header-only exports bit-for-bit, while `load_mtp_head` refuses `hy_v4_flash`
-  draft execution by name (`"hy_v4_flash: the MTP block is not supported yet"`).
-  `mtp::load_mtp_head` locates and shape-checks the head's tensors (a
-  `prism.hadamard` model is refused) and falls back to the main
-  `token_embd`/`output`/`output_norm` for the three optional tensors;
-  `resolve_own_embed_table` is wired on the host `draft`, `draft_stochastic`,
-  and `catch_up` paths as well as `draft_chain` when `nextn.embed_tokens` is
-  present.
+  `n_layer_nextn`. Only a single `qwen35` head is driven (`mtp::load_mtp_head`),
+  dense (`qwen35`) or MoE (`qwen35moe` — `MtpHeadWeights::ffn` is an
+  `MtpFfnWeights::Dense`/`Moe` enum, so the MoE tensor set is required of an MoE
+  head and refused when absent or mis-shaped; a fused `ffn_gate_up_exps` bank,
+  the router's `ffn_gate_inp.scale` or per-expert `ffn_*_exps.scale` vectors at
+  the head layer are refused by name — the head's `Op::MoeFfn` runs the separate
+  banks the trunk does, with none of the three); `deepseek32` and `hy_v4_flash`
+  (plus other NextN-carrying families) load trailing `nextn.*` tensors as
+  skipped/optional so trunk logits match header-only exports bit-for-bit, while
+  `load_mtp_head` refuses `hy_v4_flash` draft execution by name
+  (`"hy_v4_flash: the MTP block is not supported yet"`). `mtp::load_mtp_head`
+  locates and shape-checks the head's tensors (a `prism.hadamard` model is
+  refused) and falls back to the main `token_embd`/`output`/`output_norm` for
+  the three optional tensors; `resolve_own_embed_table` is wired on the host
+  `draft`, `draft_stochastic`, and `catch_up` paths as well as `draft_chain`
+  when `nextn.embed_tokens` is present.
 - **The `h` tap.** The unified runner can output the LM-head input rows (post-
   `output_norm`, one op earlier than `logits`): the sampled frontier row on
   decode, and every row of a verify batch (`verify_dense_*_with_h`).
 - **The head.** `build_mtp_graph` emits the forward above as a 1-layer graph
-  reusing the qwen35 full-attention emission, over the head's own KV.
-  `MtpHeadSession::{catch_up, draft}` are the driver's two hooks; `draft_chain`
-  fuses the greedy draft loop into one graph submission (and the verify step
-  alone decides which tokens commit, so the head's numerics only ever move the
-  acceptance rate); `draft_stochastic` serves temperature sampling with an
-  independent deterministic `draft_rng`. `DEFAULT_N_MAX` is 6 and
+  reusing the qwen35 full-attention emission, over the head's own KV. A
+  `qwen35moe` head's FFN is `emit_ffn_moe`: one `Op::MoeFfn` over the router and
+  the stacked banks, the shared expert's split SwiGLU behind the per-token
+  sigmoid gate, `Op::MoeSharedExpertAdd`, then the residual — the ops the
+  trunk's `emit_moe` emits, at `rows` = the step's rows (1 when drafting). CPU,
+  Vulkan and Metal all run both ops, and the head takes the same per-backend
+  binder its dense self did (`cpu_head_bind`, `vulkan_upload_bind`, the Metal
+  closure). `MtpHeadSession::{catch_up, draft}` are the driver's two hooks;
+  `draft_chain` fuses the greedy draft loop into one graph submission (and the
+  verify step alone decides which tokens commit, so the head's numerics only
+  ever move the acceptance rate); `draft_stochastic` serves temperature sampling
+  with an independent deterministic `draft_rng`. `DEFAULT_N_MAX` is 6 and
   `DEFAULT_P_MIN` is 0.0 (the oracle run's values), so `n_max` alone bounds a
   draft.
 - **The loop and greedy identity.** `generate_mtp_spec_core` is backend-generic,
@@ -110,9 +135,27 @@ Parts, all under `crates/infr-llama/src/`:
   `TIGHT_MARGIN_THRESHOLD` (`0.5`) are re-verified in f32 at `m = 1`
   (`run_m1_reverify`) so int8-activation / multi-row rounding noise cannot flip
   close-margin argmax tokens relative to non-speculative greedy decode, and
-  Vulkan MoE verify batches stay on the float/bit-identical tier. `RequestCtx`
-  sampling overrides (penalties, `logit_bias`, `min_p`, `logprobs`), stop
-  sequences, and `natural_stop` propagate through `generate_mtp_spec_core`.
+  Vulkan MoE verify batches stay on the float/bit-identical tier. The verify
+  forward itself takes MoE layers for one arch, `qwen35moe`
+  (`seam/runner/verify.rs` refuses gemma E2B and every other MoE arch by name):
+  its layers go through the same `Op::MoeFfn` prefill dispatches. That gate is
+  on the arch, not on the caller: every verify entry —
+  `SeamModel::verify_dense_*` / `verify_rows_cpu_with_h`, `SpecChat`'s
+  `target.verify_suffix` (`--draft`, `--spec-ngram`, the specialized drafters)
+  and the MTP loop — now accepts a `qwen35moe` target, and only the MTP loop has
+  been run on one. The one height limit: a verify batch is one `Op::MoeFfn` at
+  `m` rows, not chunked, so where the placement scope pins the small-m expert
+  row cap (Vulkan only — expert widths that fail `moe_expert_gemm_widths_ok`, a
+  device without `i8_dot`, or `moe.int8_experts = 0`) a batch taller than
+  `MOE_SMALL_M_CHUNK_MAX_ROWS` is refused by name instead of scheduled at that
+  height (`seam::moe_chunk_cap`); since the prime feeds the whole un-cached
+  prompt as one batch, such a model runs MTP only on prompts up to cap + 1
+  tokens. What that guard does not cover (the trunk's `MOE_MMQ_DTYPES` dtype
+  scan) and why is in
+  [`backlog/mtp-moe-verify-chunking.md`](../backlog/mtp-moe-verify-chunking.md).
+  `RequestCtx` sampling overrides (penalties, `logit_bias`, `min_p`,
+  `logprobs`), stop sequences, and `natural_stop` propagate through
+  `generate_mtp_spec_core`.
 - **Session reuse and VRAM budget.** `DenseSeamChat` shares its persistent
   `DenseVulkanSession` backend with a cached `MtpHeadCache`
   (`ensure_mtp_head_cache` / `generate_mtp_spec_vulkan_session_tokens`), reusing
@@ -124,7 +167,11 @@ Parts, all under `crates/infr-llama/src/`:
   (`crates/infr-llama/src/seam/kv_size.rs`) accounts for the head KV cache and
   `build_embed_chain_buf` (`mtp_embed_chain_bytes`), and `DenseSeamChat`
   degrades cleanly to plain decode (`mtp_degraded`) if head allocation is
-  refused.
+  refused. A `qwen35moe` head's expert banks are the exception to the budget
+  story: the head uploads through `vulkan_upload_bind`, never
+  `vulkan_moe_binder`, so its routed banks are always resident and unpriced by
+  `moe_placement`
+  ([`backlog/mtp-moe-head-placement.md`](../backlog/mtp-moe-head-placement.md)).
 - **The gate.** `mtp::should_use_mtp` is the one opt-in decision the three chat
   backends share: `INFR_MTP=1`, `mtp_enabled()` (`true`), and a GGUF whose
   `cfg.n_layer_nextn > 0`. Each asks it through `mtp::MtpGate`, which loads the
@@ -224,15 +271,36 @@ and `SpecChat` greedy and stochastic parity for `--draft`, `eagle3`, `dflash`,
 `gemma4-assistant`, and `--spec-ngram` (`synthetic_spec_decode`,
 `synthetic_drafter_spec`).
 
+The `qwen35moe` head was checked on a synthetic `qwen35moe` fixture (routed
+banks + gated shared expert, one DeltaNet trunk layer and one head layer) —
+`a_qwen35moe_mtp_head_loads_its_moe_ffn_and_refuses_a_malformed_one` (the MoE
+tensors loaded and shape-checked, and a missing, mis-shaped or unsupported
+bank/router-scale refused by name),
+`a_qwen35moe_mtp_head_graph_runs_the_moe_ffn_and_is_finite_on_cpu` (the graph's
+`Op::MoeFfn`/`Op::MoeSharedExpertAdd` shape, finite non-zero logits, and zeroing
+the routed down-projection, the shared expert's or the shared-expert gate logit
+each moving them),
+`mtp_on_a_qwen35moe_trunk_matches_target_only_greedy_cpu_and_vulkan` (greedy
+identity on CPU and Vulkan, with `total_drafted > 0`) and
+`a_moe_verify_past_the_small_m_cap_is_refused_where_the_scope_pins_it` (CPU runs
+a prompt past the cap; Vulkan, where the fixture's 32-wide experts pin the
+small-m cap, refuses by name, and a prompt within the cap still runs), and
+`a_moe_target_other_than_qwen35moe_is_refused_by_speculative_verify`
+(`seam/runner/runner_tests/verify.rs`: a `qwen3moe` target keeps the refusal).
+The real `ornith-ai/Ornith-1.5-35B-A3B-GGUF:Q4_K_M` file has **not** been run
+here, and the MoE head has not been executed on Metal.
+
 ## Not built
 
-- gemma4 mem-shared mode (no separate KV, one graph), a qwen35moe MTP head (the
-  arch has landed; its head has not), `hy_v4_flash` in-file NextN draft
-  execution (skipped by trunk, refused on draft), and chained-head models
-  (step35).
+- gemma4 mem-shared mode (no separate KV, one graph), `hy_v4_flash` in-file
+  NextN draft execution (skipped by trunk, refused on draft), and chained-head
+  models (step35).
 - `h` for the batched chunked-prefill path. Priming a long prompt through it
   needs `logits_rows == pf_m` on demand; the alternative is lazy priming, since
   MTP attention over a partial-history KV degrades gracefully.
+- chunked MoE verify: a verify batch past the placement scope's small-m expert
+  row cap is refused, not chunked
+  ([`backlog/mtp-moe-verify-chunking.md`](../backlog/mtp-moe-verify-chunking.md)).
 
 ## Oracle commands
 

@@ -1026,7 +1026,10 @@ pub fn generate_dense_backend_bound(
     // [m, vocab] logits (the distribution after each suffix token) and generates nothing.
     // The suffix-prefill contract doubles as the accept/rollback mechanism: the caller
     // truncates its committed token list and the next call's prefix diff overwrites the
-    // stale KV rows. Dense non-E2B models only (mirrors the batched-prefill guard).
+    // stale KV rows. Non-E2B models only (mirrors the batched-prefill guard), and MoE only for a
+    // `qwen35moe` trunk: those layers verify through the same `Op::MoeFfn` prefill dispatches, up
+    // to the placement scope's small-m expert row cap (`seam::moe_chunk_cap` — a taller batch is
+    // refused, not chunked).
     if let Some(out_logits) = verify {
         return verify_forward(VerifyCtx {
             be,

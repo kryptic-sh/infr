@@ -15,7 +15,9 @@
 //! The head layer sits at GGUF index `blk.{n_layer}` (`Config::n_layer` is already the TRUNK
 //! count — see `Config::n_layer_nextn`'s doc), one index past the trunk's last layer, and carries
 //! a FULL qwen35 attention-layer tensor set (same names/shapes/interleaved-q+gate layout as a
-//! trunk full-attention layer, `docs/models/qwen35.md`) plus the `nextn.*` bridging tensors.
+//! trunk full-attention layer, `docs/models/qwen35.md`) plus the `nextn.*` bridging tensors. Its
+//! FFN is the dense SwiGLU on a `qwen35` file and, on a `qwen35moe` one, the same routed-expert
+//! bank + gated shared expert the trunk's MoE layers carry (`weights::MtpFfnWeights`).
 
 use anyhow::{Result, anyhow, bail};
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage};
@@ -56,7 +58,10 @@ use spec::nonleading_base;
 pub use spec::{DEFAULT_N_MAX, MtpTiming};
 use spec::{MtpBudget, generate_mtp_spec_core, generate_mtp_spec_core_with};
 use weights::{BindWeightFn, build_embed_chain_buf, upload_mtp_head_bufs};
-pub use weights::{MtpHeadWeights, MtpTensor, load_mtp_head, resolve_own_embed_table};
+pub use weights::{
+    MtpFfnWeights, MtpHeadWeights, MtpSharedExpert, MtpTensor, load_mtp_head,
+    resolve_own_embed_table,
+};
 
 /// Master switch for the MTP self-speculative decode path — **ENABLED**.
 ///
@@ -126,10 +131,14 @@ pub(crate) fn mtp_graph_for_estimate(
     rows: usize,
     start_pos: usize,
 ) -> infr_core::graph::Graph {
-    let wspecs = [(infr_core::tensor::DType::Q4K, 32); 16];
+    let wspecs = vec![(infr_core::tensor::DType::Q4K, 32); weights::head_weight_count(cfg)];
     build_mtp_graph(cfg, &wspecs, max_ctx, rows, start_pos, false, true).0
 }
 
+/// The `qwen35moe` head's tests.
+#[cfg(test)]
+#[path = "mtp/moe_tests.rs"]
+mod moe_tests;
 #[cfg(test)]
 #[path = "mtp/mtp_tests.rs"]
 mod tests;

@@ -370,9 +370,13 @@ Fewest rows (`m`) that take the 8-warp `BN=256` f16 projection GEMM
   runs), gen128 27.1/27.0 vs 26.8/26.7 t/s, whole-run device total 4.76/4.76 vs
   4.81/4.81 s; dense q/k/v/o + FFN rows 18.89 → 17.01 ms/step. Parity:
   `warp_q5_0_ag_matches_the_staged_tile_and_host` (and
-  `q5_0_ag_switch_gates_the_fused_split_k_fallback` for the routing switch).
-  Measured on that card and driver only; other devices keep the staged tile
-  through the row gate.
+  `q5_0_ag_switch_gates_the_fused_split_k_fallback` for the routing switch). The
+  Q5_0 `dqblk` rewrite (2027-01-01, bit-identical) then cut the same FFN-down
+  call to 70.8 µs in the 26B decode profile (81.8 µs before;
+  `dense_m256_projection_bench` direct arm 76.5/76.9 → 63.9/63.9 µs a call) and
+  the decode-side `native_idm_q5_0` from 169.5 to 152.8 µs a call; the numbers
+  are under "Dense projections at `m = 256`" below. Measured on that card and
+  driver only; other devices keep the staged tile through the row gate.
 - **`split_k.fixed_grid`:** `0..=usize::MAX`, default `128`. Coopmat prefill
   GEMM splits K when the plain tile grid has fewer than this many workgroups
   (the window's floor).
@@ -413,8 +417,30 @@ so a shape whose plan returns 1 prints no split-K row):
 | `q4k_q_full` 2816×8192 Q4_K      | 8192 |           224.4 | — (`splits` = 1) |
 | `q4k_o_swa` 4096×2816 Q4_K       | 2816 |           135.2 |  120.0–122.2 (2) |
 | `q4k_o_full` 8192×2816 Q4_K      | 2816 |           237.5 |  233.3–235.5 (2) |
-| `q5_0_ffn_down` 2112×2816 Q5_0   | 2816 |            77.2 |    80.9–81.4 (2) |
+| `q5_0_ffn_down` 2112×2816 Q5_0   | 2816 |       63.9–70.7 | — (`splits` = 1) |
 | `q8_0_ffn_down` 2112×2816 Q8_0   | 2816 |            60.9 |         66.2 (2) |
+
+**Q5_0 `dqblk` load-packed (measured 2027-01-01):** the Q5_0 `dqblk`
+(`native_decode.glsl`) now pulls its 16-byte `qs` body as one `rw4` quad and
+extracts each nibble with `bitfieldExtract`, replacing the byte-at-a-time
+32-iteration loop. The decode is bit-identical — the new ignored GPU guard
+`q5_0_dqblk_copies_the_host_dequant_bit_for_bit`
+(`tests/q5_0_dequant_parity.rs`) compares every element's `f32::to_bits` against
+`dequant_block` over 3-, 9- and 24-block buffers, covering both `rw4` arms and
+the last block of an odd-count buffer. The `q5_0_ffn_down` row above is
+re-measured with it, in new/old/new order on two release builds of the same tree
+(same card and driver): direct A_GLOBAL 76.5/76.9 → 63.9/63.9 µs a call (six
+new-arm runs 63.9–70.7 µs; one new-arm run was discarded whole as an outlier —
+its Q5_0 read 129.6 µs beside a 124.8 µs Q8_0 row that reads 59–65 in every
+other run). No split-K row prints for the shape at the current depth gate
+(`splits` = 1, see below). Two profiles of the 26B Q4_K_M decode
+(`INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1 INFR_SEAM_REPLAY=0`,
+`-p 0 -n 128 -r 1`), old against new: `native_gemm_warp_q5_0_n128_ag` 81.8 →
+70.8 µs a call (848 calls), and the MoE decode side `native_idm_q5_0` 169.5 →
+152.8 µs (64 calls). End-to-end `infr bench -p 0 -n 128 -r 3` in the same
+new/old/new order: gen128 30.7/30.7, 30.6/30.6, 30.7/30.6 t/s; in-step parallel
+2948.4/2944.8, 2934.3/2935.5, 2947.4/2940.4 t/s — the dense Q5_0 calls are too
+small a share of the step for that to leave a visible mark on gen128.
 
 The split-K plan splits any plain narrow grid below the window
 (`narrow_grid < split_k.fixed_grid` with `scale_by_cu` off; 128 here): at

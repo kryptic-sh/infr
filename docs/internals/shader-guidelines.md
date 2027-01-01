@@ -39,7 +39,7 @@ found on Metal and Intel; check it for a kernel on any backend.
   contiguous memory rather than scalar element loads.
 - Read quantized block headers as packed words where the format allows it
   (`-DQ4K_PACKED_META` via `wb_k4.glsl`) instead of byte-by-byte unpacking.
-- For odd-stride quantized blocks (`Q6_K`, `Q3_K`, `Q8_0`, `Q4_0`), use
+- For odd-stride quantized blocks (`Q6_K`, `Q3_K`, `Q8_0`, `Q4_0`, `Q5_0`), use
   funnel-shifted wide loads (`rw4`) to keep transactions 128-bit aligned instead
   of falling back to narrow unaligned reads.
 - Never read packed 16-bit weights through native `float16_t[]` or

@@ -110,7 +110,8 @@ Rust code is always idiomatic.
   and qualify the names (`use ash::vk;`, then `vk::Instance`). No glob as the
   shortcut; globs stay fine for a prelude, for `use super::*` in tests and for
   an enum's variants in a small function. This is for new code and files a
-  change already touches: no mass rewrite, and never mixed into a move.
+  change already touches: no mass rewrite outside a refactor plan, and never
+  mixed into a move.
 - The shared clippy lints go in `[workspace.lints.clippy]`, with
   `lints.workspace = true` in each member (`[lints.clippy]` for a single crate),
   beside any the repository adds: `deny` for `or_fun_call` and
@@ -431,6 +432,28 @@ collaborator:
   merge button, auto-merge or pushing its commits to the default branch: the
   maintainers do.
 
+### Maintenance
+
+Routine upkeep of our repositories:
+
+- Check for dependabot pull requests when you start work in a repository and
+  babysit them into the default branch: read the diff, check the version and its
+  pin against upstream (a pin is a commit SHA with the version beside it),
+  review it like any other pull request, and merge it when it is sound — a bump
+  left open keeps every run on the old version and collects conflicts against
+  new work.
+- Where a repository's CI does not run on pull requests, run it on the branch
+  the way that repository's own rules say (hrdr: `gh workflow run` on the pull
+  request's branch, merge only when green), then watch the run of the commit
+  that landed.
+- Hold a dependabot pull request back, and say in the backlog why, when the bump
+  needs a decision the rules leave to the owner: a major that changes behaviour
+  the project relies on, a version pinned for a reason, or anything the
+  repository's rules say waits for the owner.
+- Look past dependabot as well: re-read the maintenance reminders the repository
+  records (a pinned protocol version, a workaround with a "delete when", the
+  backlog's Waiting-on-owner list) and file what is due.
+
 <!-- org-rules:end -->
 
 ## This project
@@ -526,38 +549,24 @@ files.
 ### What to work on
 
 - **Priority:** blockers, then accuracy defects, then new model families, then
-  speed gaps, then cleanup. Beat `llama.cpp` (or `ref/llama.cpp-bonsai` for
-  Bonsai) at `d0`, `16k`, and `32k` with accuracy held to CPU reference.
-- **Accuracy & depth first:** never widen bounds to fit; deep prefill/decode
-  outweighs shallow. Keep correct non-winning and planned `exp_` kernels behind
-  tuning params (`table.toml` never selects `exp_`).
-- **Tunable & accelerated:** expose new kernel shapes/policies in
-  `crates/infr-vulkan/src/tuning/`, promote cross-tier wins to defaults after
-  targeted ABBA checks, and mark `Capabilities` features only when
-  hardware-accelerated (never emulated). New Vulkan subgroup/tunable shaders
-  must include `params.glsl` and specialize via `kernel_params`.
-- **No backward compatibility before 1.0:** remove or rename keys, flags, env
-  vars, tuning params, and public APIs outright with a `Breaking` changelog
-  entry. Details:
+  speed gaps, then cleanup; accuracy and depth come first. Details:
   [`engineering-rules.md`](docs/contributing/engineering-rules.md).
+- **No backward compatibility before 1.0:** remove or rename keys, flags, env
+  vars, tuning params and public APIs outright with a `Breaking` changelog
+  entry. Keep unproven `exp_` kernels behind tuning params (`table.toml` never
+  selects `exp_`); new tunables live in `crates/infr-vulkan/src/tuning/`.
 
 ### Naming and File size
 
-- **Environment variables, no exceptions:** every project-read variable uses
-  `INFR_` (runtime knobs via `config/env.rs` + `KEYS`; test/probe knobs in
-  `NOT_MIGRATED` + `FIXTURE_KEYS`). Shaders use `<op>.comp`, `<topic>.glsl`,
-  `attn_`, and `exp_` for experimental kernels/tuning values.
-- **Tests & moves:** split tests use `<module>_tests.rs` (never
-  `infr-llama/src/config/tests.rs`); keep variants in one `#ifdef` `.comp` file;
-  move/split code, docs, or data only with `git mv` or deterministic scripts and
-  verify profiler sites, source scanners, and `nextest list`.
+- Naming, test-file layout and move rules: every project-read variable is
+  `INFR_`, split tests are `<module>_tests.rs`, and moves use `git mv` or a
+  deterministic script — see
+  [`engineering-rules.md`](docs/contributing/engineering-rules.md).
 
 ### Before opening a pull request
 
-- Base on `main`, tick every PR checklist item, put changelog text in the PR
-  description (not `CHANGELOG.md`), use tolerance tests (never GPU hash goldens;
-  retire exact bit-for-bit tests once covered), keep `stdout` strictly program
-  output, and report raw `t/s` at both shallow (`pp512`/`tg128`) and deep
-  (`pp512@d16384`, `pp512@d32768`) cells — updating the card's
-  `docs/perf/devices/` page after each perf-affecting slice. Details:
-  [`workflow-and-delivery.md`](docs/contributing/workflow-and-delivery.md#before-opening-a-pull-request).
+- Follow the checklist in
+  [`workflow-and-delivery.md`](docs/contributing/workflow-and-delivery.md#before-opening-a-pull-request):
+  `main` base, PR checklist ticked, changelog text in the description, tolerance
+  tests only, `stdout` strictly program output, raw `t/s` at shallow and deep
+  cells, card device page updated.

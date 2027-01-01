@@ -95,7 +95,9 @@ into `wk[16]`; the following kernel shapes instantiate each format:
 
 The cooperative GEMM is the mul_mm shape (ported from llama.cpp and adapted to
 the DEC16 decoders): a 64-output × 32-token tile per 128-thread threadgroup,
-NK=32. The load-bearing piece is the **threadgroup-memory layout**: staged
+NK=32 (for `m <= 512`, `ntm <= 16`, token tiles vary fastest, measured faster;
+above that, weight tiles vary fastest because token-first was slower at
+`m = 1024`). The load-bearing piece is the **threadgroup-memory layout**: staged
 operands are contiguous 8×8 half tiles (weights written pre-transposed), so
 every `simdgroup_load` is stride-8 and conflict-free — tile size, barrier count,
 and decode width were each probed separately and none of them was the gap. Two

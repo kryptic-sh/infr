@@ -744,8 +744,10 @@ kernel void NAME(device const float*  x     [[buffer(0)]],                      
     uint nto = p.out_f / 64u;                                                                     \
     uint ntm = (p.m + 31u) / 32u;                                                                 \
     if (tgix >= ntm * nto) return;                                                                \
-    uint to = tgix % nto;                                                                         \
-    uint tm = tgix / nto;                                                                         \
+    /* for m <= 512 (ntm <= 16) vary token tiles fastest (measured faster); above that, keep  */  \
+    /* weight tiles fastest because token-first was slower at m = 1024 (pp2048)               */  \
+    uint to = (ntm <= 16u) ? (tgix / ntm) : (tgix % nto);                                         \
+    uint tm = (ntm <= 16u) ? (tgix % ntm) : (tgix / nto);                                         \
     uint ro = to * 64u;                                                                           \
     uint rt = tm * 32u;                                                                           \
     uint tid = sgid * 32u + lane;                                                                 \
@@ -760,7 +762,15 @@ kernel void NAME(device const float*  x     [[buffer(0)]],                      
     uint lr1 = tid >> 2;                 /* token row 0..31 */                                    \
     uint iyk = (tid & 3u) * 8u;          /* k offset within the 32-K step */                      \
     uint lr1c = min(lr1, nr1 - 1u);      /* clamp token loads to the matrix edge */               \
-    float my_inv_s = (sizeof(XTYPE) == 2u) ? f16_inv_scale_from_scale(srow[rt + lr1c]) : 1.0f;    \
+    static_assert(sizeof(XTYPE) != 2u || (SHWORDS) >= (SBOFF) + 516u,                             \
+                  "shraw tail must hold 4 sg_scaled flags");                                      \
+    float my_s = (sizeof(XTYPE) == 2u) ? srow[rt + lr1c] : 1.0f;                                  \
+    float my_inv_s = (sizeof(XTYPE) == 2u) ? f16_inv_scale_from_scale(my_s) : 1.0f;               \
+    if (sizeof(XTYPE) == 2u) {                                                                    \
+        uint sg_any = simd_any(my_s != 1.0f) ? 1u : 0u;                                           \
+        threadgroup uint* sg_scaled = (threadgroup uint*)(shraw + (SBOFF) + 512u);                \
+        if (lane == 0u) sg_scaled[sgid] = sg_any;                                                 \
+    }                                                                                             \
                                                                                                   \
     WMAT ma[4];                                                                                   \
     XMAT mb[2];                                                                                   \
@@ -810,13 +820,11 @@ kernel void NAME(device const float*  x     [[buffer(0)]],                      
             lsmb += 4u * 64u;                                                                     \
         }                                                                                         \
     }                                                                                             \
-    threadgroup_barrier(mem_flags::mem_threadgroup);                                              \
-                                                                                                  \
     bool any_scaled = false;                                                                      \
     if (sizeof(XTYPE) == 2u) {                                                                    \
-        for (uint j = 0; j < nr1; j++) {                                                          \
-            if (srow[rt + j] != 1.0f) { any_scaled = true; break; }                               \
-        }                                                                                         \
+        if (p.in_f == 0u) threadgroup_barrier(mem_flags::mem_threadgroup);                        \
+        threadgroup uint* sg_scaled = (threadgroup uint*)(shraw + (SBOFF) + 512u);                \
+        any_scaled = (sg_scaled[0] | sg_scaled[1] | sg_scaled[2] | sg_scaled[3]) != 0u;           \
     }                                                                                             \
     if (rt + 32u <= p.m && !any_scaled) {                                                         \
         device float* C = dst + (ro + 32u * (sgid & 1u)) +                                        \
@@ -825,6 +833,7 @@ kernel void NAME(device const float*  x     [[buffer(0)]],                      
             simdgroup_store(mc[i], C + 8u * (i & 3u) + 8u * p.out_f * (i >> 2), p.out_f);         \
     } else {                                                                                      \
         /* partial or row-scaled token tile: stage through threadgroup memory, row-guard copy */  \
+        threadgroup_barrier(mem_flags::mem_threadgroup);                                          \
         threadgroup float* tc = shraw + 32u * (sgid & 1u) + (16u * (sgid >> 1)) * 64u;            \
         CMM_UNROLL(uint i = 0; i < 8u; i++)                                                       \
             simdgroup_store(mc[i], tc + 8u * (i & 3u) + 8u * 64u * (i >> 2), 64u);                \
@@ -874,8 +883,10 @@ kernel void NAME(device const float*  x     [[buffer(0)]],                      
     if (sidx >= p.ksplit) return;                                                                 \
     tgix %= ntm * nto;                                                                            \
     device float* dstp = dst + (ulong)sidx * p.m * p.out_f;                                       \
-    uint to = tgix % nto;                                                                         \
-    uint tm = tgix / nto;                                                                         \
+    /* for m <= 512 (ntm <= 16) vary token tiles fastest (measured faster); above that, keep  */  \
+    /* weight tiles fastest because token-first was slower at m = 1024 (pp2048)               */  \
+    uint to = (ntm <= 16u) ? (tgix / ntm) : (tgix % nto);                                         \
+    uint tm = (ntm <= 16u) ? (tgix % ntm) : (tgix / nto);                                         \
     uint ro = to * 64u;                                                                           \
     uint rt = tm * 32u;                                                                           \
     uint tid = sgid * 32u + lane;                                                                 \
@@ -942,8 +953,6 @@ kernel void NAME(device const float*  x     [[buffer(0)]],                      
             lsmb += 4u * 64u;                                                                     \
         }                                                                                         \
     }                                                                                             \
-    threadgroup_barrier(mem_flags::mem_threadgroup);                                              \
-                                                                                                  \
     if (rt + 32u <= p.m) {                                                                        \
         device float* C = dstp + (ro + 32u * (sgid & 1u)) +                                       \
                           (ulong)(rt + 16u * (sgid >> 1)) * p.out_f;                              \
@@ -951,6 +960,7 @@ kernel void NAME(device const float*  x     [[buffer(0)]],                      
             simdgroup_store(mc[i], C + 8u * (i & 3u) + 8u * p.out_f * (i >> 2), p.out_f);         \
     } else {                                                                                      \
         /* partial token tile: stage through threadgroup memory, row-guard the copy-out */        \
+        threadgroup_barrier(mem_flags::mem_threadgroup);                                          \
         threadgroup float* tc = shraw + 32u * (sgid & 1u) + (16u * (sgid >> 1)) * 64u;            \
         CMM_UNROLL(uint i = 0; i < 8u; i++)                                                       \
             simdgroup_store(mc[i], tc + 8u * (i & 3u) + 8u * 64u * (i >> 2), 64u);                \

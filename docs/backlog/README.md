@@ -173,6 +173,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [What still separates Vulkan MoE prefill and decode from llama.cpp on the RX 7900 XTX](moe-gap-rx7900xtx.md)
 - [Owner's decisions on the MoE switches and accuracy](moe-switch-decisions-queued.md)
 - [Verify the MTP head's in-place q+gate read on Metal](mtp-gate-copy.md)
+- [MTP on a `qwen35moe` head is slower than plain decode on Metal](mtp-moe-metal-speed.md)
 - [Chunked MoE verify: an MTP prime past the small-m expert row cap](mtp-moe-verify-chunking.md)
 - [What keeps an MTP verify batch off the decode step's bits](mtp-verify-bit-identity.md)
 - [Multi-GPU modes infr does not have](multi-gpu-modes-missing.md)

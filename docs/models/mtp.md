@@ -10,13 +10,15 @@ families). llama.cpp reports ~1.5-2× generation speedup.
 
 > **Status: ENABLED.** `mtp_enabled()` in `crates/infr-llama/src/mtp.rs` returns
 > `true`, so `INFR_MTP=1` drives self-speculative MTP on `qwen35` head-bearing
-> GGUFs across CPU, Vulkan, and Metal, and on `qwen35moe` ones on CPU and Vulkan
-> (the MoE head's graph compiles and cross-clippy-checks for Metal, but has not
-> been executed on an Apple GPU yet). Greedy target-identity
-> (`mtp_spec_matches_target_only_greedy` on CPU and Vulkan), `RequestCtx`
-> sampling/penalties/`logprobs`/`natural_stop`, cached `MtpHeadCache` VRAM
-> reuse, and `hy_v4_flash` NextN skip are all landed. Unified speculative
-> decoding (`SpecChat`, `--draft` / `--spec-ngram`) is described in
+> GGUFs across CPU, Vulkan, and Metal, and on `qwen35moe` ones on CPU, Vulkan,
+> and Metal (real Ornith-1.5-35B on an Apple GPU in #230, where the MoE head ran
+> but self-speculation was slower than plain decode at alpha 0.15 —
+> [`backlog/mtp-moe-metal-speed.md`](../backlog/mtp-moe-metal-speed.md)). Greedy
+> target-identity (`mtp_spec_matches_target_only_greedy` on CPU and Vulkan),
+> `RequestCtx` sampling/penalties/`logprobs`/`natural_stop`, cached
+> `MtpHeadCache` VRAM reuse, and `hy_v4_flash` NextN skip are all landed.
+> Unified speculative decoding (`SpecChat`, `--draft` / `--spec-ngram`) is
+> described in
 > [Unified speculative decoding (`SpecChat`)](#unified-speculative-decoding-specchat).
 > How the Metal path measured historically is in
 > [`backends/metal.md`](../backends/metal.md#mtp-multi-token-prediction-infr_mtp1).
@@ -287,8 +289,11 @@ a prompt past the cap; Vulkan, where the fixture's 32-wide experts pin the
 small-m cap, refuses by name, and a prompt within the cap still runs), and
 `a_moe_target_other_than_qwen35moe_is_refused_by_speculative_verify`
 (`seam/runner/runner_tests/verify.rs`: a `qwen3moe` target keeps the refusal).
-The real `ornith-ai/Ornith-1.5-35B-A3B-GGUF:Q4_K_M` file has **not** been run
-here, and the MoE head has not been executed on Metal.
+The real `ornith-ai/Ornith-1.5-35B-A3B-GGUF:Q4_K_M` file was reported running on
+Metal in #230 (plain bench and the `--mtp` arm both work; the MTP arm is slower
+than plain decode there, see
+[`backlog/mtp-moe-metal-speed.md`](../backlog/mtp-moe-metal-speed.md)), and has
+**not** been run here on this machine.
 
 ## Not built
 

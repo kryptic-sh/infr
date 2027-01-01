@@ -31,9 +31,9 @@ Open:
   ([diffusion-tolerance-case](diffusion-tolerance-case.md)).
 - **Metal:** the Metal backend runs the host reference fallback for
   `Op::ExpSparseSoft` (correct, slow, no MSL kernel) and is untested on an Apple
-  GPU ([metal-diffusion-gemma-unvalidated](metal-dg-small-mac-untested.md)); it
-  reads the f16 table through `weight_buf`, which materialises it as a cached
-  f32 copy (~2.9 GB for the 26B model), so the working-set guard trips on a Mac.
+  GPU — the real-model M3 Max runs on `#224` had the knob off. It reads the f16
+  table through `weight_buf`, which materialises it as a cached f32 copy (~2.9
+  GB for the 26B model), so the working-set guard trips on a Mac.
 - **Tuning:** `K` is the fixed `EXP_SPARSE_SC_K`; the measurement and the op are
   recorded in
   [diffusion-gemma-beyond-vulkan](../plan/diffusion-gemma-beyond-vulkan.md#s10--exp-sparse-self-conditioning-off-by-default)

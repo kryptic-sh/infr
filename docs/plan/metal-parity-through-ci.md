@@ -341,16 +341,14 @@ makes a command buffer fail.
   `MXFP4`, `NVFP4`, `IQ4_NL`, `IQ4_XS`, `IQ2_S`, `IQ3_S`, Bonsai `Q2_0`/`PQ2_0`/
   `TQ2_0`/`Q1_0`/`PQ1_0`/`TQ1_0`/`PTQ1_0`, `F16`, and `BF16`);
   `moe_ffn_on_device` lifts `fused_gate_up` (Gemma 4 MoE, DiffusionGemma,
-  `gpt-oss` — see
-  [`metal-diffusion-gemma-unvalidated`](../backlog/metal-dg-small-mac-untested.md)),
-  `ungated` (`nemotron_h_moe`), `weight_before` (`llama4`), `down_scale`,
-  non-256-multiple `ne`/`n_ff_exp` (per-format block alignment with bounds
-  guards), `router_ne != ne`, and `n_used > 16`; and `policy.rs` + `exec/moe.rs`
-  lift the compile-time refusal of `Op::MoeFfn` `router_b`, `gate_exps_b`,
-  `up_exps_b`, and `down_exps_b` on both the GPU (`moe_act_f32` / `moe_reduce` /
-  `add_bias_f32`) and host fallback paths. Remaining: verify each lifted format,
-  layout, and bias path on macOS CI with the route-asserted parity tests in
-  `crates/infr-metal/tests/parity/moe.rs`.
+  `gpt-oss`), `ungated` (`nemotron_h_moe`), `weight_before` (`llama4`),
+  `down_scale`, non-256-multiple `ne`/`n_ff_exp` (per-format block alignment
+  with bounds guards), `router_ne != ne`, and `n_used > 16`; and `policy.rs` +
+  `exec/moe.rs` lift the compile-time refusal of `Op::MoeFfn` `router_b`,
+  `gate_exps_b`, `up_exps_b`, and `down_exps_b` on both the GPU (`moe_act_f32` /
+  `moe_reduce` / `add_bias_f32`) and host fallback paths. Remaining: verify each
+  lifted format, layout, and bias path on macOS CI with the route-asserted
+  parity tests in `crates/infr-metal/tests/parity/moe.rs`.
 - **S15 — the SWA ring KV (code done; macOS CI verification open).** Enabled
   `Capabilities::kv_swa_ring = true` in `crates/infr-metal/src/lib.rs` with
   modulo-`cap_rows` ring addressing across `WriteKv` (all static and `_dyn`

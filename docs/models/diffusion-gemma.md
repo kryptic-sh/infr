@@ -17,12 +17,12 @@ last recorded figure (1.15×, 1228 vs 1059–1074 tok/s) is in
 longer carries one.
 
 Metal (Phase D) is built and has run the real 26B `Q4_K_M` file on an M3 Max (96
-GB) since 2026-12-30, from the reporter of issue
+GiB) since 2026-12-30, in the runs posted by @roehnan on
 [#224](https://github.com/kryptic-sh/infr/issues/224): `infr bench --dev metal`
 at `63cba91` gave `pp1` 53.5 t/s, `gen128` 5.5 t/s, 48 steps, in-step parallel
 528.3 t/s and a device total of 26.4 s over 60,803 dispatches. A Mac that only
 just holds the model is untested:
-[`metal-diffusion-gemma-unvalidated`](../backlog/metal-dg-small-mac-untested.md).
+[`metal-dg-small-mac-untested`](../backlog/metal-dg-small-mac-untested.md).
 
 Block text-diffusion MoE on a **Gemma-4 backbone**. Reference implementation:
 llama.cpp PR #24423 (the author's checkout of the fork,
@@ -494,23 +494,25 @@ the `.metal` shaders; that takes a Metal device (CI's macOS job, or a Mac).
 - **Self-conditioning** (`gpu_sc`, Phase B): enabled on Metal as well as Vulkan
   and run on the M3 Max (`#224`): `softmax_wide_f32` is a plain grid-stride loop
   over `(rows, dim)` with no shape restriction (handles the `[256, vocab]` shape
-  unmodified), and `sc_embT`'s `DType::F16` weight flows through Metal's
-  non-quant `Linear` path (`weight_buf` + `linear_f32`) — functionally correct,
-  though not a native f16 GEMV: `weight_buf` dequant-caches the whole
-  `[n_embd, n_vocab]` weight to f32 once per session (~2x the f16 footprint).
-  The fused self-conditioning softmax (`Op::SoftmaxLinear`) is not ported —
-  Metal keeps the split `Op::Softmax` + `Op::Linear`
+  unmodified), and `sc_embT`'s `DType::F16` weight runs Metal's native F16
+  cooperative GEMM (`linear_f16_cmm_ks` for the deep-K `[256, vocab]` shape,
+  `linear_f16_cmm` otherwise; `kernels.metal.f16_native` and `f16_cmm` are on by
+  default). `weight_buf`'s f32 cache is the fallback only when
+  `kernels.metal.f16_native` is switched off. The fused self-conditioning
+  softmax (`Op::SoftmaxLinear`) is not ported — Metal keeps the split
+  `Op::Softmax` + `Op::Linear`
   ([`metal-s4-fused-softmax-and-softcap`](../backlog/metal-s4-fused-softmax-and-softcap.md)).
 - **Batched MoE**: on the device since S4a's grouped `cmm_id` MoE
-  (`exec/moe.rs`), which runs DG's fused `gate_up_exps` + `ffn_down_exps.scale`
+  (`exec/moe_grouped.rs`), which runs DG's fused `gate_up_exps` +
+  `ffn_down_exps.scale`
   ([`metal-diffusion-gemma-perf`](../plan/metal-diffusion-gemma-perf.md)).
 
 The kernel-level checks (MSL compile, the `attention_canvas_split*` parity
 tests, `kernel_names`) run in the macOS CI job
 (`cargo test -p infr-metal -- --include-ignored`). The real-model runs are the
-M3 Max benches on `#224`; what they leave open (a Mac that only just holds the
-model) is in
-[`metal-diffusion-gemma-unvalidated`](../backlog/metal-dg-small-mac-untested.md).
+M3 Max benches posted on `#224`; what they leave open (a Mac that only just
+holds the model) is in
+[`metal-dg-small-mac-untested`](../backlog/metal-dg-small-mac-untested.md).
 
 ## Oracle reference outputs (CPU, greedy `-s 42 --temp 0`, captured 2026-07-05)
 

@@ -17,8 +17,7 @@ Metal answers `Backend::embed_transpose` false (the trait default), so it keeps
 the host transpose (`build_sc_embt`, 0.99–1.01 s on the 26B — the same 0.9–1.0 s
 [#224](https://github.com/kryptic-sh/infr/issues/224) reports) and the host
 canvas gather in `canvas_inputs`. That is correct and slow, not wrong; no MSL
-kernel exists and none has run on an Apple GPU
-([metal-diffusion-gemma-unvalidated](metal-dg-small-mac-untested.md)).
+kernel exists yet (the host `sc_embT` build ran on the M3 Max in `#224`).
 
 Open:
 

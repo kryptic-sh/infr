@@ -786,12 +786,12 @@ a new evidence class or new hardware:
   Metal kernel — the fix is engine-level DeltaNet state checkpointing
   (cross-backend), amplified on Metal only because f16 alpha (0.82) is below the
   Vulkan reference (~0.95). No Metal-side lever; measured and handed back.
-- DiffusionGemma batched MoE (Phase D left this unbuilt, see
-  `docs/models/diffusion-gemma.md`): the fused
-  `ffn_gate_up_exps`/`ffn_down_exps` layout doesn't fit the device MoE kernels'
-  assumed shape, so DG's MoE FFN still runs a per-token host loop on Metal — the
-  biggest remaining DG perf gap, and too large to build blind (needs hardware to
-  iterate against).
+- DiffusionGemma batched MoE runs on the device since S4a: the grouped `cmm_id`
+  kernels (`exec/moe_grouped.rs`) take DG's fused `ffn_gate_up_exps` +
+  `ffn_down_exps.scale`, and the real 26B file ran them on an M3 Max (`#224`).
+  Still unported there: the fused self-conditioning softmax
+  (`Op::SoftmaxLinear`), the LM-head softcap epilogue, and the GPU session start
+  (`metal-s4-fused-softmax-and-softcap`, `metal-device-session-start`).
 
 **Declined: multi-GPU on Metal** (tensor, expert or pipeline parallel; recorded
 2026-12-12). Apple Silicon has one GPU per machine, so Vulkan's `tp*.rs`,

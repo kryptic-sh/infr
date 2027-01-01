@@ -1524,6 +1524,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`moe_mmq.bm32_max_avg_rows = 0` no longer selects the BM=32 expert tile on
+  the int8 coopmat expert GEMM** (it falls to BM=64, or `_xp16` where that
+  tile's threshold admits it): a decode shape with zero mean rows per active
+  expert still picked BM=32 there, though the parameter documents `0` as
+  disabling it. Both routes now share one `moe_mmq_small_tile` helper (#224).
 - **A slow prompt no longer slows the reply after it on discrete GPUs** — a
   prefill that kept the GPU busy for over a second made every later decode step
   run in several submits and ended chained decode for the rest of the process.

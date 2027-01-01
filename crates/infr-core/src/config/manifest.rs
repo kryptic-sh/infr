@@ -210,6 +210,7 @@ knobs! {
     "INFR_QKV_FUSE"      => "kernels.qkv_fuse",      Switch, Error, "1";
     "INFR_GATED_RMSNORM" => "kernels.gated_rmsnorm", Switch, Error, "1";
     "INFR_EXP_SPARSE_SC" => "kernels.exp_sparse_sc", Switch, Error, "0";
+    "INFR_EXP_DEVICE_STEP_LOOP" => "kernels.exp_device_step_loop", Switch, Error, "0";
 
     // ── spec ─────────────────────────────────────────────────────────────────
     "INFR_MTP"             => "spec.mtp",             Switch, Error,   "1";

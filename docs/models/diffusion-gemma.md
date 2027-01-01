@@ -165,6 +165,51 @@ S1 entry and
 Metal's port is open in
 [`backlog/metal-device-session-start.md`](../backlog/metal-device-session-start.md).
 
+### The step loop on the device (Vulkan, experimental, off by default)
+
+`diffusion.rs`'s `denoise_block` hands a block's whole entropy-bound loop to the
+session where the session has one on its device
+(`DiffusionSession::denoise_block_device`): `denoise_block_on_device` runs each
+step as the denoise forward with the folded `Op::EbSample` plus
+`Backend::canvas_step` (`dg_canvas_step.comp`), and the arithmetic the kernel
+reproduces is `infr_core::eb_step`'s reference — the loop the host path runs
+(`eb_step::canvas_step`) and the CPU backend's `canvas_step` is. The canvas
+therefore never crosses the bus: the kernel writes the next step's token ids
+into the slot the next step's `Op::EmbedGather` reads, and the host reads only
+the step's `[STATE_WORDS]` state words and its argmax canvas (the block's output
+and the renderer hook's view); the accepted mask is read only where a renderer
+hook wants it, and nothing of the step's logits is read on this path. Step
+`s + 1` is enqueued BEFORE the host reads step `s`'s stop flag; on a stop the
+speculative step is discarded, its draws taken back from the snapshotted
+generator (`Rng::restore`, so `DeviceBlockResult::rng_state` returns only the
+executed steps' draws) and the ping slot and sampler statistics its forward
+moved restored. The session gate is `runner::device_step_loop`: the experimental
+knob `kernels.exp_device_step_loop` (`INFR_EXP_DEVICE_STEP_LOOP`, off by
+default), the device session start above (canvas ids gathered in the graph from
+the resident table), dense SC, and `Backend::device_canvas_step(cc)` — Vulkan
+with `shaderFloat64` and a canvas within `infr_core::eb_step::MAX_ROWS` (256).
+**It is off by default because it measured no gain:** ~0 on the full-schedule
+bench (the host work it removes, ~0.1 ms/step, about equals the extra submit)
+and a wasted speculative step on every block that stops early, which the real
+model's ~7-step blocks do (−9.6% decode on the measured turn). Metal has no f64
+and keeps the host loop, like the default Vulkan path; the multi-GPU Vulkan
+wrappers do not forward the hook and keep it too. The kernel and the slot layout
+are in
+[`kernel-tuning/device-memory-submit.md`](../kernel-tuning/device-memory-submit.md#diffusiongemma-canvas-step-kernel-dg_canvas_step);
+the measurements are in
+[`plan/diffusion-gemma-beyond-vulkan.md`](../plan/diffusion-gemma-beyond-vulkan.md)'s
+S9 entry. Verified by `the_device_step_loop_matches_the_host_loop_step_for_step`
+and `the_vulkan_device_step_loop_matches_the_host_loop_step_for_step` (the same
+run at one seed, step for step, from both loops),
+`the_device_step_loop_returns_the_generator_state_of_the_executed_steps` and
+`restoring_a_snapshot_discards_the_speculative_steps_draws` (the generator a
+restored snapshot resumes) and by `dg_canvas_step_matches_the_reference`,
+`dg_canvas_step_compares_the_whole_previous_argmax` and
+`dg_canvas_step_holds_the_host_ordered_comparison_on_nan_and_inf` in
+`infr-vulkan` (the kernel against the reference over 1 to 256 rows, ties, a NaN
+or infinite row or bound, a negative fp-noise entropy and bounds on the sorted
+prefix sums).
+
 The 256-row LM head runs the Q6_K warp tile at `m = 256` and writes its f32
 logits straight into the ping-pong slot: `padded_dst_direct` takes the direct
 path for an Output whose rows are a whole 64-row pad, so the 268 MB copy out of

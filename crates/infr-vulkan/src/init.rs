@@ -427,6 +427,7 @@ impl VulkanBackend {
                 pool: ManuallyDrop::new(pool),
                 caps,
                 has_mem_budget,
+                has_float64: features.has_float64,
                 budget_ceiling: OnceLock::new(),
                 max_vram,
                 max_mem_alloc_size,

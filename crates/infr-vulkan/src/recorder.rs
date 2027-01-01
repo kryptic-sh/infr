@@ -32,6 +32,7 @@ mod attention_replay;
 mod attention_split;
 mod bda_chunk;
 mod binding;
+mod canvas_step;
 mod checks;
 mod choose;
 mod choose_expert;

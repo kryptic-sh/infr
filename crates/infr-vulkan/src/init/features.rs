@@ -8,6 +8,9 @@ use super::*;
 pub(super) struct Features {
     pub(super) has_int16: bool,
     pub(super) has_int64: bool,
+    /// `shaderFloat64`: the f64 arithmetic DiffusionGemma's canvas step sums its entropy bound in
+    /// (`dg_canvas_step.comp`, [`Backend::device_canvas_step`](infr_core::backend::Backend::device_canvas_step)).
+    pub(super) has_float64: bool,
     pub(super) has_ext_sem: bool,
     pub(super) host_query_reset: bool,
     pub(super) has_16bit_storage: bool,
@@ -135,6 +138,10 @@ pub(super) fn probe_features(
     // or vkCreateShaderModule for those kernels violates the VUID under validation. Core 1.0
     // feature; RADV/desktop support it universally, probed here for portability devices.
     let has_int64 = feat2.features.shader_int64 != 0;
+    // 64-bit float arithmetic: the canvas step's entropy bound, whose f64 accumulation reproduces
+    // the host's exactly. Only `dg_canvas_step.comp` declares the capability; a device without it
+    // keeps that step on the host (`Backend::device_canvas_step`).
+    let has_float64 = feat2.features.shader_float64 != 0;
     // Read AFTER the `feat2.features` access above: `feat2` holds a mutable borrow of every
     // pushed feature struct (incl. `bda_feat`) until its last use, so the pushed structs can
     // only be read once `feat2` itself is done being touched.
@@ -219,6 +226,7 @@ pub(super) fn probe_features(
     let features = Features {
         has_int16,
         has_int64,
+        has_float64,
         has_ext_sem,
         host_query_reset,
         has_16bit_storage,

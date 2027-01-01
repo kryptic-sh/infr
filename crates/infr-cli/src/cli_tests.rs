@@ -159,6 +159,15 @@ fn bench_pins_ignore_eos_through_the_cli_layer() {
     assert!(!layer.is_path_set("sampling.ignore_eos"));
 }
 
+/// `infr bench`'s MTP arm is opt-in: `--mtp` is off at its clap default, and turns on when asked.
+#[test]
+fn bench_mtp_flag_is_off_by_default_and_parses_on() {
+    let default = Cli::try_parse_from(["infr", "bench", "m"]).expect("parses `infr bench`");
+    assert!(matches!(default.cmd, Some(Cmd::Bench { mtp: false, .. })));
+    let on = Cli::try_parse_from(["infr", "bench", "m", "--mtp"]).expect("parses `--mtp`");
+    assert!(matches!(on.cmd, Some(Cmd::Bench { mtp: true, .. })));
+}
+
 #[test]
 fn set_reaches_a_knob_with_no_flag_and_loses_to_the_flag_that_has_one() {
     // `--set` is the escape hatch for the knobs with no dedicated flag…
@@ -227,6 +236,7 @@ fn bench_cmd() -> Cmd {
         json: false,
         workload: None,
         rep_pause_ms: 0.0,
+        mtp: false,
         device: device_opts(None),
         rope: no_rope_opts(),
     }

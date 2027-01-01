@@ -70,14 +70,30 @@ pub(super) struct DenoisePlan {
 /// and `Z` outputs kept for the fused-softmax op. Allocated once per canvas length and
 /// reused every denoise step, with the sampler op folded into the denoise graph itself
 /// (`build_denoise_plan`).
+///
+/// The device step loop (`diffusion.rs`'s `DeviceBlock`, `infr_core::eb_step`) keeps its
+/// ping-pong pairs here too: a step writes `argmax[step % 2]`, `accepted[step % 2]`,
+/// `state[step % 2]` and `canvas[1 - step % 2]` (the ids the next step's `Op::EmbedGather` reads),
+/// so it overwrites nothing its predecessor's unread stop flag or the host's per-step readback
+/// needs. `entropy`, `sampled` and `renoise` are single: each step's own, consumed by its own
+/// kernel.
 pub(super) struct EbBufs {
     pub(super) rows: usize,
     pub(super) draws: Box<dyn Buffer>,
-    pub(super) argmax: Box<dyn Buffer>,
+    /// `[rows]` f32 slots holding u32 ids: `argmax[0]` is the host path's readback, and the
+    /// device step loop's two slots.
+    pub(super) argmax: [Box<dyn Buffer>; 2],
     pub(super) entropy: Box<dyn Buffer>,
     pub(super) sampled: Box<dyn Buffer>,
     pub(super) max: Option<Box<dyn Buffer>>,
     pub(super) z: Option<Box<dyn Buffer>>,
+    /// The device step loop's `[rows]` i32 canvas ids per slot (the `Op::EmbedGather` `tok_ids`
+    /// input the driver binds), the `[rows]` f32 accepted masks, the `[STATE_WORDS]` f32 loop
+    /// states and the `[rows]` i32 renoise upload.
+    pub(super) canvas: [Box<dyn Buffer>; 2],
+    pub(super) accepted: [Box<dyn Buffer>; 2],
+    pub(super) state: [Box<dyn Buffer>; 2],
+    pub(super) renoise: Box<dyn Buffer>,
     /// The sampler temperature divisor (`DenoiseReq::sample_temp_inv`) the `max`/`z` buffers
     /// hold statistics for: `Some` only when the last successful step both wrote the logits the
     /// ping read slot holds and reduced its sampler with those statistics outputs (so the two
@@ -105,7 +121,10 @@ pub(super) fn ensure_eb_bufs(
     }
     let alloc = |bytes: usize, usage| be.alloc(bytes, usage).map_err(|e| anyhow!("{e}"));
     let draws = alloc((rows + 1) * 4, BufferUsage::Staging)?;
-    let argmax = alloc(rows * 4, BufferUsage::Readback)?;
+    let argmax = [
+        alloc(rows * 4, BufferUsage::Readback)?,
+        alloc(rows * 4, BufferUsage::Readback)?,
+    ];
     let entropy = alloc(rows * 4, BufferUsage::Readback)?;
     let sampled = alloc(rows * 4, BufferUsage::Readback)?;
     let (max, z) = if stats {
@@ -116,6 +135,19 @@ pub(super) fn ensure_eb_bufs(
     } else {
         (None, None)
     };
+    let canvas = [
+        alloc(rows * 4, BufferUsage::Staging)?,
+        alloc(rows * 4, BufferUsage::Staging)?,
+    ];
+    let accepted = [
+        alloc(rows * 4, BufferUsage::Readback)?,
+        alloc(rows * 4, BufferUsage::Readback)?,
+    ];
+    let state = [
+        alloc(infr_core::eb_step::STATE_WORDS * 4, BufferUsage::Readback)?,
+        alloc(infr_core::eb_step::STATE_WORDS * 4, BufferUsage::Readback)?,
+    ];
+    let renoise = alloc(rows * 4, BufferUsage::Staging)?;
     *slot = Some(EbBufs {
         rows,
         draws,
@@ -124,6 +156,10 @@ pub(super) fn ensure_eb_bufs(
         sampled,
         max,
         z,
+        canvas,
+        accepted,
+        state,
+        renoise,
         stats_temp_inv: None,
     });
     Ok(())
@@ -587,6 +623,28 @@ pub struct DenoiseReq<'a> {
     /// still `None` on return means the caller must read the (fully populated) `out_logits`
     /// instead.
     pub reduced: &'a mut Option<EbReduced>,
+    /// `Some` when this call is one step of the device-resident step loop: the graph reads its
+    /// canvas ids from the session's canvas slot, the acceptance, the canvas update and the stop
+    /// test run in the backend's kernel ([`Backend::canvas_step`]) right after the forward, and
+    /// the driver reads the loop state from its own buffers.
+    ///
+    /// With `device: Some`, this struct's `out_logits` and `reduced` are not used: nothing but
+    /// the state words leaves the device per step.
+    pub device: Option<DeviceStepReq<'a>>,
+}
+
+/// What a device-resident canvas step adds to [`DenoiseReq`]
+/// ([`crate::diffusion::DeviceBlock`], [`infr_core::eb_step`]).
+#[derive(Clone, Copy)]
+pub struct DeviceStepReq<'a> {
+    /// The step's 0-based index within its block. A step writes the slot `step % 2` and reads the
+    /// other (`EbBufs`'s pairs); step 0 uploads the block's initial canvas into `canvas[0]` and
+    /// the state a block starts from.
+    pub step: usize,
+    /// This step's fresh random tokens `[cc]`, for the positions the entropy bound refuses.
+    pub renoise: &'a [u32],
+    /// The block's entropy bound, confidence threshold and stability threshold.
+    pub params: infr_core::eb_step::StepParams,
 }
 
 /// One denoise step's sampler state reduced on the backend, one entry per canvas row — the
@@ -652,34 +710,58 @@ mod tests {
     }
 
     /// The reducer buffers are allocated once for a canvas length, kept while the shape holds,
-    /// regrown when the canvas or the `max`/`Z` request changes, and all four small readbacks are
-    /// sized for the canvas rows (the draws buffer holds the rows plus the temperature divisor).
+    /// regrown when the canvas or the `max`/`Z` request changes, and every per-row buffer is sized
+    /// for the canvas rows (the draws buffer holds the rows plus the temperature divisor, the
+    /// state pair the loop's words). Each size list is `rows, draws, argmax[0..2], entropy,
+    /// sampled, max, z, canvas[0..2], accepted[0..2], state[0..2], renoise`.
     #[test]
     fn eb_buffers_follow_the_canvas_and_stats_request() {
         let be = infr_cpu::CpuBackend::new();
         let mut slot = None;
-        let sizes = |s: &Option<super::EbBufs>| {
+        let sizes = |s: &Option<super::EbBufs>| -> Vec<usize> {
             let b = s.as_ref().expect("allocated");
-            (
-                b.rows,
-                b.draws.len_bytes(),
-                b.argmax.len_bytes(),
+            let mut v = vec![b.rows, b.draws.len_bytes()];
+            v.extend([
+                b.argmax[0].len_bytes(),
+                b.argmax[1].len_bytes(),
                 b.entropy.len_bytes(),
                 b.sampled.len_bytes(),
-                b.max.as_ref().map(|b| b.len_bytes()),
-                b.z.as_ref().map(|b| b.len_bytes()),
-            )
+            ]);
+            v.extend([
+                b.max.as_ref().map_or(0, |b| b.len_bytes()),
+                b.z.as_ref().map_or(0, |b| b.len_bytes()),
+            ]);
+            v.extend([
+                b.canvas[0].len_bytes(),
+                b.canvas[1].len_bytes(),
+                b.accepted[0].len_bytes(),
+                b.accepted[1].len_bytes(),
+                b.state[0].len_bytes(),
+                b.state[1].len_bytes(),
+                b.renoise.len_bytes(),
+            ]);
+            v
         };
+        let st = infr_core::eb_step::STATE_WORDS * 4;
         ensure_eb_bufs(&be, &mut slot, 4, false).unwrap();
-        assert_eq!(sizes(&slot), (4, 5 * 4, 16, 16, 16, None, None));
-        let ptr = slot.as_ref().unwrap().argmax.as_ref() as *const dyn Buffer as *const ();
+        assert_eq!(
+            sizes(&slot),
+            [4, 20, 16, 16, 16, 16, 0, 0, 16, 16, 16, 16, st, st, 16]
+        );
+        let ptr = slot.as_ref().unwrap().argmax[0].as_ref() as *const dyn Buffer as *const ();
         ensure_eb_bufs(&be, &mut slot, 4, false).unwrap();
-        let kept = slot.as_ref().unwrap().argmax.as_ref() as *const dyn Buffer as *const ();
+        let kept = slot.as_ref().unwrap().argmax[0].as_ref() as *const dyn Buffer as *const ();
         assert_eq!(ptr, kept, "same shape: the buffers are kept");
         ensure_eb_bufs(&be, &mut slot, 8, false).unwrap();
-        assert_eq!(sizes(&slot), (8, 9 * 4, 32, 32, 32, None, None));
+        assert_eq!(
+            sizes(&slot),
+            [8, 36, 32, 32, 32, 32, 0, 0, 32, 32, 32, 32, st, st, 32]
+        );
         ensure_eb_bufs(&be, &mut slot, 8, true).unwrap();
-        assert_eq!(sizes(&slot), (8, 9 * 4, 32, 32, 32, Some(32), Some(32)));
+        assert_eq!(
+            sizes(&slot),
+            [8, 36, 32, 32, 32, 32, 32, 32, 32, 32, 32, 32, st, st, 32]
+        );
         ensure_eb_bufs(&be, &mut slot, 8, true).unwrap();
         let kept =
             slot.as_ref().unwrap().max.as_ref().unwrap().as_ref() as *const dyn Buffer as *const ();

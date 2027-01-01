@@ -45,6 +45,9 @@ pub struct VulkanShared {
     pub(crate) caps: Capabilities,
     /// VK_EXT_memory_budget enabled → `vram()` can report live free bytes (else total only).
     pub(crate) has_mem_budget: bool,
+    /// `shaderFloat64` enabled on the device: the DiffusionGemma canvas step sums its entropy
+    /// bound in f64 (`Backend::device_canvas_step`).
+    pub(crate) has_float64: bool,
     /// The per-heap ceilings every budget reading is held at ([`heap_free`]), set when the backend
     /// is built ([`probe_budget_ceiling`] or [`wddm_discrete_budget_ceiling`]): `None` where the
     /// driver's free figure drops reliably with this process's allocations, which is the reading

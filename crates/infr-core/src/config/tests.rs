@@ -124,6 +124,16 @@ fn exp_sparse_sc_is_off_by_default_and_read_from_the_environment() {
     assert!(!cfg.kernels.exp_sparse_sc);
 }
 
+/// The experimental device step loop is off unless asked for, and an env value reaches the field.
+#[test]
+fn exp_device_step_loop_is_off_by_default_and_read_from_the_environment() {
+    assert!(!Config::default().kernels.exp_device_step_loop);
+    let cfg = Config::load_from_layers(&[env_layer(&[("INFR_EXP_DEVICE_STEP_LOOP", "1")])]);
+    assert!(cfg.kernels.exp_device_step_loop);
+    let cfg = Config::load_from_layers(&[env_layer(&[("INFR_EXP_DEVICE_STEP_LOOP", "0")])]);
+    assert!(!cfg.kernels.exp_device_step_loop);
+}
+
 // ── Precedence ───────────────────────────────────────────────────────────────
 
 /// The environment beats the config file.
@@ -442,6 +452,7 @@ fn every_boolean_variable_reads_one_grammar() {
         "kernels.vulkan.delta_strided",
         "kernels.metal.lmhead_mrv",
         "kernels.exp_sparse_sc",
+        "kernels.exp_device_step_loop",
         "spec.mtp",
         "spec.ngram",
         "spec.debug",

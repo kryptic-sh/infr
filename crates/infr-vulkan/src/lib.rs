@@ -563,6 +563,24 @@ impl Backend for VulkanBackend {
         rec.finish()
     }
 
+    /// DiffusionGemma's canvas step (`dg_canvas_step.comp`): a device with `shaderFloat64` (the
+    /// kernel's f64 entropy bound) and a canvas within the kernel's workgroup.
+    fn device_canvas_step(&self, rows: usize) -> bool {
+        self.shared.has_float64 && (1..=infr_core::eb_step::MAX_ROWS).contains(&rows)
+    }
+
+    /// [`Self::device_canvas_step`]'s step: one `dg_canvas_step` dispatch, submitted and waited
+    /// on.
+    fn canvas_step(
+        &self,
+        bufs: &infr_core::eb_step::CanvasStepBufs<'_>,
+        params: &infr_core::eb_step::StepParams,
+    ) -> infr_core::Result<()> {
+        let rec = self.recorder()?;
+        rec.canvas_step(bufs, params)?;
+        rec.finish()
+    }
+
     fn act_arena(&self) -> bool {
         self.tuning().memory_act_arena
     }

@@ -340,6 +340,7 @@ fn dispatch(
             json,
             workload,
             rep_pause_ms,
+            mtp,
             ..
         } => cmd_bench(
             &model,
@@ -352,6 +353,7 @@ fn dispatch(
             json,
             workload,
             rep_pause_ms,
+            mtp,
             cfg,
         ),
         Cmd::Compare {

@@ -8,6 +8,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr bench` runs and prints the MTP arm only with `--mtp`** — plain
+  `infr bench` matches `llama-bench` (which has no MTP option) and loads no MTP
+  head, so a head-bearing model's default output no longer prints the `mtp<n>`
+  segment or the `mtp_ts`/`mtp_ratio`/`alpha`/`draft_pct`/`verify_pct`/
+  `catchup_pct`/`mtp_workload` JSON fields; `--mtp` restores them and is refused
+  by name for `-n 0`, `--pg`, `[multi]`, the CPU backend, diffusion-gemma, or a
+  GGUF without a loadable MTP head. A plain bench no longer fails on a model
+  whose MTP head infr refuses to load (#230).
 - **`infr_core::precision::Precision::Attention` and
   `infr_cpu::emulation::AttnEmu` gained `kv_tile_aligned: bool`**, and
   **`infr_core::precision::Round` gained `F16Exp15`** (a value scaled by 2^15,
@@ -1120,6 +1128,22 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Metal `attnflash2` prefill (`f16` KV, `hd 64/128/256`, `c128`, `canvas`)**:
+  base-2 softmax (`exp2`), `2^15`-scaled `half` `P` (`FLASH2_P_EXP_BIAS=15.0f`,
+  summing stored `half2` into `S`) for `half`×`half`→`f32` P·V, paired QK^T with
+  two barriers per KV step (plus one post-loop barrier), and `q_reg[hd/8]` in
+  registers for `hd=64` (`pp512@d32768`: `+5.0%` Llama32-1B-Q8, `+5.0%`
+  Qwen3-1.7B, `+1.7%` gemma-3-1b, `+3.2%` Qwen3.5-0.8B; `Qwen3-0.6B`
+  `pp4@d16384`: `+3.3%`, `pp16@d4096`: `+3.6%` on M3 Pro) (#235).
+- **Experimental DiffusionGemma device step loop
+  (`kernels.exp_device_step_loop`, off by default)** — `dg_canvas_step.comp`
+  runs the entropy-bound acceptance, renoise choice, canvas update and stop test
+  on the card, with step s+1 enqueued before step s's stop flag is read and the
+  RNG snapshotted so a stop discards the speculative step's draws. Measured net
+  is ~0 on a full 48-step schedule and −9.6% decode on an early-stopping 7-step
+  block (one discarded step), so the host loop stays the default;
+  `docs/known-issues.md` gains RADV's ordered `double` comparison accepting NaN
+  (#224).
 - **Metal's `dg_eb_sample` reads the logits once and writes the row `max`/`Z`
   statistics**: the shader is now the one-read simdgroup kernel (a rescan of
   only the drawn chunk for the sample) and writes `Op::EbSample`'s optional

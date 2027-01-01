@@ -289,40 +289,36 @@ replayed_kernels! {
     attnvec_dyn_q8kv_hd64_replays_in_the_second_pass: "attnvec_dyn_q8kv_hd64", DType::Q8_0, 64, LIVE_IN_THE_SECOND_PASS;
 }
 
-/// Record the split-KV `hd = 256` decode tape at `pos = 0` (where 7 of the 8 splits are empty) and
-/// replay it across block boundaries (`pos = 0, 31, 32, 300`), verifying both the split and reduce
-/// kernels dispatch on record, replay on later steps, and match the CPU reference within `1.5e-4`.
-#[test]
-#[ignore = "requires a Metal GPU"]
-fn attnvec_dyn_split_f16kv_hd256_replays_at_the_live_position() {
+fn run_attnvec_dyn_split_hd256_replay(
+    test: &str,
+    cap_rows: usize,
+    mask: AttnMask,
+    replay_positions: &[usize],
+    seed: u64,
+) {
     let be = MetalBackend::new().expect("metal backend");
     let split_kern = "attnvec_dyn_split_f16kv_hd256";
     let reduce_kern = "attnvec_split_reduce_f32";
     if let Err(why) = be.kernel_fits(split_kern, 256) {
-        infr_testkit::not_exercised(
-            "attnvec_dyn_split_f16kv_hd256_replays_at_the_live_position",
-            &why,
-        );
+        infr_testkit::not_exercised(test, &why);
         return;
     }
     if let Err(why) = be.kernel_fits(reduce_kern, 32) {
-        infr_testkit::not_exercised(
-            "attnvec_dyn_split_f16kv_hd256_replays_at_the_live_position",
-            &why,
-        );
+        infr_testkit::not_exercised(test, &why);
         return;
     }
     let hd = 256usize;
     let nh = 4usize;
     let nkv = 1usize;
-    let max_pos = 300usize;
-    let cap_rows = 320usize;
     let len = cap_rows * nkv * hd;
-    let rope_x = rand_f32(hd, 1101);
+    let rope_x = rand_f32(hd, seed);
     let rope_w = vec![1.0f32; hd];
-    let q: Vec<f32> = rand_f32(nh * hd, 1102).iter().map(|x| 3.0 * x).collect();
-    let k = rand_f32(len, 1103);
-    let v = rand_f32(len, 1104);
+    let q: Vec<f32> = rand_f32(nh * hd, seed + 1)
+        .iter()
+        .map(|x| 3.0 * x)
+        .collect();
+    let k = rand_f32(len, seed + 2);
+    let v = rand_f32(len, seed + 3);
     let k_bytes = f16_bytes(&k);
     let v_bytes = f16_bytes(&v);
 
@@ -363,7 +359,7 @@ fn attnvec_dyn_split_f16kv_hd256_replays_at_the_live_position() {
             n_kv: nkv as u32,
             head_dim: hd as u32,
             scale: 1.0 / (hd as f32).sqrt(),
-            mask: AttnMask::Causal,
+            mask,
             pos: pos as u32,
             sinks: None,
             key_bias: None,
@@ -400,7 +396,7 @@ fn attnvec_dyn_split_f16kv_hd256_replays_at_the_live_position() {
     let mut worst = 0.0f32;
     let mut first_fail: Option<String> = None;
     be.observe_dispatches(true);
-    for (idx, pos) in [0usize, 0, 31, 32, max_pos].into_iter().enumerate() {
+    for (idx, &pos) in replay_positions.iter().enumerate() {
         be.upload(mb_p.as_ref(), &i32_bytes(&[pos as i32])).unwrap();
         be.execute(plan.as_ref(), &binds).unwrap();
         be.sync().unwrap();
@@ -444,19 +440,49 @@ fn attnvec_dyn_split_f16kv_hd256_replays_at_the_live_position() {
         if let Some((i, m)) = nonfinite {
             if first_fail.is_none() {
                 first_fail = Some(format!(
-                    "split-kv hd256 replay idx={idx} pos={pos} elem {i} is non-finite ({m})"
+                    "{test} idx={idx} pos={pos} elem {i} is non-finite ({m})"
                 ));
             }
         } else if case_worst > tol && first_fail.is_none() {
             let (i, w, m) = worst_elem;
             first_fail = Some(format!(
-                "split-kv hd256 replay idx={idx} pos={pos} worst elem {i}: cpu={w} metal={m} rel_err={case_worst:.6e} > {tol:.1e}"
+                "{test} idx={idx} pos={pos} worst elem {i}: cpu={w} metal={m} rel_err={case_worst:.6e} > {tol:.1e}"
             ));
         }
     }
     be.observe_dispatches(false);
-    eprintln!("attnvec_dyn_split_f16kv_hd256_replays max_err={worst:.6e}");
+    eprintln!("{test} max_err={worst:.6e}");
     if let Some(msg) = first_fail {
         panic!("{msg}");
     }
+}
+
+/// Record the split-KV `hd = 256` decode tape at `pos = 0` (where 7 of the 8 splits are empty) and
+/// replay it across block boundaries (`pos = 0, 31, 32, 300`), verifying both the split and reduce
+/// kernels dispatch on record, replay on later steps, and match the CPU reference within `1e-5`.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attnvec_dyn_split_f16kv_hd256_replays_at_the_live_position() {
+    run_attnvec_dyn_split_hd256_replay(
+        "attnvec_dyn_split_f16kv_hd256_replays_at_the_live_position",
+        320,
+        AttnMask::Causal,
+        &[0, 0, 31, 32, 300],
+        1101,
+    );
+}
+
+/// Record the split-KV `hd = 256` decode tape on a wrapped sliding-window ring (`window = 2048`,
+/// `cap_rows = 2048`) at `pos = 0` and replay across the wrap boundary (`pos = 2047, 2048, 2500`),
+/// pinning the dynamic `kvl = abs + 1` and `attn_kv_row` path against the CPU reference.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attnvec_dyn_split_f16kv_hd256_replays_on_wrapped_ring() {
+    run_attnvec_dyn_split_hd256_replay(
+        "attnvec_dyn_split_f16kv_hd256_replays_on_wrapped_ring",
+        2048,
+        AttnMask::SlidingWindow(2048),
+        &[0, 2047, 2048, 2500],
+        1120,
+    );
 }

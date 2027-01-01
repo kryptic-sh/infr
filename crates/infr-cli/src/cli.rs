@@ -740,6 +740,14 @@ pub enum Cmd {
         /// restore time at depth, so that both tools' reps start on a card equally idle.
         #[arg(long, value_name = "MS", default_value_t = 0.0)]
         rep_pause_ms: f64,
+        /// Also measure the MTP self-speculative decode arm alongside the baseline (`mtp<n>` line;
+        /// `mtp_ts`, `mtp_ratio`, `alpha`, ... in `--json`). Needs a dense qwen35 model whose MTP
+        /// head infr can load (`nextn_predict_layers == 1`, not `prism.hadamard`), `-n > 0`, no
+        /// `--pg`, and one Vulkan or Metal device. `llama-bench` has no MTP option at all —
+        /// llama.cpp's MTP is `llama-cli --spec-type draft-mtp` — so plain `infr bench` matches
+        /// `llama-bench`: it never loads an MTP head, and this flag is infr's own extra arm.
+        #[arg(long)]
+        mtp: bool,
         /// Shared device/config flags: `--dev` (Vulkan/metal/cpu), `-u`/`--ubatch`, `-t`/`--threads`
         /// (`--ctx` is accepted too; it just sets INFR_CTX).
         #[command(flatten)]

@@ -434,6 +434,71 @@ is staged over contiguous sub-blocks summed in index order so the draw stays
 deterministic. Measurements and the rest of the slice are in
 [`../plan/diffusion-gemma-beyond-vulkan.md`](../plan/diffusion-gemma-beyond-vulkan.md).
 
+## DiffusionGemma canvas step kernel (`dg_canvas_step`)
+
+`Backend::canvas_step` runs one entropy-bound canvas step's acceptance, renoise
+choice, canvas update and adaptive stop test in a 256-thread workgroup
+(`dg_canvas_step.comp`, `Backend::device_canvas_step(rows)` gating it): the loop
+it serves is `infr_core::eb_step`'s, and `infr_core::eb_step::canvas_step` is
+the reference the host loop and the CPU backend run. The arithmetic is the
+reference's exactly:
+
+- the entropy order is Rust's `total_cmp` order with ties by ascending position:
+  the f32 bit pattern maps to an ascending u32 key (`~bits` when the sign bit is
+  set, else `bits | 0x8000_0000`), which puts `-NaN < -inf < … < +inf < +NaN` in
+  ascending order as the reference's sort does, and a bitonic sort over the
+  `(key, position)` pairs in shared memory reproduces a stable sort's order;
+- the cumulative bound sums in **f64**, the host's own operation sequence:
+  `cum = cum + double(e)`, then `(cum - double(e)) <= double(bound)`, stopping
+  at the first rejection. `cum <= bound` would differ by up to an ulp, which is
+  why the kernel needs `shaderFloat64` (the device feature is enabled at device
+  creation when present, and a device without it keeps the host step). A NaN or
+  infinite entropy and a NaN or infinite bound follow the host's ordered
+  comparison — a non-finite entropy stops the scan, a NaN or `-inf` bound admits
+  nothing, a `+inf` bound admits every finite entropy — and the kernel tests
+  those f32 inputs directly, because RADV answers a comparison of a NaN `double`
+  true ([`known-issues`](../known-issues.md), "RADV accepts a NaN in an ordered
+  double comparison");
+- the mean entropy sums in f32 in index order and divides by the row count, so
+  the confidence test is the host's bit for bit;
+- `stable` compares the whole argmax canvas with the previous step's (only once
+  a previous step exists in the block), `held` counts consecutive stable steps,
+  and the block stops when `held >= stability_threshold` and the mean entropy is
+  below the confidence threshold.
+
+The kernel is subgroup-free (`local_size_x = 256`, class C5b) and takes a canvas
+of up to `infr_core::eb_step::MAX_ROWS` (256) rows, one per thread; it is
+dispatched as its own submit right after the step's forward, one dispatch per
+step, so the step's logits still never leave the device.
+
+The buffers a step writes are a ping-pong pair per field (`SeamKv::eb_bufs`):
+`argmax[step % 2]`, `accepted[step % 2]`, `state[step % 2]` (the `[STATE_WORDS]`
+f32 words a driver reads back) and the next canvas's ids in
+`canvas[1 - step % 2]`, which the next step's `Op::EmbedGather` reads. That is
+what lets the driver enqueue step `s + 1` before it reads step `s`'s stop flag:
+the speculative step overwrites nothing the unread state or the host's readback
+needs, and on a stop its draws are taken back from the snapshotted generator
+(`Rng::restore`) along with the ping slot and sampler statistics its forward
+moved, so `DeviceBlockResult::rng_state` carries only the executed steps' draws.
+
+The driver's per-step readback — the `[STATE_WORDS]` state words and the argmax
+canvas from the host-mapped buffers, plus the accepted mask where a renderer
+hook is attached — happens in `denoise_block_on_device` after `denoise_forward`
+returns, so `INFR_PROF_STAGES`'s `dl` stage (and its `total`) leaves it out: the
+bench reads `dl 0.000 s` for the device path while those two or three small
+mapped reads still run every step. The per-step wall time and the op profile's
+whole-step device total bracket it.
+
+`Backend::device_canvas_step` answers `false` on Metal (no f64 arithmetic) and
+the session keeps the host step, which is the same reference; the multi-GPU
+Vulkan wrappers do not forward the hook and fall back to the host loop the same
+way. The gate is `runner::device_step_loop`, and it also requires the
+experimental `kernels.exp_device_step_loop` (`INFR_EXP_DEVICE_STEP_LOOP`), **off
+by default**: measured ~0 on the full-schedule bench and a wasted speculative
+step on each block that stops early (−9.6% decode on a 7-step block), so the
+default path keeps the host loop
+([`plan`](../plan/diffusion-gemma-beyond-vulkan.md), S9).
+
 ## Experimental sparse self-conditioning (`exp_sparse_sc`)
 
 `Op::ExpSparseSoft` (`exp_sparse_sc.comp`, the experimental

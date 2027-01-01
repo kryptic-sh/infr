@@ -684,3 +684,21 @@ fn a_stop_starts_no_further_mtp_process_and_keeps_no_cut_one() {
     assert!(mb.infr_mtp(&[]).unwrap_err().is::<Stopped>());
     assert_eq!(ran(&infr), "", "infr was not started");
 }
+
+/// `infr compare`'s MTP arm asks `infr bench` for `--mtp` explicitly: plain `infr bench` matches
+/// `llama-bench` and never loads an MTP head, so without the flag the child would report no
+/// `mtp_ts` at all.
+#[cfg(unix)]
+#[test]
+fn the_infr_mtp_arm_asks_bench_for_mtp() {
+    use super::runner::BenchRunner;
+    use super::standard::tests::stubs::Stub;
+    let stub = Stub::new("echo \"$@\" > \"$(dirname \"$0\")/args\"\necho '[{\"mtp_ts\": 5}]'");
+    let mb = bench_harness(stub.exe.clone(), Vec::new());
+    assert_eq!(mb.run_infr_mtp(128).expect("the stub's mtp_ts"), 5.0);
+    let recorded = std::fs::read_to_string(stub.dir.join("args")).expect("recorded args");
+    let args: Vec<&str> = recorded.split_whitespace().collect();
+    for want in ["bench", "--mtp", "-p", "0", "-n", "128", "--json"] {
+        assert!(args.contains(&want), "{want} missing from {args:?}");
+    }
+}

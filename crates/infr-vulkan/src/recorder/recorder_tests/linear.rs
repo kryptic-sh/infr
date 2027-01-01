@@ -431,7 +431,7 @@ fn expert_gemv_entries_refuse_each_short_binding() {
 /// The row-tile int8 GEMV (`native_mmv_mrow.comp`'s `-DROW_TILES`) writes the same bits from a grid
 /// `dispatch_wide` split in two dimensions as from the flat one, every row of the output, and
 /// nothing past it: at whole row tiles and a short last one, and at an odd output count, whose last
-/// workgroup of each tile has one output.
+/// workgroup of each tile has one output. The two-code twin (`-DACT_LO`) is held to the same.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn row_tiles_gemv_split_grid_matches_unsplit() {
@@ -473,22 +473,29 @@ fn row_tiles_gemv_split_grid_matches_unsplit() {
         );
         // Q8_0 has no minimum term, so the block sums do not enter.
         let sact = up(&vec![0u8; m * NBLK * 2], BufferUsage::Activations);
-        let run = |split: Option<u32>| {
+        let run = |two_codes: bool, split: Option<u32>| {
             let y = up(
                 bytemuck::cast_slice(&vec![sentinel; m * out_f + GUARD]),
                 BufferUsage::Activations,
             );
             let (n_split, _) = record_counting_grids(&be, split, |rec| {
-                rec.linear_mmv_mrow_chunked_at(
+                // Any codes do as second codes here: the first ones again.
+                let codes = if two_codes {
+                    RowTileCodes::Two { qlo: qa.as_ref() }
+                } else {
+                    RowTileCodes::One {
+                        sact: sact.as_ref(),
+                    }
+                };
+                rec.linear_mmv_mrow_row_tiles_at(
                     DType::Q8_0,
+                    codes,
                     w.device_addr().unwrap(),
                     0,
                     qa.as_ref(),
                     dact.as_ref(),
-                    sact.as_ref(),
                     y.as_ref(),
                     m,
-                    16,
                     IN_F,
                     out_f,
                 );
@@ -510,9 +517,17 @@ fn row_tiles_gemv_split_grid_matches_unsplit() {
             );
             body.to_vec()
         };
+        let [one, two] = [false, true].map(|two_codes| {
+            let flat = run(two_codes, None);
+            assert!(
+                flat == run(two_codes, Some(SPLIT_AT)),
+                "m={m} out_f={out_f} two_codes={two_codes}: the split grid wrote different bits"
+            );
+            flat
+        });
         assert!(
-            run(None) == run(Some(SPLIT_AT)),
-            "m={m} out_f={out_f}: the split grid wrote different bits"
+            one != two,
+            "m={m} out_f={out_f}: the second codes add nothing"
         );
     }
 }

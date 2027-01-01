@@ -3,6 +3,15 @@
 
 use super::*;
 
+/// The activation codes a row-tile dispatch reads beside the first codes and their scale.
+#[derive(Clone, Copy)]
+pub enum RowTileCodes<'a> {
+    /// One code per activation (`quant_q8`), with its block sums.
+    One { sact: &'a dyn Buffer },
+    /// Two (`quant_q8_lo`): the second codes.
+    Two { qlo: &'a dyn Buffer },
+}
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<'a> Recorder<'a> {
     /// `-DSTREAMED` twin of [`Self::linear_mmv`] (slice A2 build-variant: see
@@ -88,6 +97,65 @@ impl<'a> Recorder<'a> {
         );
     }
 
+    /// The row-tile build of a format that has one, one dispatch over all `m` rows, on the codes
+    /// `codes` names (`kernels::native_mmv_mrow_row_tiles_spv` for one, `_lo_spv` for two).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub(crate) fn linear_mmv_mrow_row_tiles_at(
+        &self,
+        dtype: infr_core::DType,
+        codes: RowTileCodes<'_>,
+        arena_addr: u64,
+        w_base: usize,
+        qa: &dyn Buffer,
+        dact: &dyn Buffer,
+        y: &dyn Buffer,
+        m: usize,
+        in_f: usize,
+        out_f: usize,
+    ) {
+        let (build, third) = match codes {
+            RowTileCodes::One { sact } => {
+                (crate::kernels::native_mmv_mrow_row_tiles_spv(dtype), sact)
+            }
+            RowTileCodes::Two { qlo } => {
+                (crate::kernels::native_mmv_mrow_row_tiles_lo_spv(dtype), qlo)
+            }
+        };
+        let (name, spv) =
+            build.expect("linear_mmv_mrow_row_tiles_at: dtype gated by its row-tile build");
+        if !self.native_k_fits("linear_mmv_mrow_row_tiles_at", in_f) {
+            return;
+        }
+        self.label_gemv("mmvr_row_tiles", m, in_f, out_f);
+        self.be.note_linear_tier(crate::LinearTierEvent::MrowInt8);
+        let k = self.be.kernel_params(name, spv, 5, 24, self.wg64_params());
+        let mut push = [0u8; 24];
+        push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(out_f as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
+        let bufs = [
+            Self::vkb(qa),
+            Self::vkb(qa),
+            Self::vkb(dact),
+            Self::vkb(third),
+            Self::vkb(y),
+        ];
+        match codes {
+            RowTileCodes::One { .. } => self.math_in(om::int8(Q8_PLAIN), |reading| {
+                mmv_mrow_declared(reading, dtype, 2)
+            }),
+            RowTileCodes::Two { .. } => self.math(om::int8(Q8_TWO_CODE)),
+        }
+        let groups = m.div_ceil(MMV_MROW_M16_ROWS) * out_f.div_ceil(2);
+        self.dispatch_wide(k, &bufs, 1, &push, groups as u32);
+    }
+
     /// [`Self::linear_mmv_mrow_at`] over `m` quantized rows, for a batch longer than the m16 band's
     /// rows (`MROW_BANDS`). A format with a row-tile build
     /// (`kernels::native_mmv_mrow_row_tiles_spv`) takes one dispatch, each row summed as
@@ -121,32 +189,19 @@ impl<'a> Recorder<'a> {
             "the chunks' first dispatch must run unsuppressed to order after its producers, and \
              turning suppression off afterwards would end a caller's batch early"
         );
-        if let Some((name, spv)) = crate::kernels::native_mmv_mrow_row_tiles_spv(dtype) {
-            if !self.native_k_fits("linear_mmv_mrow_chunked_at", in_f) {
-                return;
-            }
-            self.label_gemv("mmvr_row_tiles", m, in_f, out_f);
-            self.be.note_linear_tier(crate::LinearTierEvent::MrowInt8);
-            let k = self.be.kernel_params(name, spv, 5, 24, self.wg64_params());
-            let mut push = [0u8; 24];
-            push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
-            push[4..8].copy_from_slice(&(in_f as u32).to_ne_bytes());
-            push[8..12].copy_from_slice(&(out_f as u32).to_ne_bytes());
-            push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
-            push[16..20].copy_from_slice(&(arena_addr as u32).to_ne_bytes());
-            push[20..24].copy_from_slice(&((arena_addr >> 32) as u32).to_ne_bytes());
-            let bufs = [
-                Self::vkb(qa),
-                Self::vkb(qa),
-                Self::vkb(dact),
-                Self::vkb(sact),
-                Self::vkb(y),
-            ];
-            self.math_in(om::int8(Q8_PLAIN), |reading| {
-                mmv_mrow_declared(reading, dtype, 2)
-            });
-            let groups = m.div_ceil(MMV_MROW_M16_ROWS) * out_f.div_ceil(2);
-            self.dispatch_wide(k, &bufs, 1, &push, groups as u32);
+        if crate::kernels::native_mmv_mrow_row_tiles_spv(dtype).is_some() {
+            self.linear_mmv_mrow_row_tiles_at(
+                dtype,
+                RowTileCodes::One { sact },
+                arena_addr,
+                w_base,
+                qa,
+                dact,
+                y,
+                m,
+                in_f,
+                out_f,
+            );
             return;
         }
         for (i, (row0, rows)) in row_chunks(m, chunk).enumerate() {

@@ -978,6 +978,108 @@ fn a_wide_multi_row_norm_fuses_q8_from_the_row_limit() {
     }
 }
 
+/// Two untiled Q8_0 `Linear`s on one activation (Qwen3.5's `ssm_alpha` and `ssm_beta`) quantize it
+/// once, in the norm before them where there is one, on one code and on two; and the scratch the
+/// planner set aside is the scratch the lowering asks for. A mismatch of tags or sizes between the
+/// plan, the norm's fusion and the route would leave the output right and only cost a second
+/// quantizer pass or memory outside the arena, so no output test shows it.
+#[test]
+#[ignore = "requires a Vulkan GPU with an accelerated int8 dot"]
+fn untiled_linears_on_one_activation_share_its_codes() {
+    let _reset = ResetArenaHooks;
+    const DIM: usize = 1024;
+    const OUT_F: usize = 16;
+    const M: usize = 33;
+    let wq_bytes = quant_blocks::q8_0(&patterned(OUT_F * DIM, 41));
+
+    for (lo, with_norm) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut cfg = crate::test_config();
+        let tune = &mut cfg.kernels.vulkan.tune;
+        tune.pin("mmv_mrow.min_elems", "0");
+        tune.pin("mmv_mrow.min_m", "2");
+        tune.pin("mmv_mrow.max_m", "16");
+        tune.pin("gemm.kq_fma", "false");
+        tune.pin("mmv_mrow.untiled_int8", "true");
+        tune.pin("gemm.mmq_lo", if lo { "true" } else { "false" });
+        tune.pin("rmsnorm.fuse_q8", "true");
+        let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg)))
+        else {
+            return;
+        };
+        if !be_.caps().i8_dot {
+            infr_testkit::note_skip(&"device lacks accelerated int8 dot");
+            return;
+        }
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![M, DIM], DType::F32));
+        let w_norm = g.weight(TensorDesc::new(vec![DIM], DType::F32));
+        let act = if with_norm {
+            let norm = g.internal(TensorDesc::new(vec![M, DIM], DType::F32));
+            g.push(Op::RmsNorm {
+                x,
+                weight: w_norm,
+                dst: norm,
+                rows: M as u32,
+                dim: DIM as u32,
+                eps: 1e-5,
+            });
+            norm
+        } else {
+            x
+        };
+        let linears = [(); 2].map(|()| {
+            let w = g.weight(TensorDesc::new(vec![OUT_F, DIM], DType::Q8_0));
+            let out = g.output(TensorDesc::new(vec![M, OUT_F], DType::F32));
+            g.push(Op::Linear {
+                x: act,
+                weight: w,
+                dst: out,
+                m: M as u32,
+                in_f: DIM as u32,
+                out_f: OUT_F as u32,
+                w_off: 0,
+            });
+            (w, out)
+        });
+
+        let plan = be_.compile(&g).expect("compile");
+        let bx = upload_f32(&be_, &patterned(M * DIM, 51), BufferUsage::Activations);
+        let bwn = upload_f32(&be_, &patterned(DIM, 53), BufferUsage::Weights);
+        let bwq = upload_bytes(&be_, &wq_bytes, BufferUsage::Weights);
+        let outs = linears.map(|_| {
+            be_.alloc(M * OUT_F * 4, BufferUsage::Activations)
+                .expect("alloc out")
+        });
+        let mut b = Bindings::new();
+        b.bind(x, bx.as_ref());
+        b.bind(w_norm, bwn.as_ref());
+        for ((w, out), buf) in linears.iter().zip(&outs) {
+            b.bind(*w, bwq.as_ref());
+            b.bind(*out, buf.as_ref());
+        }
+        TEST_ACT_ARENA_LAST_SCRATCH_STATS.with(|c| c.set(None));
+        let ((), grids) = crate::recorder::capture_test_grids(|| {
+            be_.execute(plan.as_ref(), &b).expect("execute");
+        });
+        let kernels: Vec<&str> = grids.iter().map(|&(name, _)| name).collect();
+        let (quantizer, gemv) = match (with_norm, lo) {
+            (false, false) => ("quant_q8", "native_mmv_mrow_q8_0_m16_rt"),
+            (false, true) => ("quant_q8_lo", "native_mmv_mrow_q8_0_m16_rt_lo"),
+            (true, false) => ("rmsnorm_q8", "native_mmv_mrow_q8_0_m16_rt"),
+            (true, true) => ("rmsnorm_q8_lo", "native_mmv_mrow_q8_0_m16_rt_lo"),
+        };
+        assert_eq!(kernels, [quantizer, gemv, gemv]);
+        let (hits, fallback) = TEST_ACT_ARENA_LAST_SCRATCH_STATS
+            .with(std::cell::Cell::get)
+            .expect("scratch stats recorded");
+        assert!(hits > 0, "{kernels:?}: no scratch served from the arena");
+        assert_eq!(
+            fallback, 0,
+            "{kernels:?}: the planner and the lowering disagree"
+        );
+    }
+}
+
 /// `Op::DeltaNet -> Op::Linear(Q4_K)` plans both DeltaNet's op-local scratch and the fused Q8
 /// triplet (`mmv_*` / `mmvr_*`) spanning op 0 through op 1 across decode (`Serial`), `Seq`, and
 /// `ChunkedSplit` (including non-coopmat odd `kd`), and declines Q8 fusion when `vd % 32 != 0`

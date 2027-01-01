@@ -755,8 +755,10 @@ per activation (~16-bit activation precision at the cost of a second int8 dot).
 Formats with a `-DACT_LO` build read both codes in one dispatch; seven formats
 without a fused `native_gemm_mmq_lo_spv` build (`Q2_K`, `Q3_K`, `IQ4_NL`,
 `IQ2_S`, `IQ3_S`, `MXFP4`, `NVFP4`) run the GEMM twice (`Q4_0` and `IQ4_XS` now
-have fused builds). Cooperative-matrix devices, decode GEMVs, and routed-expert
-GEMMs do not read it.
+have fused builds). Under `@q8_0` a Q8_0 `Linear` that `mmv_mrow.untiled_int8`
+sends to the int8 multi-row GEMV takes two codes as well ([`gemv.md`](gemv.md)).
+Cooperative-matrix devices, decode GEMVs, and routed-expert GEMMs do not read
+it.
 
 **Arc A750 measurements (Mesa ANV 26.3.3, 2026-12-27 to 2026-12-28):** comparing
 previous defaults `A` (`64c810e43`, `dp4a_kq=true`, `mmq_wide=off`,

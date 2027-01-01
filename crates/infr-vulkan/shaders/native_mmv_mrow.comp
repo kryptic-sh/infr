@@ -70,7 +70,11 @@ layout(binding = 0) readonly buffer ABuf { float a[]; }; // [m, k]
 #else
 layout(binding = 1) readonly buffer QA { uvec4 qa4[]; };        // int8 activations [m, in_f/16]
 layout(binding = 2) readonly buffer DA { float16_t dact[]; };   // per-block scale [m, nblk]
+#ifdef ACT_LO
+layout(binding = 3) readonly buffer QL { uvec4 qlo4[]; };       // second int8 codes [m, in_f/16]
+#else
 layout(binding = 3) readonly buffer SA { int16_t sact[]; };   // per-block Σq [m, nblk]
+#endif
 #endif
 #ifdef USE_RES
 #ifdef FUSE_QUANT
@@ -105,7 +109,19 @@ const uint MR = uint(MRV);
 #endif
 #define NROWS nrows
 #define ROW(r) (row0 + (r))
+// -DACT_LO (`gemm.mmq_lo`): a second code per activation (quant_q8.comp's `-DLO`), dotted against
+// the same weight words and added in steps of the first code's scale / QUANT_Q8_LO_DIV. It takes
+// the block sums' binding, so only a format without a min term can have it.
+#ifdef ACT_LO
+#ifndef FMT_Q8_0
+#error "native_mmv_mrow (-DACT_LO): Q8_0 only, a min term would need the second codes' sum"
+#endif
+#include "quant_lo.glsl"
+#endif
 #else
+#ifdef ACT_LO
+#error "native_mmv_mrow (-DACT_LO): row-tile builds only"
+#endif
 #define NROWS pc.rows
 #define ROW(r) (r)
 #endif
@@ -1310,6 +1326,10 @@ void main() {
     float acc0[MR];
     float acc1[MR];
     for (uint r = 0u; r < MR; r++) { acc0[r] = 0.0; acc1[r] = 0.0; }
+#ifdef ACT_LO
+    // The second code's step over the first's, divided once here rather than per block.
+    float lo_step = exact_div(1.0, QUANT_Q8_LO_DIV);
+#endif
     for (uint s = t; s < nsub; s += P_WG_X) {
 #ifdef FMT_Q2K
         uint qp0[8]; float dl00; float ml00; float dl10; float ml10;
@@ -1344,7 +1364,20 @@ void main() {
                     dp0 += dotPacked4x8EXT(int(qp0[j]), aw[j]);
                     if (has1) { dp1 += dotPacked4x8EXT(int(qp1[j]), aw[j]); }
                 }
-#ifdef ARM_NO_MIN
+#ifdef ACT_LO
+                uvec4 al0 = qlo4[qb];
+                uvec4 al1 = qlo4[qb + 1u];
+                int lw[8] = int[8](int(al0.x), int(al0.y), int(al0.z), int(al0.w),
+                                   int(al1.x), int(al1.y), int(al1.z), int(al1.w));
+                int lo0 = 0; int lo1 = 0;
+                for (uint j = 0u; j < 8u; j++) {
+                    lo0 += dotPacked4x8EXT(int(qp0[j]), lw[j]);
+                    if (has1) { lo1 += dotPacked4x8EXT(int(qp1[j]), lw[j]); }
+                }
+                float dl = da * lo_step;
+                acc0[r] += a0 * da * float(dp0) + a0 * dl * float(lo0);
+                if (has1) { acc1[r] += a1 * da * float(dp1) + a1 * dl * float(lo1); }
+#elif defined(ARM_NO_MIN)
                 acc0[r] += a0 * da * float(dp0);
                 if (has1) { acc1[r] += a1 * da * float(dp1); }
 #else

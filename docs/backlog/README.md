@@ -268,6 +268,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [The Intel ANV rows match every integrated Xe1 GPU](xe1-rows-match-all-xe1.md)
 - [Discrete Xe1: two int8 codes cost a third of the prefill speed](xe1-two-code-prefill-cost.md)
   (#208)
+- [Integrated Xe1 runs Qwen3.5's untiled int8 `Linear`s on a build nobody has measured there](xe1-untiled-int8-two-codes.md)
 
 ## CPU
 

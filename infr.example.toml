@@ -529,7 +529,8 @@ replay = true # false records no decode replay tape
 # Non-coopmat dp4a K-quant prefill GEMM row floor (`m > dp4a_kq_min_rows`, 1..=4096).
 # "gemm.dp4a_kq_min_rows" = 64
 # Whether the non-coopmat tier's int8 prefill GEMMs of a weight format run on two
-# int8 codes per activation (`-DACT_LO`). Unqualified ("gemm.mmq_lo") sets all 18
+# int8 codes per activation (`-DACT_LO`), and with them the Q8_0 Linears that
+# mmv_mrow.untiled_int8 sends to the int8 multi-row GEMV. Unqualified ("gemm.mmq_lo") sets all 18
 # MMQ_DTYPES formats. Default: false everywhere (integrated Intel Xe1 under Mesa
 # ANV sets true via intel-xe-lp-anv-integrated-mmq-lo and disables @q2_0/@pq2_0
 # via intel-xe-lp-anv-integrated-mmq-lo-q2-off; discrete Intel Xe1 under Mesa ANV

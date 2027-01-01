@@ -691,7 +691,8 @@ pub(super) const PARAMS: &[Param] = &[
         doc: "a Linear past the multi-row bands (more rows than mmv_mrow.max_m) whose shape the \
               tiled GEMMs cannot take (out_f not a multiple of 64) runs the int8 multi-row GEMV \
               (Q8_0 in one dispatch, other formats in row chunks), so an int8 prefill has no \
-              Linear on the f32 per-row GEMV; off keeps that GEMV",
+              Linear on the f32 per-row GEMV; off keeps that GEMV. With gemm.mmq_lo on for Q8_0, \
+              a Q8_0 one runs on two activation codes",
         rule: "false; true on integrated Intel Xe1 under Mesa ANV (its table.toml row), the \
                device class it was measured on; the NVIDIA MX550 row is held for an accuracy \
                margin; off elsewhere: unmeasured on the other non-coopmat devices (Raphael's \

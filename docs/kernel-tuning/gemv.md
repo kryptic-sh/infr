@@ -738,14 +738,18 @@ as Qwen3.5's `ssm_alpha` and `ssm_beta`, `out_f = 16`, not a multiple of 64).
 On, rows past `mmv_mrow.max_m` go through the int8 multi-row GEMV after the same
 `quant_q8` activation pass. A Q8_0 weight takes one dispatch for all rows, the
 row-tile build `native_mmv_mrow_q8_0_m16_rt`, whose workgroups each serve 16 of
-them; the other formats go in chunks of `mmv_mrow.max_m` rows (the last chunk
-the remainder, whatever `mmv_mrow.min_m` says), one dispatch each. Either way a
-chunk's activation, scale and output offsets must be a multiple of 256 bytes,
-and a shape that misses that keeps the per-row f32 GEMV. The fp32 K-quant tile's
-demotion (`gemm.kq_fma`) takes this route off together with the in-band int8
-GEMV. On a cooperative-matrix device it swaps an f32 `Linear` for an int8 one
-inside a phase that stays f16-operand mixed, so it buys no consistency there and
-is unmeasured.
+them. Where `gemm.mmq_lo` is on for Q8_0, as on Xe1 under ANV, it takes two
+activation codes like the phase's tiled GEMMs, both in that one dispatch
+(`native_mmv_mrow_q8_0_m16_rt_lo`): with one code these Linears were the
+coarsest step of a two-code prefill (below). The other formats run on one code
+in chunks of `mmv_mrow.max_m` rows (the last chunk the remainder, whatever
+`mmv_mrow.min_m` says), one dispatch each. Either way a chunk's activation,
+scale and output offsets must be a multiple of 256 bytes, and a shape that
+misses that keeps the per-row f32 GEMV. The fp32 K-quant tile's demotion
+(`gemm.kq_fma`) takes this route off together with the in-band int8 GEMV. On a
+cooperative-matrix device it swaps an f32 `Linear` for an int8 one inside a
+phase that stays f16-operand mixed, so it buys no consistency there and is
+unmeasured.
 
 Speed A/Bs are on the device pages
 [`perf/devices/xe1-anv.md`](../perf/devices/xe1-anv.md) and

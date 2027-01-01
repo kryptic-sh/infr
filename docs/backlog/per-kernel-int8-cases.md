@@ -13,10 +13,11 @@ them that state an order are held bit for bit by
   GEMM's Q2_0, Q2_K, Q3_K, Q4_1, Q5_K and IQ4 builds. Their decomposition
   mirrors stay (`kq_gemm_tests.rs`, `mmv_mrow_legacy_formats.rs`,
   `mmv_mw_parity.rs`).
-- Builds: the GEMV's 16-row (`_m16`), residual (`_res`), fused-quantizer
-  (`_fuseq`) and non-packed Q4_K four-output builds (the one-row `_m1` builds
-  have their cases), the expert GEMVs (`native_mmv_id_*`), `native_mmv_mw_*` and
-  `native_mmv_q*`; `mmq`'s expert (`_xp`), split two-code (`_lo`, including
+- Builds: the GEMV's 16-row (`_m16`), row-tile (`_m16_rt` and its two-code twin
+  `_m16_rt_lo`), residual (`_res`), fused-quantizer (`_fuseq`) and non-packed
+  Q4_K four-output builds (the one-row `_m1` builds have their cases), the
+  expert GEMVs (`native_mmv_id_*`), `native_mmv_mw_*` and `native_mmv_q*`;
+  `mmq`'s expert (`_xp`), split two-code (`_lo`, including
   `native_gemm_mmq_q4_0_lo` and `native_gemm_mmq_iq4_xs_lo`; the joint
   `_lo_joint` builds have the `int8_mmq_joint` case), wide (but for its joint
   builds) and bound-weight (`native_gemm_mmq_q4k`, `native_gemm_mmq_q6k`)

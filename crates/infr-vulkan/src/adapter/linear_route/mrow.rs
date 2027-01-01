@@ -100,6 +100,16 @@ pub(in crate::adapter) fn moe_verify_keep_float(
         && m <= MROW_BANDS[MROW16_BAND].max_m
 }
 
+/// Whether an untiled int8 `Linear` ([`untiled_int8_chunk`]) of weight `dt` runs on two activation
+/// codes, as the tiled GEMMs of its phase do under `gemm.mmq_lo`: with one, it would be the
+/// coarsest step of a two-code prefill. Only a format with a two-code row-tile build can.
+pub(in crate::adapter) fn untiled_int8_two_code(
+    t: &crate::tuning::Tuning,
+    dt: infr_core::DType,
+) -> bool {
+    t.gemm_mmq_lo(dt) && crate::kernels::native_mmv_mrow_row_tiles_lo_spv(dt).is_some()
+}
+
 /// The chunk of rows in which the int8 multi-row GEMV serves a `dt` `Linear` of `m` rows the
 /// tiled tier cannot take and the multi-row bands stop short of (`m` past the band maximum), or
 /// `None` to leave it on the per-row f32 dequant GEMV. Only `out_f % 64 != 0` can take it:

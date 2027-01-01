@@ -18,6 +18,9 @@ pub(in crate::adapter) const Q8_TAGS_MMQ: (&str, &str, &str) = ("mmq_qa", "mmq_d
 /// Pool tags of the two-code activation second code `(qlo, slo)` for `gemm.mmq_lo`.
 pub(in crate::adapter) const Q8_LO_TAGS_MMQ: (&str, &str) = ("mmq_qlo", "mmq_slo");
 
+/// The same for an untiled `Linear` on two codes (`untiled_int8_two_code`).
+pub(in crate::adapter) const Q8_LO_TAGS_VERIFY: (&str, &str) = ("mmvr_qlo", "mmvr_slo");
+
 /// The pooled `quant_q8` outputs of one activation matrix, as pool keys.
 pub(in crate::adapter) struct Q8Act {
     pub(in crate::adapter) qa: ScratchKey,

@@ -3,11 +3,14 @@
 use super::coopmat_gemm::{cm8_gemm_ok, coopmat_gemm};
 use super::f32_prefill::mrow_tier_of;
 use super::float_cm8::float_cm8_ok;
-use super::mrow::{MrowArm, moe_verify_keep_float, mrow_arm, untiled_int8_chunk};
+use super::mrow::{
+    MrowArm, moe_verify_keep_float, mrow_arm, untiled_int8_chunk, untiled_int8_two_code,
+};
 use super::nc_gemm::{dp4a_kq_ok, nc_prefill_gemm};
 use super::nc_tier::{NcGemm, NcTier, gemm_route_caps, nc_gemm_choice};
 use super::q8::{
-    Q8_LO_TAGS_MMQ, Q8_TAGS_DECODE, Q8_TAGS_MMQ, Q8_TAGS_VERIFY, Q8Act, quant_q8_pooled,
+    Q8_LO_TAGS_MMQ, Q8_LO_TAGS_VERIFY, Q8_TAGS_DECODE, Q8_TAGS_MMQ, Q8_TAGS_VERIFY, Q8Act,
+    alloc_q8_lo_pooled, alloc_q8_pooled, quant_q8_pooled,
 };
 use super::*;
 
@@ -514,6 +517,49 @@ fn mrow_route(
     // prepass over all the rows (`untiled_int8_chunk`), not the per-row f32 GEMV, so a phase
     // without a cooperative matrix tier does not mix data types.
     if let Some(chunk) = untiled_int8_chunk(mrow_tier, graph, dt, m, in_f, out_f) {
+        if untiled_int8_two_code(be_.tuning(), dt) {
+            let q8 = alloc_q8_pooled(pool, be_, m, in_f, Q8_TAGS_VERIFY)?;
+            let (qlo, slo) = alloc_q8_lo_pooled(pool, be_, m, in_f, Q8_LO_TAGS_VERIFY)?;
+            let memo = MmvMemo::mmq(
+                *x,
+                m,
+                in_f,
+                "mmvr_lo",
+                q8.qa,
+                q8.dact,
+                q8.sact,
+                Some((qlo, slo)),
+            );
+            let (dact, sact) = (pool[&q8.dact].as_ref(), pool[&q8.sact].as_ref());
+            if !MmvMemo::can_reuse(memo_prev, memo) {
+                rec.quant_q8_lo(
+                    xb,
+                    pool[&q8.qa].as_ref(),
+                    dact,
+                    sact,
+                    pool[&qlo].as_ref(),
+                    pool[&slo].as_ref(),
+                    m,
+                    in_f,
+                );
+            }
+            *mmv_memo = Some(memo);
+            rec.linear_mmv_mrow_row_tiles_at(
+                dt,
+                crate::recorder::RowTileCodes::Two {
+                    qlo: pool[&qlo].as_ref(),
+                },
+                w.addr,
+                w_off,
+                pool[&q8.qa].as_ref(),
+                dact,
+                y,
+                m,
+                in_f,
+                out_f,
+            );
+            return Ok(true);
+        }
         let (q8, _) = quant_q8_pooled(
             rec,
             pool,
@@ -810,10 +856,11 @@ pub(in crate::adapter) fn linear_q8_consumer_for(
         });
     }
     if untiled_int8_chunk(mrow_tier, graph, dt, m, in_f, out_f).is_some() {
+        let lo = untiled_int8_two_code(tuning, dt);
         return Some(Q8Consumer {
             tags: Q8_TAGS_VERIFY,
-            lo_tags: None,
-            memo_tag: "mmvr",
+            lo_tags: lo.then_some(Q8_LO_TAGS_VERIFY),
+            memo_tag: if lo { "mmvr_lo" } else { "mmvr" },
             alloc_rows: m,
         });
     }

@@ -456,7 +456,8 @@ pub(super) const PARAMS: &[Param] = &[
         doc: "per weight format (MMQ_DTYPES), whether the non-coopmat tier's int8 prefill GEMMs \
               (mmq tiles, dp4a K-quant GEMM) run on two int8 codes per activation: a second code \
               for what the first leaves (quant_q8.comp's -DLO), about 16-bit activation precision \
-              for the cost of a second int8 dot",
+              for the cost of a second int8 dot; @q8_0 also covers the Q8_0 Linears that \
+              mmv_mrow.untiled_int8 sends to the int8 multi-row GEMV",
         rule: "false everywhere: one code is faster; a table row turns it on for a class that \
                needs it, where one code was measured outside gemma-3's Int8 row \
                (intel-xe-lp-anv-integrated-mmq-lo turns it on for integrated Intel Xe1 under Mesa \

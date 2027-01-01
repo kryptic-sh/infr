@@ -1564,6 +1564,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`prof.ops=true` no longer prints a `[prof:vulkan]` table per submit or slows
+  expert-parallel decode** — per-op rows fold into one process-wide collector
+  per backend and unit across every submit and print once at exit, instead of a
+  fresh table per finished segment (56,121 stderr lines and 4.8× slower decode
+  on a 2× Arc A770 EP world); the missing-stamp and dropped-timestamp warnings
+  fire once per run, and the per-segment timestamp readback stays (#245).
 - **`multi.expert_parallel_split = "auto"` no longer gives an integrated GPU a
   share of the experts when the discrete ranks cover them all** — when the
   discrete ranks' headroom fits every expert, the auto plan splits them across

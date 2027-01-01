@@ -1332,7 +1332,7 @@ kernel void attnflash2_canvas_f16kv_t(device const half*  q     [[buffer(0)]],
 // both `lo[no]` and `q_reg[hd/8]` in registers across the entire KV loop (eliminating threadgroup
 // `so` rescale/load/store and repeated `sq` loads), pairs Q*K^T score fragments, and separates
 // `ss` (scores) from `sp` (half softmax weights) so each KV step needs only two barriers.
-// Larger widths (`hd=128`, `hd=256`, `C=128`) stay on `attnflash2_body`'s threadgroup `so` path
+// Wider head dims (`hd=128`, `hd=256`) stay on `attnflash2_body`'s threadgroup `so` path
 // because keeping `lo[4..8]` live across Q*K^T and softmax triggers register-pressure and
 // occupancy cliffs on Apple9.
 template<uint hd, uint NSG, uint C>
@@ -1514,6 +1514,15 @@ template [[host_name("attnflash2_f16kv_hd256")]] kernel attnflash2_t attnflash2_
 typedef decltype(attnflash2_f16kv_t<128, 4, 128>) attnflash2_c128_t;
 template [[host_name("attnflash2_c128_f16kv_hd128")]]
 kernel attnflash2_c128_t attnflash2_f16kv_t<128, 4, 128>;
+// Deep wide-batch C=256 instantiations (cut barriers and rescale/so round-trips at deep KV):
+// hd=64: sq 1KB + ss 8KB + sp 4KB + sms/sscale 64B = 13.1KB shared, register-resident O + q_reg.
+typedef decltype(attnflash2_f16kv_rego_t<64, 4, 256>) attnflash2_c256_rego_t;
+template [[host_name("attnflash2_c256_f16kv_hd64")]]
+kernel attnflash2_c256_rego_t attnflash2_f16kv_rego_t<64, 4, 256>;
+// hd=128: sq 2KB + so 4KB + ss 8KB + sp 4KB = 18KB shared.
+typedef decltype(attnflash2_f16kv_t<128, 4, 256>) attnflash2_c256_t;
+template [[host_name("attnflash2_c256_f16kv_hd128")]]
+kernel attnflash2_c256_t attnflash2_f16kv_t<128, 4, 256>;
 // DiffusionGemma's hd=256 sliding-window canvas layers: the same shared memory as hd=256 above.
 typedef decltype(attnflash2_canvas_f16kv_t<256, 4, 64>) attnflash2_canvas_t;
 template [[host_name("attnflash2_canvas_f16kv_hd256")]]

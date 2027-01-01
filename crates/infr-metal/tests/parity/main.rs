@@ -15,6 +15,7 @@ use infr_testkit::lcg_bytes;
 use std::sync::Arc;
 
 mod attention;
+mod attention_c256;
 mod attention_decode_split;
 mod attention_gqa;
 mod attention_kv;

@@ -207,13 +207,22 @@ O(kv_len) chain:
   `hd=256`, `C=128`, and `attnflash2_canvas_f16kv_hd256`) keep O staged in
   threadgroup `so` (9, 15, 12, and 15 KiB shared memory respectively) because
   holding 4–8 O fragments live across QK^T and softmax hits
-  register-pressure/occupancy cliffs on M3 Pro. On wrapped sliding-window ring
-  caches (wide launches with `rows * n_head >= 256`) whose row capacity is a
-  multiple of the kernel's KV block (`C=64`, or `C=128` for
-  `attnflash2_c128_f16kv_hd128`) and at least the call's live key span
-  (`policy::flash_coop_ring_fits`), each block maps contiguously into the ring
-  at `ic % cap_rows` with logical positions retained for bounds, masks, the
-  interior check, and `nkeys`.
+  register-pressure/occupancy cliffs on M3 Pro. For deep wide-batch launches
+  (`rows >= 256`, `launch_wide`, and effective span
+  `min(pos + rows / 2, window)` of at least 4,096 at `hd=64` or 8,192 at
+  `hd=128`), `attnflash2_c256_f16kv_hd64`
+  (`attnflash2_f16kv_rego_t<64, 4, 256>`, 13.1 KiB shared) and
+  `attnflash2_c256_f16kv_hd128` (`attnflash2_f16kv_t<128, 4, 256>`, 18 KiB
+  shared) widen the KV block to `C=256` to cut barriers and `so`/rescale
+  round-trips (`C=256` on `hd=64` stays register-resident; `hd=256` stays at
+  `C=64`; requiring `rows >= 256` keeps shorter launches off the wider scalar
+  diagonal pass on unaligned contexts). On wrapped sliding-window ring caches
+  (wide launches with `rows * n_head >= 256`) whose row capacity is a multiple
+  of the kernel's KV block (`C=64`, `C=128` for `attnflash2_c128_f16kv_hd128`,
+  or `C=256` for `attnflash2_c256_f16kv_hd{64,128}`) and at least the call's
+  live key span (`policy::flash_coop_ring_fits`), each block maps contiguously
+  into the ring at `ic % cap_rows` with logical positions retained for bounds,
+  masks, the interior check, and `nkeys`.
 - **`attnflash_f16kv`** — the single-simdgroup flash kernel, kept for hd % 8 ==
   0 shapes outside the hd 64/128 instantiations: one simdgroup per (8-query
   tile, head), K^T/V 8×8 fragments direct from the f16 cache, scalar masked

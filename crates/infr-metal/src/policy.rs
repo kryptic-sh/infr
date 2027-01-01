@@ -22,7 +22,8 @@ pub fn deltanet_kpl_index(kd: usize) -> Option<usize> {
 pub enum FlashKernel {
     /// `attnflash_f16kv`: one simdgroup per 8-query tile, two 8-row score fragments per step.
     Single,
-    /// `attnflash2_f16kv_*` / `attnflash2_c128_*` / `attnflash2_gqa_*`: cooperative, 8-row KV fragments.
+    /// `attnflash2_f16kv_*` / `attnflash2_c128_*` / `attnflash2_c256_*` / `attnflash2_gqa_*`:
+    /// cooperative, 8-row KV fragments.
     Coop,
 }
 
@@ -58,8 +59,8 @@ pub fn flash_kv_reads_fit(kernel: FlashKernel, pos: usize, rows: usize, cap_rows
     flash_kv_rows_read(kernel, pos, rows) <= cap_rows
 }
 
-/// Can a causal cooperative flash kernel with KV block width `kv_block` (`64` or `128`) run
-/// `rows` queries at `pos` over a buffer holding `buf_rows` rows with logical ring capacity
+/// Can a causal cooperative flash kernel with KV block width `kv_block` (`64`, `128`, or `256`)
+/// run `rows` queries at `pos` over a buffer holding `buf_rows` rows with logical ring capacity
 /// `cap_rows` (`0` when unwrapped)?
 ///
 /// Unwrapped calls (`cap_rows == 0 || cap_rows >= pos + rows`) delegate to
@@ -105,6 +106,8 @@ pub const KV_ROW_ALIGN: usize = 16;
 pub enum AttnKernel {
     /// GQA-packed, split-KV cooperative flash (hd 64/128/256) with `n_splits` KV partitions.
     Flash2Gqa { n_splits: usize },
+    /// Cooperative flash at 256 KV positions per step (deep wide-batch hd 64/128 prefill).
+    Flash2C256,
     /// Cooperative flash at 128 KV positions per step (the 4-row, many-head, hd 128 shape).
     Flash2C128,
     /// Cooperative flash, per head-size instantiation (hd 64/128/256).
@@ -127,6 +130,7 @@ pub enum AttnKernel {
 pub enum AttnPipe {
     Flash2Gqa,
     Flash2Reduce,
+    Flash2C256,
     Flash2C128,
     Flash2,
     Vec,
@@ -168,6 +172,19 @@ pub const ATTN_GQA_MIN_CAUSAL_END: usize = 4096;
 /// on M3 Pro: wide 9..=16-row `hd <= 128` launches (`rows * n_head >= 128`), and narrow 2..=3-row
 /// `hd == 256` launches.
 pub const ATTN_GQA_DEEP_MIN_CAUSAL_END: usize = 8192;
+/// Matches `C` in `attnflash2_c256_f16kv_hd{64,128}` (`shaders/attention.metal`).
+pub const ATTN_FLASH2_C256_KV_BLOCK: usize = 256;
+/// Minimum query rows for [`AttnKernel::Flash2C256`]. Shorter launches at an unaligned depth
+/// spend proportionally more time in the scalar diagonal pass (up to 256 keys vs 64), so
+/// `rows < 256` stays on [`AttnKernel::Flash2Gqa`] / [`AttnKernel::Flash2C128`] /
+/// [`AttnKernel::Flash2`].
+pub const ATTN_FLASH2_C256_MIN_ROWS: usize = 256;
+/// Minimum effective KV span (`min(pos + rows / 2, window)` when windowed) for `hd == 64`
+/// [`AttnKernel::Flash2C256`].
+pub const ATTN_FLASH2_C256_HD64_MIN_KV: usize = 4096;
+/// Minimum effective KV span (`min(pos + rows / 2, window)` when windowed) for `hd == 128`
+/// [`AttnKernel::Flash2C256`].
+pub const ATTN_FLASH2_C256_HD128_MIN_KV: usize = 8192;
 
 /// Choose the KV split count for [`AttnKernel::Flash2Gqa`], targeting enough threadgroups to
 /// saturate the GPU while keeping at least `MIN_BLKS_PER_SPLIT` blocks of `ATTN_GQA_KV_BLOCK`
@@ -194,11 +211,13 @@ pub fn attn_gqa_splits(s: &AttnShape) -> usize {
 }
 
 /// The attention kernel family for `s`. `usable` answers whether a pipeline can run; it is asked
-/// in routing order. The four-row cooperative pipeline runs below 4,096 active keys, for
-/// sliding-window launches on a plain cache (a wrapped ring needs `rows * n_head >= 256`), or
-/// when the GQA pipeline is unavailable, and is asked about only once its shape and
-/// ring/read-fit conditions hold; the standard cooperative one is asked about for every head size
-/// it is instantiated for whose ring/read-fit conditions hold, whatever the launch.
+/// in routing order. The deep wide-batch C=256 pipeline (`hd` 64/128, `rows >= 256`, average
+/// active KV span >= 4,096 for `hd=64` or >= 8,192 for `hd=128`, `coop_fits(256)`) is tried first
+/// for wide launches before falling back to C=64; the four-row C=128 pipeline runs below 4,096
+/// active keys, for sliding-window launches on a plain cache (a wrapped ring needs
+/// `rows * n_head >= 256`), or when the GQA pipeline is unavailable, and is asked about only once
+/// its shape and ring/read-fit conditions hold; the standard cooperative one is asked about for
+/// every head size it is instantiated for whose ring/read-fit conditions hold, whatever the launch.
 ///
 /// Small-batch causal f16 launches (`window == 0`, `rows in 2..=16`, `pos + rows >= 4096`, or
 /// `>= 8192` for wide 9..=16-row `hd <= 128` launches with `rows * n_head >= 128` and narrow
@@ -243,7 +262,31 @@ pub fn select_attention<E>(
         }
         return Ok(AttnKernel::Flash2Gqa { n_splits });
     }
+    let wrapped = s.cap_rows > 0 && s.cap_rows < s.pos + rows;
+    // Below 256 rows*heads on a wrapped ring, cooperative flash launches fewer than 32
+    // threadgroups and pays extra `cast_f32_f16` dispatches while `attnvec_f16kv_*` reads f32 Q
+    // directly.
+    let launch_wide = rows * nh >= if wrapped { 256 } else { 128 };
+    let avg_prefix = s.pos + rows / 2;
+    let effective_kv = if s.window > 0 {
+        avg_prefix.min(s.window)
+    } else {
+        avg_prefix
+    };
+    let c256_min_kv = match hd {
+        64 => ATTN_FLASH2_C256_HD64_MIN_KV,
+        128 => ATTN_FLASH2_C256_HD128_MIN_KV,
+        _ => usize::MAX,
+    };
     let flash2 = if s.f16
+        && launch_wide
+        && rows >= ATTN_FLASH2_C256_MIN_ROWS
+        && effective_kv >= c256_min_kv
+        && coop_fits(ATTN_FLASH2_C256_KV_BLOCK)
+        && usable(AttnPipe::Flash2C256)?
+    {
+        Some(AttnKernel::Flash2C256)
+    } else if s.f16
         && rows == 4
         && nh >= 16
         && kv_len >= 64
@@ -257,11 +300,6 @@ pub fn select_attention<E>(
     } else {
         None
     };
-    let wrapped = s.cap_rows > 0 && s.cap_rows < s.pos + rows;
-    // Below 256 rows*heads on a wrapped ring, cooperative flash launches fewer than 32
-    // threadgroups and pays extra `cast_f32_f16` dispatches while `attnvec_f16kv_*` reads f32 Q
-    // directly.
-    let launch_wide = rows * nh >= if wrapped { 256 } else { 128 };
     let launch_four = !wrapped && rows == 4 && rows * nh >= 64 && flash2.is_some();
     let prefer_flash = s.f16
         && (launch_wide || launch_four)

@@ -787,6 +787,12 @@ reply both answer `500`. A schema that accepts nothing is refused when it
 compiles (`400`), and a reply cut by its budget is `finish_reason: "length"`.
 These status codes are provisional.
 
+A `%json` schema fixes the order of an object's keys: `mskr` lowers an object's
+properties in schema declaration order (`ObjectSchema::property_order`), so the
+order a JSON schema declares is the order the model must write — which is how a
+format whose template fixes a call's key order (Cohere2MoE's `tool_call_id`,
+`tool_name`, `parameters`) constrains it.
+
 Recorded 2026-11-21, when `response_format` JSON mode shipped:
 
 - **JSON mode narrows numbers.** Unconstrained numbers are bounded via

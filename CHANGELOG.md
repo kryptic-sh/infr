@@ -1176,6 +1176,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Paged batched int8 MoE arm hoists the Q8 activation quantize** — each input
+  row is quantized once (`quant_q8` into the arm's row buffer) and the packed
+  slots gathered by `bucket_rows` through the resident arm's shared
+  `QuantRowGather` instead of the fused `quant_q8_gather`. On DiffusionGemma
+  `Q4_K_M` (`INFR_CACHE=8g` paged, RX 7900 XTX RADV) `quant_q8_gather`
+  `240.9/247.5 ms` became `quant_q8` `35.9/36.4 ms` + `gather_rows`
+  `32.5/32.2 ms`, device total `8.35/8.47` → `8.34/8.29 s` (#224).
 - **Vulkan `native_gemm_mmq_wide` gains a `Q5_K` arm** — the wide-tile MMQ
   prefill GEMM now covers `Q5_K` (builds `native_gemm_mmq_wide_q5k_128x64`,
   `_128x64_lo`, `_128x64_lo_joint`, `_128x128` and `_128x128_lo`), selected

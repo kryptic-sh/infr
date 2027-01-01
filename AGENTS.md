@@ -501,6 +501,10 @@ files.
   `CHANGELOG.md` (on `main` as a change lands; branches/PRs provide the entry
   text in the handoff/PR description, never touch `CHANGELOG.md`). Other
   sessions push clean slices to `<machine>/<slice>`.
+- **Credit reporters:** a change that fixes or builds on a GitHub issue, comment
+  or report adds its reporter as a `Co-authored-by:` trailer on the commit
+  (`Name <id+login@users.noreply.github.com>`, id from `gh api users/<login>`) —
+  bug reports and testing are contributions.
 - **How work is run (gates & batches):** land slices in batches of at most ~10.
   Every slice passes the light gate (`cargo fmt --all -- --check`, workspace
   clippy, `rdeps(<crate>)` + `infr-core` nextest, doc-link check,

@@ -380,9 +380,9 @@ pub(super) fn split_k_chunk_count_cap(span: usize, chunk: usize) -> usize {
 /// tile and `float_linear`'s F16 split-K arm, resident and streamed alike.
 ///
 /// `window` is [`split_k_window`]: a GEMM whose plain tile grid is below that many workgroups
-/// splits, aiming at twice it. A grid that already reaches half the window is badly underfilled
-/// either way, so the split fills it regardless; one above half the window is half filled and
-/// only splits when each split keeps at least `min_k_per_split` of k (`0` accepts every split).
+/// splits, aiming at twice it. A grid at or below half the window (`narrow_grid <= window / 2`)
+/// is under half filled and splits regardless of depth; one above half the window may split only
+/// when each split keeps at least `min_k_per_split` of k (`0` accepts every split).
 pub(super) fn split_k_plan(
     m: usize,
     in_f: usize,

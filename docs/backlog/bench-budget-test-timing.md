@@ -17,12 +17,11 @@ time can only be as close as that estimate, and the slack, one op of about 7 µs
 is 0.7% of the budget. The assertion measures the card's clock and load, not our
 code.
 
-**Proposed:** assert the split that was planned, not the time it took. The host
-already holds the arithmetic with exact times
+**Decided by the owner (2027-01-02):** assert the split that was planned, not
+the time it took. The host already holds the arithmetic with exact times
 (`no_segment_exceeds_the_budget_and_no_op_is_lost` in `infr-core`'s
 `backend/bench.rs`), so the GPU test keeps what only a device shows: the budget
 was read, there is more than one segment, every op was dispatched, and the
 measured times are not zero. For the length it can check the plan, that no
 segment holds more ops than the report's own estimate (`op_ns`) fits into the
-budget; the report would have to carry each segment's op count. Dropping the
-wall-time assertion weakens a test, so that is the owner's call.
+budget; the report would have to carry each segment's op count.

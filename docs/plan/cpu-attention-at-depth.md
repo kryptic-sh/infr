@@ -4,13 +4,11 @@
 
 **Goal:** CPU prefill and decode keep up with llama.cpp at 4k to 32k of context.
 
-## Waiting on the owner
+## Decided by the owner (2027-01-02)
 
-- **May the CPU's dots change their order of summation?** (A5) 16 lanes on
-  AVX-512 change it, and the CPU is the reference for every GPU test. Options:
-  yes, with a look at every emulated order that uses these dots and new
-  references; or no, and A5 is dropped. The other slices are bit-identical and
-  do not wait.
+- **The CPU's dots may change their order of summation (A5),** if the new order
+  is at least as exact as today's. It lands with a look at every emulated order
+  that uses these dots, and with new references.
 
 ## What exists today
 
@@ -69,9 +67,11 @@ lie between the two commits:
    any width, and it was 33.3% of a decode at depth in the profile of
    `docs/perf/cpu.md`.
 6. **A5: 16 lanes for the dots.** This changes the order of the sums, and the
-   CPU is the reference for every GPU test. It therefore needs
-   [the owner's yes](#waiting-on-the-owner), a look at every emulated order that
-   uses these dots, and new references.
+   CPU is the reference for every GPU test. The owner
+   [allowed it](#decided-by-the-owner-2027-01-02) if it is at least as exact as
+   today's order: show that against the f32 reference on every gate model first,
+   then look at every emulated order that uses these dots, and make new
+   references.
 7. **A6: rows of one head stored together,** only if A1's TLB figures ask for
    it: it touches KV writes, rings and copies between slots.
 

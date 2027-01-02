@@ -80,12 +80,6 @@ measured", has the measurements. What it does not do:
   bandwidth taken by another process is the first thing to rule out, since this
   GPU reads its weights from DRAM [I]. The readings are in
   `internals/dispatch.md`, "S1 and S2, as built and measured".
-- **Explicit `submit.initial_dispatches = N` moves where the cap starts, not
-  where it ends** (`docs/kernel-tuning/device-memory-submit.md`,
-  `submit.initial_dispatches`). A DECISION for the owner: whether an explicit N
-  should instead pin the cap, which would let a user raise it past what the
-  measured loop allows, at their own risk now that the work bound holds the
-  heavy dispatches. Not changed.
 - **The RX 580's limit on the compute ring is not known.** The reasoning (PR
   106's compute-only queue family, amdgpu's `lockup_timeout`) is in
   `internals/dispatch.md`, "0e. The RX 580 on `main`, reported (2026-11-19)";

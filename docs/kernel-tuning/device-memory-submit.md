@@ -367,6 +367,10 @@ cap of their own, so a slow prefill does not split the decode after it
 (distinguished from the derived discrete `0` default) is the kill switch that
 prevents measurement from arming the splitter and disables the work bound.
 
+An explicit value does not pin the cap: the splitter still lowers it from there.
+The owner kept it so on 2027-01-02, as the safer choice over letting a user hold
+submits longer than the measured loop allows.
+
 ### `submit.early_dispatches`
 
 - **Type / default:** `0..=usize::MAX`, default `64` (`0` = off).

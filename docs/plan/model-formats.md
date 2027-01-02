@@ -136,11 +136,16 @@ lands.
      done, see `docs/internals/model-formats.md`.
    - **S7d, Vulkan**, what is left:
      - **S7d-4, follow-ups** (the multi-row GEMV landed, `6436e4752`): padded
-       widths on the GPU (refused today; whether that stays is under
-       [Decisions owed](#decisions-owed)), a column-chunked LM head (a
-       tile-range parameter for `exl3_dequant` and a matching `exl3_mmv` window
-       would put the trellis head back; the head is dense today), and the speed
-       items below.
+       widths on the GPU (refused today; **the owner decided on 2027-01-02 to
+       build them**). The native path needs a zero pad of the activations before
+       the left rotation and a slice after the right one; the dense path slices
+       the weight. To test it: a synthetic padded tensor against the host's
+       dequantizer, then a whole model whose widths are no multiple of 128
+       against the CPU reference, either a published file or one we convert with
+       ExLlamaV3. No such model has been run on any backend, the CPU included.
+       Also left: a column-chunked LM head (a tile-range parameter for
+       `exl3_dequant` and a matching `exl3_mmv` window would put the trellis
+       head back; the head is dense today), and the speed items below.
      - **S7d-4, speed.** Native stays the default on every Vulkan device even
        where it is slower, so a measured regression is work here, not a tuning
        row. The Xe1 and RX 7900 XTX figures and the profile shares are in
@@ -195,8 +200,6 @@ EXL3 work continues from here as ordinary slices: S7d-4's speed items, Metal
 
 ## Decisions owed
 
-- **Padded EXL3 widths on the GPU** (waiting on the owner): keep refusing them,
-  as today, or build them in S7d-4.
 - **S1–S2b safetensors notes (verified on `qwen2`, `qwen3`, `lfm3`):**
   - **GGUF preference in `pick`:** a repo with both a GGUF and safetensors is
     always pulled as its GGUF, and there is no ref syntax that asks for the

@@ -550,7 +550,8 @@ cold and 5.2 ms warm; pipeline creation took 63 ms cold and 10 ms warm. "Cold"
 and "warm" here are the pipeline archive's, not the cargo build's. A paravirtual
 device and three kernels are not representative of a real launch, so this does
 not settle whether the front end dominates a warm start; that needs a Mac
-([`metal-shader-front-end-cost`](../backlog/metal-shader-front-end-cost.md)).
+([metal-parity-through-ci](../plan/metal-parity-through-ci.md), "Blocked on a
+Mac").
 
 ## Profiling
 

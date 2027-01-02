@@ -426,7 +426,7 @@ separate. The options, with what each guarantees:
   holds). A bench through the runner cannot put more than the budget into one
   submit, and a raw-recorder bench is a test failure. Metal gets a sibling
   driver over the shared policy (open:
-  [`metal-bench-runner`](../backlog/metal-bench-runner.md)).
+  [metal-parity-through-ci](../plan/metal-parity-through-ci.md) K0).
 
 The intent behind (d) is one shared `Segmenter` core: the budget, the cut
 decision (`segment_cut`, `submit_cap_from_measurement`, `SUBMIT_BUDGET_NS`, the

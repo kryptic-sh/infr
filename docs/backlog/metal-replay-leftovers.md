@@ -4,13 +4,10 @@
 
 The Metal slice was written on Linux, cross-linted for `aarch64-apple-darwin`
 and first compiled and run by the macOS CI jobs. Its tests also pass on a
-contributor's M3 Pro (`docs/backends/metal.md`, "Runs on Apple hardware"). Left:
+contributor's M3 Pro (`docs/backends/metal.md`, "Runs on Apple hardware"). A
+test that samples a llama-family model there is
+[metal-parity-through-ci](../plan/metal-parity-through-ci.md) S2. Left:
 
-- **No test samples a llama-family model on Metal**: now
-  [metal-parity-through-ci](../plan/metal-parity-through-ci.md) S2. The
-  `metal::` tests of `crates/infr-llama/tests/cpu_backend/` decode Llama-3.2-1B
-  greedily where its file is present.
-  `a_step_uniform_reaches_both_sampler_slots` covers the runner side on any OS.
 - **Scratch buffers never shrink** while the backend lives; each tag keeps a
   buffer under twice its largest request.
 - **A chain that returns fewer ids than asked** (reachable only when another

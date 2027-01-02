@@ -163,7 +163,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [What still separates Vulkan MoE prefill and decode from llama.cpp on the RX 7900 XTX](moe-gap-rx7900xtx.md)
 - [The int8 coopmat expert GEMM's `BM=32` tile is unmeasured on the RX 7900 XTX](moe-i8cm-bm32-tile-unmeasured.md)
 - [Owner's decisions on the MoE switches and accuracy](moe-switch-decisions-queued.md)
-- [Verify the MTP head's in-place q+gate read on Metal](mtp-gate-copy.md)
 - [MTP on a `qwen35moe` head is slower than plain decode on Metal](mtp-moe-metal-speed.md)
 - [Chunked MoE verify: an MTP prime past the small-m expert row cap](mtp-moe-verify-chunking.md)
 - [What keeps an MTP verify batch off the decode step's bits](mtp-verify-bit-identity.md)
@@ -286,19 +285,13 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 - [The Apple M3 Pro device page predates flash attention on wrapped SWA rings](apple-m3-pro-flash2-swa-ring-perf-page.md)
 - [Metal pipeline archive adds and saves can overlap across backends](metal-archive-concurrent-add.md)
-- [Metal's benches have no segmented runner](metal-bench-runner.md)
-- [Metal: command-buffer errors and waits are untested](metal-command-buffer-errors.md)
 - [DiffusionGemma's device `sc_embT` buffer is zero-filled for nothing](metal-device-session-start.md)
 - [DiffusionGemma on a Mac that only just holds the 26B is untested](metal-dg-small-mac-untested.md)
 - [Metal's pipeline archive saves leave folders in the GPU archiver cache](metal-gpuarchiver-folders.md)
-- [Q4_1, Q5_0 and Q5_1 KV caches take the f16 prepass on Metal](metal-kv-quant-prepass.md)
 - [Metal: most newer architectures and several ops have no check against the CPU](metal-new-model-parity.md)
-- [Q2_K and Q3_K: `kernels.metal.kquant_native` on and off are unmeasured](metal-perf-sweep.md)
-- [Metal's prefill levers, in order, once a Mac can measure them](metal-prefill-levers.md)
 - [Metal: what the slice written without a Mac left](metal-replay-leftovers.md)
 - [Metal's S4 halves: the fused self-conditioning softmax and the LM-head softcap epilogue](metal-s4-fused-softmax-and-softcap.md)
 - [A Metal MoE row-scale call shares scratch tag 28 with the EB sampler](metal-scratch-tag-28-collision.md)
-- [Measure what the MSL front end costs a real launch](metal-shader-front-end-cost.md)
 - [Metal shaders and tests: what the 2026-11-12 read left](metal-shader-read-leftovers.md)
 
 ## Models and formats

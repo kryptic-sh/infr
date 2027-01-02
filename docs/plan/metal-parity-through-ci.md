@@ -121,6 +121,10 @@ not run on a branch push. Two parts are open:
     `metal_seam_tolerance_synthetic_f32`, `_synthetic_f16`, `_qwen3` and
     `_qwen35`, and a red proof,
     `metal_seam_tolerance_goes_red_on_a_scaled_weight`.
+- **Also missing:** a test that samples from a llama-family model on Metal. The
+  `metal::` tests of `crates/infr-llama/tests/cpu_backend/` decode Llama-3.2-1B
+  greedily where its file is present, and
+  `a_step_uniform_reaches_both_sampler_slots` covers the runner side on any OS.
 - **Models:** the synthetic f32 and f16 models, then Qwen3-0.6B Q4_K_M and
   Qwen3.5-0.8B Q4_K_M, which the macOS cache already holds and which have
   `forced::MODELS` cases and Float rows in `tolerance/table.rs` (the KvQ8 row is
@@ -152,6 +156,15 @@ not run on a branch push. Two parts are open:
   and the host `Softmax` paths on their own, and the ops of S12 and S18. Ops of
   the newer families are
   [`metal-new-model-parity`](../backlog/metal-new-model-parity.md).
+- **Left, strided reads:** `Op::QkNormRope` with `x_stride` and `Op::GatedAct`
+  with `gate_stride` / `gate_block_width` (`rope_ffn.metal`,
+  `exec/norm_rope.rs`, `exec/arithmetic.rs`): `tests/parity/norm_rope.rs` and
+  `gated.rs` cover only 0. The trunk's `c.attn_out_gate` branch uses them, and
+  since 2026-12-30 the MTP head reads `qg` in place through them
+  (`emit_attention`, `crates/infr-llama/src/mtp/graph.rs`), checked bit for bit
+  against the split on CPU and Vulkan
+  (`mtp_head_inplace_qg_logits_match_split_reference_cpu_and_vulkan`). The head
+  has not been run on Metal; give that test a Metal twin.
 - **Verified by:** route assertions on the kernels. The wide softmax kernel
   falls back to the host below its thread need; the runner's caps say which runs
   (`softmax_wide_f32` is within them).
@@ -189,8 +202,15 @@ not run on a branch push. Two parts are open:
 What these slices built is in the code, its tests and
 [`backends/metal.md`](../backends/metal.md). Left of them:
 
-- **S4, command-buffer status:** nothing makes a command buffer fail
-  ([`metal-command-buffer-errors`](../backlog/metal-command-buffer-errors.md)).
+- **S4, command-buffer status:** `wait_checked`
+  (`crates/infr-metal/src/exec/submit.rs`) turns a failed buffer into an error,
+  but no test makes one fail, so the code that reads the error text has never
+  run. Severity unknown. Also open: `integrated: false` rests on the unverified
+  claim that macOS has no compute timeout (K1's probe says); the waits have no
+  bound, and were not reviewed for the pattern that
+  [`bounded-gpu-waits-unverified`](../backlog/bounded-gpu-waits-unverified.md)
+  records on Vulkan; and in `execute_graph_chain` a failure after the recording
+  step drops that step's id, where nobody recorded whether that is acceptable.
 - **S6, the masked key's V:** `attnvec_*` at head widths 64 and 128 are SHORT on
   the runner, so their guard waits for a Mac, as does what the other guards
   cost.
@@ -217,22 +237,25 @@ S5, S11, S14, S17 and S19 to S21 are finished.
 
 Listed, not sliced; each needs numbers or hardware a runner cannot give. The M3
 Pro standard sweep landed in
-[`apple-m3-pro-metal.md`](../perf/devices/apple-m3-pro-metal.md) (leaving
-[`metal-perf-sweep`](../backlog/metal-perf-sweep.md) for `Q2_K` and `Q3_K`
-`kernels.metal.kquant_native` on and off); next are
-[`metal-prefill-levers`](../backlog/metal-prefill-levers.md), Metal 4 tensor ops
-([`metal-prefill-levers`](../backlog/metal-prefill-levers.md)), native mixed and
-quantized KV ([`metal-kv-quant-prepass`](../backlog/metal-kv-quant-prepass.md):
-the dequant prepass stays off the tape),
-[`metal-shader-front-end-cost`](../backlog/metal-shader-front-end-cost.md), the
-Metal part of [`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md), the
-measurements that flip an off-by-default switch, a forced GPU error for S4, and
-Metal paging ([`tiered-paging-phase4-5`](../backlog/tiered-paging-phase4-5.md)
-phase 4, which also waits on `docs/internals/disk-streaming.md` §7).
-[`metal-bench-runner`](../backlog/metal-bench-runner.md) (no segmented bench
-runner) is CI-checkable in part (K0), and the timings wait. CI covers only the
-fallbacks of the SHORT kernels; on a contributor's M3 Pro the tests launched all
-of them.
+[`apple-m3-pro-metal.md`](../perf/devices/apple-m3-pro-metal.md) (leaving `Q2_K`
+and `Q3_K` with `kernels.metal.kquant_native` on and off, K1); next are the
+prefill levers (K2, K4), Metal 4 tensor ops (K5), native mixed and quantized KV
+(K3: the dequant prepass stays off the tape), what the MSL front end costs a
+launch (below), the Metal part of
+[`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md), the measurements that flip
+an off-by-default switch, a forced GPU error for S4, and Metal paging
+([`tiered-paging-phase4-5`](../backlog/tiered-paging-phase4-5.md) phase 4, which
+also waits on `docs/internals/disk-streaming.md` §7). The segmented bench runner
+is CI-checkable in part (K0), and the timings wait. CI covers only the fallbacks
+of the SHORT kernels; on a contributor's M3 Pro the tests launched all of them.
+
+**The MSL front end.** Pipeline states are cached (`src/pcache.rs`), but the MSL
+source is compiled to a library again on every launch, and an `MTLLibrary`
+cannot be saved. The remedy would be a `.metallib` built ahead and shipped in
+the release, worth it only if the front end dominates a warm start. The one
+table read so far is from CI's virtual device with three kernels and does not
+settle it (`docs/backends/metal.md`, "Shader compilation and the on-disk
+pipeline cache"); `tests/pcache.rs` prints the same table on any Mac.
 
 ## Risks
 
@@ -247,9 +270,7 @@ of them.
   model without checking the budget. Runner memory is shared; S2 measures peak
   RSS.
 - **A paravirtual device** may take different code paths than Apple silicon; the
-  front-end figures from that run
-  ([`metal-shader-front-end-cost`](../backlog/metal-shader-front-end-cost.md))
-  are not representative either.
+  MSL front-end figures from that run are not representative either.
 
 ## Open questions for the owner
 
@@ -300,7 +321,7 @@ order.
 
 | Area                   | Open gap                                                                                                             | Hardware / dependency                                  | Slice |
 | ---------------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ | ----- |
-| Segmented bench runner | Metal benches run on host clock without GPU-time segmentation or bypass guard                                        | None — CI-verifiable via `.github/workflows/metal.yml` | K0    |
+| Segmented bench runner | Metal benches run one execute per rep on the host clock, without GPU-time segmentation or bypass guard               | None — CI-verifiable via `.github/workflows/metal.yml` | K0    |
 | Perf sweep & timeouts  | M3 Pro `--standard` landed (`apple-m3-pro-metal.md`); `Q2_K`/`Q3_K` `kquant_native` A/B and Mac timeout probe remain | Real Apple Silicon Mac; **must precede K2–K5**         | K1    |
 | Prefill GEMM tile      | Prefill ran at 0.80–0.92× llama.cpp (~53% of f16 `simdgroup_matrix` peak)                                            | Depends on K1 + Xcode shader profiler                  | K2    |
 | Quantized KV prefill   | `Q4_1`, `Q5_0`, `Q5_1` take f16 prepass (~3× slower in decode; prefill unmeasured)                                   | Depends on K1; measure d16k/d32k first                 | K3    |
@@ -315,14 +336,15 @@ Vulkan, verifiable on CI before a Mac is available.
 
 - **Targets:**
   `crates/infr-vulkan/tests/{bandwidth_probe,interconnect_probe}.rs`
-  (`infr_testkit::bench::gbps`), move `segment_cut` from
-  `crates/infr-vulkan/src/bench.rs` to `crates/infr-core`, wire the segmented
-  GPU-time runner into
+  (`infr_testkit::bench::gbps`), wire a segmented runner over the shared policy
+  in `infr_testkit::bench`, reporting GPU time per segment (`segment_cut` is in
+  `infr-core`, `backend/segment.rs`), into
   `crates/infr-metal/tests/{gemv_bw,moe_bw,deltanet_bw,dispatch_overhead}.rs`,
   add a Metal bypass guard test mirroring
-  `crates/infr-vulkan/tests/bench_seam.rs`, and verify via
-  `.github/workflows/metal.yml`.
-- **Tracks:** [`metal-bench-runner`](../backlog/metal-bench-runner.md).
+  `crates/infr-vulkan/tests/bench_seam.rs`, shown to fail on a planted raw
+  bench, and verify via `.github/workflows/metal.yml`.
+- No hang was seen on Metal, so this is a missing guarantee. The budget has
+  nothing to be checked against until K1 knows macOS's compute timeouts.
 
 ### K1 — Fresh Apple Silicon perf sweep & timeout calibration
 
@@ -337,9 +359,10 @@ limits remain before tuning Metal kernels. **Must precede K2–K5.**
   Metal equivalent of `crates/infr-vulkan/tests/dispatch_budget_probe.rs`.
 - **Verification:** `infr compare --standard --dev MTL0` on `Q2_K` and `Q3_K`
   files against llama.cpp Metal (following `docs/perf/benchmarking.md`), plus
-  the Mac dispatch budget probe.
-- **Tracks:** [`metal-perf-sweep`](../backlog/metal-perf-sweep.md),
-  [`dispatch-seam-unknowns`](../backlog/dispatch-seam-unknowns.md).
+  the Mac dispatch budget probe. Run both values with
+  `--set kernels.metal.kquant_native=true|false` (or
+  `INFR_METAL_KQUANT_NATIVE=1|0`). Both formats read natively by default, though
+  pull request 45 measured native 2% and 8% slower.
 
 ### K2 — Metal prefill GEMM tile (`linear_*_cmm` / `_hmm`)
 
@@ -347,9 +370,8 @@ Close the prefill gap against llama.cpp's Metal `mul_mm` kernels (historically
 0.80–0.92× at ~53% of f16 `simdgroup_matrix` peak). Profile `linear_*_cmm` and
 `_hmm` with Xcode's per-line shader profiler side-by-side against
 `ref/llama.cpp/ggml/src/ggml-metal` `mul_mm` before editing; verify tolerance
-parity and before/after prefill A/B (`pp512`, `pp2048`, and depth turns).
-
-- **Tracks:** [`metal-prefill-levers`](../backlog/metal-prefill-levers.md).
+parity and before/after prefill A/B (`pp512`, `pp2048`, and depth turns). The
+ratio is July's (`docs/backends/metal.md`, "Numbers" and "Remaining levers").
 
 ### K3 — In-kernel quantized KV prefill (`Q4_0`/`Q4_1`/`Q5_0`/`Q5_1`)
 
@@ -358,24 +380,32 @@ the current f16 prepass at `d16384` and `d32768` (Turbo KV formats out of
 scope). Keep only if measurements beat the prepass; do not build an in-kernel
 decode path unless a separate measurement beats the prepass.
 
-- **Tracks:** [`metal-kv-quant-prepass`](../backlog/metal-kv-quant-prepass.md).
+- **Today** Metal reads f16, f32, Q8_0 and coupled Q4_0 / IQ4_NL caches in the
+  kernel and expands everything else to f16 first, about 3x slower than f16 in
+  decode at d4096 (`docs/backends/metal.md`, "Quantized KV caches").
+- **Prefill** is the only gap against Vulkan, whose cooperative-matrix flash
+  prefill can decode Q4_0, Q4_1, Q5_0 and Q5_1 itself (`flash_dequant_fmt`), and
+  only with `attn_flash.dequant` on, which is off by default.
+- **Decode** is slow on both backends for the same reason, so it is no parity
+  gap. Vulkan's in-kernel decode (`kv.inline_decode`) ties the prepass at best
+  on the RX 7900 XTX (`docs/config.md`). The turbo formats destroy small models
+  on every backend.
 
 ### K4 — Metal int8 activation path evaluation
 
 Audit Apple Silicon instruction support and `ref/llama.cpp/ggml/src/ggml-metal`
 to determine whether quantized int8 activations beat Metal's float dequant path;
 if float wins, record the declined result in `docs/backends/metal.md` and close
-without adding dead kernels.
-
-- **Tracks:** [`metal-prefill-levers`](../backlog/metal-prefill-levers.md).
+without adding dead kernels. Metal reports `i8_dot: false` and
+`coopmat_i8: None`, so every quantized GEMV and GEMM runs float, where Vulkan's
+int8 families carry much of its speed.
 
 ### K5 — Metal 4 tensor operations (M5+)
 
 Add a capability-gated Metal 4 tensor-operations GEMM path for M5+ Apple Silicon
 while keeping `simdgroup_matrix` as the fallback for earlier chips and CI
-paravirtual Metal.
-
-- **Tracks:** [`metal-prefill-levers`](../backlog/metal-prefill-levers.md).
+paravirtual Metal. Likely M5 only (`has tensor = false` on M3); the path is
+chosen in `policy.rs`.
 
 ## When it ships
 

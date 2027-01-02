@@ -15,6 +15,9 @@
 
 #[path = "support/llama_fixture.rs"]
 mod llama_fixture;
+#[cfg(vulkan_backend)]
+#[path = "support/parallel_embed.rs"]
+mod parallel_embed;
 
 use infr_core::tensor::DType;
 use infr_llama::chat::{ChatModel, CpuDenseChat};
@@ -1144,5 +1147,26 @@ fn modern_bert_and_jina_bert_vulkan_matches_cpu() {
             err < max_err && dot > min_dot,
             "{tag}: vulkan diverges from cpu (max_abs_diff={err:e}, cosine={dot})"
         );
+    }
+}
+
+/// `infr serve` on Vulkan: the parallel engine starts on ModernBERT and Jina v2 and both its slots
+/// embed.
+#[cfg(vulkan_backend)]
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn modern_bert_and_jina_bert_serve_two_parallel_slots() {
+    let Some(_vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let cases = [
+        (
+            "mb-par-f32-mean",
+            modern_bert_model(&ModernBertOpts::default()),
+        ),
+        ("jv2-par-f32-mean", jina_model(JinaOpts::default())),
+    ];
+    for (tag, spec) in cases {
+        parallel_embed::two_slots_embed_like_the_cpu(tag, &spec, false);
     }
 }

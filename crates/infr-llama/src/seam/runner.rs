@@ -1072,6 +1072,9 @@ pub fn generate_dense_backend_bound(
     if c.non_causal {
         let tap = embed
             .ok_or_else(|| anyhow!("non-causal encoder forward requires an embedding request"))?;
+        // One turn on the GPU for the whole pass: it records, submits and frees on the shared
+        // command pool, which the other slots' requests use too.
+        let _gp = req.and_then(|r| r.gate_pass());
         return embed_non_causal(EmbedNonCausalCtx {
             be,
             c,

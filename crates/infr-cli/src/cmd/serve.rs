@@ -131,6 +131,8 @@ pub(super) struct ReadyServer {
     /// Human-readable multi-GPU split summary (e.g. `"pipeline Vulkan0,Vulkan1"`) when `[multi]`
     /// is active; `None` for single-device runs.
     pub(super) multi_tag: Option<String>,
+    /// Whether the model can generate text, which an embedding-only encoder cannot.
+    pub(super) generates: bool,
 }
 
 /// Resolve, load and warm up `model` for an HTTP server: the shared half of `infr serve` and
@@ -193,6 +195,7 @@ pub(super) fn prepare_server(
         );
         let n_slots = engine.n_slots();
         let max_ctx = engine.max_ctx();
+        let generates = generator::generates_text(engine.model().config());
         let generator: std::sync::Arc<dyn infr_server::ChatGenerator> = std::sync::Arc::new(
             ParallelGenerator::new(&gguf, tok.as_deref(), engine, cfg.clone())?,
         );
@@ -202,6 +205,7 @@ pub(super) fn prepare_server(
             n_slots,
             concurrent_ctx: Some(max_ctx),
             multi_tag: None,
+            generates,
         });
     }
 
@@ -239,6 +243,7 @@ pub(super) fn prepare_server(
             "warmup: pipelines compiled in {:.1}s",
             t0.elapsed().as_secs_f32()
         );
+        let generates = generator::generates_text(m.render_model().config());
         let generator: std::sync::Arc<dyn infr_server::ChatGenerator> = std::sync::Arc::new(
             SeamGenerator::new(&gguf, tok.as_deref(), m, backend, cfg.clone())?,
         );
@@ -248,6 +253,7 @@ pub(super) fn prepare_server(
             n_slots: 1,
             concurrent_ctx: None,
             multi_tag: multi.as_ref().map(infr_llama::BenchMulti::summary),
+            generates,
         })
     }
 }

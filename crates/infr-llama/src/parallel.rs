@@ -236,8 +236,8 @@ pub struct ParallelSeam {
 }
 
 impl ParallelSeam {
-    /// Build an N-slot engine: upload the weights once (via a warmup generation on slot 0, which is
-    /// also what compiles every lazily-built pipeline), then fork N-1 sibling slots off it.
+    /// Build an N-slot engine: upload the weights once (via a warmup forward on slot 0, which is
+    /// also what compiles the lazily-built pipelines), then fork N-1 sibling slots off it.
     ///
     /// `want_ctx` is the `--ctx` / `INFR_CTX` spec (token count or `%` of the free-VRAM KV
     /// capacity); `None` derives the per-slot window. See `SeamModel::vulkan_slot_ctx`.
@@ -300,32 +300,16 @@ impl ParallelSeam {
         Ok(engine)
     }
 
-    /// Materialize slot 0 (weights + KV + pipelines) with a throwaway generation, then fork the
-    /// rest off it. `&mut self` — this runs at startup, before the engine is shared.
+    /// Materialize slot 0 (weights + KV + pipelines) with a throwaway forward, then fork the rest
+    /// off it. `&mut self` — this runs at startup, before the engine is shared.
     fn init_slots(&mut self, n_slots: usize) -> Result<()> {
         let t0 = std::time::Instant::now();
-        // The warmup generation both uploads the weights and compiles every lazily-built pipeline,
-        // so the first REAL request pays neither. INFR_PROF_OPS is suppressed for it (recorders read
-        // it at construction; warmup submits would pollute a later bench's per-op aggregate) via the
-        // shared `with_profiling_suppressed` helper.
+        // The warmup forward both uploads the weights and compiles the lazily-built pipelines,
+        // so the first REAL request does not pay for them. INFR_PROF_OPS is suppressed for it
+        // (recorders read it at construction; warmup submits would pollute a later bench's
+        // per-op aggregate) via the shared `with_profiling_suppressed` helper.
         let mut slot0: Option<SeamKv> = None;
-        crate::with_profiling_suppressed(|| {
-            crate::seam::generate_dense_vulkan_session(
-                &self.vk,
-                self.model.gguf(),
-                self.model.config(),
-                self.model.engine_cfg(),
-                self.model.embd(),
-                self.model.per_layer_embd(),
-                &[1u32],
-                2,
-                |_| {},
-                &mut slot0,
-                self.max_ctx,
-                None, // constraint
-                None, // req: startup, not a request — env sampling, no gate
-            )
-        })?;
+        crate::with_profiling_suppressed(|| self.warm_slot(&mut slot0))?;
         let mut slot0 = slot0.ok_or_else(|| anyhow!("warmup did not initialize a KV slot"))?;
         // The warmup is what loads the weights, so it is also where the cold init re-clamps the
         // context against the memory the device reports free once they are resident. Take the
@@ -398,6 +382,49 @@ impl ParallelSeam {
             self.max_ctx,
             t0.elapsed().as_secs_f32()
         );
+        Ok(())
+    }
+
+    /// A throwaway run of the forward this model's requests take, filling `slot`: embeddings of
+    /// [`crate::chat::ENCODER_WARMUP_ROWS`] for an embedding-only encoder, which has no LM head
+    /// to generate with, else a one-token generation.
+    fn warm_slot(&self, slot: &mut Option<SeamKv>) -> Result<()> {
+        let model = &self.model;
+        if model.config().is_embedding_only() {
+            for rows in crate::chat::ENCODER_WARMUP_ROWS {
+                // The first pass may re-clamp the window, which the slot then holds.
+                let ctx = slot.as_ref().map_or(self.max_ctx, SeamKv::max_ctx);
+                let row = crate::chat::encoder_warmup_row(rows, ctx.saturating_sub(1));
+                crate::seam::embed_dense_vulkan_session(
+                    &self.vk,
+                    model.gguf(),
+                    model.config(),
+                    model.engine_cfg(),
+                    model.embd(),
+                    model.per_layer_embd(),
+                    &row,
+                    slot,
+                    self.max_ctx,
+                    None, // req: startup, not a request — no gate
+                )?;
+            }
+        } else {
+            crate::seam::generate_dense_vulkan_session(
+                &self.vk,
+                model.gguf(),
+                model.config(),
+                model.engine_cfg(),
+                model.embd(),
+                model.per_layer_embd(),
+                &[1u32],
+                2,
+                |_| {},
+                slot,
+                self.max_ctx,
+                None, // constraint
+                None, // req: startup, not a request — env sampling, no gate
+            )?;
+        }
         Ok(())
     }
 

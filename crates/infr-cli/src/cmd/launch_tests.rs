@@ -1298,3 +1298,12 @@ fn handing_over_the_terminal_mutes_the_log_writer() {
     );
     active.flush().expect("flush active");
 }
+
+#[test]
+fn a_chat_harness_is_refused_an_embedding_only_model_and_exec_is_not() {
+    let err = refuse_embedding_only(LaunchHarness::Claude, false)
+        .expect_err("a chat harness has nothing to talk to");
+    assert!(err.to_string().contains("/v1/embeddings"), "{err}");
+    refuse_embedding_only(LaunchHarness::Exec, false).expect("exec may run an embedding client");
+    refuse_embedding_only(LaunchHarness::Claude, true).expect("a generating model is served");
+}

@@ -78,6 +78,17 @@ fn no_template_err() -> anyhow::Error {
     )
 }
 
+/// The rows an embedding-only encoder is warmed with, as a single row would build only the decode
+/// kernels: 8 for the multi-row GEMV ones, 32 for the GEMM ones of a short input, and 512 for the
+/// GEMM ones that only take a long batch (`gemm.dp4a_kq_min_rows`, `gemm.fma_wide_min_m`,
+/// `gemm.mmq_wide_min_m`). A shape none of them takes is built by the first request that needs it.
+pub(crate) const ENCODER_WARMUP_ROWS: [usize; 3] = [8, 32, 512];
+
+/// A warm-up prompt of `rows` tokens, capped to `max_prompt`: token 0, which every vocabulary has.
+pub(crate) fn encoder_warmup_row(rows: usize, max_prompt: usize) -> Vec<u32> {
+    vec![0; rows.min(max_prompt).max(1)]
+}
+
 /// The two arch-specific primitives the shared [`Chat`] drives. Object-safe: no generics, callbacks
 /// are `&mut dyn FnMut`. A stateful backend (dense) may keep a KV cache warm across `generate` calls;
 /// stateless ones prefill the whole prompt each turn.
@@ -207,16 +218,29 @@ pub trait ChatModel {
     }
 
     /// The warmup body every session-backed backend (Vulkan/Metal) copy-pasted: a two-token
-    /// throwaway generation to force the lazy session open + every pipeline compiled, then
-    /// [`reset_kv`](Self::reset_kv) so the warmup tokens are dropped and the first REAL prompt
-    /// prefills clean slots from row 0 instead of forking off a garbage prefix.
+    /// throwaway generation (an embedding for an embedding-only encoder) to force the lazy session
+    /// open + every pipeline compiled, then [`reset_kv`](Self::reset_kv) so the warmup tokens are
+    /// dropped and the first REAL prompt prefills clean slots from row 0 instead of forking off a
+    /// garbage prefix.
     ///
     /// Deliberately NOT the [`warmup`](Self::warmup) default — that stays a no-op so the CPU
     /// backend and the test mocks are unaffected. A session-backed backend opts in with
     /// `fn warmup(&mut self) -> Result<()> { self.warmup_session() }` (Vulkan wraps the call in
     /// `with_profiling_suppressed`; Metal deliberately does not — see that helper's doc).
     fn warmup_session(&mut self) -> Result<()> {
-        self.generate("Hi", 2, None, &mut |_| {})?;
+        // An embedding-only encoder has no LM head to generate with: warm it with what its
+        // requests run. `supports_embeddings` first, as a backend without it may keep the
+        // panicking default `render_model`.
+        if self.supports_embeddings() && self.render_model().config().is_embedding_only() {
+            // One row opens the session, which then says how long a prompt it takes.
+            self.embed_ids(&[0])?;
+            let max_prompt = self.max_prompt_tokens().unwrap_or(1);
+            for rows in ENCODER_WARMUP_ROWS {
+                self.embed_ids(&encoder_warmup_row(rows, max_prompt))?;
+            }
+        } else {
+            self.generate("Hi", 2, None, &mut |_| {})?;
+        }
         self.reset_kv();
         Ok(())
     }
@@ -501,6 +525,17 @@ impl Chat {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An encoder's warm-up rows are cut to the prompt the context takes, and never to nothing.
+    #[test]
+    fn encoder_warmup_rows_fit_the_context() {
+        let lengths =
+            |max_prompt| ENCODER_WARMUP_ROWS.map(|r| encoder_warmup_row(r, max_prompt).len());
+        assert_eq!(lengths(8191), [8, 32, 512]);
+        // A context of 64 takes a prompt of 63.
+        assert_eq!(lengths(63), [8, 32, 63]);
+        assert_eq!(lengths(0), [1, 1, 1]);
+    }
 
     /// The caches are cleared on every change of tenant and kept while it stays, the untenanted
     /// requests counting as one.

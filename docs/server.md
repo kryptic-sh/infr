@@ -970,6 +970,11 @@ Models with `pooling_type` `none` or `rank` and non-embedding backends (such as
 diffusion-gemma or speculative paths) answer `400` naming `model`, and an input
 longer than the slot's context answers `400` `context_length_exceeded`.
 
+An embedding-only model (one without an LM head, such as `gemma-embedding2` or
+`nomic-bert`) generates no text: chat, completion, Responses and Messages
+requests to it answer `400` naming `model`, and `infr run` refuses it. With
+`pooling_type` `none` or `rank`, such a model does not start on Vulkan or Metal.
+
 ## Responses (the OpenAI Responses API)
 
 `POST /v1/responses` serves plain and streamed OpenAI Responses requests, and
@@ -1324,6 +1329,9 @@ infr launch exec <model> --ctx 32768 -- my-agent --flag
   conversation's cache. `--slots 1` is honoured and warns.
 - When the child process exits the server stops, draining any request first, and
   the command exits with the child's status.
+- An embedding-only model is refused before the port is bound, since a harness
+  could get no reply from it. `exec` takes one, for a client of
+  [`/v1/embeddings`](#v1embeddings).
 
 ### Using Claude Code
 

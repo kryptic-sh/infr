@@ -135,6 +135,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [Dispatch-seam questions that were never measured](dispatch-seam-unknowns.md)
 - [Dma-buf sharing across Vulkan drivers: what is left](dmabuf-cross-driver.md)
 - [`dot_accelerated` ignores the feature bit](dot-accelerated-without-feature.md)
+- [Every encoder slot holds a KV cache it never reads](encoder-kv-cache-unused.md)
 - [The multi-GPU run banner and `infr bench` record list a dropped EP rank](ep-drop-banner-lists-dropped-rank.md)
 - [Make the experimental int8 `kq_warp` GEMV worth turning on](experimental-int8-kq-warp.md)
 - [The batched-MoE expert GEMM grid is refused past the x limit, not split](expert-gemm-grid-limit.md)

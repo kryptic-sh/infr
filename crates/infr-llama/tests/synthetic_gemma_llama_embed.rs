@@ -21,6 +21,9 @@
 
 #[path = "support/llama_fixture.rs"]
 mod llama_fixture;
+#[cfg(vulkan_backend)]
+#[path = "support/parallel_embed.rs"]
+mod parallel_embed;
 
 use infr_core::tensor::DType;
 use infr_llama::chat::{ChatModel, CpuDenseChat};
@@ -1209,6 +1212,56 @@ fn gemma_embed_and_llama_embed_vulkan_matches_cpu() {
     }
 }
 
+/// `infr serve` on Vulkan: the parallel engine starts on a causal and on bidirectional
+/// embedding-only models, both its slots embed, and the serialised Vulkan chat warms up too.
+#[cfg(vulkan_backend)]
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn gemma_embed_and_llama_embed_serve_two_parallel_slots() {
+    let Some(_vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let llama = |causal, pooling_type| {
+        llama_embed_model(LlamaEmbedOpts {
+            causal: Some(causal),
+            pooling_type: Some(pooling_type),
+            ..Default::default()
+        })
+    };
+    let cases = [
+        ("le-par-causal-last", false, llama(true, 3)),
+        ("le-par-bidir-mean", false, llama(false, 1)),
+        (
+            "ge-par-q8-cls",
+            true,
+            gemma_embedding_model(GemmaEmbedOpts {
+                with_dense_2: true,
+                pooling_type: Some(2),
+                quant: true,
+                ..Default::default()
+            }),
+        ),
+        (
+            "ge2-par-f32-mean",
+            false,
+            gemma_embedding2_model(GemmaEmbed2Opts {
+                n_layer: 6,
+                n_embd_per_layer: 32,
+                ..Default::default()
+            }),
+        ),
+    ];
+    for (tag, quant, spec) in cases {
+        parallel_embed::two_slots_embed_like_the_cpu(tag, &spec, quant);
+        let tmp = TempGguf::write(tag, &spec);
+        let cfg = std::sync::Arc::new(infr_testkit::env_device_config());
+        let model = SeamModel::load_with(tmp.path(), None, cfg).expect("load");
+        infr_llama::chat::DenseSeamChat::new(model)
+            .warmup()
+            .expect("serialised Vulkan warmup");
+    }
+}
+
 /// End-to-end Metal-vs-CPU embedding parity for `llama-embed` across bidirectional Mean (F32
 /// with biases and `rope_freqs`) and causal Last (Q8_0) modes.
 #[cfg(metal_backend)]
@@ -1301,5 +1354,27 @@ fn llama_embed_metal_matches_cpu() {
             err < max_err && dot > min_dot,
             "{tag}: metal diverges from cpu (max_abs_diff={err:e}, cosine={dot})"
         );
+    }
+}
+
+/// `infr serve` warms the Metal chat up before it listens, an embedding-only model's included.
+#[cfg(metal_backend)]
+#[test]
+fn llama_embed_metal_chat_warms_up() {
+    if infr_metal::MetalBackend::new().is_err() {
+        infr_testkit::note_skip(&"no Metal GPU available");
+        return;
+    }
+    for causal in [false, true] {
+        let spec = llama_embed_model(LlamaEmbedOpts {
+            causal: Some(causal),
+            ..Default::default()
+        });
+        let tmp = TempGguf::write("le-mtl-warmup", &spec);
+        let cfg = std::sync::Arc::new(infr_testkit::env_device_config());
+        let model = SeamModel::load_with(tmp.path(), None, cfg).expect("load");
+        infr_llama::chat::MetalSeamChat::new(model)
+            .warmup()
+            .expect("metal warmup");
     }
 }

@@ -331,3 +331,22 @@ table.
   so its row loop, exercised through `eb_sample_host_rows` by
   `eb_sample_host_fallback_writes_the_stats_too`, is covered by that macOS unit
   test alone.
+
+### S6 — Session start on the GPU (Vulkan S1 port) _(implemented)_
+
+- **Code:** `crates/infr-metal/shaders/embed_transpose.metal` dequantizes and
+  transposes the resident `token_embd` table into the f16 `sc_embT`
+  `[n_embd, vocab]` weight, one thread per token and 16-element chunk over the
+  `DEC16_*` decoders, in one dispatch. `MetalBackend::embed_transpose` answers
+  for every format the Metal gather decodes, so `sc::device_session_start` also
+  gathers the canvas rows in the denoise graph (`Op::EmbedGather`), and neither
+  the host f32 table nor the host f16 build buffer is made.
+- **Rounding:** `half(float)` rounds to nearest even by the MSL specification,
+  so f16, BF16 and f32 tables match the host build bit for bit. A quantized
+  table is decoded in f32 on each side, where Metal does not promise the host's
+  rounding, so its bound is the f16 rounding of the host decode plus that slack.
+- **Verified by:** `crates/infr-metal/tests/parity/embed_transpose.rs` (macOS CI
+  job) and the Linux tests of the kernel list and the refusals in
+  `crates/infr-metal/tests/policy.rs`. The session start on the real 26B is not
+  timed on a Mac
+  ([metal-device-session-start](../backlog/metal-device-session-start.md)).

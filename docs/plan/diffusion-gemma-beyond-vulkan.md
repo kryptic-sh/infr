@@ -158,9 +158,9 @@ softmax, and the LM-head softcap folded into the warp tile's epilogue).
     `GraphShape::embed_transpose` (and the oracle codec), so an emulated
     reference builds the same canvas graph; every other path keeps the host
     gather and the host transpose unchanged (the CPU's host SC, the sparse SC
-    knob, multi-GPU wrappers, Metal). The canvas step's SC mode and one-time SC
-    state (the ping pair, `sc_embT`, the sparse table, `prepare_denoise`) moved
-    to `runner/denoise_sc.rs`, so `runner/denoise.rs` stays the step driver.
+    knob, multi-GPU wrappers). The canvas step's SC mode and one-time SC state
+    (the ping pair, `sc_embT`, the sparse table, `prepare_denoise`) moved to
+    `runner/denoise_sc.rs`, so `runner/denoise.rs` stays the step driver.
   - **Rounding is `float16_t(x)`'s, not `packHalf2x16`'s:** the first version
     cast with `packHalf2x16` and the recorder test caught it — RADV lowers
     `packHalf2x16` to the round-toward-zero pack instruction, which differed
@@ -230,10 +230,8 @@ softmax, and the LM-head softcap folded into the warp tile's epilogue).
     measured runs show instead is the 0.9% in-step drift the **Measured** bullet
     records (0.7–1.0% lower gen128 in the same two ON arms), unexplained and
     with no step kernel changed.
-  - **Portability:** Metal keeps the host session start (`embed_transpose`
-    defaults to `false`): its `sc_embT` build and canvas gather are unchanged,
-    which is correct and slow,
-    [metal-device-session-start](../backlog/metal-device-session-start.md).
+  - **Portability:** Metal runs the same session start with its own kernels, S6
+    of [metal-diffusion-gemma-perf](metal-diffusion-gemma-perf.md).
 - **Code:** build `sc_embT` (`build_sc_embt` in `seam/sc.rs`) with a GPU
   dequant-and-transpose kernel from the resident `token_embd` (Q6_K) into the
   F16 `[n_embd, vocab]` buffer, instead of converting the host f32 table and

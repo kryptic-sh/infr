@@ -544,7 +544,7 @@ pub(super) fn resident_token_table(weights: &SeamWeights) -> Option<(&dyn Buffer
 /// from that table on the device ([`build_sc_embt`]), so the host f32 `token_embd` table is never
 /// materialized. Requires the in-graph SC path, the dense (not sparse) SC, the device-resident
 /// gather table (`gpu_embed`) and a backend whose `Backend::embed_transpose` accepts the table's
-/// dtype; every other path (the CPU's host SC, the experimental sparse SC, Metal, a table with no
+/// dtype; every other path (the CPU's host SC, the experimental sparse SC, a table with no
 /// `embed_transpose` kernel) keeps the host gather and the host transpose, which give the same
 /// values.
 pub(super) fn device_session_start(

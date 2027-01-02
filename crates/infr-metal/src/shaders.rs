@@ -346,7 +346,7 @@ impl Drop for Pipelines {
 /// drifted (the string was restored in a rebase while new kernels landed only in the files),
 /// which silently disabled every kernel that existed only in the non-live copy — the pipeline
 /// cap-checks treat a missing function as "capability absent" and fall back, so nothing errors.
-const MSL_PARTS: [&str; 10] = [
+const MSL_PARTS: [&str; 11] = [
     include_str!("../shaders/common.metal"),
     include_str!("../shaders/elementwise_norms.metal"),
     include_str!("../shaders/linear_decode.metal"),
@@ -358,4 +358,5 @@ const MSL_PARTS: [&str; 10] = [
     include_str!("../shaders/kv_cache.metal"),
     // Instantiates linear_decode.metal's DEC16_* decode macros — must come after it.
     include_str!("../shaders/embed_gather.metal"),
+    include_str!("../shaders/embed_transpose.metal"),
 ];

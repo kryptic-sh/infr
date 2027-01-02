@@ -770,9 +770,9 @@ fn build_model_graph_for_kv(
         gpu_penalties: false,
         copy_logits_to_host: false,
         // The denoise plan takes the `use_ids` build too where the backend holds the canvas
-        // gather on the device (`Backend::embed_transpose` on the resident table — Vulkan): its
-        // prologue `Op::EmbedGather` writes the `hidden` Internal, instead of the caller
-        // uploading host-gathered rows into a bound `hidden` Input.
+        // gather on the device (`Backend::embed_transpose` on the resident table): its prologue
+        // `Op::EmbedGather` writes the `hidden` Internal, instead of the caller uploading
+        // host-gathered rows into a bound `hidden` Input.
         use_ids: gpu_embed,
         replay_only: false,
         mtp_verify: false,

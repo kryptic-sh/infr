@@ -241,10 +241,9 @@ pub trait Backend: Send + Sync {
     /// Whether this backend builds DiffusionGemma's transposed f16 `sc_embT` weight from a
     /// resident `token_embd` table of `dtype` on the device ([`Self::build_sc_embt`]). Where it
     /// does, the session start gathers the canvas rows in its graph and builds that weight on the
-    /// device, so the host f32 table is never materialized; `false` (the default, Metal's today)
-    /// keeps the host build and the host gather, which give the same values. An emulated CPU
-    /// reference answers as the run it emulates did (`GraphShape::embed_transpose`), so the two
-    /// build the same graph.
+    /// device, so the host f32 table is never materialized; `false` (the default) keeps the host
+    /// build and the host gather, which give the same values. An emulated CPU reference answers as
+    /// the run it emulates did (`GraphShape::embed_transpose`), so the two build the same graph.
     fn embed_transpose(&self, dtype: crate::DType, ne: usize, vocab: usize) -> bool {
         let _ = (dtype, ne, vocab);
         false

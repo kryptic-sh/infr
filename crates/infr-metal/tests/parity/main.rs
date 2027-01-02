@@ -22,6 +22,7 @@ mod compress_pool;
 mod decode_tape;
 mod decode_tape_dyn;
 mod elementwise;
+mod embed_transpose;
 mod empty_tensors;
 mod gated;
 mod hyper_connect;

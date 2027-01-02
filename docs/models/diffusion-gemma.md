@@ -146,7 +146,7 @@ and the opt-in ternary formats keep the split op
 `m = 256`"). Metal keeps the split op for now
 ([`backlog/metal-s4-fused-softmax-and-softcap.md`](../backlog/metal-s4-fused-softmax-and-softcap.md)).
 
-### Session start on the device (Vulkan)
+### Session start on the device
 
 `sc::device_session_start` runs the DiffusionGemma session start on the card
 where the backend can: the in-graph SC path, dense (not sparse) SC, the table
@@ -163,16 +163,17 @@ table with scale √n_embd bound to a per-plan `[cc]` i32 ids buffer.
 f16 build buffer are never allocated (26B `Q4_K_M`: `setup` 1.27/1.23 →
 0.35/0.35 s, the build line 1.01 s → 0.131 s wall with the dispatch itself 7.49
 ms). Every other path — the CPU's host SC, the sparse SC knob, the multi-GPU
-Vulkan wrappers, Metal — keeps the host gather and the host transpose, which
-give the same values; an emulated CPU reference pins the shape through
+Vulkan wrappers — keeps the host gather and the host transpose, which give the
+same values; an emulated CPU reference pins the shape through
 `GraphShape::embed_transpose` and runs the transpose through
 `dequant::sc_embt_from_bytes`, so it builds the same canvas graph as the card.
 Measurements and the kernel details are in
 [`plan/diffusion-gemma-beyond-vulkan.md`](../plan/diffusion-gemma-beyond-vulkan.md)'s
 S1 entry and
-[`kernel-tuning/device-memory-submit.md`](../kernel-tuning/device-memory-submit.md#diffusiongemma-session-start-on-the-device-embed_transpose);
-Metal's port is open in
-[`backlog/metal-device-session-start.md`](../backlog/metal-device-session-start.md).
+[`kernel-tuning/device-memory-submit.md`](../kernel-tuning/device-memory-submit.md#diffusiongemma-session-start-on-the-device-embed_transpose).
+Metal does the same with `embed_transpose.metal`
+([`plan/metal-diffusion-gemma-perf.md`](../plan/metal-diffusion-gemma-perf.md),
+S6).
 
 ### The step loop on the device (Vulkan, experimental, off by default)
 
@@ -390,16 +391,16 @@ first and clap consumes the model as its value.)
 `infr bench` builds the session's one-time DiffusionGemma state before it starts
 the clock: after an untimed prefill at the timed prompt length,
 `DiffusionGemmaSession::prepare` builds everything the first denoise step would
-otherwise build lazily — the host f32 `token_embd` table (on every path but
-Vulkan's device session start, which never materializes it: see "Session start
-on the device" below), the self-conditioning weights (`sc_embT` on the in-graph
-path, the host self-cond MLP on CPU), both denoise plans where the graph varies
-with self-conditioning, the ping-pong logits pair on the in-graph SC backends,
-the entropy-bound sampler's buffers and the sampler op folded into the denoise
-plans where the backend reduces on device — then resets the session's KV slots
-(`reset`). The lazy builds inside the denoise step stay as the fallback for
-`infr run`/`serve`, so generated output does not depend on whether the session
-was prepared.
+otherwise build lazily — the host f32 `token_embd` table (on every path but the
+device session start of Vulkan and Metal, which never materializes it: see
+"Session start on the device" above), the self-conditioning weights (`sc_embT`
+on the in-graph path, the host self-cond MLP on CPU), both denoise plans where
+the graph varies with self-conditioning, the ping-pong logits pair on the
+in-graph SC backends, the entropy-bound sampler's buffers and the sampler op
+folded into the denoise plans where the backend reduces on device — then resets
+the session's KV slots (`reset`). The lazy builds inside the denoise step stay
+as the fallback for `infr run`/`serve`, so generated output does not depend on
+whether the session was prepared.
 
 The preparation is timed separately and printed as `setup <secs>` beside pp/gen
 (`"setup_secs"` in `--json`, and in `infr compare`'s `dg-e2e` JSON and markdown

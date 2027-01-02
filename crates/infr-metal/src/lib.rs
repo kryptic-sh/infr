@@ -203,9 +203,9 @@ pub struct MetalBackend {
     /// This backend's identity, stamped on every buffer it allocates.
     id: BackendId,
     /// Held by each `Backend` entry point that reads or writes a buffer's contents (`upload`,
-    /// `download`, `execute`, `execute_chain`), from before its first access until the GPU work it
-    /// submitted has been waited for, so no two of them run at once. Taken only there, never
-    /// below them, and before any other lock of this backend.
+    /// `download`, `execute`, `execute_chain`, `build_sc_embt`), from before its first access
+    /// until the GPU work it submitted has been waited for, so no two of them run at once. Taken
+    /// only there, never below them, and before any other lock of this backend.
     access: std::sync::Mutex<()>,
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
@@ -462,6 +462,26 @@ impl Backend for MetalBackend {
     /// the session's sampler buffers until Metal's `Op::SoftmaxLinear` path lands.
     fn eb_sample_stats(&self) -> bool {
         true
+    }
+
+    fn embed_transpose(&self, dtype: infr_core::DType, ne: usize, vocab: usize) -> bool {
+        self.embed_transpose_ready(dtype, ne, vocab)
+    }
+
+    /// [`Self::embed_transpose`]'s build: one `embed_transpose_*` dispatch from the resident
+    /// table, waited on.
+    fn build_sc_embt(
+        &self,
+        table: &dyn infr_core::backend::Buffer,
+        dtype: infr_core::DType,
+        dst: &dyn infr_core::backend::Buffer,
+        ne: usize,
+        vocab: usize,
+    ) -> Result<()> {
+        let table = self.own_buf(table)?;
+        let dst = self.own_buf(dst)?;
+        let _access = self.lock_access();
+        self.transpose_embedding(table, dtype, dst, ne, vocab)
     }
 
     fn weight_progress(

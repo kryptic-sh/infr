@@ -35,4 +35,4 @@ Open:
 Recorded in
 [diffusion-gemma-beyond-vulkan](../plan/diffusion-gemma-beyond-vulkan.md#s1--session-start-on-the-gpu-sc_embt-and-the-canvas-embedding)
 (S1) and
-[diffusion-gemma.md](../models/diffusion-gemma.md#session-start-on-the-device-vulkan).
+[diffusion-gemma.md](../models/diffusion-gemma.md#session-start-on-the-device).

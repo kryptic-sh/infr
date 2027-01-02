@@ -802,9 +802,12 @@ a new evidence class or new hardware:
   kernels (`exec/moe_grouped.rs`) take DG's fused `ffn_gate_up_exps` +
   `ffn_down_exps.scale`, and the real 26B file ran them on an M3 Max (`#224`).
   Still unported there: the fused self-conditioning softmax
-  (`Op::SoftmaxLinear`), the LM-head softcap epilogue, and the GPU session start
-  ([`metal-s4-fused-softmax-and-softcap`](../backlog/metal-s4-fused-softmax-and-softcap.md),
-  [`metal-device-session-start`](../backlog/metal-device-session-start.md)).
+  (`Op::SoftmaxLinear`) and the LM-head softcap epilogue
+  ([`metal-s4-fused-softmax-and-softcap`](../backlog/metal-s4-fused-softmax-and-softcap.md)).
+- DiffusionGemma's session start runs on the device: `embed_transpose.metal`
+  builds `sc_embT` from the resident `token_embd` table, and the canvas rows are
+  gathered in the denoise graph. Its time on the real 26B is not measured
+  ([`metal-device-session-start`](../backlog/metal-device-session-start.md)).
 
 **Declined: multi-GPU on Metal** (tensor, expert or pipeline parallel; recorded
 2026-12-12). Apple Silicon has one GPU per machine, so Vulkan's `tp*.rs`,

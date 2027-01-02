@@ -1,31 +1,22 @@
-# Metal's DiffusionGemma session start still builds `sc_embT` and gathers the canvas on the host
+# Metal's device DiffusionGemma session start is untimed on a real model
 
 2026-12-31.
 
 **Tag:** perf · metal · DiffusionGemma
 
-Vulkan's DiffusionGemma session start runs on the card since S1 of
-[diffusion-gemma-beyond-vulkan](../plan/diffusion-gemma-beyond-vulkan.md#s1--session-start-on-the-gpu-sc_embt-and-the-canvas-embedding):
-`Backend::embed_transpose` (a dequant-and-transpose kernel from the resident
-`token_embd` table into the f16 `sc_embT` `[n_embd, n_vocab]` weight) and
-`sc::device_session_start`, which also has the denoise graph gather the canvas
-rows (`Op::EmbedGather`). Neither the host f32 `token_embd` table (2.95 GB for
-the 26B model) nor the host f16 build buffer (1.48 GB) is materialized on that
-path, and the 26B's session `setup` drops 1.27 → 0.35 s on the RX 7900 XTX.
+Metal builds `sc_embT` with `embed_transpose` MSL kernels and gathers the canvas
+in the denoise graph, as Vulkan does
+([metal-diffusion-gemma-perf](../plan/metal-diffusion-gemma-perf.md), S6). The
+kernels run in CI's macOS job on synthetic tables only.
 
-Metal answers `Backend::embed_transpose` false (the trait default), so it keeps
-the host transpose (`build_sc_embt`, 0.99–1.01 s on the 26B — the same 0.9–1.0 s
-[#224](https://github.com/kryptic-sh/infr/issues/224) reports) and the host
-canvas gather in `canvas_inputs`. That is correct and slow, not wrong; no MSL
-kernel exists yet (the host `sc_embT` build ran on the M3 Max in `#224`).
+Open: somebody with a Mac that holds the 26B times the session start, the
+`built the SC soft-embedding weight (… MB) on device in …` line of
+`INFR_PROF_STAGES=1 infr bench`
+([#224](https://github.com/kryptic-sh/infr/issues/224) reported about 0.9–1.0 s
+for the host build on an M3 Max). The build is one command buffer over the whole
+table, so a slow GPU that hits the command buffer timeout would show here too.
 
-Open:
-
-- **Metal kernel:** an `embed_transpose` MSL kernel over the MSL native decode
-  (`DEC16_*`, which `embed_gather.metal` already uses) writing `float16_t` with
-  round-to-nearest-even (Metal's default for the conversion, but check the
-  device before claiming bit-identity), wired through `MetalBackend`'s
-  `embed_transpose`/`build_sc_embt` and its failure-path test; the canvas gather
-  follows for free (`Op::EmbedGather` already runs on Metal).
-- **No test yet:** Metal's emulated/reference path cannot exercise the kernel
-  without a Mac, and the parity suite has no `embed_transpose` case.
+Also open: `build_sc_embt` (`seam/sc.rs`) gets the weight from `alloc`, so Metal
+zero-fills 1.48 GB that the kernel then overwrites; `alloc_uninit` would not.
+Vulkan's `alloc` zero-fills here too. Metal's `alloc_uninit` does not advance
+the weight-load progress bar while `alloc` does, so a switch has to handle that.

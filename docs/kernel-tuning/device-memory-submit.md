@@ -560,5 +560,5 @@ replaces reads 1.008â€“1.035 s, and the session's `setup` line drops 1.27/1.23 â
 denoise graph on the same table (`sc::device_session_start`), so the 2.95 GB
 host f32 table is never materialized. The measurements and the gate list are in
 [`../plan/diffusion-gemma-beyond-vulkan.md`](../plan/diffusion-gemma-beyond-vulkan.md)
-(S1); Metal keeps the host session start
-([`../backlog/metal-device-session-start.md`](../backlog/metal-device-session-start.md)).
+(S1); Metal's port is S6 of
+[`../plan/metal-diffusion-gemma-perf.md`](../plan/metal-diffusion-gemma-perf.md).

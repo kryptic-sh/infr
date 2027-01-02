@@ -30,6 +30,49 @@ fn every_embed_gather_format_has_a_kernel_in_the_library() {
     }
 }
 
+/// The device session start asks for the dtype of the resident `token_embd` table, which is any
+/// format the gather takes: one without a transpose kernel would silently keep the host build.
+#[test]
+fn every_embed_gather_format_has_a_transpose_kernel_in_the_library() {
+    let library = include_str!("../shaders/embed_transpose.metal");
+    for &dt in EMBED_GATHER_DTYPES.iter().chain(&[DType::F32]) {
+        let name = embed_kernels::metal_embed_transpose_kern(dt)
+            .unwrap_or_else(|| panic!("no Metal embed transpose kernel for {dt:?}"));
+        let suffix = name
+            .strip_prefix("embed_transpose_")
+            .expect("its own family");
+        // The instantiation must decode the format its name says.
+        assert!(
+            library.contains(&format!(
+                "EMBED_TRANSPOSE_KERNEL({name}, DEC16_{})",
+                suffix.to_uppercase()
+            )) || library.contains(&format!("kernel void {name}(")),
+            "{name} is not in embed_transpose.metal"
+        );
+    }
+}
+
+/// A refusal keeps the host session start, so each bad table must be refused before any
+/// dispatch.
+#[test]
+fn a_table_the_transpose_kernel_cannot_take_is_refused() {
+    let supported = embed_kernels::embed_transpose_supported;
+    // The 26B's table, and a vocabulary that is no multiple of anything.
+    assert!(supported(DType::Q6K, 2816, 262_144));
+    assert!(supported(DType::F16, 96, 1031));
+    assert!(!supported(DType::I32, 64, 8), "no kernel");
+    assert!(!supported(DType::F16, 48, 8), "part of a 32-element block");
+    assert!(
+        !supported(DType::Q4K, 128, 8),
+        "part of a 256-element block"
+    );
+    assert!(!supported(DType::F16, 64, 0), "empty");
+    // One thread per token and 16-element chunk: 2^30 rows of 64 are 2^32 threads.
+    assert!(supported(DType::F16, 64, (1 << 30) - 1));
+    assert!(!supported(DType::F16, 64, 1 << 30), "past a u32 grid index");
+    assert!(!supported(DType::F16, 64, usize::MAX), "overflows usize");
+}
+
 /// Three different kernels, so that each of the route's dispatches has its own to fail on.
 fn mixed_cmm_id_kernels() -> [&'static str; 3] {
     moe_grouped::cmm_id_kernels(DType::Q4K, DType::Q6K, DType::Q4K).expect("Q4K/Q6K supported")

@@ -14,15 +14,13 @@ holds its values. What it leaves:
 
 Routed-expert (MoE) models:
 
-- **A real MoE row is the owner's decision.** ERNIE-4.5-21B-A3B and
-  Qwen3-30B-A3B have no row or gate test. Recommended: keep the default; give a
-  real MoE row's Int8 class no routing check and let its Float rows carry the
-  routing (4.0e-5 ERNIE, 5.1e-4 Qwen3-30B-A3B, by the 1.5x rule). That needs
-  `route_near_tie` settable per class to "not checked", which `Entry` cannot say
-  (`None` means "no router"). Alternatives: move MoE models to float kernels
-  (cost unmeasured), or take the `experts_hi` leftovers first. Whether the gate
-  carries a 13 to 19 GB model (about 39 GB and 50 GB of free host memory on the
-  integrated GPU) is the owner's call.
+- **Add a row for ERNIE-4.5-21B-A3B** (owner, 2027-01-02), the smaller of the
+  two real MoE models without one, run only on a machine with the memory for it
+  (13 GB of file, about 39 GB of free host memory on the integrated GPU); a
+  machine without it says so and skips. Qwen3-30B-A3B stays out. Proposed for
+  the row: no routing check in its Int8 class, and its Float rows carry the
+  routing (4.0e-5 by the 1.5x rule). That needs `route_near_tie` settable per
+  class to "not checked", which `Entry` cannot say (`None` means "no router").
 - **`quant_q8.experts_hi` leftovers:** the prefill and decode A/B (commands in
   the doc); the paged expert path (`_xpg`) and other expert formats keep the
   shipped quantizer; the integrated GPU's int8 dense prefill GEMM

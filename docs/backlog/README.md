@@ -10,11 +10,8 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 
 - [gemma-3-1b's CPU distance is int8 rounding noise](gemma3-cpu-int8-noise.md)
 - [The activation split's ratio: speed against margin](int8-activation-split-ratio.md)
-- [Two `native_mmv_mw` tests still divide by the result](mmv-floor-metrics.md)
 - [Qwen3-1.7B's Int8 bound is set by one run](qwen3-1-7b-int8-bound.md)
 - [What the GPU tolerance gate (`testing/gpu-tolerance.md`) cannot see, and left](tolerance-gate-blind-spots.md)
-- [Tolerance rows are keyed by file name](tolerance-rows-by-content.md)
-- [The top-word check where the reference itself is undecided](top-word-check-undecided-reference.md)
 - [`floor_submit_ceiling_ns(false)` is `WATCHDOG_NS` with no margin](watchdog-ceiling-no-margin.md)
 
 ## Work queue
@@ -61,6 +58,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [Remaining masked-V NaN exposures (Vulkan partial-tile diagonals)](masked-v-nan-left.md)
 - [`MinSum` moves nothing on the plain quantizer](min-sum-axis.md)
 - [Gate configurations whose phases mix data types](mixed-precision-phases.md)
+- [Two `native_mmv_mw` tests still divide by the result](mmv-floor-metrics.md)
 - [Small errors the Q2_K/Q3_K host test misses](mmv-host-reference-gaps.md)
 - [The full-softmax MoE weight has no regression test](moe-softmax-subnormal-test.md)
 - [ERNIE-0.3B's 3-row tail takes an F32 LM head](mrow-tail-mixed-phase.md)
@@ -88,6 +86,8 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [No tolerance row exercises an 8–23-row prefill at depth](short-suffix-tolerance-depth.md)
 - [Only the opt-in deep gate reaches the split-K flash prefill](split-k-flash-tolerance.md)
 - [Confirm `ernie-21b-moe` tolerance gate on RX 9060 XT after VRAM settle](tolerance-gate-vram-settle.md)
+- [Know a tolerance row's model by its sha256](tolerance-rows-by-content.md)
+- [The top-word check where the reference itself is undecided](top-word-check-undecided-reference.md)
 - [Three CPU-vs-Vulkan tests still pass or fail on a whole-vocab logit cosine](vocab-cosine-tests.md)
 - [Xe1's cooperative-matrix accumulate: what is unmodelled](xe1-coopmat-accumulate.md)
 

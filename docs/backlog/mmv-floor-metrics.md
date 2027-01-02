@@ -2,8 +2,8 @@
 
 2026-12-23.
 
-**Tag:** vulkan · tests · **Kind:** open, needs the owner's OK for a changed
-metric
+**Tag:** vulkan · tests · **Kind:** open, the owner agreed to the changed metric
+on 2027-01-02
 
 `mmv_mw_q5k_match_host_reference` and `mmv_mw_matches_native_mmv`
 (`mmv_mw_parity.rs`) divide the error by the output, past an absolute floor: the

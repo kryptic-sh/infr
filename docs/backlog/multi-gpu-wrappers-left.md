@@ -8,17 +8,15 @@ the first time, and every in-shader weight decoder was compared with
 `ggml-quants.c` (all match; the i-quant grids and sign tables were compared by
 script). Refused or left:
 
-- `INFR_F8_COOPMAT`'s GEMM casts dequantised weights to E4M3 unscaled, so most
-  weights land in the format's subnormal range. It is opt-in, never validated on
-  hardware, and now says so in a warning; a per-column scale undone in the
-  epilogue would fix it.
+- The FP8 GEMM (`gemm_f8cm.enabled`) casts dequantised weights to E4M3 unscaled,
+  so most weights land in the format's subnormal range. It is opt-in, never
+  validated on hardware, and now says so in a warning; a per-column scale undone
+  in the epilogue would fix it.
 - Eleven shader variants are built and never selected (`attn_partial_mrows`
   base, several `native_mmv_mw_*_sg16`), so subgroup-16 devices fall back for
   those shapes. Performance only.
-- **Kernel families with no host-parity test:** the int8-activation arms of
-  `native_mmv.comp` / `native_mmv_mrow.comp` for Q4_K, Q6_K and IQ4_XS; the
-  `f8cm` GEMM; turbo quant / dequant on the GPU against `turbo.rs`; `quant_kv`
-  against a host quantiser; `lightning_indexer`; `moe_topk` grouping.
+- **Kernel families with no host-parity test:** the `f8cm` GEMM, and the turbo
+  quantizer and dequantizer on Vulkan against `turbo.rs`.
 - To measure in a quiet window: the sampler's added single-lane sort per stage-1
   workgroup (estimated at microseconds per token, not measured).
 - `build.rs`'s list was checked by script (no duplicate output, no missing

@@ -27,7 +27,7 @@
   conflicting tuning-file row prints twice; `infr multi` prints it once plus
   once per hosted model. Process-wide once needs `check_file` lifted to the
   listing command and dropped from `enumerate_devices`; not done.
-- **The warning-count fix has no test.** Nothing in the suite observes it: the
-  workspace has no tracing capture (`tracing_subscriber` is only installed in
-  the CLI), so a later change could reintroduce a per-device warning with every
-  test still green. Stated as unverified rather than covered.
+- **The warning-count fix has no test.** Nothing in the suite observes it, so a
+  later change could reintroduce a per-device warning with every test still
+  green. `infr_testkit::log_capture` (`74e64e95a`) can capture the warnings now,
+  so the test can be written.

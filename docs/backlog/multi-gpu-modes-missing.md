@@ -20,8 +20,10 @@ TensorRT-LLM and llama.cpp in 2026-12, not checked against their releases:
 - **All-to-all MoE dispatch:** each token goes only to the ranks that own its
   experts, instead of attention and routing being replicated.
 - **Sequence parallel:** one long sequence's attention split across devices.
-- **Host waits in the all-reduce:** every device pair waits on the host twice a
-  layer ([`bounded-all-reduce-wait`](bounded-all-reduce-wait.md)).
+- **Host waits in the all-reduce:** twice a layer, every rank's publish fence is
+  waited for on the host
+  ([`bounded-all-reduce-wait`](bounded-all-reduce-wait.md) has the measurement
+  to make).
 - **Mixed devices:** each mode must keep resolving memory paths and cache sizes
   per device (`docs/internals/vulkan-memory.md` and `docs/kernel-tuning.md`),
   and a multi-device run belongs in their gates.

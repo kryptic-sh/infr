@@ -32,10 +32,6 @@ again with the RX 7900 XTX driving nothing.
 amdgpu of the Linux box with the RX 7900 XTX and the Raphael iGPU (kernels
 7.3.5, 7.3.6; one 2000 ms default covers every ring). Record the compute ring's
 value elsewhere (`docs/kernel-tuning/device-memory-submit.md`, `queue.family`).
-Two passages still say amdgpu gives compute rings a longer timeout, against that
-reading: `docs/internals/dispatch.md` (the work bound's 2 s assumption) and
-`docs/kernel-tuning/device-memory-submit.md` (`queue.family`). Reconcile them
-with the module's documentation and the measured 2000 ms default.
 
 **Left to do, code, not started:** the integrated-GPU rule. By rule an
 integrated GPU still defaults to `graphics` (the contributor's reason: under

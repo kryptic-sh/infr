@@ -29,12 +29,6 @@ reviewer, none was run.
     list devices are refused in `gpu_devices_or_skip_noted` instead, which
     panics when a Vulkan device is named and none of the listed ones is the
     pick. The production listing is unchanged.
-  - **Left as they are, by design.** `resident_room`
-    (`infr-llama/tests/cpu_backend/main.rs`) treats a failed listing as "no
-    verdict": the load that follows reports the failure itself. `integrated()`
-    (`infr-vulkan/tests/work_split_parity.rs`) reads a failed listing as "not
-    integrated": the test has already opened its backend through that file's own
-    policy.
   - **Not uniform under capture.** The integration tests under `crates/*/tests`
     that already called `gpu_or_skip` still print their own skip line with
     `eprintln!`, which libtest captures on a pass; only the unit tests and
@@ -46,8 +40,6 @@ reviewer, none was run.
   `tests/attn_split_host.rs` holds exactly-once scanning against a host
   attention for full-causal spans only, and is ignored; windowed and ring spans
   are held by `attn_decode_builds_match_their_emulation`.
-  `the_chunks_cover_each_key_once`, which only checked a helper of its own, is
-  deleted.
 - **The AMD integrated `queue.family` row cannot be limited to Windows.** The
   tuning table's `Match` has no OS field, so an AMD integrated GPU on a Linux
   driver reporting the same driver id would get the compute-only family,

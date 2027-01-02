@@ -6,8 +6,8 @@
 
 MTP is now enabled (`infr_llama::mtp::mtp_enabled()` returns `true`), with
 greedy identity preserved by tight-margin `m = 1` re-verification
-(`run_m1_reverify`, `docs/models/mtp.md`). Related entries: plan 39 S17 (MTP on
-Metal), and the bullet on MTP verify on a MoE model with `mmv_mw.moe_float` in
+(`run_m1_reverify`, `docs/models/mtp.md`). Related: the bullet on MTP verify on
+a MoE model with `mmv_mw.moe_float` in
 [`moe-switch-decisions-queued`](moe-switch-decisions-queued.md). Keeping a
 verify batch below `SPLIT_K_END_ROWS` rows off flash, nc_fa and the rows-batched
 tier (`flash_prefill_admits`, `nc_fa_admits`, `batched_attn_ok`) is done, see

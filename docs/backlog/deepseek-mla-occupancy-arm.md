@@ -1,6 +1,6 @@
 # DeepSeek attention has one subgroup tier now; the occupancy arm is still missing
 
-2026-08-11, updated 2026-12-30.
+2026-08-11, updated 2027-01-02.
 
 **Tag:** deepseek · vulkan · perf · **Blocked on:** nothing
 
@@ -35,8 +35,8 @@ and shrinking `MLA_SG_SLOTS` from 5 to 3 and `MLA_SG_VSLOTS` from 4 to 2 (with
 even `kv_lora_rank` and `qk_rope_dim` enforced in the adapter and recorder).
 Hardware A/B measurement on RX 7900 XTX is still owed.
 
-- **`Op::Mla` and `Op::LightningIndexer` each disqualify a graph from
-  record-once decode replay — and that costs almost nothing.**
+- **`Op::Mla` disqualifies a graph from record-once decode replay — and that
+  costs almost nothing.** (`Op::LightningIndexer` replays since `b04709564`.)
   `INFR_PROF_STAGES` prices that rebuild at **0.039 ms/tok of an 8.9 ms/tok**
   decode step (0.44%). Do the kernel tiers first; this is not the DeepSeek
   decode problem.

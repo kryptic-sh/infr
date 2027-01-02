@@ -30,8 +30,8 @@ shape that has only one build would change nothing.
 - **Four more parameters are reported as `fixed`:** `attn_split.target_chunks`
   (32, hardcoded in `attn_live.comp`), `attn_split.min_chunk` (64, the host's
   prefill chunk floor), `attn_split.max_chunk` (1024, the bound of the
-  `attn_partial.comp` stage) and `quant_q8.blocks_per_wg` (8). Nobody has
-  measured whether another value would pay on any device
+  `attn_partial.comp` stage) and `quant_q8.blocks_per_wg` (8). No measurement of
+  another value is recorded on any device
   ([tunable-kernels](../plan/tunable-kernels.md) lists them too).
 - **`rmsnorm_add.wide`** — not exposed (2026-12-06): `rmsnorm.comp` builds
   `-DADD` and `-DWIDE` as mutually exclusive variants, so there is no wide

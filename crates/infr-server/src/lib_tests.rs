@@ -151,6 +151,37 @@ impl ChatGenerator for HeldGen {
     }
 }
 
+/// A listener a caller bound itself is still blocking, which tokio does not take as it is.
+#[tokio::test]
+async fn a_blocking_listener_passed_in_is_served() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut server = tokio::spawn(serve_activated_state(
+        AppState::headless("m", Arc::new(Config::default())),
+        infr_plat::socket::ActivatedListener::Tcp(listener),
+    ));
+    let probe = async {
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+        stream
+            .write_all(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await?;
+        let mut reply = String::new();
+        stream.read_to_string(&mut reply).await?;
+        std::io::Result::Ok(reply)
+    };
+    let reply = tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::select! {
+            ended = &mut server => panic!("the server ended: {ended:?}"),
+            reply = probe => reply.unwrap(),
+        }
+    })
+    .await
+    .expect("no reply");
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+    server.abort();
+}
+
 /// A generator whose backend the test poisons.
 struct PoisonableGen(Arc<AtomicBool>);
 impl ChatGenerator for PoisonableGen {

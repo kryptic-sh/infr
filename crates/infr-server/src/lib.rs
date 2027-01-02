@@ -368,11 +368,11 @@ pub fn check_serve_config(cfg: &Config, addr: SocketAddr) -> anyhow::Result<()> 
 /// Start the server on a listener the caller already imported. `serve` and [`serve_multi`] do
 /// not read the process environment and do not look for an inherited socket: the CLI calls
 /// [`infr_plat::socket::activated_listener`] and passes the result here, so an embedder that
-/// bound `addr` itself is unaffected.
+/// bound `addr` itself is unaffected. `listener` is put in non-blocking mode.
 ///
 /// # Errors
 ///
-/// As [`serve`], or when `listener` is not a non-blocking stream socket this build can serve.
+/// As [`serve`], or when `listener` is not a stream socket this build can serve.
 pub async fn serve_activated(
     generator: Arc<dyn ChatGenerator>,
     model_id: String,
@@ -391,7 +391,7 @@ pub async fn serve_activated(
 ///
 /// # Errors
 ///
-/// As [`serve_multi`], or when `listener` is not a non-blocking stream socket this build can serve.
+/// As [`serve_multi`], or when `listener` is not a stream socket this build can serve.
 ///
 /// # Panics
 ///
@@ -408,8 +408,7 @@ pub async fn serve_multi_activated(
 ///
 /// # Errors
 ///
-/// As [`serve_manager`], or when `listener` is not a non-blocking stream socket this build can
-/// serve.
+/// As [`serve_manager`], or when `listener` is not a stream socket this build can serve.
 pub async fn serve_manager_activated(
     manager: ModelManager,
     listener: infr_plat::socket::ActivatedListener,
@@ -471,11 +470,14 @@ pub(crate) async fn serve_activated_state(
     use infr_plat::socket::ActivatedListener;
     match listener {
         ActivatedListener::Tcp(listener) => {
+            // Tokio needs it so, and a caller's own listener may still block.
+            listener.set_nonblocking(true)?;
             let listener = tokio::net::TcpListener::from_std(listener)?;
             serve_state_listener(state, listener, std::future::pending()).await
         }
         #[cfg(unix)]
         ActivatedListener::Unix(listener) => {
+            listener.set_nonblocking(true)?;
             let listener = tokio::net::UnixListener::from_std(listener)?;
             serve_unix(state, listener).await
         }

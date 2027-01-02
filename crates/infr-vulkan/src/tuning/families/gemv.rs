@@ -24,6 +24,20 @@ pub(super) const PARAMS: &[Param] = &[
     },
     Param {
         family: "gemv",
+        name: "reg_single_max_in_f",
+        kind: Kind::Host,
+        ty: uint(0, USIZE),
+        axis: Axis::None,
+        doc: "weights per row (in_f): the widest row the gemv.variant = reg build runs with one \
+              subgroup a workgroup; \
+              a wider row takes 64 invocations (0: no row takes one subgroup, max: every row)",
+        rule: "0",
+        default: |_, _| Value::Uint(0),
+        get: |t, _| Value::Uint(t.gemv_reg_single_max_in_f as u64),
+        set: |t, _, v| t.gemv_reg_single_max_in_f = v.usize(),
+    },
+    Param {
+        family: "gemv",
         name: "kq_fma",
         kind: Kind::Variant,
         ty: Ty::Bool,

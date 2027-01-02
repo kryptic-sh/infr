@@ -216,6 +216,11 @@ replay = true # false records no decode replay tape
 # device can pin. Default: what device.sg_pref resolves to; 64 on wave64-only
 # devices and under force_wave64.
 # "gemv_sg.width" = 64
+# Weights per row (in_f): the widest row the reg decode GEMV (gemv.variant) runs
+# with one subgroup a workgroup; a wider row takes 64 invocations. 0: none,
+# "max": every row.
+# Default: 0.
+# "gemv.reg_single_max_in_f" = 0
 # 1-warp (32-lane), zero-barrier fp32 Q4_K/Q6_K decode GEMV
 # (native_gemv_kq_warp + bit-identical MTP verify twin native_gemv_kq_warp_mrow).
 # Default: false (enabled on NVIDIA MX550 via nvidia-mx550-gemv-kq-warp and on

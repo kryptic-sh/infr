@@ -490,6 +490,17 @@ impl<'a> Recorder<'a> {
         crate::spec::KernelParams::single(self.tuning().gemv_sg_width, rows)
     }
 
+    /// The parameters of the `reg` decode GEMV (`native_gemv_rm_v2.comp`) over rows of `in_f`
+    /// weights. A subgroup takes 32 weights a lane, so a row it covers in one pass leaves any
+    /// further subgroup with nothing but barriers to wait at.
+    fn gemv_reg_params(&self, in_f: usize) -> crate::spec::KernelParams {
+        if in_f <= self.tuning().gemv_reg_single_max_in_f {
+            crate::spec::KernelParams::multi(self.sgp(), 1)
+        } else {
+            self.wg64_params()
+        }
+    }
+
     /// Parameters of a 32-invocation (1-warp) multi-subgroup `params.glsl` kernel at `self.sgp()`
     /// (`native_gemv_kq_warp*`, `native_mmv_q2_warp*`): `(64, 1)` on wave64 (native 64),
     /// `(32, 1)` on wave32, `(16, 2)` on Intel, `(8, 4)` / `(4, 8)` on narrower devices.

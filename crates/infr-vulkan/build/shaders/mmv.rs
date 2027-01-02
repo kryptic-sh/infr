@@ -567,7 +567,7 @@ pub(super) const GEMV: &[Entry] = &[
         "native_q4k_rm2_wg128_res",
         &["-DFMT_Q4K", "-DRM=2", "-DUSE_RES", "-DVARIANT_WG128"],
     ),
-    // Register-only reduce via subgroup ops (no shared memory at all)
+    // Register reduce via subgroup ops; a workgroup of several subgroups shares one slot each
     (
         "native_gemv_rm_v2",
         "native_q4k_rm2_reg",

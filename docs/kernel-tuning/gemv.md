@@ -16,6 +16,29 @@ inspection, and overrides.
 Multi-row decode GEMV build tried before the RM path (`"none"` goes straight to
 the RM path).
 
+### `gemv.reg_single_max_in_f`
+
+- **Type / default:** `uint` (`0..=usize::MAX`), default `0`.
+
+Counts weights per row: the widest row (`in_f`) that the `reg` build of
+`gemv.variant` (plain and with a fused residual) runs as one subgroup a
+workgroup, at the width `device.sg_pref` resolved to. A wider row takes 64
+invocations, two subgroups at 32 lanes. `0` means no row takes the one-subgroup
+layout and `max` that every row does. On a device at 64 lanes both layouts are
+one subgroup.
+
+Each invocation takes one 32-weight sub-block of the row at a time, so a
+subgroup of `s` lanes covers `32 * s` weights in one pass (1024 at 32 lanes). Up
+to that width a second subgroup has nothing to add: it only waits at the
+barriers of the sum, and the two layouts give the same bits
+(`one_subgroup_gives_the_same_bits_where_it_covers_the_row`). Above it the
+one-subgroup layout deals the sub-blocks to fewer invocations (half as many at
+32 lanes, a quarter at 16), so the sum runs in a different order and the output
+differs by rounding. No per-kernel precision case models this kernel's order
+([per-kernel cases](../backlog/per-kernel-gemv-gemm-cases.md)); the wider layout
+is held to a host reference by
+`one_subgroup_matches_a_host_reference_at_any_width`.
+
 ### `gemv_rm.enabled`
 
 - **Type / default:** `bool`, default `true`.

@@ -7,12 +7,15 @@
 //! output's magnitude, not bit identity. `in_f` gives every lane of the widest variant's
 //! workgroup a sub-block of its own, so a reduction that drops some lanes' partials lands at the
 //! size of the output itself. Every output starts as NaN and must come back finite.
+//!
+//! The `reg` build's two workgroup layouts (`gemv.reg_single_max_in_f`) are checked here too.
 // Wrapped in its own `#[cfg(test)]` module, like every in-crate test, so the bare-print guard
 // (`infr-core/tests/no_bare_print.rs`) reads its skip notices as test output.
 #[cfg(test)]
 mod tests {
     use crate::VulkanBackend;
     use crate::kernels::{GEMV_RM_V2_VARIANTS, native_rm_v2_streamed_build_spv};
+    use crate::spec::KernelParams;
     use infr_core::DType;
     use infr_core::backend::{Backend, BufferUsage};
     use infr_testkit::nan_max;
@@ -29,9 +32,9 @@ mod tests {
 
     /// Weight blocks of random bits with every f16 super-scale (and Q4_K's min scale) set to
     /// 2^-8, so the weights are finite and of one magnitude.
-    fn synth_weights(dt: DType, seed: u32) -> Vec<u8> {
+    fn synth_weights(dt: DType, in_f: usize, seed: u32) -> Vec<u8> {
         let (blk_elems, blk_bytes) = infr_gguf::block_layout(dt);
-        let n = IN_F * OUT_F / blk_elems * blk_bytes;
+        let n = in_f * OUT_F / blk_elems * blk_bytes;
         let mut w: Vec<u8> = (0..n as u32)
             .map(|i| (i.wrapping_mul(2654435761).wrapping_add(seed) >> 24) as u8)
             .collect();
@@ -85,7 +88,7 @@ mod tests {
                     .unwrap_or_else(|| panic!("{variant} {dt:?}: no fused-residual build"));
                 let name = format!("gemv.variant={variant} {dt:?}");
 
-                let wb = synth_weights(dt, 7);
+                let wb = synth_weights(dt, IN_F, 7);
                 let w = be.alloc(wb.len(), BufferUsage::Weights).unwrap();
                 be.upload(w.as_ref(), &wb).unwrap();
                 let addr = w.device_addr().expect("weight device address");
@@ -174,5 +177,169 @@ mod tests {
             cases += variant_cases;
         }
         assert!(cases > 0);
+    }
+
+    /// A backend with the `reg` build as the only one-row route and its one-subgroup layout up to
+    /// `single_max_in_f`.
+    fn reg_backend(single_max_in_f: &str) -> Option<VulkanBackend> {
+        let mut cfg = infr_testkit::env_device_config();
+        for (key, value) in [
+            ("gemv.variant", "reg"),
+            ("gemv.reg_single_max_in_f", single_max_in_f),
+            ("gemv_sg.enabled", "false"),
+            ("gemv_rm.enabled", "false"),
+        ] {
+            cfg.kernels.vulkan.tune.pin(key, value);
+        }
+        infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
+    }
+
+    /// `x·Wᵀ` through the `reg` build and, with `r` added, through its residual build.
+    fn run_reg(be: &VulkanBackend, wb: &[u8], x: &[f32], r: &[f32]) -> [Vec<f32>; 2] {
+        let in_f = x.len();
+        let w = be.alloc(wb.len(), BufferUsage::Weights).unwrap();
+        be.upload(w.as_ref(), wb).unwrap();
+        let addr = w.device_addr().expect("weight device address");
+        let upload = |v: &[f32]| {
+            let b = be.alloc(v.len() * 4, BufferUsage::Activations).unwrap();
+            be.upload(b.as_ref(), bytemuck::cast_slice(v)).unwrap();
+            b
+        };
+        let (x, r) = (upload(x), upload(r));
+        let nan = vec![f32::NAN; OUT_F];
+        let [y_plain, y_res] = [(); 2].map(|_| upload(&nan));
+        let rec = be.recorder().unwrap();
+        rec.linear_native_rm_v2_at(
+            "reg",
+            DType::Q4K,
+            addr,
+            0,
+            x.as_ref(),
+            y_plain.as_ref(),
+            in_f,
+            OUT_F,
+        );
+        rec.linear_add_native_at(
+            DType::Q4K,
+            addr,
+            x.as_ref(),
+            r.as_ref(),
+            y_res.as_ref(),
+            1,
+            in_f,
+            OUT_F,
+        );
+        rec.finish().unwrap();
+        [y_plain, y_res].map(|b| {
+            let mut out = vec![0u8; OUT_F * 4];
+            be.download(b.as_ref(), &mut out).unwrap();
+            bytemuck::cast_slice::<u8, f32>(&out).to_vec()
+        })
+    }
+
+    /// Activations and residual whose products and sums round.
+    fn rounding_inputs(in_f: usize) -> (Vec<f32>, Vec<f32>) {
+        (
+            (0..in_f).map(|i| (i as f32 * 0.37).sin()).collect(),
+            (0..OUT_F).map(|o| (o as f32 * 0.11).cos()).collect(),
+        )
+    }
+
+    /// The parameters of every `reg` pipeline built so far, plain then residual.
+    fn reg_params(be: &VulkanBackend) -> [Vec<KernelParams>; 2] {
+        [false, true].map(|res| {
+            let (name, _) = native_rm_v2_streamed_build_spv("reg", DType::Q4K, res).unwrap();
+            be.built_kernel_params(name)
+        })
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn a_row_up_to_the_tuned_width_takes_one_subgroup() {
+        let mut cases = 0;
+        for (single_max_in_f, in_f, single) in [
+            ("0", 256, false),
+            ("1024", 1024, true),
+            ("1024", 1280, false),
+            ("max", 5376, true),
+        ] {
+            let Some(be) = reg_backend(single_max_in_f) else {
+                return;
+            };
+            let sg = be.caps().sg_pref;
+            let limits = be.kernel_limits();
+            let (x, r) = rounding_inputs(in_f);
+            run_reg(&be, &synth_weights(DType::Q4K, in_f, 7), &x, &r);
+            let mut warps = (64 / sg).max(1);
+            if limits.workgroup_subgroups > 0 {
+                warps = warps.min(limits.workgroup_subgroups);
+            }
+            let want = KernelParams::multi(sg, if single { 1 } else { warps });
+            assert_eq!(
+                reg_params(&be),
+                [vec![want], vec![want]],
+                "gemv.reg_single_max_in_f={single_max_in_f}, in_f {in_f}"
+            );
+            cases += 1;
+        }
+        assert_eq!(cases, 4);
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn one_subgroup_gives_the_same_bits_where_it_covers_the_row() {
+        let (Some(shared), Some(single)) = (reg_backend("0"), reg_backend("max")) else {
+            return;
+        };
+        let covered = 32 * single.caps().sg_pref as usize;
+        let mut cases = 0;
+        for in_f in [256, 768, 1024].into_iter().filter(|&n| n <= covered) {
+            let wb = synth_weights(DType::Q4K, in_f, 7);
+            let (xs, rs) = rounding_inputs(in_f);
+            let zeros = vec![0.0; in_f];
+            let rz = vec![-0.0; OUT_F];
+            for (what, x, r) in [("rounding", &xs, &rs), ("zero row", &zeros, &rz)] {
+                let bits = |v: [Vec<f32>; 2]| v.map(|y| y.iter().map(|a| a.to_bits()).collect());
+                let want: [Vec<u32>; 2] = bits(run_reg(&shared, &wb, x, r));
+                let got: [Vec<u32>; 2] = bits(run_reg(&single, &wb, x, r));
+                assert_eq!(got, want, "in_f {in_f}, {what}");
+                cases += 1;
+            }
+        }
+        assert!(cases > 0);
+    }
+
+    #[test]
+    #[ignore = "requires a Vulkan GPU"]
+    fn one_subgroup_matches_a_host_reference_at_any_width() {
+        let Some(be) = reg_backend("max") else {
+            return;
+        };
+        let mut off = Vec::new();
+        for in_f in [1024, 1280, 2048, 3072, 5376] {
+            let wb = synth_weights(DType::Q4K, in_f, 7);
+            let w = infr_gguf::dequant::dequant_block(DType::Q4K, &wb).unwrap();
+            let (xs, rs) = rounding_inputs(in_f);
+            let want: Vec<f32> = w
+                .chunks_exact(in_f)
+                .map(|row| {
+                    row.iter()
+                        .zip(&xs)
+                        .map(|(&a, &b)| f64::from(a) * f64::from(b))
+                        .sum::<f64>() as f32
+                })
+                .collect();
+            assert_eq!(want.len(), OUT_F);
+            let want_res: Vec<f32> = want.iter().zip(&rs).map(|(a, b)| a + b).collect();
+            let [plain, res] = run_reg(&be, &wb, &xs, &rs);
+            for (leg, want, got) in [("plain", &want, &plain), ("res", &want_res, &res)] {
+                let err = scaled_err(want, got);
+                println!("one subgroup, in_f {in_f} {leg}: err {err:.1e}");
+                if err.is_nan() || err > TOL {
+                    off.push(format!("in_f {in_f} {leg}: {err:.1e}"));
+                }
+            }
+        }
+        assert!(off.is_empty(), "past {TOL:.0e}: {}", off.join("; "));
     }
 }

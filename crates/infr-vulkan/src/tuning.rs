@@ -770,6 +770,9 @@ pub(crate) struct Tuning {
     pub linear_lineup: LinearLineup,
     /// `gemv.variant`: the multi-row decode GEMV build (`None` = the plain RM path).
     pub gemv_variant: Option<String>,
+    /// `gemv.reg_single_max_in_f`: the widest row the `reg` build runs with one subgroup a
+    /// workgroup (0 = none).
+    pub gemv_reg_single_max_in_f: usize,
     /// `gemv.kq_fma`: the fp32 decode GEMVs for devices without an accelerated int8 dot
     /// (`native_gemv_kq_fma` and its verify twin, `native_gemv_f32_mo`, one-row
     /// `native_gemv_bf16_anyk`).

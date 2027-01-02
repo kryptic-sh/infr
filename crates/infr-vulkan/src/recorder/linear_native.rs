@@ -599,10 +599,12 @@ impl<'a> Recorder<'a> {
         self.label_gemv("gemv_rm_v2_streamed", 1, in_f, out_f);
         let (name, spv) = crate::kernels::native_rm_v2_streamed_build_spv(variant, dtype, false)
             .expect("native rm_v2 streamed spv");
-        let k = if matches!(variant, "reg" | "sg") {
-            self.be.kernel_params(name, spv, 3, 24, self.wg64_params())
-        } else {
-            self.be.kernel(name, spv, 3, 24)
+        let k = match variant {
+            "reg" => self
+                .be
+                .kernel_params(name, spv, 3, 24, self.gemv_reg_params(in_f)),
+            "sg" => self.be.kernel_params(name, spv, 3, 24, self.wg64_params()),
+            _ => self.be.kernel(name, spv, 3, 24),
         };
         let mut push = [0u8; 24];
         push[0..4].copy_from_slice(&1u32.to_ne_bytes()); // rows: rm_v2 serves m=1 decode only
@@ -721,10 +723,12 @@ impl<'a> Recorder<'a> {
                     crate::kernels::native_rm_v2_streamed_build_spv(v, dtype, true)
             {
                 let rm: u32 = 2;
-                let k = if matches!(v.as_str(), "reg" | "sg") {
-                    self.be.kernel_params(name, spv, 4, 24, self.wg64_params())
-                } else {
-                    self.be.kernel(name, spv, 4, 24)
+                let k = match v.as_str() {
+                    "reg" => self
+                        .be
+                        .kernel_params(name, spv, 4, 24, self.gemv_reg_params(in_f)),
+                    "sg" => self.be.kernel_params(name, spv, 4, 24, self.wg64_params()),
+                    _ => self.be.kernel(name, spv, 4, 24),
                 };
                 self.math(om::F32_LINEAR);
                 self.dispatch_wide(k, &bufs, 1, &push, (out_f as u32).div_ceil(rm));

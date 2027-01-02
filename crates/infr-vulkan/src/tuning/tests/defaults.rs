@@ -71,6 +71,7 @@ fn defaults_are_the_pre_table_rules() {
         );
         // The defaults the old read sites used, which their config fields held.
         assert_eq!(t.gemv_variant.as_deref(), Some("reg"), "{id}");
+        assert_eq!(t.gemv_reg_single_max_in_f, 0, "{id}");
         assert!(t.gemv_rm_enabled, "{id}");
         assert_eq!(
             (t.gemv_rm_rows, t.gemv_rm_min_out, t.gemv_rm_max_out),

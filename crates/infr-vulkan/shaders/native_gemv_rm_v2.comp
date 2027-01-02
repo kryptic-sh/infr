@@ -9,7 +9,8 @@
 //   VARIANT_SG    — subgroup shuffle reduce (replaces shared-mem tree + 2 barriers per row)
 //   VARIANT_DBUF  — double-buffered dequant: pre-load next dqblk while computing current dot
 //   VARIANT_WG128 — 128-thread workgroup (2x memory requests in flight)
-//   VARIANT_REG   — register-only reduce via subgroup ops (no shared memory at all)
+//   VARIANT_REG   — register reduce via subgroup ops; one shared slot a subgroup where the
+//                   workgroup holds several, none where it is a single subgroup
 // Base behavior (no variant) = identical to native_gemv_rm (shared-mem tree-reduce, 64 threads).
 
 #if defined(VARIANT_SG) || defined(VARIANT_REG)
@@ -125,8 +126,22 @@ void main() {
 #endif
 
 #if defined(VARIANT_REG)
-    // Register-only reduce: subgroupAdd within each wave, cross-wave via 1-element shared array
+    // Register reduce: subgroupAdd within each wave, cross-wave via one shared slot a subgroup
     [[unroll]] for (uint rr = 0u; rr < uint(RM); rr++) {
+        if (P_WARPS == 1u) {
+            // The subgroup is the workgroup: its sum is the row's, with nothing to share or wait
+            // for.
+            float only_sum = subgroupAdd(acc[rr]);
+            uint o_only = o0 + rr;
+            if (t == 0u && o_only < pc.out_f) {
+#ifdef USE_RES
+                y_buf[o_only] = r_buf[o_only] + only_sum;
+#else
+                y_buf[o_only] = only_sum;
+#endif
+            }
+            continue;
+        }
         float sg_sum = subgroupAdd(acc[rr]);
         if (subgroupElect()) { reg_part[gl_SubgroupID] = sg_sum; }
         barrier();

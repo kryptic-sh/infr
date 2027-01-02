@@ -1,7 +1,8 @@
 //! The `attn_decode` builds, run themselves: every head width, with and without a sliding window,
 //! one and several query heads a workgroup, the full and the short Q·K pipeline, on the static
 //! path and the record-once replay. The `attn_partial` builds decode takes with
-//! `attn_decode.enabled` off run the same shapes.
+//! `attn_decode.enabled` off run the same shapes. Every replayed run is made twice, with
+//! `attn_split.combine_fast` off and on.
 //!
 //! The family is `attn_partial`'s decode arm with the other arms deleted, so each build is held to
 //! the reference, the bound and the floor of `attn_partial`'s shape at the chunk the run takes.
@@ -16,7 +17,7 @@
 use super::super::direct::open_op;
 use super::super::elementwise::device_of;
 use super::*;
-use crate::attn_chunk::static_chunk;
+use crate::attn_chunk::{replay_stride, static_chunk};
 use crate::recorder::Recorder;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -52,6 +53,8 @@ struct Setting {
     heads: usize,
     pipeline: Pipeline,
     g4_rowsplit: bool,
+    /// `attn_split.combine_fast`, which only a replayed run reads.
+    combine_fast: bool,
 }
 
 /// One run of a shape.
@@ -59,6 +62,17 @@ struct Setting {
 struct DecodeRun {
     setting: Setting,
     path: CallPath,
+}
+
+impl DecodeRun {
+    /// The combine the run must dispatch.
+    fn combine(&self) -> &'static str {
+        match (self.path, self.setting.combine_fast) {
+            (CallPath::Static, _) => "attn_combine",
+            (CallPath::Replay, false) => "attn_combine_live",
+            (CallPath::Replay, true) => "attn_combine_live_fast",
+        }
+    }
 }
 
 /// The seed of a shape's operands.
@@ -177,7 +191,9 @@ const SHAPES: &[Shape] = &[
     chunked(8192, 32, 4, 128, 0, 256),
     chunked(32768, 32, 4, 128, 0, 512),
     chunked(32768, 32, 8, 128, 0, 512),
-    chunked(16416, 4, 2, 128, 0, 64),
+    // Records more chunks than a token can count, so the packed combine strides its partials
+    // another way, under four heads of each kv head, which the row-split build takes.
+    chunked(16416, 8, 2, 128, 0, 64),
     // hd 128, windowed: rings, then a full-context cache under a window as wide or wider.
     chunked(512, 32, 4, 128, 1024, 256),
     chunked(300, 16, 4, 128, 768, 256),
@@ -351,7 +367,7 @@ impl Shape {
     }
 
     /// The runs of the shape: every `attn_decode` build it takes and, but for a leftover-key
-    /// shape, `attn_partial` on both call paths.
+    /// shape, `attn_partial` on both call paths; the replayed ones also with the packed combine.
     fn runs(&self) -> Vec<DecodeRun> {
         let mut out = Vec::new();
         for heads in self.heads() {
@@ -363,6 +379,7 @@ impl Shape {
                             heads,
                             pipeline,
                             g4_rowsplit: false,
+                            combine_fast: false,
                         };
                         out.push(DecodeRun { setting, path });
                     }
@@ -376,6 +393,7 @@ impl Shape {
                             heads,
                             pipeline,
                             g4_rowsplit: true,
+                            combine_fast: false,
                         };
                         out.push(DecodeRun { setting, path });
                     }
@@ -388,9 +406,22 @@ impl Shape {
                 heads: 1,
                 pipeline: Pipeline::Full,
                 g4_rowsplit: false,
+                combine_fast: false,
             };
             out.extend(CALL_PATHS.map(|path| DecodeRun { setting, path }));
         }
+        let packed: Vec<DecodeRun> = out
+            .iter()
+            .filter(|run| run.path == CallPath::Replay)
+            .map(|&DecodeRun { setting, path }| DecodeRun {
+                setting: Setting {
+                    combine_fast: true,
+                    ..setting
+                },
+                path,
+            })
+            .collect();
+        out.extend(packed);
         out
     }
 
@@ -618,6 +649,14 @@ fn decode_backend(setting: Setting) -> Option<VulkanBackend> {
         "attn_decode.g4_rowsplit",
         if setting.g4_rowsplit { "true" } else { "false" },
     );
+    cfg.kernels.vulkan.tune.pin(
+        "attn_split.combine_fast",
+        if setting.combine_fast {
+            "true"
+        } else {
+            "false"
+        },
+    );
     infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg)))
 }
 
@@ -720,19 +759,36 @@ fn attn_decode_builds_match_their_emulation() {
                 continue;
             }
             let label = s.label();
+            let combine = run.combine();
             match score_build(be, &s, &inp, run.path, 0, &want, &mut held) {
                 Ok(score) => {
+                    // A backend keeps every kernel it built: one with the packed combine runs
+                    // replays alone, one without also runs the static path.
+                    let allowed: &[&str] = if run.setting.combine_fast {
+                        &["attn_combine_live_fast"]
+                    } else {
+                        &["attn_combine", "attn_combine_live"]
+                    };
+                    let combines: Vec<&str> = be
+                        .built_kernel_names()
+                        .into_iter()
+                        .filter(|k| k.starts_with("attn_combine"))
+                        .collect();
+                    assert!(
+                        combines.contains(&combine) && combines.iter().all(|k| allowed.contains(k)),
+                        "{label} `{want}`: wanted `{combine}`, built {combines:?}"
+                    );
                     let verdict = score.verdict();
                     say!(
-                        "attn_decode {label:<80} {want:<36} {} {score}",
+                        "attn_decode {label:<80} {want:<36} {combine:<22} {} {score}",
                         if verdict.is_ok() { "PASS" } else { "FAIL" }
                     );
                     if let Err(why) = verdict {
-                        failures.push(format!("{label} `{want}`: {why}"));
+                        failures.push(format!("{label} `{want}` `{combine}`: {why}"));
                     }
                     ran.insert(want);
                 }
-                Err(why) => failures.push(format!("{label} `{want}`: {why}")),
+                Err(why) => failures.push(format!("{label} `{want}` `{combine}`: {why}")),
             }
         }
     }
@@ -769,6 +825,7 @@ fn a_planted_wrong_ring_row_exceeds_the_bound() {
         heads: 1,
         pipeline: Pipeline::Full,
         g4_rowsplit: false,
+        combine_fast: false,
     };
     let Some(be) = decode_backend(setting) else {
         infr_testkit::note_skip(&"the planted wrong ring row: no Vulkan device");
@@ -858,7 +915,8 @@ fn a_dropped_key_leaves_the_bound_in_every_decode_shape() {
 
 /// The shapes reach every `attn_decode.comp` build the crate has, static and replayed, and in
 /// each reach the key loop's tail after a pipelined trip. Every head width has a ring shape,
-/// whose ring has wrapped and holds its window.
+/// whose ring has wrapped and holds its window. Some row-split run with the packed combine, over
+/// more than one kv head, lays its partials out by another stride than the recorded chunks.
 #[test]
 fn the_decode_shapes_name_every_attn_decode_build() {
     let min_chunk: usize = DECODE_TUNE[0].1.parse().expect("a chunk floor");
@@ -897,4 +955,16 @@ fn the_decode_shapes_name_every_attn_decode_build() {
             "no ring shape at head dim {hd}"
         );
     }
+    assert!(
+        all.iter().any(|s| {
+            let chunk = s.recorded_chunk(min_chunk);
+            let n_chunks = s.keys.div_ceil(chunk);
+            s.nkv > 1
+                && replay_stride(true, chunk, n_chunks) != n_chunks
+                && s.runs()
+                    .iter()
+                    .any(|run| run.setting.g4_rowsplit && run.setting.combine_fast)
+        }),
+        "no row-split run over two kv heads packs its partials closer than the recorded chunks"
+    );
 }

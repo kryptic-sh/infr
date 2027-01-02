@@ -86,13 +86,13 @@ fn bench_config(cfg: &Config, cpu: bool) -> Config {
 
 /// `rate` with at least `decimals` decimals, and as many as three significant digits take.
 fn rate(rate: f64, decimals: usize) -> String {
-    let leading = if rate > 0.0 {
-        rate.log10().floor() as i32
-    } else {
-        0
-    };
-    let decimals = decimals.max(usize::try_from(2 - leading).unwrap_or(0));
-    format!("{rate:.decimals$}")
+    // Three significant digits stand left of the point once `scaled` reaches 100.
+    let (mut places, mut scaled) = (0, rate);
+    while places < decimals || (scaled > 0.0 && scaled < 100.0) {
+        scaled *= 10.0;
+        places += 1;
+    }
+    format!("{rate:.places$}")
 }
 
 /// The result line, as text or as the `--json` array `infr bench` prints elsewhere, whose

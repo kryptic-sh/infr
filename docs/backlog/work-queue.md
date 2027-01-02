@@ -9,8 +9,8 @@ whenever the queue changes.
 flight land — v0.13.0 by the below-1.0 minor rule, since `[Unreleased]` carries
 `Breaking` entries; the section is the audit. The full round owed since v0.12.0
 is still owed on the tag. Also owed before the tag: a tolerance gate run with
-the float lineup forced, gemma-3 included, since `[Unreleased]` turns that
-lineup on for cards without an accelerated int8 dot and no gate has run with it
+the float lineup forced, since `[Unreleased]` turns that lineup on for cards
+without an accelerated int8 dot and only gemma-3 has run with it
 ([`kq-fma-gemm-default`](kq-fma-gemm-default.md)).
 
 **Owed since v0.12.0:** the full round. The release was cut without it, since

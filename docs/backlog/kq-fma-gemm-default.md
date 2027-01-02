@@ -16,24 +16,20 @@ Linears").
 The default is on `main` and in no release yet. It landed ahead of the order
 [float-lineup](../plan/float-lineup.md) set (the RX 580 test first), and the
 reporter of #207 was told that an accuracy check on that path comes first. So
-the forced gate run below is owed before the next release.
+the rest of the forced gate run below is owed before the next release.
 
 Open:
 
-- **No tolerance gate has run with these defaults.** Owed: the gate with
-  `INFR_TUNE=linear.lineup=float` and `INFR_COOPMAT=0`, once as it is and once
-  with `INFR_FORCE_WAVE64=1`, gemma-3 included. The lineup has to be set that
-  way: the default follows the device's own `dot_accelerated`, so turning
-  `kernels.vulkan.i8_dot` off on our cards does not give it, while both `kq_fma`
-  parameters follow a `linear.lineup` that is set. Then the gate on a real card
-  (the RX 580's owner is to be asked, [float-lineup](../plan/float-lineup.md),
-  "The RX 580 run").
-- **gemma-3 has missed its row without any int8 Linear too.** In pure-float runs
-  the tile with one running sum was outside gemma-3's `FloatNoCoopmat` row on
-  prompt 1 (worst KL 4.01e-3 on the Raphael and 2.56e-3 on the RX 7900 XTX,
-  against 1.8e-3). Today's order, sums of 32-element runs, was measured on
-  prompt 1 on the Raphael only, and is inside (6.87e-4). The other prompts, the
-  mean KL, the RX 7900 XTX and the other models have no recorded run.
+- **Only gemma-3 has run the tolerance gate with these defaults**
+  (`docs/testing/gpu-tolerance/findings.md`, "gemma-3 on the float lineup").
+  Owed: the other gated models with `INFR_TUNE=linear.lineup=float` and
+  `INFR_COOPMAT=0`, once as it is and once with `INFR_FORCE_WAVE64=1`. The
+  lineup has to be set that way: the default follows the device's own
+  `dot_accelerated`, so turning `kernels.vulkan.i8_dot` off on our cards does
+  not give it, while both `kq_fma` parameters follow a `linear.lineup` that is
+  set. The RX 7900 XTX has no gemma-3 run with these settings. Then the gate on
+  a real card (the RX 580's owner is to be asked,
+  [float-lineup](../plan/float-lineup.md), "The RX 580 run").
 - **Speed on an RX 580:** `pp512` against int8 and against llama.cpp, with a
   profile; part of the same request.
 - **Cards with the dot that could still gain:** an Intel Arc without f16

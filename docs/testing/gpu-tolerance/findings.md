@@ -1358,6 +1358,41 @@ the parameter on (the gate has none that takes the tile); another vendor's
 driver; and speed, on any device: no figure exists for the fixed tile, and a
 quiet-window A/B is owed before the parameter is recommended for speed.
 
+## gemma-3 on the float lineup
+
+Recorded 2027-01-02, `52f1da56e`: `gpu_seam_tolerance_gemma3` with
+`INFR_TUNE=linear.lineup=float INFR_COOPMAT=0`, once as it is and once with
+`INFR_FORCE_WAVE64=1`, on an RX 9060 XT and on the Raphael iGPU of a Ryzen 5
+7600, RADV, Mesa 26.3.1. All 96 comparisons (a configuration on a prompt) pass
+and none is unexpected. Both Raphael runs still ended red, only for the stale
+entry `gemma3-1b-gpu-int8-prefill-top1-rdna2`, on a run that dispatched no int8
+kernel (the gate has since counted such an entry as not exercised).
+
+Prompt 2's prefill at position 115 is the one place over a bound: its KL is
+above the row's 6.39e-5 and passes by the order floor, which lifts the limit to
+1.07e-4 (set by `Pairwise/LaneTree64`). The bound is unchanged.
+
+| Run             | Comparisons over the bound | KL      |
+| --------------- | -------------------------- | ------- |
+| RX 9060 XT      | 3                          | 9.23e-5 |
+| RX 9060 XT, w64 | 0                          |         |
+| Raphael         | 3                          | 9.80e-5 |
+| Raphael, w64    | 5                          | 1.01e-4 |
+
+Every other KL figure is inside its bound. The largest shares of a bound among
+them:
+
+| Phase   | Worst KL | Mean KL |
+| ------- | -------- | ------- |
+| First   | 0.17     | 0.70    |
+| Prefill | 0.66     | 0.39    |
+| Decode  | 0.37     | 0.15    |
+
+Top-1 agrees at every scored position. With `INFR_COOPMAT=0` the `nocoopmat`
+configurations run the same as the float ones, and the ub32 configurations
+differ only on prompt 2, so each run holds five different results rather than 24
+(compared to three digits).
+
 ## Placement and the prefill chunk
 
 Recorded 2026-11-26, when a streamed, spilled session on the RX 7900 XTX decoded

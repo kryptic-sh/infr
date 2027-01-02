@@ -1,4 +1,4 @@
-# Serve API: recorded client fixtures, multi-turn cache verification and open policy questions
+# Serve API: recorded client fixtures, multi-turn cache verification and one policy question
 
 2026-12-29.
 
@@ -18,9 +18,6 @@ Still open:
 - **Multi-turn real-model prompt-cache verification:** run Claude Code and Codex
   reading, editing, and testing a small project over many turns against a real
   model, confirming `usage` shows prompt-cache reuse from turn to turn.
-- **Open decision Q1 (text sent beside tool results):** decide whether to keep
-  appending it to the last tool message (recommended, preserves prompt cache on
-  Qwen templates) or emit it as a separate user message as sent.
-- **Open decision Q2 (hosted tools on `/v1/responses`):** decide whether to keep
+- **Open decision (hosted tools on `/v1/responses`):** decide whether to keep
   dropping them with a warning unless `tool_choice` forces one (recommended, as
   Codex may send `web_search` by default) or refuse.

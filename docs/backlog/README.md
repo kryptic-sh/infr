@@ -300,7 +300,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [Multimodal and audio backbones: real-file sweeps, vision splicing and vocoders](multimodal-audio-real-file-sweeps.md)
 - [Qwen3.8-27B: streamed logits, tolerance rows, and RX 7900 XTX benchmark](qwen38-27b-real-file-checks.md)
 - [No MoE model above 256 experts has been run](qwen38-flash-next-verification.md)
-- [Reranker classification heads: two local reranker GGUFs offered, none wired](reranker-classification-heads.md)
+- [Load reranker models and serve `/v1/rerank`](reranker-classification-heads.md)
 - [What is left of applying every rope scaling our architectures' models declare](rope-scaling-left.md)
 
 ## Chat and tokenizer
@@ -335,7 +335,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [`infr serve`: what JSON mode, the Host check and prepare-once left](serve-json-mode-leftovers.md)
 - [What `/status` and `/metrics` do not report](serve-metrics-gaps.md)
 - [What the per-key prefix cache leaves open](serve-prefix-cache-partition.md)
-- [Serve API: recorded client fixtures, multi-turn cache verification and open policy questions](serve-recorded-client-fixtures.md)
+- [Serve API: recorded client fixtures, multi-turn cache verification and one policy question](serve-recorded-client-fixtures.md)
 - [`infr serve`: finish reasons and panic recovery](serve-reply-end-gaps.md)
 - [Stuck grammars: the runner path is untested](stuck-grammar.md)
 - [An unknown model name is answered by the default model](unknown-model-name.md)

@@ -9,7 +9,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 Open plans hold their own questions: see [the list of plans](../plan/README.md).
 
 - [Which of the Bonsai fork's optional extras to build](bonsai-fork-extras.md)
-- [The chat route adds a BOS only where the template writes one](chat-bos-policy.md)
 - [Make `CI verdict` a required status check on `main`?](ci-verdict-required-check.md)
 - [gemma-3-1b's CPU distance is int8 rounding noise](gemma3-cpu-int8-noise.md)
 - [How strict the GGUF reader should be](gguf-strictness.md)
@@ -314,6 +313,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 
 ## Chat and tokenizer
 
+- [Warn when a file asks for a BOS that its chat template leaves out](chat-bos-policy.md)
 - [Chat templates: remaining divergences from llama-server](chat-template-python-gaps.md)
 - [Join a message's text parts with a newline](chat-text-parts-separator.md)
 - [DeepSeek: chat-template end tokens and two tokenizer names, unchecked](deepseek-tokenizer-checks.md)

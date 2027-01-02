@@ -1,28 +1,23 @@
-# The chat route adds a BOS only where the template writes one
+# Warn when a file asks for a BOS that its chat template leaves out
 
-2026-11-13.
+2026-11-13, decided by the owner 2027-01-02.
 
-Waiting on the owner.
+For chat, `infr run` and `infr bench --workload text`, infr adds a BOS only
+where the chat template writes one and ignores `tokenizer.ggml.add_bos_token`;
+llama.cpp prepends one when the file sets the flag. A model that relies on the
+flag would lose its BOS without a word.
 
-For chat, `infr run` and `infr bench --workload text`, infr ignores
-`tokenizer.ggml.add_bos_token`; llama.cpp prepends a BOS when the file sets it.
-A model whose template leaves the BOS out and relies on the tokenizer would lose
-it.
+**Decided:** keep following the template, document it, and print one warning at
+load when the file sets the flag and its template writes no BOS. Embedding-only
+models are left out: they honour the flag and use no template.
 
-Read from the metadata of 21 cached GGUFs on 2026-12-24 (Qwen3, Qwen3-MoE,
-Qwen3.5, Gemma 3, DiffusionGemma, LFM3, ERNIE 4.5, the Bonsai models): only
-ERNIE-4.5-0.3B-PT sets the flag without `bos_token` in its template, and there
-the publisher wants no BOS (`docs/server.md`, "Tokenization"). Llama 3.x,
-SmolLM3, BitNet, DeepSeek and Gemma 4 files were not there to check.
+Of the chat files read so far only ERNIE-4.5-0.3B-PT disagrees, and there the
+flag is wrong: its publisher wants no BOS (`docs/server.md`, "Tokenization").
+Llama 3.2, Mistral Small 3.2, Gemma 4, BitNet and DeepSeek-R1-Distill-Llama set
+the flag and write the BOS in the template (read 2027-01-02).
 
-Options:
-
-1. Keep the template-only rule and document it.
-2. Honour the flag. ERNIE 0.3B then answers as badly as in llama.cpp, unless its
-   flag is overridden.
-
-**No decision needed, `/v1/completions`:** without the key, `OaiRenderer` adds a
-BOS only for `llama`. llama.cpp also does for the `llama-bpe` group, `tekken`,
+**Also open, `/v1/completions`:** without the key, `OaiRenderer` adds a BOS only
+for `llama`. llama.cpp also does for the `llama-bpe` group, `tekken`,
 `tekken-num3`, `nemotron-3.5-embed`, `chameleon` and `bert`, and for `gemma4`
 even when the key says no. Take the default from the pre-type.
 

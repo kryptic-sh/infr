@@ -1,109 +1,109 @@
 # Intel Xe1 (RPL-U iGPU, Xe-LP, 11.48 GiB unified) — Mesa ANV
 
-| Row                  | Value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GPU and architecture | Intel Graphics (RPL-U), Xe-LP, PCI id `0xa721` (the closed Intel iGPU work; see [`intel-igpu-performance`](../../backlog/intel-igpu-performance.md)); EU count not recorded (the driver reports none, and the id ships in 80 and 96 EU parts)                                                                                                                                                                                                                                                                              |
-| Device memory        | carve-out not recorded; device-local heap 11.48 GiB, shared with the host (`vulkaninfo`; `infr devices` reports 11.5 GiB device-local)                                                                                                                                                                                                                                                                                                                                                                                     |
-| Host                 | 13th Gen Intel Core i7-1355U; 15 GiB total memory (`free -g`); memory type, configured speed and channel count not recorded                                                                                                                                                                                                                                                                                                                                                                                                |
-| Driver               | Mesa ANV 26.3.1 (`vulkaninfo` `driverInfo` `Mesa 26.3.1-arch1.3` on 2026-12-07; `INFR_DEV=Vulkan0`); an entry below that names no version did not record it                                                                                                                                                                                                                                                                                                                                                                |
-| OS                   | Arch Linux, kernel 7.3.7-arch1-1 on 2026-12-07 (`uname -r`); the 2026-12-05 sweep ran on `7.3.6-arch1-2`                                                                                                                                                                                                                                                                                                                                                                                                                   |
-| Owner                | `office-infr`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| Last full sweep      | 2026-12-05 at `e723a3e3` (`tune:59ed822e`, `ubatch=256`), with rows marked in the table re-measured at `706a435c` and on 2026-12-07; llama.cpp `d8c5a344f` (`-DGGML_VULKAN=ON`, release), `llama-bench` flags not recorded; and Ternary-Bonsai-1.7B, -4B, -8B and -2.5-27B `Q2_0_g64` at `706a435c` (baseline `dcf4d07a`, `tune:301d1221`), 2026-12-05, against the same llama.cpp; `Qwen3-0.6B` `Q4_K_M` and `Q4_0` on 2026-12-28 at `5aa099387` (Runs 4 and 5), llama.cpp `89a6a470` (b12940), Release, `GGML_VULKAN=ON` |
+| Row                  | Value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GPU and architecture | Intel Graphics (RPL-U), Xe-LP, PCI id `0xa721` (the closed Intel iGPU work; see [`intel-igpu-performance`](../../backlog/intel-igpu-performance.md)); EU count not recorded (the driver reports none, and the id ships in 80 and 96 EU parts)                                                                                                                                                                                                                                                                                                                                                                                |
+| Device memory        | carve-out not recorded; device-local heap 11.48 GiB, shared with the host (`vulkaninfo`; `infr devices` reports 11.5 GiB device-local)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Host                 | 13th Gen Intel Core i7-1355U; 15 GiB total memory (`free -g`); memory type, configured speed and channel count not recorded                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Driver               | Mesa ANV 26.3.1 (`vulkaninfo` `driverInfo` `Mesa 26.3.1-arch1.3` on 2026-12-07; `INFR_DEV=Vulkan0`); an entry below that names no version did not record it                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| OS                   | Arch Linux, kernel 7.3.7-arch1-1 on 2026-12-07 (`uname -r`); the 2026-12-05 sweep ran on `7.3.6-arch1-2`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Owner                | `office-infr`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Last full sweep      | 2026-12-05 at `e723a3e3` (`tune:59ed822e`, `ubatch=256`), with rows marked in the table re-measured at `706a435c` and on 2026-12-07; llama.cpp `d8c5a344f` (`-DGGML_VULKAN=ON`, release), `llama-bench` flags not recorded; and Ternary-Bonsai-1.7B, -4B, -8B and -2.5-27B `Q2_0_g64` at `706a435c` (baseline `dcf4d07a`, `tune:301d1221`), 2026-12-05, against the same llama.cpp; `Qwen3-0.6B` `Q4_K_M` and `Q4_0` on 2026-12-28 at `5aa099387` (Runs 4 and 5), llama.cpp `89a6a470` (b12940), Release, `GGML_VULKAN=ON`; on 2027-01-02 at `91554a7c8`, against the same llama.cpp: cells of `Qwen3-0.6B` `Q4_K_M` (Run 6) |
 
 ## Lagging (infr/llama < 1.0)
 
-| Model         | Quant  | Shape     | infr t/s | llama.cpp t/s | infr/llama | Run |
-| ------------- | ------ | --------- | -------- | ------------- | ---------- | --- |
-| Qwen3-0.6B    | Q4_K_M | pp512@d0  | 1,013    | 1,141         | 0.888      | 4   |
-| Qwen3-0.6B    | Q4_K_M | pp4@d4k   | 68.2     | 68.3          | 0.998      | 4   |
-| Qwen3-0.6B    | Q4_K_M | pp2@d4k   | 39.3     | 42.5          | 0.926      | 4   |
-| Qwen3-0.6B    | Q4_K_M | pp2@8k    | 16       | 27            | 0.593      | 1   |
-| Qwen3-0.6B    | Q4_K_M | pp4@8k    | 27       | 45            | 0.600      | 1   |
-| Qwen3-0.6B    | Q4_K_M | pp8@8k    | 43       | 57            | 0.754      | 1   |
-| Qwen3-0.6B    | Q4_0   | pp512@d0  | 960      | 1,163         | 0.825      | 5   |
-| Qwen3-0.6B    | Q4_0   | pp16@d0   | 337      | 353           | 0.957      | 5   |
-| Qwen3-0.6B    | Q4_0   | tg64@d4k  | 21.7     | 22.0          | 0.986      | 5   |
-| Qwen3-0.6B    | Q4_0   | pp2@d4k   | 40.2     | 41.5          | 0.969      | 5   |
-| Qwen3-0.6B    | Q4_0   | tg256@d4k | 21.5     | 21.8          | 0.988      | 5   |
-| Qwen3-0.6B    | Q4_0   | tg64@d16k | 8.8      | 9.0           | 0.979      | 5   |
-| Qwen3-1.7B    | Q4_K_M | pp512     | 365      | 544           | 0.671      | 1   |
-| Qwen3-1.7B    | Q4_K_M | pp4@d4096 | 32       | 42            | 0.762      | 1   |
-| Qwen3-1.7B    | Q4_K_M | pp2@8k    | 14       | 18            | 0.778      | 1   |
-| Qwen3-1.7B    | Q4_K_M | pp4@8k    | 22       | 33            | 0.667      | 1   |
-| Qwen3-1.7B    | Q4_K_M | pp8@8k    | 35.7     | 41            | 0.871      | 2   |
-| gemma-3-1b-it | Q4_K_M | pp512     | 681      | 835           | 0.816      | 1   |
-| gemma-3-1b-it | Q4_K_M | load@16k  | 465      | 499           | 0.932      | 1   |
-| gemma-3-1b-it | Q4_K_M | pp4@16k   | 52       | 59            | 0.881      | 1   |
-| gemma-3-1b-it | Q4_K_M | pp8@16k   | 70.8     | 85            | 0.833      | 3   |
-| gemma-3-1b-it | Q4_K_M | pp16@16k  | 92       | 111           | 0.829      | 1   |
+| Model         | Quant  | Shape     | infr t/s | llama.cpp t/s | infr/llama | Run      |
+| ------------- | ------ | --------- | -------- | ------------- | ---------- | -------- |
+| Qwen3-0.6B    | Q4_K_M | pp512@d0  | 1,036    | 1,141         | 0.908      | 6, ref 4 |
+| Qwen3-0.6B    | Q4_K_M | pp2@d4k   | 41.1     | 42.6          | 0.963      | 6        |
+| Qwen3-0.6B    | Q4_K_M | pp2@d8k   | 27.1     | 28.4          | 0.954      | 6        |
+| Qwen3-0.6B    | Q4_0   | pp512@d0  | 960      | 1,163         | 0.825      | 5        |
+| Qwen3-0.6B    | Q4_0   | pp16@d0   | 337      | 353           | 0.957      | 5        |
+| Qwen3-0.6B    | Q4_0   | tg64@d4k  | 21.7     | 22.0          | 0.986      | 5        |
+| Qwen3-0.6B    | Q4_0   | pp2@d4k   | 40.2     | 41.5          | 0.969      | 5        |
+| Qwen3-0.6B    | Q4_0   | tg256@d4k | 21.5     | 21.8          | 0.988      | 5        |
+| Qwen3-0.6B    | Q4_0   | tg64@d16k | 8.8      | 9.0           | 0.979      | 5        |
+| Qwen3-1.7B    | Q4_K_M | pp512     | 365      | 544           | 0.671      | 1        |
+| Qwen3-1.7B    | Q4_K_M | pp4@d4096 | 32       | 42            | 0.762      | 1        |
+| Qwen3-1.7B    | Q4_K_M | pp2@8k    | 14       | 18            | 0.778      | 1        |
+| Qwen3-1.7B    | Q4_K_M | pp4@8k    | 22       | 33            | 0.667      | 1        |
+| Qwen3-1.7B    | Q4_K_M | pp8@8k    | 35.7     | 41            | 0.871      | 2        |
+| gemma-3-1b-it | Q4_K_M | pp512     | 681      | 835           | 0.816      | 1        |
+| gemma-3-1b-it | Q4_K_M | load@16k  | 465      | 499           | 0.932      | 1        |
+| gemma-3-1b-it | Q4_K_M | pp4@16k   | 52       | 59            | 0.881      | 1        |
+| gemma-3-1b-it | Q4_K_M | pp8@16k   | 70.8     | 85            | 0.833      | 3        |
+| gemma-3-1b-it | Q4_K_M | pp16@16k  | 92       | 111           | 0.829      | 1        |
 
 ## Winning (infr/llama >= 1.0)
 
-| Model         | Quant  | Shape               | infr t/s | llama.cpp t/s | infr/llama | Run |
-| ------------- | ------ | ------------------- | -------- | ------------- | ---------- | --- |
-| Qwen3-0.6B    | Q4_K_M | tg128@d0            | 44.9     | 40.3          | 1.116      | 4   |
-| Qwen3-0.6B    | Q4_K_M | pp2@d0              | 98.4     | 77.5          | 1.270      | 4   |
-| Qwen3-0.6B    | Q4_K_M | pp4@d0              | 163      | 137           | 1.194      | 4   |
-| Qwen3-0.6B    | Q4_K_M | pp8@d0              | 215      | 199           | 1.084      | 4   |
-| Qwen3-0.6B    | Q4_K_M | pp16@d0             | 296      | 241           | 1.229      | 4   |
-| Qwen3-0.6B    | Q4_K_M | tg64@d4k            | 22.5     | 21.4          | 1.050      | 4   |
-| Qwen3-0.6B    | Q4_K_M | pp8k@d0             | 375      | 195           | 1.923      | 4   |
-| Qwen3-0.6B    | Q4_K_M | pp4k@d0             | 579      | 378           | 1.531      | 4   |
-| Qwen3-0.6B    | Q4_K_M | pp512@d4k           | 370      | 183           | 2.025      | 4   |
-| Qwen3-0.6B    | Q4_K_M | pp4k@d4k            | 278      | 133           | 2.086      | 4   |
-| Qwen3-0.6B    | Q4_K_M | pp8@d4k             | 90.8     | 87.8          | 1.035      | 4   |
-| Qwen3-0.6B    | Q4_K_M | pp16@d4k            | 153      | 97.9          | 1.560      | 4   |
-| Qwen3-0.6B    | Q4_K_M | tg256@d4k           | 22.3     | 21.2          | 1.050      | 4   |
-| Qwen3-0.6B    | Q4_K_M | pg2048,256@d4k      | 111      | 81.5          | 1.359      | 4   |
-| Qwen3-0.6B    | Q4_K_M | pp512@d16k          | 112      | 51.7          | 2.163      | 4   |
-| Qwen3-0.6B    | Q4_K_M | tg64@d16k           | 8.9      | 8.9           | 1.006      | 4   |
-| Qwen3-0.6B    | Q4_K_M | pp512@d32k          | 51.9     | 26.4          | 1.966      | 4   |
-| Qwen3-0.6B    | Q4_K_M | load@16k            | 151      | 103           | 1.466      | 1   |
-| Qwen3-0.6B    | Q4_K_M | load@32k            | 75       | 53            | 1.415      | 1   |
-| Qwen3-0.6B    | Q4_K_M | tg256@8k            | 15       | 14            | 1.071      | 1   |
-| Qwen3-0.6B    | Q4_K_M | tg256@16k           | 9        | 9             | 1.010      | 1   |
-| Qwen3-0.6B    | Q4_K_M | pp16@8k             | 85       | 61            | 1.393      | 1   |
-| Qwen3-0.6B    | Q4_K_M | turn pg2048,256@8k  | 66       | 54            | 1.222      | 1   |
-| Qwen3-0.6B    | Q4_0   | tg128@d0            | 42.5     | 42.3          | 1.006      | 5   |
-| Qwen3-0.6B    | Q4_0   | pp2@d0              | 102      | 74.6          | 1.365      | 5   |
-| Qwen3-0.6B    | Q4_0   | pp4@d0              | 165      | 131           | 1.257      | 5   |
-| Qwen3-0.6B    | Q4_0   | pp8@d0              | 239      | 200           | 1.195      | 5   |
-| Qwen3-0.6B    | Q4_0   | pp4@d4k             | 68.7     | 66.8          | 1.029      | 5   |
-| Qwen3-0.6B    | Q4_0   | pp8k@d0             | 367      | 202           | 1.817      | 5   |
-| Qwen3-0.6B    | Q4_0   | pp4k@d0             | 561      | 397           | 1.412      | 5   |
-| Qwen3-0.6B    | Q4_0   | pp512@d4k           | 363      | 183           | 1.982      | 5   |
-| Qwen3-0.6B    | Q4_0   | pp4k@d4k            | 274      | 134           | 2.040      | 5   |
-| Qwen3-0.6B    | Q4_0   | pp8@d4k             | 94.9     | 87.8          | 1.081      | 5   |
-| Qwen3-0.6B    | Q4_0   | pp16@d4k            | 163      | 112           | 1.450      | 5   |
-| Qwen3-0.6B    | Q4_0   | pg2048,256@d4k      | 108      | 82.0          | 1.314      | 5   |
-| Qwen3-0.6B    | Q4_0   | pp512@d16k          | 111      | 52.1          | 2.131      | 5   |
-| Qwen3-1.7B    | Q4_K_M | tg128               | 17       | 16            | 1.062      | 1   |
-| Qwen3-1.7B    | Q4_K_M | tg64@d4096          | 12       | 12            | 1.030      | 1   |
-| Qwen3-1.7B    | Q4_K_M | pp2@d0              | 41       | 31            | 1.323      | 1   |
-| Qwen3-1.7B    | Q4_K_M | pp4@d0              | 66       | 62            | 1.065      | 1   |
-| Qwen3-1.7B    | Q4_K_M | pp8@d0              | 91.4     | 84            | 1.088      | 2   |
-| Qwen3-1.7B    | Q4_K_M | pp16@d0             | 156.4    | 106           | 1.475      | 2   |
-| Qwen3-1.7B    | Q4_K_M | load@8k             | 188      | 167           | 1.126      | 1   |
-| Qwen3-1.7B    | Q4_K_M | tg256@8k            | 9        | 9             | 1.010      | 1   |
-| Qwen3-1.7B    | Q4_K_M | pp16@8k             | 67.7     | 46            | 1.472      | 2   |
-| Qwen3-1.7B    | Q4_K_M | turn pg2048,256@8k  | 48       | 42            | 1.143      | 1   |
-| gemma-3-1b-it | Q4_K_M | tg128               | 21       | 20            | 1.050      | 1   |
-| gemma-3-1b-it | Q4_K_M | tg64@d4096          | 20       | 20            | 1.030      | 1   |
-| gemma-3-1b-it | Q4_K_M | pp4@d4096           | 72       | 66            | 1.091      | 1   |
-| gemma-3-1b-it | Q4_K_M | pp2@d0              | 57       | 39            | 1.462      | 1   |
-| gemma-3-1b-it | Q4_K_M | pp4@d0              | 87       | 73            | 1.192      | 1   |
-| gemma-3-1b-it | Q4_K_M | pp8@d0              | 139.4    | 109           | 1.279      | 2   |
-| gemma-3-1b-it | Q4_K_M | pp16@d0             | 268.6    | 154           | 1.744      | 2   |
-| gemma-3-1b-it | Q4_K_M | load@8k             | 572      | 561           | 1.020      | 1   |
-| gemma-3-1b-it | Q4_K_M | tg256@8k            | 20       | 19            | 1.053      | 1   |
-| gemma-3-1b-it | Q4_K_M | tg256@16k           | 19       | 19            | 1.030      | 1   |
-| gemma-3-1b-it | Q4_K_M | pp2@8k              | 45       | 34            | 1.324      | 1   |
-| gemma-3-1b-it | Q4_K_M | pp4@8k              | 65       | 61            | 1.066      | 1   |
-| gemma-3-1b-it | Q4_K_M | pp8@8k              | 94.3     | 92            | 1.025      | 3   |
-| gemma-3-1b-it | Q4_K_M | pp16@8k             | 135.7    | 124           | 1.094      | 2   |
-| gemma-3-1b-it | Q4_K_M | pp2@16k             | 39       | 33            | 1.182      | 1   |
-| gemma-3-1b-it | Q4_K_M | turn pg2048,256@8k  | 134      | 130           | 1.031      | 1   |
-| gemma-3-1b-it | Q4_K_M | turn pg2048,256@16k | 117      | 110           | 1.064      | 1   |
+| Model         | Quant  | Shape               | infr t/s | llama.cpp t/s | infr/llama | Run      |
+| ------------- | ------ | ------------------- | -------- | ------------- | ---------- | -------- |
+| Qwen3-0.6B    | Q4_K_M | tg128@d0            | 44.9     | 40.3          | 1.116      | 4        |
+| Qwen3-0.6B    | Q4_K_M | pp2@d0              | 98.4     | 77.5          | 1.270      | 4        |
+| Qwen3-0.6B    | Q4_K_M | pp4@d0              | 163      | 137           | 1.194      | 4        |
+| Qwen3-0.6B    | Q4_K_M | pp8@d0              | 215      | 199           | 1.084      | 4        |
+| Qwen3-0.6B    | Q4_K_M | pp16@d0             | 301      | 241           | 1.253      | 6, ref 4 |
+| Qwen3-0.6B    | Q4_K_M | tg64@d4k            | 22.5     | 21.4          | 1.050      | 4        |
+| Qwen3-0.6B    | Q4_K_M | pp4@d4k             | 72.6     | 70.7          | 1.027      | 6        |
+| Qwen3-0.6B    | Q4_K_M | pp8k@d0             | 375      | 195           | 1.923      | 4        |
+| Qwen3-0.6B    | Q4_K_M | pp4k@d0             | 579      | 378           | 1.531      | 4        |
+| Qwen3-0.6B    | Q4_K_M | pp512@d4k           | 370      | 183           | 2.025      | 4        |
+| Qwen3-0.6B    | Q4_K_M | pp4k@d4k            | 278      | 133           | 2.086      | 4        |
+| Qwen3-0.6B    | Q4_K_M | pp8@d4k             | 90.8     | 87.8          | 1.035      | 4        |
+| Qwen3-0.6B    | Q4_K_M | pp16@d4k            | 153      | 97.9          | 1.560      | 4        |
+| Qwen3-0.6B    | Q4_K_M | tg256@d4k           | 22.3     | 21.2          | 1.050      | 4        |
+| Qwen3-0.6B    | Q4_K_M | pg2048,256@d4k      | 111      | 81.5          | 1.359      | 4        |
+| Qwen3-0.6B    | Q4_K_M | pp512@d16k          | 112      | 51.7          | 2.163      | 4        |
+| Qwen3-0.6B    | Q4_K_M | tg64@d16k           | 8.9      | 8.9           | 1.006      | 4        |
+| Qwen3-0.6B    | Q4_K_M | pp512@d32k          | 51.9     | 26.4          | 1.966      | 4        |
+| Qwen3-0.6B    | Q4_K_M | load@16k            | 151      | 103           | 1.466      | 1        |
+| Qwen3-0.6B    | Q4_K_M | load@32k            | 75       | 53            | 1.415      | 1        |
+| Qwen3-0.6B    | Q4_K_M | pp4@d8k             | 49.9     | 47.7          | 1.046      | 6        |
+| Qwen3-0.6B    | Q4_K_M | pp8@d8k             | 57.6     | 57.3          | 1.005      | 6        |
+| Qwen3-0.6B    | Q4_K_M | tg256@8k            | 15       | 14            | 1.071      | 1        |
+| Qwen3-0.6B    | Q4_K_M | tg256@16k           | 9        | 9             | 1.010      | 1        |
+| Qwen3-0.6B    | Q4_K_M | pp16@d8k            | 103      | 61.5          | 1.681      | 6        |
+| Qwen3-0.6B    | Q4_K_M | turn pg2048,256@8k  | 66       | 54            | 1.222      | 1        |
+| Qwen3-0.6B    | Q4_0   | tg128@d0            | 42.5     | 42.3          | 1.006      | 5        |
+| Qwen3-0.6B    | Q4_0   | pp2@d0              | 102      | 74.6          | 1.365      | 5        |
+| Qwen3-0.6B    | Q4_0   | pp4@d0              | 165      | 131           | 1.257      | 5        |
+| Qwen3-0.6B    | Q4_0   | pp8@d0              | 239      | 200           | 1.195      | 5        |
+| Qwen3-0.6B    | Q4_0   | pp4@d4k             | 68.7     | 66.8          | 1.029      | 5        |
+| Qwen3-0.6B    | Q4_0   | pp8k@d0             | 367      | 202           | 1.817      | 5        |
+| Qwen3-0.6B    | Q4_0   | pp4k@d0             | 561      | 397           | 1.412      | 5        |
+| Qwen3-0.6B    | Q4_0   | pp512@d4k           | 363      | 183           | 1.982      | 5        |
+| Qwen3-0.6B    | Q4_0   | pp4k@d4k            | 274      | 134           | 2.040      | 5        |
+| Qwen3-0.6B    | Q4_0   | pp8@d4k             | 94.9     | 87.8          | 1.081      | 5        |
+| Qwen3-0.6B    | Q4_0   | pp16@d4k            | 163      | 112           | 1.450      | 5        |
+| Qwen3-0.6B    | Q4_0   | pg2048,256@d4k      | 108      | 82.0          | 1.314      | 5        |
+| Qwen3-0.6B    | Q4_0   | pp512@d16k          | 111      | 52.1          | 2.131      | 5        |
+| Qwen3-1.7B    | Q4_K_M | tg128               | 17       | 16            | 1.062      | 1        |
+| Qwen3-1.7B    | Q4_K_M | tg64@d4096          | 12       | 12            | 1.030      | 1        |
+| Qwen3-1.7B    | Q4_K_M | pp2@d0              | 41       | 31            | 1.323      | 1        |
+| Qwen3-1.7B    | Q4_K_M | pp4@d0              | 66       | 62            | 1.065      | 1        |
+| Qwen3-1.7B    | Q4_K_M | pp8@d0              | 91.4     | 84            | 1.088      | 2        |
+| Qwen3-1.7B    | Q4_K_M | pp16@d0             | 156.4    | 106           | 1.475      | 2        |
+| Qwen3-1.7B    | Q4_K_M | load@8k             | 188      | 167           | 1.126      | 1        |
+| Qwen3-1.7B    | Q4_K_M | tg256@8k            | 9        | 9             | 1.010      | 1        |
+| Qwen3-1.7B    | Q4_K_M | pp16@8k             | 67.7     | 46            | 1.472      | 2        |
+| Qwen3-1.7B    | Q4_K_M | turn pg2048,256@8k  | 48       | 42            | 1.143      | 1        |
+| gemma-3-1b-it | Q4_K_M | tg128               | 21       | 20            | 1.050      | 1        |
+| gemma-3-1b-it | Q4_K_M | tg64@d4096          | 20       | 20            | 1.030      | 1        |
+| gemma-3-1b-it | Q4_K_M | pp4@d4096           | 72       | 66            | 1.091      | 1        |
+| gemma-3-1b-it | Q4_K_M | pp2@d0              | 57       | 39            | 1.462      | 1        |
+| gemma-3-1b-it | Q4_K_M | pp4@d0              | 87       | 73            | 1.192      | 1        |
+| gemma-3-1b-it | Q4_K_M | pp8@d0              | 139.4    | 109           | 1.279      | 2        |
+| gemma-3-1b-it | Q4_K_M | pp16@d0             | 268.6    | 154           | 1.744      | 2        |
+| gemma-3-1b-it | Q4_K_M | load@8k             | 572      | 561           | 1.020      | 1        |
+| gemma-3-1b-it | Q4_K_M | tg256@8k            | 20       | 19            | 1.053      | 1        |
+| gemma-3-1b-it | Q4_K_M | tg256@16k           | 19       | 19            | 1.030      | 1        |
+| gemma-3-1b-it | Q4_K_M | pp2@8k              | 45       | 34            | 1.324      | 1        |
+| gemma-3-1b-it | Q4_K_M | pp4@8k              | 65       | 61            | 1.066      | 1        |
+| gemma-3-1b-it | Q4_K_M | pp8@8k              | 94.3     | 92            | 1.025      | 3        |
+| gemma-3-1b-it | Q4_K_M | pp16@8k             | 135.7    | 124           | 1.094      | 2        |
+| gemma-3-1b-it | Q4_K_M | pp2@16k             | 39       | 33            | 1.182      | 1        |
+| gemma-3-1b-it | Q4_K_M | turn pg2048,256@8k  | 134      | 130           | 1.031      | 1        |
+| gemma-3-1b-it | Q4_K_M | turn pg2048,256@16k | 117      | 110           | 1.064      | 1        |
 
 How to reproduce a sweep, and the methodology a comparison has to respect, is
 [`../results.md`](../results.md); the prefill-at-depth analysis is
@@ -194,3 +194,27 @@ analysis is [`../vulkan-decode.md`](../vulkan-decode.md).
     was measured on `Q4_K_M` only.
   - Not run: `pp512@d32k`, not attempted, time; the other cells Run 4 lists as
     not run.
+- **Run 6 — 2027-01-02, cells of `Qwen3-0.6B Q4_K_M`.**
+  - infr: release build at `91554a7c8` (v0.12.0), `tune:7e2bae2b`, ubatch 256,
+    KV `f16/f16`.
+  - llama.cpp: `89a6a470` (b12940), Release, `GGML_VULKAN=ON`, ubatch 512;
+    `pp512@d0` and `pp16@d0` not run again (Run 4's figures).
+  - Model: `unsloth/Qwen3-0.6B-GGUF`.
+  - Driver: Mesa ANV 26.3.1, `--dev Vulkan0`, kernel `7.3.7-arch1-1`.
+  - Commands:
+    - `pp2@d4k`, `pp4@d4k` and `pp2`/`pp4`/`pp8`/`pp16@d8k`, both tools, each
+      with an empty `--config` file:
+      `llama-bench -m <gguf> -ngl 999 -dev Vulkan0 -fa auto <shape> -d <depth> -r 4 -o json --progress`
+      and
+      `infr bench <gguf> --dev Vulkan0 <shape> -d <depth> -r 4 --json --config <empty file> --rep-pause-ms <ms>`,
+      `<shape>` being `-p <P> -n 0`;
+    - `pp512@d0` and `pp16@d0`, infr alone:
+      `infr bench <gguf> --dev Vulkan0 -p <P> -n 0 -d 0 -r <r> --json --config <empty file>`,
+      `<r>` being 5 for `pp512` and 40 for `pp16`.
+  - Arm order: at depth ABBA, 2 rounds per cell, llama.cpp first, the first rep
+    of each run left out. At `@d0`, two rounds, `Q4_K_M` and `Q4_0` and the two
+    shapes interleaved, the figure being the mean of the two rounds' means over
+    all reps.
+  - Load: under `gatr perf`; 1-minute load 0.17 to 0.90 (depth cells); the depth
+    0 cells 0.95 at the start, 0.62 at the end and 0.62 to 0.87 after the cells.
+  - infr's rep pause, ms: `@d4k` 46.6 to 47.3, `@d8k` 93.2 to 94.2.

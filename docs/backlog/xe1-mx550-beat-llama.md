@@ -103,13 +103,13 @@ gate; see also [`bonsai-gpu-speed`](bonsai-gpu-speed.md) (and
 `tg128@d0` 0.994 (124 / 125 t/s), ahead at `tg64@d4k` and level at `tg256@d4k`
 (2026-12-28).
 
-## Slice 18 — Intel Xe1 `pp512` (`-10.5%` to `-33%`) and a full fresh re-sweep
+## Slice 18 — Intel Xe1 `pp512` and a full fresh re-sweep
 
 Profile `native_gemm_mmq_wide.comp` `-DACT_LO`
 ([`gemma3-dp4a-int8-left`](gemma3-dp4a-int8-left.md)) on Intel Xe1 to close the
-`pp512` gaps (`Qwen3-0.6B` 0.888x `Q4_K_M`, 0.825x `Q4_0` on 2026-12-28) without
-compromising `gemma-3` accuracy; re-sweep the Xe1's other models and update its
-page and `docs/perf/results.md`.
+`pp512` gaps (`Qwen3-0.6B` 0.908x `Q4_K_M` on 2027-01-02, 0.825x `Q4_0` on
+2026-12-28) without compromising `gemma-3` accuracy; re-sweep the Xe1's other
+models and update its page and `docs/perf/results.md`.
 
 The attention part is planned in
 [scalar-flash-attention](../plan/scalar-flash-attention.md).

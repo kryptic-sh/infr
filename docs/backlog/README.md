@@ -112,6 +112,8 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 ## Vulkan kernels and performance
 
 - [Short static forwards: what is left of the planning cost](arena-plan-every-forward.md)
+- [`infr bench` cannot time an embedding model](bench-embedding-models.md)
+  (#248)
 - [What `infr compare` and `infr bench` leave open](compare-and-bench-left.md)
 - [`infr compare`: other ways to one state at depth, and short prompts](compare-depth-state.md)
 - [The `llama-bench` workload decodes unchained on a GPU](bench-fed-decode-chain.md)

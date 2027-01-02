@@ -789,8 +789,8 @@ Prefill KL of the four changed cells (`false` -> `true`):
 
 MX550 `gpu-ub32` p2 reached `92.4%` of its `1.0000e-2` emulated bound (up from
 `28.9%`), likely due to GPU-order effects not tracked by emulation
-([`int8-floor-lane-layouts`](../backlog/int8-floor-lane-layouts.md)); this is
-why the MX550 row is held
+([gpu-order-emulation](../plan/gpu-order-emulation.md)); this is why the MX550
+row is held
 ([`mx550-untiled-int8-margin`](../backlog/mx550-untiled-int8-margin.md)). All of
 this is from when Q8_0 went in chunks too. The chunks' dispatch test, and
 `mmv_mrow_chunked_rows_match_host_reference_and_separate_calls` as it was then,

@@ -72,8 +72,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Three ops the GPU computes by another formula than the CPU reference](gpu-cpu-formula-splits.md)
 - [Large activations still overflow in Vulkan's cooperative-matrix GEMMs at the defaults](gpu-large-activation-overflow.md)
 - [The Raphael's int8 deep verdicts sit on their bounds](igpu-deep-int8-one-position.md)
-- [The order floor cannot cover the int8 GEMV's own valid lane layouts](int8-floor-lane-layouts.md)
-- [No int8 order is declared under AMD's Windows driver](int8-reading-amdwin.md)
+- [Two Int8 decode cells of the shadow gate are over their limit on the Raphael](int8-shadow-cells-raphael.md)
 - [The RMS check of the Q6_K GEMV cases is looser than its multiple](kq-gemv-q6k-rms-floor.md)
 - [llama.cpp rotates every quantized KV cache; infr rotates none on main](kv-hadamard-rotation.md)
 - [Should a quantized KV cache take the per-row `kl_max` floor?](kv8-order-floor.md)
@@ -111,7 +110,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Only the opt-in deep gate reaches the split-K flash prefill](split-k-flash-tolerance.md)
 - [The tolerance gate's tight cache can drop the coopmat kernels](tolerance-gate-tight-context.md)
 - [Confirm `ernie-21b-moe` tolerance gate on RX 9060 XT after VRAM settle](tolerance-gate-vram-settle.md)
-- [The pinned int8 GEMV's order has not been checked on AMD's Windows driver](unpinned-subgroup-width.md)
 - [Three CPU-vs-Vulkan tests still pass or fail on a whole-vocab logit cosine](vocab-cosine-tests.md)
 - [Xe1's cooperative-matrix accumulate: what is unmodelled](xe1-coopmat-accumulate.md)
 

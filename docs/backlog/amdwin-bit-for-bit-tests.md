@@ -31,20 +31,12 @@ Raphael iGPU only, each stopping on the outputs, before that case's Q8 codes:
   `silu_mul_fused_q8` case passed, codes included; then `gelu_mul_fused_q8`: 49
   of 256, again only the sign of zeros. `silu_mul_q8` was not reached.
 
-Both cards, with the same figures: `kq_fma_gemm_matches_its_emulation` fails 76
-cases, their RMS error 2.18 to 5.39 times the floor where 2 is allowed, no
-output past 0.027 of its own bound; and
-`a_planted_dropped_kq_fma_k_slice_exceeds_the_bound`, whose unplanted half is at
-2.48. `gemm.kq_fma` is off by default on both cards.
-
 Open:
 
 - Give each fused twin a computed bound against a host reference, then retire
   its bit-for-bit test ([retire-exact-tests](../plan/retire-exact-tests.md)).
 - Compare the Q8 codes of the cases that stopped early: how many move and by how
   many steps. More than one step is a defect, not rounding.
-- Find out whether the `kq_fma` emulation needs this driver's sum order or the
-  kernel is less accurate here.
 
 That the compiler's reordering is the cause is inferred from the size of the
 differences; no machine code was compared.

@@ -21,13 +21,12 @@ new run with it.
 
 - **Likely cause (untested):** GPU-order effects the emulation does not track:
   the int8 GEMV's lane layouts and, per
-  [`int8-floor-lane-layouts`](int8-floor-lane-layouts.md), mainly the ops
-  outside the int8 Linears (attention, norms), whose last bits flip int8 codes
-  downstream. That evidence comes from the XTX and Raphael under RADV, not the
-  MX550, and needs re-checking.
+  [gpu-order-emulation](../plan/gpu-order-emulation.md)'s diagnosis, mainly the
+  ops outside the int8 Linears (attention, norms), whose last bits flip int8
+  codes downstream. That evidence comes from the XTX and Raphael under RADV, not
+  the MX550, and needs re-checking.
 - **What would clear it:** repeat runs of the cell in both arms that show the
-  spread, or [gpu-order-emulation](../plan/gpu-order-emulation.md)'s GPU-order
-  emulation.
+  spread, or that plan's GPU-order emulation.
 - **Decision:** whether to restore the `nvidia-mx550-mrow-untiled-int8` row
   (`mmv_mrow.untiled_int8 = true`, device `0x1f9f`) once one of those lands. The
   held row: id `nvidia-mx550-mrow-untiled-int8`,

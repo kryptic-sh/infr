@@ -1,10 +1,19 @@
 # GPU-order emulation: the emulated reference sums in the GPU's own orders
 
 **Status:** in progress; D1 to D3 decided by the owner 2026-12-21 (the
-recommendations). The plan itself is the owner's decision of 2026-12-20, option
-(c) of [`int8-floor-lane-layouts`](../backlog/int8-floor-lane-layouts.md). S0a
-to S0c are done, and S1's kernel side, the emulation's int8 arm and the op tap
-are in the tree.
+recommendations). The plan itself is the owner's decision of 2026-12-20, full
+emulation in place of a wider floor or an advisory check ("Why"). S0a to S0c are
+done, and S1's kernel side, the emulation's int8 arm and the op tap are in the
+tree.
+
+## Waiting on the owner
+
+- **May a table of a GPU built-in's errors go into the repository?** (S2a) At 2
+  bits an entry one binade is about 2 MB, `sqrt` and `inversesqrt` need two, and
+  `exp2` may need another shape. Options: commit it; or a precise version of the
+  built-in in the kernel (D1 (b)), which costs speed. Asked once S2a has, for
+  each built-in, its error, its share of the gap and what the precise version
+  costs.
 
 ## Why
 
@@ -15,14 +24,45 @@ three lane layouts of `native_mmv_mrow` that the per-kernel harness proves
 equivalent move the row alone. The diagnosis, the figures and the two declined
 fixes (widening the floor with a GPU-side spread; keeping Int8 `kl_max` advisory
 after S9) are in `docs/testing/gpu-tolerance/precision-and-op-tap.md`, "Where
-the floor falls short: the int8 GEMV's own lane layouts", and in
-[`int8-floor-lane-layouts`](../backlog/int8-floor-lane-layouts.md)'s diagnosis,
-which also records that transcribing only the GPU's Linear arithmetic did not
-close the gap, and concludes that the ops outside the int8 Linears flip int8
-codes downstream. So the reference has to reproduce the GPU's orders for every
-op of the phase, not for the Linears alone. That transcription's form of the
-int8 block term is not recorded, and RDNA3's was not known then, so the
-conclusion is owed a re-check.
+the floor falls short: the int8 GEMV's own lane layouts", and here.
+
+The failing cells, before S1 (main `55106490`, RADV 26.3.1,
+`INFR_TOL_REFCACHE=on`); `8bef1c62` took `mmv_mw.min_elems` from 2M to 0,
+`mmv_mrow.min_elems` from 8M to 0 and `mmv_mrow.min_m` from 3 to 2:
+
+- `ernie-0.3b-q4` `gpu` and `gpu-ub32` prompt 0 decode [Int8]: kl_max 1.8416e-2
+  at pos 36 over its row limit 1.7472e-2 (XTX), 1.9320e-2 (Raphael). Gone with
+  `INFR_TUNE=mmv_mw.min_elems=2097152` alone.
+- `gemma3-1b` `gpu` and `gpu-ub32` prompt 0 first [Int8]: kl_max 1.3625e-2 at
+  pos 1 over 1.1065e-2, kl_mean 7.0127e-3 over 6.3370e-3 (XTX; Raphael 1.4158e-2
+  and 7.3347e-3). Still there with only `mmv_mw` restored, gone with all three
+  restored.
+- A third, not diagnosed and not tried with the old tuning: `qwen3-0.6b`
+  `gpu-ub32` prompt 2 decode [Int8] on Raphael (Mesa 26.3.1, `d74f845f`,
+  2026-12-22), kl_max 1.4136e-2 at pos 195 over 1.3984e-2, emulated offset
+  5.5935e-3. That it is the same noise is an assumption. It is not a binding
+  cell, so it has its own item, with a Qwen3.5-0.8B cell of S0c's baseline:
+  [`int8-shadow-cells-raphael`](../backlog/int8-shadow-cells-raphael.md).
+
+The binding `TABLE` rows pass all three, so the defaults stay on.
+
+Diagnosis (XTX, main `c6d83d49`): legitimate noise, not a kernel or emulation
+defect. Decode and the rows with m <= 16 take `native_mmv_mrow` there, not
+`native_mmv_mw`; the GPU's `quant_q8` is bit-equal to `emulate::quantize`, and
+`int8_mmv_matches_its_emulation` and `mmv_mrow_legacy_formats` pass, as did
+temporary m=12 cases. At ERNIE's pos 36 the floor (8.8077e-3) is under the
+bound, so the bound alone decides; the GPU sits 7.8e-3 to 2.5e-2 from the six
+emulated orders, whose own spread is 8.8e-3. The lane layouts move the row
+alone: default 1.8416e-2, `mmv_mrow.o4_all_widths=true` 1.9320e-2 (the Raphael
+figure exactly), `mmv_mrow.o4_max_in_f=0` 1.053e-2 at pos 36 (worst then
+1.7921e-2 at pos 41). Transcribing only the GPU's Linear arithmetic did not
+close the gap (ERNIE decode worst 1.46e-2, gemma3 first 1.48e-2), which puts the
+cause in the ops outside the int8 Linears (attention, norms), whose last bits
+flip int8 codes downstream. So the reference has to reproduce the GPU's orders
+for every op of the phase, not for the Linears alone. That transcription's form
+of the int8 block term is not recorded, RDNA3's was not known then, and an
+uncontracted one did not reproduce a GPU whose driver contracts it (RADV does on
+RDNA2, RDNA3 and RDNA4), so the conclusion is owed a re-check.
 
 The owner's order: accuracy first, and fix the reference rather than loosen the
 check. The bound rule does not move in this plan: the multiple, the class floors
@@ -320,9 +360,10 @@ correct rounding repeat across binades, and whether RDNA2 and RDNA4 agree bit
 for bit; then a table per primitive could model them. Two limits on such a
 table:
 
-- One goes into the repository only with the owner's OK: at 2 bits an entry one
-  binade is about 2 MB, `sqrt` and `inversesqrt` need two, and `exp2` is not
-  periodic in the mantissa, so its table may have another shape.
+- One goes into the repository only with
+  [the owner's OK](#waiting-on-the-owner): at 2 bits an entry one binade is
+  about 2 MB, `sqrt` and `inversesqrt` need two, and `exp2` is not periodic in
+  the mantissa, so its table may have another shape.
 - A table read from the GPU at test time follows the GPU's error by
   construction, so it needs its own limit against the correctly rounded value,
   or a wrong built-in would pass.
@@ -414,15 +455,48 @@ S5 left on the Intel Xe1 under ANV and the NVIDIA MX550 (office-infr). Each
 machine runs its own slice. Under the AMD Windows driver every int8 GEMV build
 on the iGPU computes the source's expression, while on the RX 9060 XT the form
 depends on the build and, in some builds, on the output column
-([the measurement](../testing/gpu-tolerance/precision-and-op-tap.md#the-precision-report)).
+([the measurement](../testing/gpu-tolerance/precision-and-op-tap.md#the-precision-report),
+on driver 26.11.2). No order is declared there yet, so the emulated reference
+computes an Int8 Linear as an f32 dot over the decoded activations and the Int8
+shadow verdicts do not test the GPU's lane order. Left under that driver:
+
+- Declare the Raphael's readings: every build matched one candidate.
+  `measures_subgroup_tree` admits RADV alone and `int8_reading` picks a reading
+  by architecture alone, so both need the driver beside the generation.
+- Declare RDNA4's. `Int8Reading` holds one symmetric, one with-minimum and one
+  halves form per device. Over Q2_0, PQ2_0, Q4_0, Q5_0 and Q8_0 the `_m16` and
+  `_o4*` builds are fma-contracted while plain, `_m4` and `_m4_res` are split,
+  and `q4k_m16` differs from the other Q4_K builds. So the reading has to be
+  chosen per build, also for the 29 builds that match one candidate, and per
+  output column for the 15 split ones, which `ReduceOrder::Int8Lanes` and
+  `Int8Arm` cannot express.
+- Find the forms still unknown on RDNA4: the even outputs of `q4k_m16` and of
+  the Q6_K two-output builds, and every output of the Q6_K four-output builds.
+  Untried: Q6_K forms that distribute `dA` over the two halves.
+- Run `int8_mmv_reproduces_its_order_bit_for_bit` there with the subgroup width
+  pinned. A pipeline without a width lets the driver compile two builds of one
+  shader at different widths, as ANV did with `native_mmv_mrow.comp`, and a
+  float `subgroupAdd` then rounds differently. Every such kernel is pinned now
+  (`unpinned_fp_subgroup_add_kernels_are_explicitly_listed`), and the test
+  passed with the pin on the RX 7900 XTX, the RX 9060 XT and a Raphael under
+  RADV; no run on AMD's Windows driver is recorded.
+- Find out whether the fp32 K-quant GEMM's emulation needs this driver's sum
+  order or the kernel is less accurate there. Under driver 26.12.1 (`6301e30b5`)
+  `kq_fma_gemm_matches_its_emulation` fails 76 cases on both cards with the same
+  figures, their RMS error 2.18 to 5.39 times the floor where 2 is allowed and
+  no output past 0.027 of its own bound, and
+  `a_planted_dropped_kq_fma_k_slice_exceeds_the_bound` fails on its unplanted
+  half, at 2.48. `gemm.kq_fma` is off by default on both.
 
 ## What it unblocks
 
 - **The shadow-gate switch-over** ([computed-limits](computed-limits.md) Step
-  3), on RDNA2 and RDNA3 RADV: its blocker there is this cell pair
-  ([`int8-floor-lane-layouts`](../backlog/int8-floor-lane-layouts.md) blocks
-  it). Once S4 passes, those machines' default sweeps have no `UNEXPECTED` cell,
-  and the switch-over can make the shadow verdicts binding there.
+  3), on RDNA2 and RDNA3 RADV: its blocker there is this cell pair. S4 makes the
+  four binding cells pass and lets no new `UNEXPECTED` cell in, but the
+  baseline's other lines may stay:
+  [two Int8 cells on the Raphael](../backlog/int8-shadow-cells-raphael.md) and
+  the mixed phases. Those have to be settled, or entered as known defects,
+  before the shadow verdicts bind there.
 - **The advisory `UNEXPECTED` cells**: the ERNIE decode and gemma3 first cells
   above stop printing `UNEXPECTED`, under each layout.
 - **`KNOWN_DEFECTS`**: only `DefectMatch::Numeric` entries on a device the plan
@@ -465,12 +539,14 @@ depends on the build and, in some builds, on the output column
   here has, which keep the `SumOrder` floor; FP8, refused by the emulation
   today; the quantized-KV classes, which take no floor for their own reason
   ([`kv8-order-floor`](../backlog/kv8-order-floor.md)); the MoE expert GEMMs,
-  the router, MLA, DeltaNet and the indexer until an inventory names them; the
-  12-row prefill mixing finding in
-  [`int8-floor-lane-layouts`](../backlog/int8-floor-lane-layouts.md) as a
-  kernel-choice question (S0c and S3 model whatever runs, they do not change
-  what runs); and pinning the GPU's order to the CPU's (declined by the owner,
-  2026-12-12).
+  the router, MLA, DeltaNet and the indexer until an inventory names them;
+  prefill on 12-row prompts mixing the F16-operand LM-head GEMM with the int8
+  `_m16` builds since `8bef1c62` (`ernie-0.3b-q4`, `qwen3-0.6b`, `lfm3-q4`,
+  `qwen35-0.8b` prompt 0 on the XTX, unconfirmed against the old tuning), a
+  kernel choice that the mixed-phase rule of
+  [tolerance-by-data-type](tolerance-by-data-type.md) S9 judges (S0c and S3
+  model whatever runs, they do not change what runs); and pinning the GPU's
+  order to the CPU's (declined by the owner, 2026-12-12).
 
 **Decisions** (the owner took each recommendation, 2026-12-21):
 

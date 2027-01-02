@@ -24,7 +24,7 @@ with the emulated reference on the deep case (`INFR_TOL_DEEP_EMULATE=1`), which
 says how far this prompt can move at all. The computed limits are one input for
 [tolerance-by-data-type](../plan/tolerance-by-data-type.md); they need
 [`emulation-attention-gaps`](emulation-attention-gaps.md) and the int8 order
-under this driver ([`int8-reading-amdwin`](int8-reading-amdwin.md)).
+under this driver ([gpu-order-emulation](../plan/gpu-order-emulation.md) S6).
 
 For Qwen3.5, the spread over several deep prompts, which is a run, not new code,
 and shows whether 0.9918 is within this card's normal range.

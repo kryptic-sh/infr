@@ -621,11 +621,11 @@ On the RX 9060 XT under RADV the floor is a no-op for ERNIE-Q4's Int8 decode:
 **Where the floor falls short: the int8 GEMV's own lane layouts.** On RADV the
 Int8 decode and first-token rows of `ernie-0.3b-q4` and `gemma3-1b` land outside
 both the bound and the floor, and three lane layouts the per-kernel harness
-proves equivalent move the row alone
-([`int8-floor-lane-layouts`](../../backlog/int8-floor-lane-layouts.md)). Two
-fixes were declined on 2026-12-20: widening the floor with a GPU-side spread
-(rerunning the Int8 cell in each valid layout), and keeping these Int8 checks
-advisory after S9. The fix taken is full GPU-order emulation
+proves equivalent move the row alone (the diagnosis and its figures are in
+[gpu-order-emulation](../../plan/gpu-order-emulation.md#why)). Two fixes were
+declined on 2026-12-20: widening the floor with a GPU-side spread (rerunning the
+Int8 cell in each valid layout), and keeping these Int8 checks advisory after
+S9. The fix taken is full GPU-order emulation
 ([`gpu-order-emulation`](../../plan/gpu-order-emulation.md)).
 
 **What computing the int8 Linears in the GPU's order moved**

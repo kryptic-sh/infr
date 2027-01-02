@@ -133,6 +133,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Shorter second pass for replayed decode attention
+  (`attn_split.combine_fast`, default `false`; on for discrete Intel Arc Xe1
+  (DG2) under Mesa ANV via `intel-xe1-discrete-decode-combine-fast`)**:
+  `attn_combine_live_fast{,_q8}` combine the chunks of a deep cache with one
+  `subgroupMax` and packed scratch buffers. On an Arc A750, `Q4_K_M` `tg64` is
+  1.05× as fast on Qwen3-0.6B at depth 4096 and 1.02× on gemma-3-1b at
+  depth 16384. On an Arc A770, Qwen3-1.7B gains 4.1% and gemma-4-E2B 3.4% at
+  depth 4096, and gemma-3-1b loses 0.8% (#212).
 - **`attn_decode.g4_rowsplit` Vulkan tuning parameter** (default `false`;
   enabled on discrete Intel Arc Xe1 (DG2) under Mesa ANV via
   `intel-xe1-discrete-decode-g4-rowsplit`) selecting two-phase row-split 4-head

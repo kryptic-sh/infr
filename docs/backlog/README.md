@@ -303,7 +303,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Metal pipeline archive adds and saves can overlap across backends](metal-archive-concurrent-add.md)
 - [Metal's benches have no segmented runner](metal-bench-runner.md)
 - [Metal: command-buffer errors and waits are untested](metal-command-buffer-errors.md)
-- [Metal's device DiffusionGemma session start is untimed on a real model](metal-device-session-start.md)
+- [DiffusionGemma's device `sc_embT` buffer is zero-filled for nothing](metal-device-session-start.md)
 - [DiffusionGemma on a Mac that only just holds the 26B is untested](metal-dg-small-mac-untested.md)
 - [Metal's pipeline archive saves leave folders in the GPU archiver cache](metal-gpuarchiver-folders.md)
 - [Q4_1, Q5_0 and Q5_1 KV caches take the f16 prepass on Metal](metal-kv-quant-prepass.md)

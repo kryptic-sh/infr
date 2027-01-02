@@ -814,8 +814,9 @@ a new evidence class or new hardware:
   ([`metal-s4-fused-softmax-and-softcap`](../backlog/metal-s4-fused-softmax-and-softcap.md)).
 - DiffusionGemma's session start runs on the device: `embed_transpose.metal`
   builds `sc_embT` from the resident `token_embd` table, and the canvas rows are
-  gathered in the denoise graph. Its time on the real 26B is not measured
-  ([`metal-device-session-start`](../backlog/metal-device-session-start.md)).
+  gathered in the denoise graph. On an M3 Max the weight takes 0.11 s instead of
+  1.1 s with the real 26B
+  ([`models/diffusion-gemma.md`](../models/diffusion-gemma.md#session-start-on-the-device)).
 
 **Declined: multi-GPU on Metal** (tensor, expert or pipeline parallel; recorded
 2026-12-12). Apple Silicon has one GPU per machine, so Vulkan's `tp*.rs`,

@@ -347,6 +347,8 @@ table.
   rounding, so its bound is the f16 rounding of the host decode plus that slack.
 - **Verified by:** `crates/infr-metal/tests/parity/embed_transpose.rs` (macOS CI
   job) and the Linux tests of the kernel list and the refusals in
-  `crates/infr-metal/tests/policy.rs`. The session start on the real 26B is not
-  timed on a Mac
-  ([metal-device-session-start](../backlog/metal-device-session-start.md)).
+  `crates/infr-metal/tests/policy.rs`. Timed on the real 26B on an M3 Max
+  (#224): weight 0.11 s instead of 1.1 s, setup about 1.0 s instead of 2.0 to
+  2.6 s
+  ([diffusion-gemma.md](../models/diffusion-gemma.md#session-start-on-the-device)).
+  Left: [metal-device-session-start](../backlog/metal-device-session-start.md).

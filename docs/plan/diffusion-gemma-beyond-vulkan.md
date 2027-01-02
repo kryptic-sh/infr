@@ -253,8 +253,8 @@ softmax, and the LM-head softcap folded into the warp tile's epilogue).
   is 7.49 ms, while the build line the stage timing prints reads 0.131 s with
   the pipeline creation and the 1.48 GB allocation inside it (against 1.01 s on
   the host; see **Measured** above).
-- **Portability:** Metal pays the same 0.9–1.0 s on #224; the kernel is a plain
-  dequant + transpose, backend-agnostic.
+- **Portability:** the kernel is a plain dequant + transpose, backend-agnostic.
+  Metal's port cut the weight build from 1.1 s to 0.11 s on an M3 Max (#224).
 
 ### S2 — One-read `dg_eb_sample`, folded into the step's submit
 

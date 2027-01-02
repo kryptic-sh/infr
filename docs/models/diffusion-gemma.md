@@ -173,7 +173,14 @@ S1 entry and
 [`kernel-tuning/device-memory-submit.md`](../kernel-tuning/device-memory-submit.md#diffusiongemma-session-start-on-the-device-embed_transpose).
 Metal does the same with `embed_transpose.metal`
 ([`plan/metal-diffusion-gemma-perf.md`](../plan/metal-diffusion-gemma-perf.md),
-S6).
+S6). On an M3 Max at `e863cd63f`
+(`infr bench --dev metal unsloth/diffusiongemma-26B-A4B-it-GGUF -p 0 -n 128 -r 1`,
+2027-01-02, [#224](https://github.com/kryptic-sh/infr/issues/224); one run with
+`INFR_PROF_STAGES=1`, one with `INFR_PROF_OPS=1` and device counters) the weight
+is built in 0.107 s and 0.113 s, against 1.085 to 1.118 s on the host before.
+`setup` is 1.00 s with `INFR_PROF_STAGES=1`, against 2.16 to 2.57 s, and 0.95 s
+with `INFR_PROF_OPS=1`, against 1.97 to 2.04 s. The build is one command buffer
+over the whole table, and no command buffer timed out.
 
 ### The step loop on the device (Vulkan, experimental, off by default)
 

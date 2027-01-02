@@ -169,7 +169,8 @@ back to the config's width; any other mismatch is refused
 takes the unrounded f32 weight, so the reference carries none of the F16
 rounding. Those f32 weights take twice the host memory of the F16 ones, and the
 fit does not price the CPU. `Capabilities::exl3` names how a backend takes the
-weight; Metal names none and refuses.
+weight; Metal takes it dense in F16, unpadded widths only (no EXL3 model has run
+there yet).
 
 The known limit is memory: the dense weight is `16 / K` times the packed bytes.
 The model above peaked at 2,153,216 KiB of RSS against 471,608 KiB for unsloth's

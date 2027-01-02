@@ -20,9 +20,9 @@ in the emit" and "Buffers and rewind"; `docs/models/deepseek-v4-prefill.md`;
 - **Vulkan compressed layers.** A `deepseek4` compressed layer on Vulkan is
   refused by name (`refuse_dsv4_compressed_on_gpu` /
   `gpu_synthetic_deepseek4_refuses_a_compressed_layer_on_vulkan`; Metal already
-  implements compressed layers, awaiting macOS CI). Nothing in the `deepseek4`
-  compressed tier has run on Vulkan, and no GPU-vs-CPU test of the whole tier
-  exists. Batched prefill is the CPU's only
+  implements compressed layers, but no test runs one there). Nothing in the
+  `deepseek4` compressed tier has run on Vulkan, and no GPU-vs-CPU test of the
+  whole tier exists. Batched prefill is the CPU's only
   (`docs/models/deepseek-v4-prefill.md`), and a multi-row ratio-0 V4 graph (the
   hyper-connection ops, `Op::GatherI32`, the sinks attention at `rows > 1`) has
   never run on Vulkan, so lifting it there needs a GPU-vs-CPU test of the

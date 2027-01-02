@@ -3,15 +3,14 @@
 2026-11-30.
 
 **Kind:** an accuracy gap found by reading code during the `attn_nc_fa` GQA tile
-review, not observed in a model run. **Mostly fixed**
-(`rdna4-linux/masked-v-nan`, then the Metal flash whole-tile guards on
-2026-12-03, and the Metal vector/decode `attnvec_body`/`attnvec_q_body` plus
-8-row flash diagonal per-row `pw != 0` guards on 2026-12-30, awaiting macOS CI
-verification); what is left is the Vulkan coopmat partial-tile diagonal below. A
-key the causal, window or `kv_len` mask removes gets probability exactly 0, but
-the kernels added `0 · V` for it, so a non-finite V value at such a position
-(`0 · inf = NaN`, `0 · NaN = NaN`) turned the whole output row into NaN, where
-the reference never reads that value.
+review, not observed in a model run. **Mostly fixed,** on Metal too, where the
+tests pass in the macOS CI job
+(`attention_masked_nonfinite_v_hd256_vec_and_diagonal`,
+`attention_prefill_flash_masked_nonfinite_v`); what is left is the Vulkan
+coopmat partial-tile diagonal below. A key the causal, window or `kv_len` mask
+removes gets probability exactly 0, but the kernels added `0 · V` for it, so a
+non-finite V value at such a position (`0 · inf = NaN`, `0 · NaN = NaN`) turned
+the whole output row into NaN, where the reference never reads that value.
 [`deep-igpu-float-rerun`](deep-igpu-float-rerun.md), the iGPU's deep-prompt NaN,
 turned out not to be this: it is the AMD Windows driver's `tanh`.
 

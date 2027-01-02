@@ -139,10 +139,9 @@ builds for V4 today; the stand-alone tests are what holds them.
 
 **Not done here:** the real file's oracle comparison
 ([deepseek-v4-compressed](../plan/deepseek-v4-compressed.md) S8; the file has
-since run on the CPU, but no oracle has checked a number it computes:
-[`dsv4-real-file-on-cpu`](../backlog/dsv4-real-file-on-cpu.md)). The one-layer
-`hc_mult = 1` compressed-tier fixtures and from-definition prefill + decode
-checks were added later in `synthetic_deepseek4_hc1_*_matches_definition`
+since run on the CPU, but no oracle has checked a number it computes). The
+one-layer `hc_mult = 1` compressed-tier fixtures and from-definition prefill +
+decode checks were added later in `synthetic_deepseek4_hc1_*_matches_definition`
 (`crates/infr-llama/tests/synthetic_deepseek2/deepseek4_hc1.rs`). Batched V4
 prefill came later (`deepseek-v4-prefill.md`, "Batched prefill").
 

@@ -954,8 +954,8 @@ testable without a machine that happens to have the right amount of RAM free.
   `INFR_DRAM_CACHE`: 45.48 GB available gave a 21.56 GB arena beside 1.19 GB
   committed, and the process stayed within it over a 48-token run (private bytes
   20872 MiB); available memory bottomed at 19154 MiB, under the 21687 MiB half
-  because buffered reads grew the system file cache by about 3.4 GiB (
-  [`dsv4-real-file-on-cpu`](../backlog/dsv4-real-file-on-cpu.md)).
+  because buffered reads grew the system file cache by about 3.4 GiB
+  ([deepseek-v4-compressed](../plan/deepseek-v4-compressed.md), "Performance").
 - **The CPU backend's split of that budget** (`infr_cpu::paged::plan_pools`) —
   one pool per block size and read pattern; whole weights (read in full every
   pass) are seated before expert pools (an expert bank paged one block per

@@ -156,7 +156,7 @@ is verified against. What is still missing:
   compressed-KV tiers (`compress_ratio` 4 and 128) run on CPU and Metal; Vulkan
   refuses them (`refuse_dsv4_compressed_on_gpu`). See
   [deepseek-v4.md](deepseek-v4.md) and
-  [`dsv4-graph-left`](../backlog/dsv4-graph-left.md).
+  [deepseek-v4-compressed](../plan/deepseek-v4-compressed.md).
 
 ### Places a new arch string must be registered
 

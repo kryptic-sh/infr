@@ -14,20 +14,13 @@ error, not a silent fallback.
   since `485576046`. Still left: `AttnMask::Canvas` is refused with sinks, and a
   layer that also has `key_bias` or `comp` runs the scalar `attn_kv.comp` build,
   on an f16 cache only.
-- **`Op::Attention { comp }` on Vulkan** (2026-11-16) is `attn_kv.comp`'s four
-  `-DCOMP` builds (with and without sinks and the segment bias): f16 raw and
-  compressed caches, head dim up to `ATTN_KV_MAX_HD`, static recording only
-  (`decode_eligible` refuses it). It is the scalar one-workgroup-per-(row, head)
-  kernel and attends EVERY visible compressed key, masking the unselected ones
-  with the bias, so a CSA layer's cost grows with `n_visible` (ctx/4) where the
-  reference's flash path compacts to the top-k (`docs/models/deepseek-v4.md`,
-  "Where upstream's fused DeepSeek kernels live"). The tensor-parallel lowering
-  refuses it (the compressed cache has no per-rank split). **On Metal**,
-  `Op::Attention { comp }` (`attention_comp_f16kv` / `attention_comp_f32`,
-  `MAX_HD = 512`) is implemented (`exec/attention.rs`), but no Metal test runs
-  it, so CI does not check it; the decode replay refuses `comp` there too.
-  Metal's indexer kernel takes `block_ratio` and
-  `crates/infr-metal/tests/parity/indexer.rs` runs on the macOS CI job.
+- **`Op::Attention { comp }` on Vulkan** (`attn_kv.comp`'s `-DCOMP` builds)
+  takes f16 raw and compressed caches and a head dim up to `ATTN_KV_MAX_HD`. The
+  tensor-parallel lowering refuses it (the compressed cache has no per-rank
+  split). Its cost at long context, its missing replay build and its missing
+  test on Metal are in
+  [deepseek-v4-compressed](../plan/deepseek-v4-compressed.md) (S9 and
+  "Performance").
 - **`Op::Attention { sinks }` on Metal**, causal, runs only the sinks/bias
   family (`attention_sinks_bias`): a coupled f32 or f16 cache, and no decode
   replay.
@@ -37,15 +30,9 @@ error, not a silent fallback.
   build nothing dispatches is a build nothing tests.
 - **`Op::Rope { backward: true }` on Vulkan** is static f32 NORM only
   (`rope_back`, `rope_ff_back`). NEOX+backward, f16-out and the record-once
-  `_dyn` path all error. V4's de-rope is NORM on an f32 scratch. Metal's rope is
-  one runtime-parameterised kernel, so it carries `backward` on every path
-  already.
-- **V4 decodes without the record-once replay,** so every token rebuilds and
-  recompiles its graph. That per-token host cost is the first perf item for this
-  arch. The runner's `replays` (`seam/runner/decode/replay.rs`) excludes
-  `c.deepseek4` by name; on Vulkan `Rope{backward}` (and any f32 `Rope`) and the
-  compressed segment's `comp` / `key_bias` have no replay build. Sinks have one
-  now, and that function's comment still says they do not.
+  `_dyn` path all error. V4's de-rope is NORM on an f32 scratch (its decode
+  replay is item 6 of the same plan's "Performance"). Metal's rope is one
+  runtime-parameterised kernel, so it carries `backward` on every path already.
 - **`Op::Linear` with `w_off` on an F16 weight is still refused on Vulkan.** F32
   now rides a shifted `bufferDeviceAddress` base (the grouped output
   projection's caller); F16 would need the same at `matmul_proj` / `linear` /

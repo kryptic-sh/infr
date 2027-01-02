@@ -28,8 +28,8 @@ and parity-tested on CPU + Vulkan (and typechecked on Metal). What is left:
   `.epsilon`, neither of which has been recorded from a real GGUF (the op is
   described in `docs/models/deepseek-v4.md` § "Sinkhorn hyper-connections"). The
   file (`ggml-org/DeepSeek-V4-Flash-0731-GGUF`) has run on one machine
-  ([`dsv4-real-file-on-cpu`](dsv4-real-file-on-cpu.md)); read both keys there
-  with `gguf-dump`.
+  (`docs/perf/cpu.md`, "DeepSeek-V4-Flash Q2_K_S"); read both keys there with
+  `gguf-dump`.
 - **The four eps sites are not all pinned at production eps.** At `eps = 1e-6`
   the over-dst site moves the answer by ~3e-7, below the 1e-5 tolerance the
   backend comparisons run at; only the synthetic `eps = 1e-2` case pins it for

@@ -25,17 +25,16 @@ position per graph.
 
 The shipped file has run on the CPU since 2026-11-16 and answered two prompts
 coherently; nearly all of its decode time is expert reads from disk, and its
-timings are in [perf/cpu.md](../perf/cpu.md), "DeepSeek-V4-Flash Q2_K_S"
-([`dsv4-real-file-on-cpu`](../backlog/dsv4-real-file-on-cpu.md) has the run). No
+timings are in [perf/cpu.md](../perf/cpu.md), "DeepSeek-V4-Flash Q2_K_S". No
 number it computes has been checked by any oracle: llama.cpp cannot load it on
 this machine.
 
 The compressed caches default to f16 (what the oracle checks); a quantized KV
 format is an explicit opt-in, unverified against the reference, which
 Hadamard-rotates those rows before quantizing them (see "What the Hadamard
-rotation actually gates"). [`dsv4-graph-left`](../backlog/dsv4-graph-left.md)
-says what is left. No layer of the SHIPPED V4-Flash file is both ratio-0 and
-bias-routed ([`dsv4-real-file-on-cpu`](../backlog/dsv4-real-file-on-cpu.md)).
+rotation actually gates").
+[deepseek-v4-compressed](../plan/deepseek-v4-compressed.md) says what is left.
+No layer of the SHIPPED V4-Flash file is both ratio-0 and bias-routed.
 
 ## What V4 changes
 
@@ -202,7 +201,9 @@ out  = silu(gate) * up                // the gate clamp is BEFORE the activation
 - Only the gated SiLU/GELU forms carry it (llama.cpp clamps in its
   `LLM_FFN_SILU` arm); a clamped `Activation::Sigmoid`, and a clamp alongside
   llama4's `weight_before` (which would clamp the already-weighted values), are
-  refused on every backend rather than silently approximated.
+  refused on every backend rather than silently approximated. On Vulkan the
+  strided `gelu_mul_off` and `mul_sigmoid` push the clamp words as zero, so the
+  adapter refuses a clamp there; V4 is SiLU and needs neither.
 
 **Hash-routed MoE.** A layer below `hash_layer_count` takes its experts from its
 own `blk.N.ffn_gate_tid2eid` — an i32 `{n_expert_used, n_vocab}` table indexed
@@ -224,11 +225,9 @@ off `build_moe_ffn`, **only the selection**:
 
 The gather that produces the selection is **`Op::GatherI32`** — `ggml_get_rows`
 on an integer table: `dst[r, :] = table[ids[r], :]`, values copied, no dequant
-and no scale. CPU interpreter arm plus `gather_i32.comp` on Vulkan; **Metal
-refuses it by name** (its device MoE path already refuses V4's mandatory
-sqrt-softplus gating, so a V4 MoE layer could not run there either way —
-[`dsv4-hash-moe-clamp`](../backlog/dsv4-hash-moe-clamp.md), which also lists
-what it does not cover: the paged MoE path, perf).
+and no scale. CPU interpreter arm plus `gather_i32.comp` on Vulkan and
+`gather_i32` on Metal, which has no test there
+([deepseek-v4-compressed](../plan/deepseek-v4-compressed.md) S9).
 
 - **Not a mode of `Op::EmbedGather`.** That kernel walks the table in whole
   32-element sub-blocks (`nsub = ne / 32`), so a row of `n_expert_used` integers
@@ -240,7 +239,8 @@ what it does not cover: the paged MoE path, perf).
   arena the way `embed_gather` reads `token_embd`: it is
   `n_expert_used * n_vocab` dwords (3.1 MB on the shipped V4 file), far inside
   `maxStorageBufferRange`, and one addressing mode is cheaper to reason about
-  than two.
+  than two. `Recorder::vkb` asserts the range against the device's limit; a
+  table past it would need a `-DSTREAMED` twin, which does not exist.
 - **The token-id Input is declared for the gather's sake too.** It exists under
   `gpu_embed` (the on-device embed gather), which gates on a `token_embd` dtype
   the gather kernels cover — and a model can fail that and still be hash-routed.
@@ -526,6 +526,13 @@ never read from a buffer (HCA reads none; the CSA and LID compressors read block
 value 0, score `-inf`). That is why the reset zeroes the rings but not the
 compressed caches, where the reference's `clear_compressed` zeroes both.
 
+**One sequence per session.** `build_dsv4_comp_plan` refuses a ubatch of several
+sequences (as the reference does for one stream) and none of the rollback
+(`n_rs_seq`) planes are ported, so a V4 session cannot roll back a speculative
+draft; it re-prefills instead. Parallel serving forks one session per slot,
+which this covers. A multi-stream graph would need per-sequence ring and cache
+offsets and the per-sequence block padding.
+
 **Decided 2026-11-16 (`c0bd942e`).** **The reset does not zero the compressed
 caches**, where llama.cpp's `clear_compressed` does. Why that is safe is the
 invariant above. Zeroing a CSA cache costs a context-sized upload per new prompt
@@ -562,7 +569,8 @@ The costs are measured in [perf/cpu.md](../perf/cpu.md), "DeepSeek V4 CSA layer
 on the CPU" (`crates/infr-llama/tests/dsv4_cpu_bench.rs`, synthetic and
 op-level; the real file's per-token cost is disk-bound and was not broken down
 by op). What dominates is the attention's 64 heads each reading the same kept
-rows ([`dsv4-cpu-attention-rereads`](../backlog/dsv4-cpu-attention-rereads.md)).
+rows ([deepseek-v4-compressed](../plan/deepseek-v4-compressed.md),
+"Performance").
 
 ## Contracts the emit keeps
 
@@ -941,8 +949,8 @@ whose head width is a multiple of 64 (q8_0 or q4_0 on V4-Flash's 512; never the
 fixture's 48) the reference rotates the query, the raw row, the compressed row
 and the attention output, and infr does not: the same function in exact
 arithmetic, but the quantization error lands on rotated values there and on raw
-ones here. That precision difference is unmeasured (
-[`dsv4-graph-left`](../backlog/dsv4-graph-left.md)).
+ones here. That precision difference is unmeasured
+([`kv-hadamard-rotation`](../backlog/kv-hadamard-rotation.md)).
 
 **The rotation is not ported.** llama.cpp rotates the LID row before storing it
 as f16, and the indexer query, by one orthonormal Walsh-Hadamard matrix. In
@@ -1026,10 +1034,9 @@ with a 64-dim rope, indexer 64 heads × 128 with `top_k` 512, window 128,
 ## Caveats
 
 - **ggml type ids in V4 GGUFs.** The shipped V4-Flash file opens and every
-  tensor loads ([`dsv4-real-file-on-cpu`](../backlog/dsv4-real-file-on-cpu.md)).
-  A new V4 quant outside `ggml_type_to_dtype` would still fail at open and need
-  a new `DType`, `block_spec` and `dequant_block` arm; the i2_s commit `dbc8431`
-  is the template.
+  tensor loads. A new V4 quant outside `ggml_type_to_dtype` would still fail at
+  open and need a new `DType`, `block_spec` and `dequant_block` arm; the i2_s
+  commit `dbc8431` is the template.
 - **llama.cpp's V4 support is young.** Its model-type detection for V4 is a stub
   where both branches return `UNKNOWN`. Treat the reference as possibly buggy
   rather than authoritative. Seen at `5676dfbe0`: a V4 file with no ratio-4

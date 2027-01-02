@@ -23,4 +23,13 @@ width (gemma4: 256 and 512); and TurboQuant (turbo2/3/4), infr's own format with
 its own rotation and no reference, stays out of the `quantized` test, so a turbo
 side is never rotated twice.
 
+**DeepSeek V4** has the same gap (`docs/models/deepseek-v4.md`, "What the
+Hadamard rotation actually gates"): at a quantized `type_k` with a head width
+divisible by 64 (V4-Flash's 512) llama.cpp also rotates the compressed row and
+the attention output. No quantized KV format has been run on a V4 file, the
+compressed and indexer (LID) caches included, which take the raw cache's format.
+To measure: the `hca` oracle case at `INFR_KV_TYPE_K=q8_0` against llama.cpp at
+`--cache-type-k q8_0`, with a fixture head width divisible by 64 (the oracle
+fixture's is 48).
+
 Not measured on `main`; no decision.

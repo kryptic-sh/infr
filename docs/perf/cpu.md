@@ -1037,8 +1037,7 @@ are in [`deepseek-v4.md`](../models/deepseek-v4.md)). Measured with
 V4-Flash's geometry — 64 heads of 512, raw window 128, indexer 64 heads × 128,
 `top_k` 512 — over random f16 caches; median ms; 32 threads on a Ryzen 9
 9950X3D, total CPU load 0-3% before and after, no other build or bench running).
-Synthetic and op-level; the real file's per-token cost is disk-bound
-([`dsv4-real-file-on-cpu`](../backlog/dsv4-real-file-on-cpu.md)) and was not
+Synthetic and op-level; the real file's per-token cost is disk-bound and was not
 broken down by op. Two interleaved rounds, the commit before (`0be008dd`) then
 `f2508d21` ("pay only for kept V4 compressed blocks"):
 
@@ -1055,7 +1054,8 @@ rows, no bias, all kept) did not change: 0.23-0.82 ms before; the figures after
 are in "DeepSeek V4 compressed layers" above. At 64k context the compressed
 layers went from about 21 × 57 + 20 × 0.7 ≈ 1.2 s per token to the ≈ 37 ms
 there. What dominates is the attention's 64 heads each reading the same kept
-rows ([`dsv4-cpu-attention-rereads`](../backlog/dsv4-cpu-attention-rereads.md)).
+rows ([deepseek-v4-compressed](../plan/deepseek-v4-compressed.md),
+"Performance").
 
 The synthetic file end to end (ratios `[0, 4, 128, 4, 0]`, `top_k` 5, prefill
 token by token) is unchanged within noise: 512 tokens in 1724 / 1699 ms before
@@ -1091,8 +1091,7 @@ distinct tokens do not: the ratio is conservative. On the real file the banks do
 not fit in RAM and stream from disk one routed expert at a time, where a chunk
 reads each routed expert once for all the rows that route to it instead of once
 per token; that saving was not measured on a long prompt (a 5-token one prefills
-in 16.2 s with a 12 GB arena, §
-[`dsv4-real-file-on-cpu`](../backlog/dsv4-real-file-on-cpu.md)).
+in 16.2 s with a 12 GB arena).
 
 #### Layer-major prefill
 

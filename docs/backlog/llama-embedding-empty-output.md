@@ -1,4 +1,4 @@
-# `llama-embedding` once gave a test no output
+# `llama-embedding` can give a test no output
 
 2027-01-02.
 
@@ -6,8 +6,9 @@
 (`crates/infr-llama/tests/synthetic_gemma_llama_embed.rs`) failed once in a full
 local run under heavy load: on the `ge-llama-q8` case llama.cpp's
 `llama-embedding` exited with success and printed nothing, so parsing its JSON
-failed at "EOF while parsing a value". It passed alone right after. The cause is
-unknown, and CI has no `llama-embedding`, so it skips the comparison.
+failed at "EOF while parsing a value". It passed alone right after. A later full
+run the same day met it again, on `ge-llama-split`. The cause is unknown, and CI
+has no `llama-embedding`, so it skips the comparison.
 
 If it happens again: print the tool's stderr in the panic (it is dropped today
 when the exit status is 0), which should name the cause. Three more test files

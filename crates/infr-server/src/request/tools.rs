@@ -45,9 +45,9 @@ pub fn parse_tool_choice(v: &serde_json::Value) -> Result<ToolChoice, ParamError
 /// The request's `tools`, if any, are an array of function tools each with a string
 /// `function.name` — the one field every use of a tool reads — and, as llama-server asks
 /// (`common_chat_tools_parse_oaicompat`), `type: "function"`, a `description` that is a string
-/// where given (a `null` one is not given) and a `defer_loading` that is a boolean where given. A malformed tool is the
-/// request's fault, refused here as a `400` naming `tools` rather than failing a grammar build
-/// later.
+/// where given (a `null` one is not given) and a `defer_loading` that is a boolean where given.
+/// A malformed tool is the request's fault, refused here as a `400` naming `tools` rather than
+/// failing a grammar build later.
 pub fn validate_tools(tools: Option<&serde_json::Value>) -> Result<(), ParamError> {
     let bad = |message: String| ParamError {
         param: "tools",

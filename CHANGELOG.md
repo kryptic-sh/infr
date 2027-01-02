@@ -1176,6 +1176,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Metal K-quant prefill decodes blocks with aligned `uint4` loads and `uchar4`
+  unpacking** (`decode16_q4k`, `decode16_q5k`, `DEC16_Q6K` in
+  `linear_decode.metal`), with the same bits as before. On an M3 Pro, `pp512`
+  and `pp2048` gain 0.56% to 0.84% on Llama-3.2-1B, Qwen3-1.7B, Qwen3-0.6B and
+  Qwen3.5-0.8B, and `pp512` at depths 16384 and 32768 gains 0.21% to 0.36%;
+  gemma-3-1b and decode don't change beyond the spread (#252).
 - **Metal builds DiffusionGemma's `sc_embT` weight on the GPU** and gathers the
   canvas rows there, so a session start no longer makes the host f32
   `token_embd` table or the host f16 copy. On an M3 Max with the 26B the weight

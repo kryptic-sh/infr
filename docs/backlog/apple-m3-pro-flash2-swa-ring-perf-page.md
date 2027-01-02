@@ -15,3 +15,6 @@ only.
 Open: refresh the page from the M3 Pro with the post-#231 numbers and note the
 floor's shape. The hd 64 and hd 128 wrapped-ring launches are parity-tested
 only, so no floor is measured for them.
+
+The page also predates #252 (`uint4` loads in the K-quant decoders): Qwen3-1.7B
+`pp512@d16k` is at 544 t/s there, and that PR measured 574.

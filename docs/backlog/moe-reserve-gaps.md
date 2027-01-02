@@ -7,17 +7,14 @@ back the model's activation reserve (`dense_act_reserve_at` at the session's
 context and chunk, walking the `ubatch_candidates` ladder, `moe_resident_rung`)
 instead of a fixed 2 GiB.
 
-- **The arenas' block tails are a proportion, not a measurement:** the paged fit
-  and `moe_expert_budget` charge the post-KV reserve
-  (`memory.post_kv_reserve_mib` on Vulkan, `POST_KV_DEVICE_RESERVE` where a
-  backend reports none), the upload staging past the reserve and, since
-  `14c49034`, the pre-load allowance for arena tails and driver overhead
-  (`memory.weight_overhead_bp`, parts per `PRELOAD_WEIGHT_OVERHEAD_DENOM`,
-  default `GENERIC_WEIGHT_OVERHEAD_BP` = 200 and 31 on the MX550 row, netted out
-  by `net_of_preload_weight_overhead`). Tails first-fit strands beyond that
-  allowance are still found only by the runner's post-load re-clamp, so a paged
-  MoE session's context can still shrink a little after the load, and an
-  explicit `--ctx` has only the alloc-time VRAM guard behind it.
+- **The pager arenas' block tails are a proportion, not a measurement:** the
+  paged fit (`paged_load_held`) and `moe_expert_budget` hold the resident
+  weights as the arena places them (`weight_arena_price`), but the pager's
+  arenas and ring carry only the pre-load allowance for arena tails and driver
+  overhead (`memory.weight_overhead_bp`, `with_preload_weight_overhead`). What
+  that misses is found only by the runner's post-load re-clamp, so a paged MoE
+  session's context can still shrink a little after the load, and an explicit
+  `--ctx` has only the alloc-time VRAM guard behind it.
 - **The MoE term of `dense_act_reserve_at`** leaves out the int8 scale pools its
   own comment names, the bucket arrays (`bucket_rows`, `bucket_wts`, `inv_pos`,
   ids, weights) and the expert GEMM's row padding. A few percent of the term,

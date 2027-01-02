@@ -199,10 +199,41 @@ upload tensors near half a block and more, the tails are a multiple of the
 `memory.weight_overhead_bp` share.
 
 A fit therefore prices a load at the larger of that share over the arena floor
-and the placement rule replayed over the upload units in the file's tensor order
+and the placement rule replayed over the upload units in the load's order
 (`weight_arena_price`, `WeightLoadCost::arena_bytes`; the allocation uses the
-same rule). The file order is the upload order layer by layer; a file in another
-order is priced approximately, and never below the floor and share.
+same rule). The order is `load_weights`' own, whatever order the file lists its
+tensors in: the units are sorted by a key that mirrors the loader
+(`seam/upload_order.rs`).
+
+A debug build checks every `load_weights` against that key: each tensor it binds
+has a place, and none comes before the one bound ahead of it. That covers the
+architectures and the tensors that `infr-llama`'s synthetic models carry. It
+does not cover the vectors the loader makes itself, which carry no name, among
+them the native EXL3 rotation signs. A second test compares the sorted units
+with the load's allocations, bytes and vectors included, for `llama`, `qwen3`
+and its embedding model, `qwen35` (recurrent, hybrid, merged tensors and MoE),
+`qwen3moe`, the `gemma4` dual-FFN MoE, `diffusion-gemma`, `deepseek2` lite and
+`deepseek4`, all without EXL3. The price is never below the floor and its share,
+whatever the order.
+
+The price and the load differ in what they hold:
+
+- priced and not allocated: the layers past the model's own (NextN blocks),
+  which the main load never uploads and which are the largest of these, a scalar
+  scale, the rope table, and the rows of a BERT token-type table past the one
+  uploaded;
+- allocated and not priced: the vectors the loader makes itself, such as the
+  unit weights of weightless norms, and the placeholder a streamed group or a
+  paged bank binds;
+- priced smaller than allocated: a tensor widened to `f32` by its name (norms,
+  biases, the depthwise `ssm_conv1d` and `shortconv.conv` kernels, the Engram
+  tensors `engram_gate`, `engram_kv_b`, `engram_lookup_norm`, `engram_pre_gamma`
+  and `engram_hc_scale`), a one-element expert scale broadcast to one per
+  expert, separate gate and up scales folded into a down scale the file may
+  lack, and the PLE conv kernel expanded to its dilated width;
+- priced as one unit and uploaded as several: `qwen3next`'s `ssm_in` and
+  `ssm_ba`, and a merged `attn_qkv.bias`. A split can move first-fit placement
+  either way.
 
 Measured 2026-12-28 on an RX 9060 XT (RADV), Qwen3.8-27B `Q4_K_M` streamed, with
 `INFR_PROF_VRAM=1 infr run <model> --ctx N --max-new 1 --temp 0 "hi"` on

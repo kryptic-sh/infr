@@ -532,7 +532,7 @@ impl SeamModel {
 
     /// The fit a default context gets when the whole footprint leaves no usable cache on this
     /// device but the model's dense layers can stream: the device holds only what stays resident
-    /// (every tensor no streamable group covers, at its arena floor, plus the streaming arenas'
+    /// (every tensor no streamable group covers, as the arena places it, plus the streaming arenas'
     /// slot floor and upload ring), the upload staging past the reserve and the re-clamp's reserve,
     /// and the per-layer weights stream through those arenas — which is what placement does at any
     /// context when the resident footprint does not fit. Priced by

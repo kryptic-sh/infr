@@ -62,8 +62,8 @@ pub(super) fn moe_placement(cx: &Place<'_>, first_load: bool) -> AResult<(usize,
                     moe_kv_and_act_at(cfg, ec, want_ctx, ubatch_rows(ec), align);
                 // What a paged load keeps resident beside its expert banks and its upload staging
                 // past the reserve, priced exactly as the default-context fit prices it
-                // (`paged_load_held` → `moe_resident_load_held`): the resident weights at the
-                // arena floor they commit (not their raw footprint) and `staging_past_reserve`.
+                // (`paged_load_held` → `moe_resident_load_held`): the resident weights as the
+                // arena places them (not their raw footprint) and `staging_past_reserve`.
                 let (resident, staging) = moe_resident_load_held(vk, g, cfg, ec);
                 // A first load that lands within ~150 ms of another process exiting can read that
                 // process's VRAM as still in use — `available` is `heapBudget - heapUsage`, so a

@@ -54,9 +54,9 @@ ladder order and the cache percentage — done 2026-11-25"). Left:
   call. The re-clamp's two spill checks (the measured room under the spill
   reserve; the spilled part past what the host may give it beside the weights'
   host tier) come after the weight upload and before any KV buffer: they catch
-  what the pricing before the load cannot see, first-fit tails past
-  `weight_arena_floor` and the driver's own memory, so they cannot move earlier
-  without pricing those.
+  what the pricing before the load cannot see, such as the driver's own memory
+  and what another process takes meanwhile, so they cannot move earlier without
+  pricing those.
 - **The host check before the load counts no host tier.** Placement sizes one
   only for streamed weights, after the fit; it and the re-clamp check the spill
   again with the tier counted (`host_tier_bytes`). The tier is sized with half

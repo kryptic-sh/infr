@@ -98,9 +98,10 @@ pub(super) fn place_dense(cx: &Place<'_>) -> AResult<DensePlacement> {
     let staging_ring_doubled = vk.staging_ring_doubled();
     // The weights that stay resident beside the streamed ones and the upload staging past the
     // reserve, priced exactly as the streamed fit prices them (`dense_stream_resident_held`) —
-    // at the arena floor, not the bare footprint, which first-fit's block rounding leaves
-    // short. Shared so a budget and the fit hold back one set of bytes; the bare footprint was
-    // short by the arena's block rounding (Qwen3-1.7B, RX 7900 XTX: about 52 MB).
+    // as the arena places them (`weight_arena_price`), not the bare footprint, which first-fit's
+    // block rounding leaves short. Shared so a budget and the fit hold back one set of bytes;
+    // the bare footprint was short by the arena's block rounding (Qwen3-1.7B, RX 7900 XTX:
+    // about 52 MB).
     let (resident_weights, staging) = dense_stream_resident_held(vk, g, cfg, ec, &groups);
     let s = DenseStreamParams {
         vram,
@@ -368,7 +369,7 @@ pub fn decide_dense_stream_budget(
             // runner's ring sizing, and this budget all agree.
             // The same terms as the streamed fit (`dense_stream_fit_ctx` beside
             // `dense_stream_load_held`), on the same ceiling (`VramInfo::alloc_room`): the
-            // resident half at its arena floor, the upload staging past the reserve, the
+            // resident half as the arena places it, the upload staging past the reserve, the
             // re-clamp's reserve, the KV cache, the activation reserve and the layer-major
             // residual stream. Every byte this over-states is an arena slot the allocator then
             // refuses, and every byte it under-states is context the fit admits and the

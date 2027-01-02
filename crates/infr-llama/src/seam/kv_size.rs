@@ -670,10 +670,10 @@ pub fn paged_fit_candidates(ec: &EngineConfig) -> Vec<usize> {
 }
 
 /// The default-context fit for a model whose expert banks page: the device holds `held` — the
-/// resident half at its arena floor, the pager's arena floor and upload ring, the upload staging
-/// past the reserve and the re-clamp's reserve (`paged_load_held`) — and the pager's grant is
-/// priced at the session's chunk ([`paged_fit_candidates`]), so the context this admits is one the
-/// grant hosts.
+/// resident half as the arena places it, the pager's arena floor and upload ring, the upload
+/// staging past the reserve and the re-clamp's reserve (`paged_load_held`) — and the pager's
+/// grant is priced at the session's chunk ([`paged_fit_candidates`]), so the context this admits
+/// is one the grant hosts.
 #[cfg(vulkan_backend)]
 pub fn paged_fit_ctx(
     cfg: &Config,

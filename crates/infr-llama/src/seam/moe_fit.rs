@@ -38,7 +38,7 @@ pub(super) fn unpaged_expert_bytes(g: &Gguf, cfg: &Config, mode: infr_core::Exl3
 }
 
 /// Bytes left for the MoE expert banks after the bytes a paged placement holds back beside them:
-/// the resident weights at the arena floor plus pre-load overhead ([`moe_resident_load_held`],
+/// the resident weights as the arena places them ([`moe_resident_load_held`],
 /// not their raw footprint), the upload staging past the reserve ([`staging_past_reserve`]), the
 /// reserve the post-load re-clamp holds for the driver's own later allocations
 /// (`vram.post_kv_reserve`), this model's KV cache (`kv`) and

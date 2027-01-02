@@ -961,6 +961,63 @@ fn permute_neox_rows_rejects_invalid_rope_dim_and_size() {
     assert!(err.contains("source buffer"), "{err}");
 }
 
+/// The CPU backend, reporting `combined_gu` as told and keeping every graph it compiled.
+struct CombinedGuSpy {
+    inner: infr_cpu::CpuBackend,
+    combined_gu: bool,
+    graphs: std::sync::Mutex<Vec<infr_core::graph::Graph>>,
+}
+impl infr_core::backend::Backend for CombinedGuSpy {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+    fn eb_sample_stats(&self) -> bool {
+        self.inner.eb_sample_stats()
+    }
+    fn capabilities(&self) -> infr_core::backend::Capabilities {
+        let mut caps = self.inner.capabilities();
+        caps.combined_gu = self.combined_gu;
+        caps
+    }
+    fn memory(&self) -> Option<&dyn infr_core::backend::DeviceMemory> {
+        None
+    }
+    fn alloc(
+        &self,
+        bytes: usize,
+        usage: infr_core::backend::BufferUsage,
+    ) -> infr_core::Result<Box<dyn infr_core::backend::Buffer>> {
+        self.inner.alloc(bytes, usage)
+    }
+    fn upload(&self, dst: &dyn infr_core::backend::Buffer, src: &[u8]) -> infr_core::Result<()> {
+        self.inner.upload(dst, src)
+    }
+    fn download(
+        &self,
+        src: &dyn infr_core::backend::Buffer,
+        dst: &mut [u8],
+    ) -> infr_core::Result<()> {
+        self.inner.download(src, dst)
+    }
+    fn compile(
+        &self,
+        graph: &infr_core::graph::Graph,
+    ) -> infr_core::Result<Box<dyn infr_core::backend::Plan>> {
+        self.graphs.lock().unwrap().push(graph.clone());
+        self.inner.compile(graph)
+    }
+    fn execute(
+        &self,
+        plan: &dyn infr_core::backend::Plan,
+        bindings: &infr_core::backend::Bindings,
+    ) -> infr_core::Result<()> {
+        self.inner.execute(plan, bindings)
+    }
+    fn sync(&self) -> infr_core::Result<()> {
+        self.inner.sync()
+    }
+}
+
 /// Shared-expert gate/up on a MoE layer: the fused decision concatenates
 /// `ffn_gate_shexp.weight` + `ffn_up_shexp.weight` into one `[2*sff, ne]` upload read by a single
 /// wide `Op::Linear` + `Op::GatedActFused`; the split form keeps two narrow uploads/Linears +
@@ -968,50 +1025,8 @@ fn permute_neox_rows_rejects_invalid_rope_dim_and_size() {
 /// mismatch refuses the fusion.
 #[test]
 fn shared_expert_gate_up_fuses_into_one_weight_and_linear() {
-    use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Capabilities, Plan};
-    use infr_core::graph::{Graph, Op};
+    use infr_core::graph::Op;
     use infr_core::tensor::DType;
-
-    struct Spy {
-        inner: infr_cpu::CpuBackend,
-        combined_gu: bool,
-        graphs: std::sync::Mutex<Vec<Graph>>,
-    }
-    impl Backend for Spy {
-        fn name(&self) -> &str {
-            self.inner.name()
-        }
-        fn eb_sample_stats(&self) -> bool {
-            self.inner.eb_sample_stats()
-        }
-        fn capabilities(&self) -> Capabilities {
-            let mut caps = self.inner.capabilities();
-            caps.combined_gu = self.combined_gu;
-            caps
-        }
-        fn memory(&self) -> Option<&dyn infr_core::backend::DeviceMemory> {
-            None
-        }
-        fn alloc(&self, bytes: usize, usage: BufferUsage) -> infr_core::Result<Box<dyn Buffer>> {
-            self.inner.alloc(bytes, usage)
-        }
-        fn upload(&self, dst: &dyn Buffer, src: &[u8]) -> infr_core::Result<()> {
-            self.inner.upload(dst, src)
-        }
-        fn download(&self, src: &dyn Buffer, dst: &mut [u8]) -> infr_core::Result<()> {
-            self.inner.download(src, dst)
-        }
-        fn compile(&self, graph: &Graph) -> infr_core::Result<Box<dyn Plan>> {
-            self.graphs.lock().unwrap().push(graph.clone());
-            self.inner.compile(graph)
-        }
-        fn execute(&self, plan: &dyn Plan, bindings: &Bindings) -> infr_core::Result<()> {
-            self.inner.execute(plan, bindings)
-        }
-        fn sync(&self) -> infr_core::Result<()> {
-            self.inner.sync()
-        }
-    }
 
     const SFF: usize = 48;
     let model = || {
@@ -1072,7 +1087,7 @@ fn shared_expert_gate_up_fuses_into_one_weight_and_linear() {
         );
         assert!(!super::shexp_wgu_decision(false, &g, &cfg));
 
-        let spy = Spy {
+        let spy = CombinedGuSpy {
             inner: infr_cpu::CpuBackend::new(),
             combined_gu,
             graphs: std::sync::Mutex::new(Vec::new()),
@@ -1188,6 +1203,102 @@ fn shared_expert_gate_up_fuses_into_one_weight_and_linear() {
         diff < 1e-5,
         "fused shared expert moved the logits by {diff}"
     );
+}
+
+/// A gated `jina-bert-v2` layer with one dtype and no bias on its gate and up projections, which
+/// is what the fused upload is chosen for, though this model declares the two apart.
+fn jina_v2_gated_unbiased() -> SyntheticModel {
+    const N_FF: usize = 48;
+    let arch = "jina-bert-v2";
+    let u = |key: &str, v: usize| (format!("{arch}.{key}"), Meta::U32(v as u32));
+    let mut meta = vec![
+        ("general.architecture".to_string(), Meta::Str(arch.into())),
+        u("block_count", 1),
+        u("context_length", 64),
+        u("embedding_length", Q35_NE),
+        u("attention.head_count", 4),
+        u("feed_forward_length", N_FF),
+        u("pooling_type", 1),
+        (
+            format!("{arch}.attention.layer_norm_epsilon"),
+            Meta::F32(1e-12),
+        ),
+        (format!("{arch}.attention.causal"), Meta::Bool(false)),
+    ];
+    meta.push(("tokenizer.ggml.token_type_count".to_string(), Meta::U32(2)));
+    meta.push(("tokenizer.ggml.model".to_string(), Meta::Str("gpt2".into())));
+    let t = |name: &str, shape: Vec<usize>| TensorSpec::new(name, shape, Fill::Rand(0.2));
+    let blk = |name: &str, shape: Vec<usize>| {
+        TensorSpec::new(format!("blk.0.{name}"), shape, Fill::Rand(0.2))
+    };
+    let tensors = vec![
+        t("token_embd.weight", vec![Q35_NE, Q35_VOCAB]),
+        t("token_types.weight", vec![Q35_NE, 2]),
+        t("token_embd_norm.weight", vec![Q35_NE]),
+        t("token_embd_norm.bias", vec![Q35_NE]),
+        blk("attn_q.weight", vec![Q35_NE, Q35_NE]),
+        blk("attn_k.weight", vec![Q35_NE, Q35_NE]),
+        blk("attn_v.weight", vec![Q35_NE, Q35_NE]),
+        blk("attn_output.weight", vec![Q35_NE, Q35_NE]),
+        blk("attn_output.bias", vec![Q35_NE]),
+        blk("attn_output_norm.weight", vec![Q35_NE]),
+        blk("attn_output_norm.bias", vec![Q35_NE]),
+        blk("ffn_gate.weight", vec![Q35_NE, N_FF]),
+        blk("ffn_up.weight", vec![Q35_NE, N_FF]),
+        blk("ffn_down.weight", vec![N_FF, Q35_NE]),
+        blk("ffn_down.bias", vec![Q35_NE]),
+        blk("layer_output_norm.weight", vec![Q35_NE]),
+        blk("layer_output_norm.bias", vec![Q35_NE]),
+    ];
+    SyntheticModel { meta, tensors }
+}
+
+/// `jina-bert-v2` has no fused FFN, so a backend that takes combined gate+up weights embeds as
+/// one that does not. Sharing the fused scratch between the two projections would overwrite the
+/// gate with the up.
+#[test]
+fn a_gated_jina_v2_embeds_the_same_with_combined_gate_up() {
+    let embed = |combined_gu: bool| {
+        let (g, cfg) = open_synthetic(
+            &format!("jina-v2-gu-{combined_gu}"),
+            &jina_v2_gated_unbiased(),
+        );
+        let spy = CombinedGuSpy {
+            inner: infr_cpu::CpuBackend::new(),
+            combined_gu,
+            graphs: std::sync::Mutex::new(Vec::new()),
+        };
+        let bind = crate::seam::cpu_upload_bind(&spy.inner);
+        let ec = EngineConfig::default();
+        let embd = std::sync::OnceLock::new();
+        let mut out = Vec::new();
+        super::generate_dense_backend_bound(
+            &spy,
+            &bind,
+            &g,
+            &cfg,
+            &ec,
+            TokenEmbd::new(&embd, &g, &cfg),
+            None,
+            &[1, 2, 3, 4],
+            0,
+            |_| {},
+            &mut None,
+            64,
+            super::ForwardJob {
+                embed: Some(crate::seam::EmbedTap {
+                    pooling: cfg.effective_pooling_type(),
+                    out: &mut out,
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap_or_else(|e| panic!("combined_gu={combined_gu}: {e:#}"));
+        assert_eq!(out.len(), Q35_NE);
+        out
+    };
+    let diff = max_abs_diff(&embed(false), &embed(true));
+    assert!(diff < 1e-6, "combined_gu moved the embedding by {diff}");
 }
 
 /// Real MoE graph emission across architectures (`qwen3moe`, `ernie4_5-moe`,

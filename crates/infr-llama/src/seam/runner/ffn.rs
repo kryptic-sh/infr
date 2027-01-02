@@ -174,6 +174,10 @@ fn emit_dense(g: &mut Graph, cx: &MixerCtx<'_>, f: &FfnCtx<'_>, ffn_x: TensorId,
             up_b,
             down_b,
         } => {
+            debug_assert_ne!(
+                gbuf, ubuf,
+                "separate gate and up would overwrite each other"
+            );
             lin(g, ffn_x, wgate, gbuf, batch, ne, nff_l);
             if let Some(bias) = gate_b {
                 g.push(Op::AddBias {
@@ -583,6 +587,10 @@ fn emit_moe(
             MoeSharedW::Split {
                 wgate, wup, wdown, ..
             } => {
+                debug_assert_ne!(
+                    gbuf, ubuf,
+                    "separate gate and up would overwrite each other"
+                );
                 g.push(Op::Linear {
                     x: hn,
                     weight: wgate,
@@ -740,6 +748,10 @@ fn emit_diffusion_moe(
             swiglu_clamp: None,
         });
     } else {
+        debug_assert_ne!(
+            gbuf, ubuf,
+            "separate gate and up would overwrite each other"
+        );
         g.push(Op::Linear {
             x: hn,
             weight: d_gate,

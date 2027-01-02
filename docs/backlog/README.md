@@ -308,6 +308,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [What the optional shared-layer K/V slice did NOT verify](gemma4-shared-kv-unverified.md)
 - [Hot model families: remaining real-GGUF, tolerance and iGPU checks](hot-models-real-file-checks.md)
 - [`hy_v4_flash` NextN and `DFlash2` draft path decision](hy-v4-flash-nextn-draft.md)
+- [Jina v2's gated FFN takes no fused gate+up projection](jina-v2-gated-ffn-unfused.md)
 - [What the LFM3 phase did not verify](lfm3-unverified.md)
 - [Llama 4 past its first attention chunk](llama4-chunked-attention.md)
 - [Mistral Large 4: real-file metadata, tokenizer and oracle checks](mistral-large4-real-file-check.md)

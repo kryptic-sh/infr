@@ -1076,6 +1076,14 @@ fn modern_bert_and_jina_bert_vulkan_matches_cpu() {
                 ..Default::default()
             }),
         ),
+        // Separate gate and up weights of one dtype with no bias on either: what the fused
+        // gate+up upload is chosen for, which jina-bert-v2 has no fused FFN to read.
+        (
+            "jv2-vk-f32-split-nobias-mean",
+            false,
+            NE,
+            jina_model(JinaOpts::default()),
+        ),
         (
             "jv2-vk-f32-ungated-last",
             false,

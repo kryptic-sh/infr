@@ -153,8 +153,11 @@ pub(super) fn fuse_gu_decision_of(
     tensors: &[infr_core::TensorInfo],
     c: &Config,
 ) -> bool {
+    // jina-bert-v2 declares its gate and up projections apart, so it has no fused FFN to read the
+    // one upload; sharing their scratch would overwrite the gate with the up.
     combined_gu
         && !c.gemma3n
+        && !c.jina_bert_v2
         && !tensors.iter().any(|t| {
             t.name.ends_with(".ffn_gate.bias")
                 || t.name.ends_with(".ffn_up.bias")

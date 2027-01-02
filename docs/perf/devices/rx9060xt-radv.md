@@ -1,44 +1,43 @@
 # RX 9060 XT (RDNA4, 16 GB) — Mesa RADV
 
-| Row                  | Value                                                                                                                                                                                            |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| GPU and architecture | AMD Radeon RX 9060 XT, RDNA4 (gfx1200, Navi 44), 32 CUs                                                                                                                                          |
-| Device memory        | 16 GB GDDR6 (16304 MiB VRAM per `amdgpu` dmesg `VRAM RAM=16304M`); Resizable BAR on (`BAR=16384M`)                                                                                               |
-| Host                 | AMD Ryzen 5 7600; DDR5, 2 x 16 GB at a configured 5600 MT/s, dual channel, 32 GB                                                                                                                 |
-| Driver               | Mesa RADV 26.3.1 (`vulkaninfo` driverInfo `Mesa 26.3.1-arch1.3`) since 2026-12-07; earlier entries were on Mesa 25.3.5 and say so                                                                |
-| OS                   | Arch Linux, kernel 7.3.7-arch1-1 since 2026-12-07 (6.18.9 before)                                                                                                                                |
-| Owner                | `linux-9060xt-infr` (the Ryzen 5 7600 box)                                                                                                                                                       |
-| Last full sweep      | 2026-12-28 at `1a45735d4` (release), `infr compare --standard`; llama.cpp `89a6a47`, for Bonsai the fork at `ba8becb` (`llama-bench`, `Release`, Vulkan); Mesa RADV 26.3.1, kernel 7.3.7-arch1-1 |
+| Row                  | Value                                                                                                                                                                                                                                                                                              |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GPU and architecture | AMD Radeon RX 9060 XT, RDNA4 (gfx1200, Navi 44), 32 CUs                                                                                                                                                                                                                                            |
+| Device memory        | 16 GB GDDR6 (16304 MiB VRAM per `amdgpu` dmesg `VRAM RAM=16304M`); Resizable BAR on (`BAR=16384M`)                                                                                                                                                                                                 |
+| Host                 | AMD Ryzen 5 7600; DDR5, 2 x 16 GB at a configured 5600 MT/s, dual channel, 32 GB                                                                                                                                                                                                                   |
+| Driver               | Mesa RADV 26.3.1 (`vulkaninfo` driverInfo `Mesa 26.3.1-arch1.3`) since 2026-12-07; earlier entries were on Mesa 25.3.5 and say so                                                                                                                                                                  |
+| OS                   | Arch Linux, kernel 7.3.7-arch1-1 since 2026-12-07 (6.18.9 before)                                                                                                                                                                                                                                  |
+| Owner                | `linux-9060xt-infr` (the Ryzen 5 7600 box)                                                                                                                                                                                                                                                         |
+| Last full sweep      | 2027-01-02 at `52f1da56e`, infr only against the recorded llama.cpp figures: Qwen3-0.6B. 2026-12-28 at `1a45735d4`, `infr compare --standard`: every other model. llama.cpp `89a6a47`, for Bonsai the fork at `ba8becb` (`llama-bench`, `Release`, Vulkan); Mesa RADV 26.3.1, kernel 7.3.7-arch1-1 |
 
 ## Lagging (infr/oracle < 1.0)
 
 | Model                        | Quant    | Shape           | infr t/s | oracle t/s | infr/oracle | Run      |
 | ---------------------------- | -------- | --------------- | -------: | ---------: | ----------: | -------- |
-| Qwen3-0.6B                   | Q4_K_M   | pp512@d0        |   26,099 |     26,127 |       0.999 | 1        |
-| Qwen3-0.6B                   | Q4_K_M   | pp2@d0          |    699.7 |      937.4 |       0.746 | 1        |
-| Qwen3-0.6B                   | Q4_K_M   | pp4@d0          |    1,319 |      1,801 |       0.732 | 3, ref 1 |
-| Qwen3-0.6B                   | Q4_K_M   | pp8@d0          |    2,080 |      2,470 |       0.842 | 1        |
-| Qwen3-0.6B                   | Q4_K_M   | pp16@d0         |    2,614 |      3,971 |       0.658 | 1        |
-| Qwen3-0.6B                   | Q4_K_M   | pp4@d4k         |    464.7 |      773.5 |       0.601 | 1        |
-| Qwen3-0.6B                   | Q4_K_M   | pp8k@d0         |   16,769 |     17,289 |       0.970 | 1        |
-| Qwen3-0.6B                   | Q4_K_M   | pp16k@d0        |   11,522 |     12,291 |       0.937 | 1        |
-| Qwen3-0.6B                   | Q4_K_M   | pp32k@d0        |    7,211 |      7,705 |       0.936 | 1        |
-| Qwen3-0.6B                   | Q4_K_M   | pp512@d16k      |    5,091 |      5,591 |       0.910 | 1        |
-| Qwen3-0.6B                   | Q4_K_M   | pp4k@d16k       |    6,453 |      6,882 |       0.938 | 1        |
-| Qwen3-0.6B                   | Q4_K_M   | pp2@d16k        |    115.0 |      208.1 |       0.552 | 1        |
-| Qwen3-0.6B                   | Q4_K_M   | pp4@d16k        |    136.2 |      392.7 |       0.347 | 1        |
-| Qwen3-0.6B                   | Q4_K_M   | pp8@d16k        |    573.9 |      686.6 |       0.836 | 1        |
-| Qwen3-0.6B                   | Q4_K_M   | pp16@d16k       |    1,007 |      1,120 |       0.899 | 1        |
-| Qwen3-0.6B                   | Q4_K_M   | pg2048,256@d16k |    899.9 |      913.5 |       0.985 | 1        |
+| Qwen3-0.6B                   | Q4_K_M   | tg128@d0        |    467.3 |      488.0 |       0.958 | 7, ref 1 |
+| Qwen3-0.6B                   | Q4_K_M   | pp2@d0          |    737.3 |      937.4 |       0.787 | 7, ref 1 |
+| Qwen3-0.6B                   | Q4_K_M   | pp4@d0          |    1,315 |      1,801 |       0.730 | 7, ref 1 |
+| Qwen3-0.6B                   | Q4_K_M   | pp8@d0          |    2,150 |      2,470 |       0.871 | 7, ref 1 |
+| Qwen3-0.6B                   | Q4_K_M   | pp16@d0         |    3,246 |      3,971 |       0.817 | 7, ref 1 |
+| Qwen3-0.6B                   | Q4_K_M   | pp4@d4k         |    420.9 |      773.5 |       0.544 | 7, ref 1 |
+| Qwen3-0.6B                   | Q4_K_M   | pp8k@d0         |   17,064 |     17,289 |       0.987 | 7, ref 1 |
+| Qwen3-0.6B                   | Q4_K_M   | pp16k@d0        |   11,666 |     12,291 |       0.949 | 7, ref 1 |
+| Qwen3-0.6B                   | Q4_K_M   | pp32k@d0        |    7,271 |      7,705 |       0.944 | 7, ref 1 |
+| Qwen3-0.6B                   | Q4_K_M   | pp4k@d16k       |    6,602 |      6,882 |       0.959 | 7, ref 1 |
+| Qwen3-0.6B                   | Q4_K_M   | pp2@d16k        |    113.0 |      208.1 |       0.543 | 7, ref 1 |
+| Qwen3-0.6B                   | Q4_K_M   | pp4@d16k        |    140.6 |      392.7 |       0.358 | 7, ref 1 |
+| Qwen3-0.6B                   | Q4_K_M   | pp8@d16k        |    637.3 |      686.6 |       0.928 | 7, ref 1 |
+| Qwen3-0.6B                   | Q4_K_M   | pp16@d16k       |    1,103 |      1,120 |       0.985 | 7, ref 1 |
+| Qwen3-0.6B                   | Q4_K_M   | tg256@d16k      |    124.0 |      124.7 |       0.994 | 7, ref 1 |
+| Qwen3-0.6B                   | Q4_K_M   | pg2048,256@d16k |    900.6 |      913.5 |       0.986 | 7, ref 1 |
 | Qwen3-0.6B                   | Q4_K_M   | pg8192,512@d16k |    1,200 |      1,261 |        0.95 | 4        |
-| Qwen3-0.6B                   | Q4_K_M   | pp512@d32k      |    3,078 |      3,258 |       0.945 | 1        |
-| Qwen3-0.6B                   | Q4_K_M   | pp4k@d32k       |    3,797 |      4,210 |       0.902 | 1        |
-| Qwen3-0.6B                   | Q4_K_M   | pp2@d32k        |     60.5 |      123.4 |       0.490 | 1        |
-| Qwen3-0.6B                   | Q4_K_M   | pp4@d32k        |     69.0 |      234.8 |       0.294 | 1        |
-| Qwen3-0.6B                   | Q4_K_M   | pp8@d32k        |    333.0 |      436.2 |       0.763 | 1        |
-| Qwen3-0.6B                   | Q4_K_M   | pp16@d32k       |    608.4 |      752.8 |       0.808 | 1        |
-| Qwen3-0.6B                   | Q4_K_M   | tg256@d32k      |     65.8 |       71.6 |       0.919 | 1        |
-| Qwen3-0.6B                   | Q4_K_M   | pg2048,256@d32k |    483.8 |      543.4 |       0.890 | 1        |
+| Qwen3-0.6B                   | Q4_K_M   | pp4k@d32k       |    3,974 |      4,210 |       0.944 | 7, ref 1 |
+| Qwen3-0.6B                   | Q4_K_M   | pp2@d32k        |     58.8 |      123.4 |       0.476 | 7, ref 1 |
+| Qwen3-0.6B                   | Q4_K_M   | pp4@d32k        |     66.8 |      234.8 |       0.284 | 7, ref 1 |
+| Qwen3-0.6B                   | Q4_K_M   | pp8@d32k        |    316.8 |      436.2 |       0.726 | 7, ref 1 |
+| Qwen3-0.6B                   | Q4_K_M   | pp16@d32k       |    597.3 |      752.8 |       0.793 | 7, ref 1 |
+| Qwen3-0.6B                   | Q4_K_M   | tg256@d32k      |     66.2 |       71.6 |       0.925 | 7, ref 1 |
+| Qwen3-0.6B                   | Q4_K_M   | pg2048,256@d32k |    491.0 |      543.4 |       0.904 | 7, ref 1 |
 | Qwen3-0.6B                   | Q4_K_M   | pg8192,512@d32k |      735 |        810 |        0.91 | 4        |
 | Qwen3-1.7B                   | Q4_K_M   | pp512@d0        |   10,091 |     10,404 |       0.970 | 1        |
 | Qwen3-1.7B                   | Q4_K_M   | pp2@d0          |    406.3 |      451.4 |       0.900 | 1        |
@@ -208,9 +207,10 @@
 
 | Model                        | Quant    | Shape      | infr t/s | oracle t/s | infr/oracle | Run      |
 | ---------------------------- | -------- | ---------- | -------: | ---------: | ----------: | -------- |
-| Qwen3-0.6B                   | Q4_K_M   | tg128@d0   |    488.8 |      488.0 |       1.002 | 1        |
-| Qwen3-0.6B                   | Q4_K_M   | tg64@d4k   |    267.9 |      257.9 |       1.039 | 1        |
-| Qwen3-0.6B                   | Q4_K_M   | tg256@d16k |    125.5 |      124.7 |       1.006 | 1        |
+| Qwen3-0.6B                   | Q4_K_M   | pp512@d0   |   28,036 |     26,127 |       1.073 | 7, ref 1 |
+| Qwen3-0.6B                   | Q4_K_M   | tg64@d4k   |    268.2 |      257.9 |       1.040 | 7, ref 1 |
+| Qwen3-0.6B                   | Q4_K_M   | pp512@d16k |    6,619 |      5,591 |       1.184 | 7, ref 1 |
+| Qwen3-0.6B                   | Q4_K_M   | pp512@d32k |    3,734 |      3,258 |       1.146 | 7, ref 1 |
 | Qwen3-1.7B                   | Q4_K_M   | tg128@d0   |    233.2 |      231.1 |       1.009 | 1        |
 | Qwen3-1.7B                   | Q4_K_M   | pp16@d0    |    1,991 |      1,982 |       1.005 | 1        |
 | Qwen3-1.7B                   | Q4_K_M   | tg64@d4k   |    173.3 |      166.0 |       1.044 | 1        |
@@ -386,3 +386,19 @@ Where each run's reading is written down:
   - Load: under `gatr perf`, 1-minute load 0.14 to 0.86 at the start of each
     depth-0 run, 0.97 and 0.76 at the deep ones.
   - Not run: `pp512@d32k`, whose untimed fill takes about an hour in infr.
+- **Run 7 — 2027-01-02, Qwen3-0.6B, infr only.** llama.cpp's figures are Run
+  1's.
+  - infr: release at `52f1da56e`.
+  - Driver and device as Run 1.
+  - Command per cell, with Run 1's prompt, reply and depth:
+    `infr --config <empty.toml> bench <gguf> --dev Vulkan0 -p P -n N -d D -r R --json`,
+    at depth with `--rep-pause-ms`, `--pg P,G` for a turn.
+  - Arm order: `52f1da56e`, `1a45735d4`, `1a45735d4`, `52f1da56e` in each cell;
+    the table has the mean of the first build's two runs. Reps are counted by
+    `infr compare`'s rule, at least 3 a run.
+  - Rep pause: the mean of Run 1's recorded restore times of the cell, 16.0 to
+    16.1 ms at d4k, 78.9 to 80.5 at d16k, 158.3 to 161.1 at d32k.
+  - Load: under `gatr perf`, 12:19 to 12:32, 1-minute load 0.09 to 1.49 at the
+    cells' starts.
+  - Against `1a45735d4` in the same session `tg128@d0` is at 0.942 and
+    `tg64@d4k` at 0.947; no other cell is under 0.98.

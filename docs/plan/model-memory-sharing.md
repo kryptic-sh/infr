@@ -1,8 +1,8 @@
 # Models that share a card's memory
 
-**Status:** in review 2027-01-02; the owner approved the goal and decided the
-open questions the same day. No code yet. It is built on its own branch,
-`mxaddict-pc/model-memory`, and each slice lands on `main` alone.
+**Status:** reviewed 2027-01-02, not started; the owner approved the goal and
+decided the open questions the same day. No code yet. It is built on its own
+branch, `mxaddict-pc/model-memory`, and each slice lands on `main` alone.
 
 It replaces the demotion slices D1 to D4 of the
 [model manager](serve-model-manager.md) and its decision 14: a model does not

@@ -439,6 +439,22 @@ shape on the repeated sentence (`[workload sentence]`), following
 `sampling.seed` (42 unset). Its `--json` object has the same measurement fields
 wherever it decodes, without `prompt` and `main`.
 
+**Figures** of `infr bench` on `diffusiongemma-26B-A4B-it Q4_K_M` (`unsloth`),
+RX 7900 XTX, Mesa RADV 26.3.3, 2027-01-02, `-r 3` (seeds 42 to 44), under
+`gatr perf`, 1-minute load 10.8 at the start and 2.6 at the end. The build held
+the bench of `84f8f10ad` and an MTP prefill change that has not landed. A second
+run agreed within 1% on every rate.
+
+| Line       | Prompt tokens | Prefill t/s | Tokens kept | End-to-end t/s | Steps (range) | In-step t/s |
+| ---------- | ------------: | ----------: | ----------: | -------------: | ------------: | ----------: |
+| coding     |            49 |       1,258 |         512 |          222.5 |  25.0 (23-26) |       2,773 |
+| question   |            30 |         849 |         512 |          151.5 |  37.0 (33-41) |       2,781 |
+| document   |         4,194 |       4,673 |         512 |          114.2 |  38.3 (32-42) |       2,156 |
+| worst case |             1 |         142 |         128 |           30.6 |            48 |       2,936 |
+
+The worst case reads the same as on a build from before the prompts (30.6 t/s on
+both, two runs each, alternated).
+
 `infr bench` builds the session's one-time DiffusionGemma state before it starts
 the clock: after an untimed prefill at the timed prompt length,
 `DiffusionGemmaSession::prepare` builds everything the first denoise step would

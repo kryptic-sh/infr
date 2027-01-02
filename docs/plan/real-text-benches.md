@@ -1,8 +1,8 @@
 # Benches on real text where the text changes the speed
 
-**Status:** in progress (2027-01-02): S1 and S2 are built; S2's check of the
-worst-case line against the earlier build on the real model is still to run,
-then S3. No slice holds up v0.13.0.
+**Status:** in progress (2027-01-02): S1 and S2 are done. S3 has the RX 7900
+XTX's figures; its M3 Max run and the sparse self-conditioning rerun are open.
+No slice holds up v0.13.0.
 
 **Goal:** bench figures match real use wherever the text changes the speed:
 DiffusionGemma, MoE models and MTP. Dense models keep random ids, because the
@@ -24,8 +24,8 @@ text changes nothing they compute, and so their figures still compare with
 - **DiffusionGemma** (`crates/infr-cli/src/cmd/bench/diffusion.rs`): with no
   `-p`, `-n` or `-d`, `infr bench` runs the three prompts
   (`infr_llama::BenchPrompt`) through the chat template and then the worst case
-  ([`diffusion-gemma.md`](../models/diffusion-gemma.md#benchmarking)). No figure
-  has been recorded from it.
+  ([`diffusion-gemma.md`](../models/diffusion-gemma.md#benchmarking), with the
+  first figures).
   - The worst case is the repeated sentence (`MTP_SENTENCE`) at `-p 0`. Its
     recorded runs took all 48 steps, the sampler's cap, and `-n 128` keeps 128
     of the canvas's 256 tokens. On the templated prompt of `infr compare`, infr

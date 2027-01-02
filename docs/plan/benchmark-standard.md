@@ -77,6 +77,9 @@ Not covered, and why:
 - Concurrent slots: infr has no batched bench, and llama-bench has none
   (`llama-batched-bench` exists).
 
+What a run feeds the model on MoE models, MTP and DiffusionGemma is
+[real-text-benches](real-text-benches.md). Dense models keep random ids.
+
 ## Method
 
 - At least `-r 3` counted reps after each tool's warm-up rep, and after the

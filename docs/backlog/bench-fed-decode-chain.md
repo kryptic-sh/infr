@@ -15,3 +15,6 @@ replay reads at its position (as `Op::Sample` reads its uniform ring), written
 by the host before each chain, so the embed gather takes the fed id instead of
 the sampled one; it touches the graph's decode inputs and the Vulkan and Metal
 replays.
+
+[real-text-benches](../plan/real-text-benches.md) S4 would feed decode a fixed
+text and needs this first, or a note on its line.

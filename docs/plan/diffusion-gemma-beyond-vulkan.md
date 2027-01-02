@@ -979,6 +979,10 @@ softmax, and the LM-head softcap folded into the warp tile's epilogue).
   `the_sparse_self_conditioning_knob_selects_the_exp_plan_only_when_on`,
   `the_sparse_self_conditioning_knob_builds_the_row_major_table_and_runs`,
   `gpu_seam_tolerance_synthetic_diffusion_gemma_exp_sparse_sc`.
+- **Judge the dropped mass on real chat prompts.** The bench figures above come
+  from a one-token prompt that took all 48 steps, so they show a worst case. S3
+  of [real-text-benches](real-text-benches.md) reruns the knob on real chat
+  prompts.
 - **Waiting on the owner:** whether that accuracy loss is acceptable, with the
   options, is under [Waiting on the owner](#waiting-on-the-owner).
 - **Left:** a Metal MSL kernel. Metal runs the host reference fallback today,

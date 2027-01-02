@@ -39,6 +39,45 @@ fn the_width_follows_sg_pref_and_takes_the_wave_on_wave64() {
     assert_eq!((t.gemv_sg_width, t.sg_pref), (8, 16));
 }
 
+/// Left alone, `gemv.reg_single_max_in_f` is what one subgroup covers at the width
+/// `device.sg_pref` resolved to; a value somebody set, `0` and `max` included, stays.
+#[test]
+fn the_one_subgroup_row_width_follows_sg_pref_until_it_is_set() {
+    let forced_wave64 = DeviceFacts {
+        wave64: true,
+        subgroup_min: 64,
+        subgroup_max: 64,
+        ..fixture("rx9060xt-radv")
+    };
+    for (facts, sg_pref, want) in [
+        (fixture("rx9060xt-radv"), "", 1024),
+        (fixture("rx9060xt-radv"), "device.sg_pref=64", 2048),
+        (fixture("intel-arc-a770-anv"), "", 512),
+        (fixture("intel-arc-a770-anv"), "device.sg_pref=8", 256),
+        (fixture("intel-arc-a770-anv"), "device.sg_pref=32", 1024),
+        (fixture("rx580-gcn-radv"), "", 2048),
+        (forced_wave64, "", 2048),
+    ] {
+        let r = set(&facts, sg_pref).unwrap();
+        assert_eq!(
+            r.tuning.gemv_reg_single_max_in_f, want,
+            "{} {sg_pref}",
+            facts.name
+        );
+        let src = value_of(&r, "gemv.reg_single_max_in_f").1;
+        if sg_pref.is_empty() {
+            assert_eq!(src, "default", "{}", facts.name);
+        } else {
+            assert!(src.starts_with("follows device.sg_pref: "), "{src}");
+        }
+        for (written, kept) in [("0", 0), ("768", 768), ("max", usize::MAX)] {
+            let kv = [sg_pref, &format!("gemv.reg_single_max_in_f={written}")].join(",");
+            let t = set(&facts, kv.trim_start_matches(',')).unwrap().tuning;
+            assert_eq!(t.gemv_reg_single_max_in_f, kept, "{} {kv}", facts.name);
+        }
+    }
+}
+
 /// A user's width the device cannot pin is refused, naming the key: there is no falling back to
 /// another width.
 #[test]

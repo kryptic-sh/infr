@@ -645,6 +645,10 @@ pub fn native_rm_streamed_build_spv(
     }
 }
 
+/// The weights of one sub-block, what a lane of `native_gemv_rm_v2.comp` takes in a pass: the
+/// shader's `dqsub` fixes it.
+pub const GEMV_RM_V2_SUBBLOCK_WEIGHTS: u32 = 32;
+
 /// Every variant name [`native_rm_v2_streamed_build_spv`] has a build for (for some dtype) —
 /// the values the `gemv.variant` tuning parameter accepts besides `none`.
 /// `gemv_variants_all_have_a_build` holds the two together.

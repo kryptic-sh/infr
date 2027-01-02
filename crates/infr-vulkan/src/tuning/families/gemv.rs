@@ -1,11 +1,36 @@
 //! The decode GEMV parameters (the `gemv*.*` and `mmv*.*` families) and `decode_int8_default`.
 
 use super::types::{Axis, Kind, Param, Ty, U32, USIZE, Value, uint};
-use crate::tuning::{MMV_MW_DTYPES, width};
+use crate::tuning::{MMV_MW_DTYPES, Tuning, width};
 
 /// The most token rows the int8 multi-row GEMV bands can be tuned to: what the widest
 /// `native_mmv_mrow.comp` tier keeps slots for.
 const MROW_ROWS_MAX: u64 = crate::recorder::MMV_MROW_M16_ROWS as u64;
+
+/// The widest row of the `reg` decode GEMV that one subgroup of `lanes` lanes covers in one pass.
+fn one_subgroup_in_f(lanes: u32) -> Value {
+    Value::Uint(u64::from(lanes) * u64::from(crate::kernels::GEMV_RM_V2_SUBBLOCK_WEIGHTS))
+}
+
+/// `gemv.reg_single_max_in_f` left at its default follows the width `device.sg_pref` resolved to,
+/// the width the kernel is dispatched with: the sibling of `width::follow` for a value counted in
+/// weights rather than lanes. `tuning` and `resolved` hold `device.sg_pref` already, the `device`
+/// family resolving first.
+pub(in crate::tuning) fn follow_one_subgroup_width<'a>(
+    p: &Param,
+    source: &str,
+    tuning: &Tuning,
+    resolved: impl Fn(&str) -> Option<&'a str>,
+) -> Option<(Value, String)> {
+    if p.family != "gemv" || p.name != "reg_single_max_in_f" || source != "default" {
+        return None;
+    }
+    let source = match resolved("device.sg_pref") {
+        Some(from) if from != "default" => format!("follows device.sg_pref: {from}"),
+        _ => source.to_string(),
+    };
+    Some((one_subgroup_in_f(tuning.sg_pref), source))
+}
 
 pub(super) const PARAMS: &[Param] = &[
     Param {
@@ -29,10 +54,11 @@ pub(super) const PARAMS: &[Param] = &[
         ty: uint(0, USIZE),
         axis: Axis::None,
         doc: "weights per row (in_f): the widest row the gemv.variant = reg build runs with one \
-              subgroup a workgroup; \
-              a wider row takes 64 invocations (0: no row takes one subgroup, max: every row)",
-        rule: "0",
-        default: |_, _| Value::Uint(0),
+              subgroup a workgroup; a wider row takes 64 invocations (0: no row takes one \
+              subgroup, max: every row)",
+        rule: "what one subgroup covers in one pass, a sub-block a lane at the width \
+               device.sg_pref resolves to",
+        default: |f, _| one_subgroup_in_f(width::sg_pref_default(f).u32()),
         get: |t, _| Value::Uint(t.gemv_reg_single_max_in_f as u64),
         set: |t, _, v| t.gemv_reg_single_max_in_f = v.usize(),
     },

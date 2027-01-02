@@ -18,7 +18,9 @@ the RM path).
 
 ### `gemv.reg_single_max_in_f`
 
-- **Type / default:** `uint` (`0..=usize::MAX`), default `0`.
+- **Type / default:** `uint` (`0..=usize::MAX`), default what one subgroup
+  covers: 32 weights a lane at the width `device.sg_pref` resolves to (`1024` at
+  32 lanes, `512` at 16, `2048` at 64). A value you set stays as written.
 
 Counts weights per row: the widest row (`in_f`) that the `reg` build of
 `gemv.variant` (plain and with a fused residual) runs as one subgroup a
@@ -30,14 +32,37 @@ one subgroup.
 Each invocation takes one 32-weight sub-block of the row at a time, so a
 subgroup of `s` lanes covers `32 * s` weights in one pass (1024 at 32 lanes). Up
 to that width a second subgroup has nothing to add: it only waits at the
-barriers of the sum, and the two layouts give the same bits
-(`one_subgroup_gives_the_same_bits_where_it_covers_the_row`). Above it the
-one-subgroup layout deals the sub-blocks to fewer invocations (half as many at
-32 lanes, a quarter at 16), so the sum runs in a different order and the output
-differs by rounding. No per-kernel precision case models this kernel's order
-([per-kernel cases](../backlog/per-kernel-gemv-gemm-cases.md)); the wider layout
-is held to a host reference by
+barriers of the sum, and the two layouts give the same bits. That is measured,
+not guaranteed, by `one_subgroup_gives_the_same_bits_where_it_covers_the_row`:
+on the RX 9060 XT and the Ryzen 5 7600's Raphael under RADV; on the RX 9060 XT
+under AMD's Windows driver 26.12.1 (32 lanes up to 1024, largest error against
+the host reference `3.1e-7`); on an Intel Xe1 (8, 16 and 32 lanes up to 256, 512
+and 1024); and on an MX550 (32 lanes, 1024). Above it the one-subgroup layout
+deals the sub-blocks to fewer invocations (half as many at 32 lanes, a quarter
+at 16), so the sum runs in a different order and the output differs by rounding.
+No per-kernel precision case models this kernel's order
+([per-kernel cases](../backlog/per-kernel-gemv-gemm-cases.md)); the one-subgroup
+layout is held to a host reference, above that width too, by
 `one_subgroup_matches_a_host_reference_at_any_width`.
+
+**One-subgroup measurement, `0` against `1024`.** The gain is measured on the RX
+9060 XT under RADV (Mesa 26.3.1, two runs each): `Qwen3-0.6B-Q4_K_M` `tg128@d0`
+`475.3, 472.3 -> 493.2, 500.2 t/s` and `tg64@d4096`
+`278.6, 282.2 -> 291.7, 292.3`; Gemma-3-1B and Qwen3-1.7B were about 1% apart or
+less at d0 and d4096. That is the one card class whose default `Q4_K` decode of
+a dense model reaches `reg`: `radv-rdna4-q4k-decode-float` turns int8 decode off
+there. Elsewhere it takes the int8 kernels (`mmv_mw.decode_int8@q4_k`), or
+`gemv.kq_fma` / `gemv.kq_warp` where those are on. With
+`mmv_mw.decode_int8@q4_k=false`, so that `reg` really ran (78% of the decode's
+device time), the Ryzen 5 7600's Raphael (Mesa 26.3.1 RADV) was level:
+`Qwen3-0.6B-Q4_K_M` `tg128@d0`, two runs each, `0` `33.1, 33.1`, `1024`
+`33.2, 33.2`, `max` `33.2, 33.2 t/s` (about 76 t/s on its default int8 route).
+Every other card is unmeasured with int8 decode off. On a graph with routed
+experts, `mmv_mw.moe_float` (on by default) sends one-row `Q4_K` Linears to
+`reg` on every card where neither `gemv.kq_fma` nor `gemv.kq_warp` takes them
+first; no such model has been timed with this parameter.
+
+The default is on for every device because the output bits are the same.
 
 ### `gemv_rm.enabled`
 

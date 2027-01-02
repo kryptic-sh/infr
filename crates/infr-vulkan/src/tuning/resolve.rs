@@ -246,6 +246,11 @@ fn resolve_only(
             if let Some((followed, from)) = width::follow(p, &source, facts, &tuning, resolved) {
                 (value, source) = (followed, from);
             }
+            if let Some((followed, from)) =
+                families::follow_one_subgroup_width(p, &source, &tuning, resolved)
+            {
+                (value, source) = (followed, from);
+            }
             if let Some((followed, from)) = follow_lineup(p, &source, &tuning, resolved) {
                 (value, source) = (followed, from);
             }

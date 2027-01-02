@@ -14,7 +14,9 @@
 #[cfg(test)]
 mod tests {
     use crate::VulkanBackend;
-    use crate::kernels::{GEMV_RM_V2_VARIANTS, native_rm_v2_streamed_build_spv};
+    use crate::kernels::{
+        GEMV_RM_V2_SUBBLOCK_WEIGHTS, GEMV_RM_V2_VARIANTS, native_rm_v2_streamed_build_spv,
+    };
     use crate::spec::KernelParams;
     use infr_core::DType;
     use infr_core::backend::{Backend, BufferUsage};
@@ -179,19 +181,60 @@ mod tests {
         assert!(cases > 0);
     }
 
-    /// A backend with the `reg` build as the only one-row route and its one-subgroup layout up to
-    /// `single_max_in_f`.
-    fn reg_backend(single_max_in_f: &str) -> Option<VulkanBackend> {
-        let mut cfg = infr_testkit::env_device_config();
+    /// The subgroup widths a device may report in its range.
+    const WIDTHS: [u32; 5] = [4, 8, 16, 32, 64];
+
+    /// A backend with the `reg` build as the only one-row route, its one-subgroup layout up to
+    /// `single_max_in_f` (`None`: left at the default) and `device.sg_pref` pinned to `lanes`
+    /// (`None`: the device's own).
+    fn reg_backend(single_max_in_f: Option<&str>, lanes: Option<u32>) -> Option<VulkanBackend> {
+        reg_backend_on(infr_testkit::env_device_config(), single_max_in_f, lanes)
+    }
+
+    /// [`reg_backend`] over `cfg`, for a device mode the configuration asks for.
+    fn reg_backend_on(
+        mut cfg: infr_core::config::Config,
+        single_max_in_f: Option<&str>,
+        lanes: Option<u32>,
+    ) -> Option<VulkanBackend> {
         for (key, value) in [
             ("gemv.variant", "reg"),
-            ("gemv.reg_single_max_in_f", single_max_in_f),
             ("gemv_sg.enabled", "false"),
             ("gemv_rm.enabled", "false"),
         ] {
             cfg.kernels.vulkan.tune.pin(key, value);
         }
-        infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
+        if let Some(value) = single_max_in_f {
+            cfg.kernels
+                .vulkan
+                .tune
+                .pin("gemv.reg_single_max_in_f", value);
+        }
+        if let Some(lanes) = lanes {
+            cfg.kernels
+                .vulkan
+                .tune
+                .pin("device.sg_pref", &lanes.to_string());
+        }
+        let be =
+            infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))?;
+        if let Some(lanes) = lanes {
+            assert_eq!(be.caps().sg_pref, lanes, "device.sg_pref was not taken");
+        }
+        Some(be)
+    }
+
+    /// Of [`WIDTHS`], those the device reports it can pin; the others are printed as skipped.
+    fn pinnable_widths() -> Vec<u32> {
+        let Some(be) = reg_backend(None, None) else {
+            return Vec::new();
+        };
+        let (min, max) = (be.caps().subgroup_min, be.caps().subgroup_max);
+        let (can, cannot): (Vec<u32>, Vec<u32>) =
+            WIDTHS.iter().partition(|&&w| min <= w && w <= max);
+        println!("subgroup widths {can:?}; skipped, outside [{min}, {max}]: {cannot:?}");
+        assert!(!can.is_empty(), "no width in [{min}, {max}]");
+        can
     }
 
     /// `x·Wᵀ` through the `reg` build and, with `r` added, through its residual build.
@@ -253,66 +296,100 @@ mod tests {
         })
     }
 
+    /// The pipelines a row of `in_f` weights takes on `be`, which has built none yet, are one
+    /// subgroup a workgroup if `single` and 64 invocations if not, plain and residual.
+    fn assert_layout(be: &VulkanBackend, in_f: usize, single: bool, what: &str) {
+        let sg = be.caps().sg_pref;
+        let limits = be.kernel_limits();
+        let (x, r) = rounding_inputs(in_f);
+        run_reg(be, &synth_weights(DType::Q4K, in_f, 7), &x, &r);
+        let mut warps = (64 / sg).max(1);
+        if limits.workgroup_subgroups > 0 {
+            warps = warps.min(limits.workgroup_subgroups);
+        }
+        let want = KernelParams::multi(sg, if single { 1 } else { warps });
+        let got = reg_params(be);
+        println!("{what}, in_f {in_f}: {got:?}");
+        assert_eq!(got, [vec![want], vec![want]], "{what}, in_f {in_f}");
+    }
+
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn a_row_up_to_the_tuned_width_takes_one_subgroup() {
-        let mut cases = 0;
         for (single_max_in_f, in_f, single) in [
             ("0", 256, false),
             ("1024", 1024, true),
             ("1024", 1280, false),
             ("max", 5376, true),
         ] {
-            let Some(be) = reg_backend(single_max_in_f) else {
+            let Some(be) = reg_backend(Some(single_max_in_f), None) else {
                 return;
             };
-            let sg = be.caps().sg_pref;
-            let limits = be.kernel_limits();
-            let (x, r) = rounding_inputs(in_f);
-            run_reg(&be, &synth_weights(DType::Q4K, in_f, 7), &x, &r);
-            let mut warps = (64 / sg).max(1);
-            if limits.workgroup_subgroups > 0 {
-                warps = warps.min(limits.workgroup_subgroups);
-            }
-            let want = KernelParams::multi(sg, if single { 1 } else { warps });
-            assert_eq!(
-                reg_params(&be),
-                [vec![want], vec![want]],
-                "gemv.reg_single_max_in_f={single_max_in_f}, in_f {in_f}"
-            );
-            cases += 1;
+            let what = format!("gemv.reg_single_max_in_f={single_max_in_f}");
+            assert_layout(&be, in_f, single, &what);
         }
-        assert_eq!(cases, 4);
+        // Left at the default, the boundary is a sub-block for every lane of the width the
+        // kernel is dispatched with.
+        for lanes in pinnable_widths() {
+            let covered = (lanes * GEMV_RM_V2_SUBBLOCK_WEIGHTS) as usize;
+            for (in_f, single) in [(covered, true), (covered + 256, false)] {
+                let Some(be) = reg_backend(None, Some(lanes)) else {
+                    return;
+                };
+                assert_layout(&be, in_f, single, &format!("default at {lanes} lanes"));
+            }
+        }
+        // A forced wave64 device dispatches 64 lanes with nothing pinned by a tuning setting.
+        if pinnable_widths().contains(&64) {
+            let covered = (64 * GEMV_RM_V2_SUBBLOCK_WEIGHTS) as usize;
+            for in_f in [covered, covered + 256] {
+                let mut cfg = infr_testkit::env_device_config();
+                cfg.kernels.vulkan.force_wave64 = true;
+                let Some(be) = reg_backend_on(cfg, None, None) else {
+                    return;
+                };
+                assert_eq!(be.caps().sg_pref, 64);
+                // At 64 lanes the wider layout is one subgroup too.
+                assert_layout(&be, in_f, true, "default under force_wave64");
+            }
+        }
     }
 
+    /// At every width the device can pin, up to the covered row. At 64 lanes both layouts are
+    /// the same one subgroup, so the comparison cannot tell them apart there.
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn one_subgroup_gives_the_same_bits_where_it_covers_the_row() {
-        let (Some(shared), Some(single)) = (reg_backend("0"), reg_backend("max")) else {
-            return;
-        };
-        let covered = 32 * single.caps().sg_pref as usize;
-        let mut cases = 0;
-        for in_f in [256, 768, 1024].into_iter().filter(|&n| n <= covered) {
-            let wb = synth_weights(DType::Q4K, in_f, 7);
-            let (xs, rs) = rounding_inputs(in_f);
-            let zeros = vec![0.0; in_f];
-            let rz = vec![-0.0; OUT_F];
-            for (what, x, r) in [("rounding", &xs, &rs), ("zero row", &zeros, &rz)] {
-                let bits = |v: [Vec<f32>; 2]| v.map(|y| y.iter().map(|a| a.to_bits()).collect());
-                let want: [Vec<u32>; 2] = bits(run_reg(&shared, &wb, x, r));
-                let got: [Vec<u32>; 2] = bits(run_reg(&single, &wb, x, r));
-                assert_eq!(got, want, "in_f {in_f}, {what}");
-                cases += 1;
+        let sub_block = GEMV_RM_V2_SUBBLOCK_WEIGHTS as usize;
+        for lanes in pinnable_widths() {
+            let (Some(shared), Some(single)) = (
+                reg_backend(Some("0"), Some(lanes)),
+                reg_backend(Some("max"), Some(lanes)),
+            ) else {
+                return;
+            };
+            let covered = lanes as usize * sub_block;
+            for in_f in [sub_block, covered - sub_block, covered] {
+                let wb = synth_weights(DType::Q4K, in_f, 7);
+                let (xs, rs) = rounding_inputs(in_f);
+                let zeros = vec![0.0; in_f];
+                let rz = vec![-0.0; OUT_F];
+                for (what, x, r) in [("rounding", &xs, &rs), ("zero row", &zeros, &rz)] {
+                    let bits =
+                        |v: [Vec<f32>; 2]| v.map(|y| y.iter().map(|a| a.to_bits()).collect());
+                    let want: [Vec<u32>; 2] = bits(run_reg(&shared, &wb, x, r));
+                    let got: [Vec<u32>; 2] = bits(run_reg(&single, &wb, x, r));
+                    assert_eq!(got, want, "{lanes} lanes, in_f {in_f}, {what}");
+                }
             }
+            println!("{lanes} lanes: same bits up to in_f {covered}");
         }
-        assert!(cases > 0);
     }
 
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn one_subgroup_matches_a_host_reference_at_any_width() {
-        let Some(be) = reg_backend("max") else {
+        let Some(be) = reg_backend(Some("max"), None) else {
             return;
         };
         let mut off = Vec::new();

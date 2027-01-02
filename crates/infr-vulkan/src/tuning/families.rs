@@ -20,6 +20,8 @@ mod queue;
 mod submit;
 mod types;
 
+pub(super) use gemv::follow_one_subgroup_width;
+
 use super::DeviceFacts;
 
 #[cfg(test)]

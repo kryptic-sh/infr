@@ -78,6 +78,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [Land the parked reference cache change and size its cap from the working set](reference-cache-cap.md)
 - [What the CPU-reference cache does not cover yet](reference-cache-uncovered.md)
 - [What the CPU reference still reads from infr-vulkan](reference-cache-vulkan-residue.md)
+- [Move the `reg` GEMV's fixed-limit accuracy tests to computed limits](reg-gemv-computed-limits.md)
 - [The shader scan cannot tell an f32 kernel from data movement](shader-scan-fma-blind.md)
 - [Shadow-gate findings: the entries and runs still owed](shadow-gate-findings.md)
 - [Int8 on prompts of up to 16 tokens costs Gemma-3 its first tokens' accuracy](short-prompt-int8-accuracy.md)

@@ -133,6 +133,21 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Idle exit for `infr serve`** — `serve.idle_exit_secs`
+  (`INFR_SERVE_IDLE_EXIT_SECS`, default `0`) exits the process after that many
+  seconds with no request in flight and no generation still running. It does not
+  set the process shutdown latch, so a request already running finishes. A model
+  load and every request, `/health` probes included, count as activity;
+  `infr launch` ignores the key (#183).
+- **Linux systemd socket activation** — `infr_plat::socket::activated_listener`
+  imports one inherited TCP or filesystem Unix listener (`LISTEN_PID` /
+  `LISTEN_FDS` / `LISTEN_PIDFDID`). `infr serve` and `infr multi` pass it to
+  `serve_activated` / `serve_multi_activated` / `serve_manager_activated`;
+  `serve`, `serve_multi` and `serve_manager` still bind `--addr` and do not read
+  those variables. A keyless Unix listener keeps the loopback `Host` policy.
+  Abstract Unix sockets are refused. Off Linux, a `LISTEN_PID` that names this
+  process is an error. User units live in `pkg/systemd`; see `docs/systemd.md`
+  (#182).
 - **`Q2_0` and `PQ2_0` weights can use the fp32 prefill tile** (`gemm.kq_fma`,
   on by default without an accelerated int8 dot), batched MoE experts included.
   On GPUs without cooperative matrices this replaces the per-row GEMV; not timed

@@ -8,6 +8,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr bench` on a DiffusionGemma model given none of `-p`, `-n` and `-d` no
+  longer times a 512-token prefill.** It runs three fixed chat prompts through
+  the model's chat template (a coding task as the main figure, a short question
+  and a long document; replies of at most 512 tokens, one run per seed from 42),
+  then the worst case, which is `-p 0 -n 128`. Pass `-p 512` for the old run.
 - **`infr_llama::grammar::ToolConstrainer::constraint` and
   `OaiRenderer::tool_constraint` gained `single_tool_call: bool`** — the
   Cohere2MoE forced-call grammar honours `parallel_tool_calls` through it
@@ -133,6 +138,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`infr bench --workload prompt:coding|question|document`** runs one of the
+  fixed chat prompts on a DiffusionGemma model, and its `--json` objects carry
+  the step count and its range, the tokens kept, and the prefill and in-step
+  rates wherever the run decodes.
 - **Idle exit for `infr serve`** — `serve.idle_exit_secs`
   (`INFR_SERVE_IDLE_EXIT_SECS`, default `0`) exits the process after that many
   seconds with no request in flight and no generation still running. It does not
@@ -1630,6 +1639,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`infr serve` and `infr multi` start embedding-only models on Vulkan**
+  (`gemma-embedding`, `gemma-embedding2`, `llama-embed`, `nomic-bert`,
+  `modern-bert`, `jina-bert`) instead of exiting with "embedding-only encoder
+  without an LM head" (#248). Chat and completion requests to them answer `400`
+  naming `model`. `infr run` refuses them before opening a chat, and
+  `infr launch` refuses them for every harness but `exec`.
 - **`infr launch` no longer draws progress bars over the harness's screen**, for
   example DiffusionGemma's "loading weights" on the first request (#224).
 - **`infr run` now says on stderr when `--max-new` cut a reply**, as it already

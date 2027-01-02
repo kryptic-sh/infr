@@ -78,9 +78,11 @@ gemma-3-1b (rows re-set on RADV 2026-11-23):
 - **The Int8 smoke row does not hold at moved prompt ends** (`INFR_TOL_SPLIT`):
   the RX 7900 XTX measures a decode worst KL of 0.618 and 0.70 and a top-1 miss
   at a 1.349-nat margin; the integrated GPU's prefill mean goes over (3.2e-2 to
-  4.0e-2). No gate configuration ends a prompt there. Needs a decision:
-  re-derive the row with the moved ends in, or first find why those rows are
-  that far (is it all activation quantization?).
+  4.0e-2). No gate configuration ends a prompt there. The row goes with the
+  switch to computed limits, so it is not set again: score the moved ends
+  against the emulated reference in
+  [computed-limits](../plan/computed-limits.md) step 2's Gemma 3 task, which
+  tells rounding from a fault.
 - **The Int8 row's margins at the gated ends are thin on the integrated GPU:**
   worst KL 1.7, mean KL 1.63 and logit deviation 1.30 times under their bounds
   (the rule asks 2, 2 and 1.5).

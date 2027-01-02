@@ -9,7 +9,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 Open plans hold their own questions: see [the list of plans](../plan/README.md).
 
 - [The activation split's ratio: speed against margin](int8-activation-split-ratio.md)
-- [Qwen3-1.7B's Int8 bound is set by one run](qwen3-1-7b-int8-bound.md)
 - [What the GPU tolerance gate (`testing/gpu-tolerance.md`) cannot see, and left](tolerance-gate-blind-spots.md)
 
 ## Work queue

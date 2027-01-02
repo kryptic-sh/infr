@@ -55,7 +55,8 @@ its inventory until the steps that use them are done.
    - **Gemma 3's shaky cases, a task of their own:** run the 24 slightly changed
      files against the computed limits on the Raphael and the RX 7900 XTX. If
      they still pass or fail by chance, judge the case over several such files,
-     so that no single unlucky run decides.
+     so that no single unlucky run decides. Score the moved prompt ends with
+     them ([blind spots](../backlog/tolerance-gate-blind-spots.md)).
 3. **Switch card by card**, each on its own machine: Intel Xe1 and MX550 first,
    then RX 7900 XTX, RX 9060 XT and Raphael under Linux, then the AMD cards
    under Windows. A switched card ignores the old rows (failing `forced::settle`
@@ -102,9 +103,9 @@ its inventory until the steps that use them are done.
      (`mmv_mw.moe_float`: one-row quantized `Linear`s at int8-GEMV size), since
      `synthetic_moe` has f32 experts and takes no batched prefill.
      (GLM-4.7-Flash's case is `Q2_K`, so not the first; whether it reaches the
-     second was not checked.) Either a real model (ERNIE-4.5-21B-A3B or
-     Qwen3-30B-A3B; about 70 s forced per model on the RX 7900 XTX, 250 s on the
-     integrated GPU; whether the gate runs one is the owner's question in the
+     second was not checked.) Either the real model the owner chose on
+     2027-01-02 (ERNIE-4.5-21B-A3B, on machines with the memory; about 70 s
+     forced on the RX 7900 XTX, 250 s on the integrated GPU;
      [blind spots](../backlog/tolerance-gate-blind-spots.md)), or a synthetic
      MoE with Q4_K experts, a batched prefill and large enough dense
      projections. Either way a planted mistake shows that each case can go red;

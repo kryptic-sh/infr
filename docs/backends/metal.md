@@ -8,6 +8,11 @@ serve, native-read KV, MTP, and the replay-tape correctness fix all landed).
 profiling-first; this doc records the architecture that emerged and the measured
 reasoning behind it.
 
+The crate reaches Metal through `objc2`, `objc2-metal` and `objc2-foundation`,
+without default features: the root `Cargo.toml` names only the protocols and
+classes it imports. It is compute-only, so it needs neither `objc2-quartz-core`
+nor `block2`.
+
 ## Numbers
 
 Current per-cell figures on the Apple M3 Pro (18 GB unified, Metal 4) are in the

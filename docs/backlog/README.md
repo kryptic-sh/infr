@@ -235,7 +235,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [The int8 coopmat GEMM has one switch for every format](i8cm-kq-per-format.md)
 - [The Raphael iGPU's float prefill is about 19× slower than its int8 prefill, cause not found](igpu-float-prefill-slow.md)
 - [IQ4_XS decode is unmeasured since it moved to the int8 kernels](iq4xs-decode-unmeasured.md)
-- [RADV on RDNA3: two parameters unmeasured](radv-rdna3-tuning-unmeasured.md)
 - [The coopmat flash prefill takes about 40% longer under RADV than under AMD Windows on the RX 9060 XT](radv-rdna4-flash-gap.md)
 - [ERNIE F16 prefill on the Raphael trails llama.cpp, cause not found](raphael-f16-prefill.md)
 - [A `raphael-igpu-radv` row raising `moe_mmq.bm32_max_avg_rows` needs a real model](raphael-igpu-moe-bm32-row.md)

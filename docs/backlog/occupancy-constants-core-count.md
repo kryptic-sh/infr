@@ -46,8 +46,9 @@ AMDVLK, NVIDIA and Intel. To extend it to one of them: run
 `infr bench -p 512 -n 0` on a dense model (SmolLM3-3B) and an MoE one
 (Qwen3-30B-A3B) with `INFR_PROF_OPS=1 INFR_PROF_OP_SHAPES=1`, once as is and
 once with `INFR_TUNE=split_k.scale_by_cu=true`, interleaved, and compare the
-`native_gemm_warp_*` rows at 128-384 workgroups; where they win, add a row for
-that driver to `table.toml` with the numbers as its `source`.
+`native_gemm_warp_*` rows at 128-384 workgroups; where they win, time pp512,
+tg128 and the 16k and 32k cells, run the tolerance gate, and add a row for that
+driver to `table.toml` with the numbers as its `source`.
 
 The other occupancy constants are tuning parameters now but still constants, not
 derived from the count:

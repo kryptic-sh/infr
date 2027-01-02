@@ -34,5 +34,11 @@ Owed:
   mapping caveat in `docs/kernel-tuning/gemv.md` before judging a slow result.
   The `Q8_0` and `Q4_K` builds of both need parity tests first; the raw INT8 and
   FP8 ones have no route.
+- **Intel Xe2 (Battlemage, Lunar Lake):** no cooperative-matrix prefill has been
+  timed there. Read first which f16 tile the driver lists: with 16x16x16 the
+  default coopmat kernels run and `gemm.cm8` has no effect; with 8x8x16 only,
+  time pp512 with `gemm.cm8` on and off over the formats its builds cover
+  (`docs/kernel-tuning/gemm.md`). The same switch on Xe1 is in
+  [`vulkan-vendor-routing-questions`](vulkan-vendor-routing-questions.md).
 - **Native FP4 (`E2M1`) coopmat kernels** are blocked until glslang accepts E2M1
   cooperative-matrix components ([`kernel-tuning.md`](../kernel-tuning.md)).

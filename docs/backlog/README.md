@@ -342,6 +342,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [What the V4 graph slice still owes](dsv4-graph-left.md)
 - [What hash-routed MoE / the SwiGLU clamp do NOT cover yet](dsv4-hash-moe-clamp.md)
 - [What the Sinkhorn hyper-connection ops do NOT cover yet](dsv4-hyperconnect-ops.md)
+- [Messages and comments still say V4's compressed layers are CPU-only](dsv4-messages-cpu-only.md)
 - [llama.cpp over the synthetic V4 file: what it covers and what it does not](dsv4-oracle-gaps.md)
 - [Encoders, diffusion and drafters: real-file tolerance rows and throughput checks](encoders-diffusion-drafters-real-file-sweeps.md)
 - [Win back the native EXL3 path's prefill and decode dispatch cost](exl3-native-speed.md)

@@ -16,3 +16,7 @@ Still open:
   MTP when `mtp_enabled() == true` and `SpecChat` recurrent rollback): unit
   tests cover byte counts, while the multi-GPU runtime path itself has never
   run.
+- Compare decode replay and GPU sampling under `multi.pipeline`,
+  `multi.tensor_parallel` and `multi.expert_parallel` on two real GPUs, token
+  for token, with the static path that embeds and samples on the host. Both were
+  turned back on for these modes on 2026-12-30, after the run above.

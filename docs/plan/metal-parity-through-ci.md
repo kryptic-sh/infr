@@ -148,9 +148,10 @@ not run on a branch push. Two parts are open:
 - **Left:** the embed gather of every other dtype that `metal_embed_gather_kern`
   names (`Q4_0`, `Q4_1`, `Q5_1`, `IQ4_NL`, the FP4, ternary and Bonsai formats),
   built with `infr_testkit::synth_weight`; parity tests for `Hadamard`,
-  `CopyStrided`, `MulVec` past its empty-tensor case, the wide and the host
-  `Softmax` paths on their own, and the ops of S12 and S18. Ops of the newer
-  families are [`metal-new-model-parity`](../backlog/metal-new-model-parity.md).
+  `HadamardPerm`, `CopyStrided`, `MulVec` past its empty-tensor case, the wide
+  and the host `Softmax` paths on their own, and the ops of S12 and S18. Ops of
+  the newer families are
+  [`metal-new-model-parity`](../backlog/metal-new-model-parity.md).
 - **Verified by:** route assertions on the kernels. The wide softmax kernel
   falls back to the host below its thread need; the runner's caps say which runs
   (`softmax_wide_f32` is within them).
@@ -206,7 +207,6 @@ What these slices built is in the code, its tests and
 - **S13, dense EXL3:** no whole EXL3 model has run
   ([model-formats](model-formats.md) S7e); Qwen3-0.6B rides on S2.
 - **S15, the sliding-window ring cache:** no whole Gemma 3 1B check.
-
 - **S16, plain `Op::Rope` in the tape:** it is on, with no switch
   (`replay_shape` admits `Op::Rope`), where the owner's decision above asked for
   off by default behind one. See the open questions.

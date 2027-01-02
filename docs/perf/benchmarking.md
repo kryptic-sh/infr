@@ -65,7 +65,7 @@ its state:
 - **Every other model** keeps a copy on the device of what a rep overwrites, and
   copies it back: each recurrent layer's state (Qwen3.5, Qwen3.6, LFM3), each
   sliding-window ring that can wrap (gemma 3 and 4, LFM3), and DeepSeek V4's
-  compressor rings (its compressed layers run on the CPU backend only). The copy
+  compressor rings (on the CPU: Vulkan refuses its compressed layers). The copy
   holds those buffers whole, so its size does not grow with the depth.
 
 The Metal bench still prefills the whole depth before every rep for a model it

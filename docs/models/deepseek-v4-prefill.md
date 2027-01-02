@@ -15,9 +15,9 @@ chunk shrinks as the context grows (`dsv4_emit::prefill_chunk_rows`, below).
 Chunk boundaries need not align to blocks of either tier. `INFR_UBATCH=1` keeps
 one position per graph, which is what the comparison tests use as the reference.
 Decode stays one token per graph. The gate is `dsv4_emit::batched_prefill_ok`:
-the CPU only, since a GPU backend refuses the compressed layers and a ratio-0 V4
-graph of several rows has not run on one, and the CPU's `Op::MoeFfn` routes any
-expert dtype at any row count (the other backends' batched expert path needs
+the CPU only, since Vulkan refuses the compressed layers and no V4 graph of
+several rows has run on a GPU, and the CPU's `Op::MoeFfn` routes any expert
+dtype at any row count (the other backends' batched expert path needs
 `MOE_MMQ_DTYPES` banks, which the synthetic file's f32 banks are not). Since
 2026-11-17 a prompt of several chunks prefills LAYER-MAJOR when the experts
 stream from disk through the host arena (§ "Layer-major prefill on the CPU"

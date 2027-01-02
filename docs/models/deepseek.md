@@ -149,8 +149,9 @@ is verified against. What is still missing:
   `deepseek41`): Metal's load refusals are lifted, and MLA, the router gating
   variants (including group-limited routing, `exp_probs_b` and sigmoid/softmax
   gating), `Op::MoeSharedExpertAdd`, and `Op::Attention::comp` are implemented
-  in `infr-metal`; the kernels pass their parity tests in CI, but no test runs a
-  whole DeepSeek model on Metal against the CPU
+  in `infr-metal`. MLA and the gating variants pass their parity tests in CI;
+  `Op::MoeSharedExpertAdd` and `Op::Attention::comp` have no parity test, and no
+  test runs a whole DeepSeek model on Metal against the CPU
   ([metal-parity-through-ci](../plan/metal-parity-through-ci.md)). The V4
   compressed-KV tiers (`compress_ratio` 4 and 128) run on CPU and Metal; Vulkan
   refuses them (`refuse_dsv4_compressed_on_gpu`). See

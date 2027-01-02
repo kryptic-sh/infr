@@ -394,6 +394,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [A unified-memory spill near the edge can wait on the driver every forward](unified-spill-release-wait.md)
 - [Spill/rung-pin follow-ups and AMD Windows Raphael rows after `INFR_VRAM_LIMIT` streaming](vram-limit-stream-followups.md)
 - [The Windows VRAM budget is unmeasured on NVIDIA and Intel](wddm-cap-nvidia-intel.md)
+- [Split `runner/weight_order.rs`](weight-order-split.md)
 - [Model files that change while in use: what the detection leaves open](weight-watch-gaps.md)
 
 ## Build, CI and tests

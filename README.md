@@ -146,16 +146,18 @@ readings: [`docs/perf/devices/`](docs/perf/devices/), index
 [`docs/perf/results.md`](docs/perf/results.md). Compare ratios within one sweep
 only; for `infr`-vs-`infr`, run an A/B on one tree.
 
-- **RX 7900 XTX (RDNA3, 24 GB), Linux Mesa RADV 26.3.3, 2026-12-26 at `25f3a9b5`
-  / `4f919cdc` vs llama.cpp `7b923e60af`, ABBA `-r 3`** —
+- **RX 7900 XTX (RDNA3, 24 GB), Linux Mesa RADV 26.3.3, Qwen3-8B 2027-01-02 at
+  `6250bde24`, the rest 2026-12-26 at `25f3a9b5` / `4f919cdc`, vs llama.cpp
+  `7b923e60af`, ABBA `-r 3`** —
   [`docs/perf/devices/rx7900xtx-radv.md`](docs/perf/devices/rx7900xtx-radv.md):
-  Qwen3-8B `Q4_K_M` `pp512@d0` 3,937 / 3,078 t/s (1.28×), `pp512@d16k` 2,003 /
-  1,523 (1.32×), `tg128@d0` 149 / 146 (1.02×); Qwen3-30B-A3B MoE `pp512@d16k`
-  1,762 / 1,534 (1.15×), shallow decode behind (`tg128@d0` 217 / 245, 0.89×);
-  ERNIE-4.5-0.3B-PT `F16` `pp512@d16k` 10,222 / 7,277 (1.41×), behind shallow
-  (`pp512@d0` 24,770 / 36,301, 0.68×); Prism Bonsai ahead on decode
-  (`Bonsai-1.7B` `Q1_0` `tg128@d0` 690 / 628, 1.10×) and behind on prefill
-  (`pp512@d0` 5,931 / 11,960, 0.50×), vs the Bonsai fork `ba8becb`.
+  Qwen3-8B `Q4_K_M` `pp512@d0` 4,193 / 3,300 t/s (1.27×), `pp512@d16k` 1,799 /
+  1,521 (1.18×), `tg128@d0` 150 / 144 (1.04×), turns of 2 to 8 tokens at 16k
+  behind (0.67× to 0.90×); Qwen3-30B-A3B MoE `pp512@d16k` 1,762 / 1,534 (1.15×),
+  shallow decode behind (`tg128@d0` 217 / 245, 0.89×); ERNIE-4.5-0.3B-PT `F16`
+  `pp512@d16k` 10,222 / 7,277 (1.41×), behind shallow (`pp512@d0` 24,770 /
+  36,301, 0.68×); Prism Bonsai ahead on decode (`Bonsai-1.7B` `Q1_0` `tg128@d0`
+  690 / 628, 1.10×) and behind on prefill (`pp512@d0` 5,931 / 11,960, 0.50×), vs
+  the Bonsai fork `ba8becb`.
 - **Same GPU, Windows AMD driver 2.0.353, 2026-12-05 vs llama.cpp `5676dfbe0`**
   ([`docs/perf/devices/rx7900xtx-amdwin.md`](docs/perf/devices/rx7900xtx-amdwin.md)):
   88 wins, 1 tie, 7 losses across all 96 rows; dense prefill ahead (`Qwen3-8B`

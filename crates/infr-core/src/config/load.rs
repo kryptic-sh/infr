@@ -115,8 +115,9 @@ fn warn_unknown_env() {
             if tracing::dispatcher::has_been_set() {
                 tracing::warn!("{message}");
             } else {
-                // No subscriber yet (a test, a gate run, the CLI's own start), and it must still
-                // be said. Nothing can act on a stderr that does not take it.
+                // No subscriber: a library user, such as a test or a gate run (the CLI installs
+                // one before it loads its config). It must still be said, and nothing can act
+                // on a stderr that does not take it.
                 let _ = writeln!(std::io::stderr(), "warning: {message}");
             }
         }

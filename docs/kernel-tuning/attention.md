@@ -444,9 +444,10 @@ laid out by the most chunks a token can count (`attn_chunk::replay_stride`)
 instead of by the recorded capacity. The output is bit-identical on the Arc A750
 under ANV (Mesa 26.3.3); another driver may fuse a multiply-add in one build and
 not in the other, so the test (`attn_combine_live_builds_match_their_emulation`)
-holds both to a computed bound instead. Static decode and prefill keep their
-combine, and so does a layer with attention sinks, whose term the packed builds
-do not have.
+holds both to a computed bound instead;
+`attn_decode_builds_match_their_emulation` replays every `attn_decode` build
+with the parameter off and on. Static decode and prefill keep their combine, and
+so does a layer with attention sinks, whose term the packed builds do not have.
 
 On an Arc A750 (Mesa 26.3.3, decode 2026-12-30, prefill 2026-12-28), `Q4_K_M`
 files, t/s before and after, default tuning in both, beside llama.cpp `5090ef2`.

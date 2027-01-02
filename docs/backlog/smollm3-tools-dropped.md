@@ -1,19 +1,20 @@
 # SmolLM3's tool definitions are dropped silently
 
-2026-11-13.
+2026-11-13, decided by the owner 2027-01-02.
 
-Waiting on the owner.
+The chat template in the SmolLM3 GGUFs of `unsloth`, `ggml-org` and
+`lmstudio-community` reads `xml_tools` and `python_tools`, never `tools`, which
+is what `render_template` passes. A request with tools renders like one without,
+and nothing errors. llama.cpp passes `tools` only, too.
 
-SmolLM3's template reads `xml_tools` and `python_tools`, never `tools`, which is
-what `render_template` passes. A request with tools renders like one without,
-and nothing errors. llama.cpp does the same.
+The fault is the template's: its publisher made it read `tools` on 2025-07-09
+(`HuggingFaceTB/SmolLM3-3B`, commit `486a602f6`), a day after those files were
+made. `bartowski`'s GGUF has the fix.
 
-Options:
+**Decided:** pass the request's tools as `xml_tools` too where a template names
+`xml_tools` but never reads `tools`. Also needed:
 
-1. Refuse tools for a template that names `xml_tools` but not `tools`: an honest
-   error, and a departure from llama.cpp.
-2. Map `tools` to `xml_tools`. The tool text already prints as Python's
-   (`string` filter). Also needed: replayed `tool_calls`, which the template has
-   no branch for, and a check that replies parse (they look like Hermes calls),
-   with a test against a Hugging Face render.
-3. Leave it as llama.cpp has it, and document it.
+- replayed `tool_calls`, which neither version of the template has a branch for;
+- a check that replies parse (they look like Hermes calls);
+- a test that the old template then renders the tool block that the fixed one
+  renders, and that a template reading `tools` is left alone.

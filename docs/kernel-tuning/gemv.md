@@ -355,11 +355,10 @@ builds alternated, old then new in t/s:
 
 The Windows loss on the forced path holds nothing back: the card runs 32, and
 the switch is for tests. Whether a wave64-only card loses the same way under
-that driver is open
-([`subgroup-gemv-widths`](../backlog/subgroup-gemv-widths.md)). Off RADV,
-neither reading of the sums matches bit for bit (AMD's Windows driver matches
-the fused one at width 64 on one of two shapes); the fused one is the closer on
-the Xe1 and the MX550.
+that driver is open ([tunable-kernels](../plan/tunable-kernels.md) S4). Off
+RADV, neither reading of the sums matches bit for bit (AMD's Windows driver
+matches the fused one at width 64 on one of two shapes); the fused one is the
+closer on the Xe1 and the MX550.
 
 #### No conversion costs speed
 

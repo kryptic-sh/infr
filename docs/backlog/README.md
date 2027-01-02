@@ -194,7 +194,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [SmolLM3 record-once replay on Metal](smollm3-record-once-replay.md)
 - [Split-K prefill partials pass `maxStorageBufferRange` at about 131k keys on the 512 chunk](split-k-partials-binding-range.md)
 - [Left by a read of streamed prefill and the default decode GEMV](streamed-prefill-gemv-read-left.md)
-- [The specialized subgroup GEMV: GCN, and width 8 on the Xe1](subgroup-gemv-widths.md)
 - [The XTX and Raphael cells still behind llama.cpp, and the owed reruns](tunable-shape-cells-behind.md)
 - [Research kernels for hardware no maintainer has](untested-hardware-kernels.md)
 - [Vulkan float prefill: remaining crossovers and the wide `lm_head`](vulkan-float-prefill-gaps.md)

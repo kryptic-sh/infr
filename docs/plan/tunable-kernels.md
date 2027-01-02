@@ -216,18 +216,45 @@ width or lineup forced (`docs/kernel-tuning.md`, "Subgroup width and rows of a
 `params.glsl` kernel"). Widths 8 and 16 are checked on the Xe1/MX550 laptop, 64
 on any AMD GPU.
 
-| #   | Slice                                                                                                                                                                                                                                                | Verification                                                                                                                           |
-| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| S2  | An issue form for tuning reports, and links from the README and the perf docs (`docs/kernel-tuning.md` is written)                                                                                                                                   | reads true against the table                                                                                                           |
-| S4  | No wave64-only card has timed `native_gemv_sg` at native 64. Every GPU here is done (`docs/kernel-tuning/gemv.md`). How to reach the kernel, and the old builds to compare with, are in [`subgroup-gemv-widths`](../backlog/subgroup-gemv-widths.md) | the `sg_gemv` cases and `measure_reduction_orders` (under `INFR_MEASURE=1`); machine code, or an A/B at both ends of the context range |
-| S5  | `infr tune sweep` and the per-family check (section 3.5), the microbench harness, the report and row generator                                                                                                                                       | a sweep on both GPUs; a deliberately bad value shows FAIL and is never ranked                                                          |
-| S9  | Rows for the two local GPUs from sweeps of everything converted, native 32 against native 64 against unpinned included                                                                                                                               | the protocol below                                                                                                                     |
-| S12 | Class 5b in batches, as Intel or NVIDIA numbers ask for it                                                                                                                                                                                           | parity; perf guard                                                                                                                     |
-| S13 | The shared `kernels.vulkan.mmv` and `kernels.vulkan.mrow` switches, which also gate the `kq_warp` / `q2_warp` and the f16 and f32 multi-row GEMVs, and off switches for coopmat attention (flash and non-flash)                                      | see below                                                                                                                              |
-| S15 | The route for a device of width 1 or with no subgroup operations, once one needs it                                                                                                                                                                  | any GPU here, with the subgroup operations masked off                                                                                  |
+| #   | Slice                                                                                                                                                                                                           | Verification                                                                                                                           |
+| --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| S2  | An issue form for tuning reports, and links from the README and the perf docs (`docs/kernel-tuning.md` is written)                                                                                              | reads true against the table                                                                                                           |
+| S4  | No wave64-only card has timed `native_gemv_sg` at native 64. Every GPU here is done (`docs/kernel-tuning/gemv.md`). How to reach the kernel: see "The specialized subgroup GEMV" below                          | the `sg_gemv` cases and `measure_reduction_orders` (under `INFR_MEASURE=1`); machine code, or an A/B at both ends of the context range |
+| S5  | `infr tune sweep` and the per-family check (section 3.5), the microbench harness, the report and row generator                                                                                                  | a sweep on both GPUs; a deliberately bad value shows FAIL and is never ranked                                                          |
+| S9  | Rows for the two local GPUs from sweeps of everything converted, native 32 against native 64 against unpinned included                                                                                          | the protocol below                                                                                                                     |
+| S12 | Class 5b in batches, as Intel or NVIDIA numbers ask for it                                                                                                                                                      | parity; perf guard                                                                                                                     |
+| S13 | The shared `kernels.vulkan.mmv` and `kernels.vulkan.mrow` switches, which also gate the `kq_warp` / `q2_warp` and the f16 and f32 multi-row GEMVs, and off switches for coopmat attention (flash and non-flash) | see below                                                                                                                              |
+| S15 | The route for a device of width 1 or with no subgroup operations, once one needs it                                                                                                                             | any GPU here, with the subgroup operations masked off                                                                                  |
 
 Class 4 gets no slice: its tile shapes stay builds, and the host's choice among
 them becomes a variant parameter in the table (S1, S10).
+
+**The specialized subgroup GEMV** (`native_gemv_sg`, S4 and S9; its width is a
+specialization constant, `docs/kernel-tuning/gemv.md`, "Subgroup width and rows
+of a `params.glsl` kernel"):
+
+- **S4, a wave64-only card (GCN)** runs it at 64 lanes, the only width it has
+  since the wave64 emulation was removed (`026213273`), and waits for a GCN
+  owner. Under AMD's Windows driver the RX 9060 XT lost 13 to 15% at 64 against
+  the emulated 32, on the forced path.
+- **S9, width 8 on the Xe1.** `decode_gemv_bw` at the default 2 rows reads 13 to
+  22% more GB/s than width 16 on every shape the default route takes
+  (12288x4096: 13.23 against 11.56), 32 reads 34 to 58% less, and at 4 or 8 rows
+  8 wins on few shapes. Next: a model-level A/B of `gemv_sg.width=8`, then a
+  row.
+- **How to reach it.** By default the route takes it in routed-expert Q6_K
+  models on the RX 7900 XTX, RX 9060 XT and Raphael (`mmv_mw.moe_float` is on).
+  A dense Q6_K model runs another decode GEMV; with one, `infr bench -p 0`
+  reaches this kernel with `INFR_TUNE=mmv_mw.decode_int8@q6_k=false` on those
+  three, with
+  `mmv_mw.decode_int8@q6_k=false,gemv.kq_warp=false,gemv.kq_fma=false` on the
+  MX550 and Xe1, and with `gemv.kq_fma=false` on the RX 580. The kernel-level
+  A/B is `decode_gemv_bw`'s SG columns
+  (`crates/infr-vulkan/tests/decode_gemv_bw.rs`), which dispatch the kernel by
+  name whatever the routing.
+- **`decode_gemv_bw` on a small card** panics on the VRAM budget (MX550: each
+  column holds its own 200 MB of weights) and prints whole GB/s, which hides
+  several percent there. Fix both before S9 reads it on such a card.
 
 **Reported as `fixed`,** so not yet choices:
 `attn_split.{target_chunks,min_chunk,max_chunk}`, `attn_decode.{dsw,wg}`,

@@ -9,6 +9,8 @@
 extern crate self as infr_llama;
 
 pub mod arch;
+mod bench_prompts;
+pub use bench_prompts::BenchPrompt;
 pub mod chat;
 pub(crate) use chat::template_err;
 mod config;

@@ -9,8 +9,8 @@ its repro are in
 - **Report it upstream:** the owner's decision; not reported.
 - **Same-driver pairs** are allowed to share memory, and are verified only where
   the multi-GPU tests have run on them. The check is owed for the others; on 2×
-  Arc A770 under Mesa ANV 26.2.4 (`xe`), `p2p_import` was rejected on memory
-  type 0
+  Arc A770 under Mesa ANV 26.2.4 (`xe`), sharing VRAM is refused and system
+  memory is shared instead
   ([`anv-dmabuf-p2p-import-rejected`](anv-dmabuf-p2p-import-rejected.md)).
 - **Lifting the refusal** for a mixed pair needs both directions moving verified
   bytes across repeated copies, in separate processes, through

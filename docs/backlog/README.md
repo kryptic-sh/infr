@@ -242,7 +242,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 ## Intel and NVIDIA GPUs
 
 - [The Arc A750 deep in a long context](a750-deep-context.md)
-- [Mesa ANV (`xe` KMD) rejects cross-device dma-buf `p2p_import` on memory type 0](anv-dmabuf-p2p-import-rejected.md)
+- [Two Arc A770s share memory through system RAM, not directly](anv-dmabuf-p2p-import-rejected.md)
   (#219)
 - [Mesa folds an f16 round trip back to f32](anv-f16-round-trip-fold.md)
 - [What the budget ceiling left on the Intel iGPU](anv-uma-budget-guard.md)

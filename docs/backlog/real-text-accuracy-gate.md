@@ -16,17 +16,25 @@ lacks:
 - decode: it scores batched prefill logits only;
 - an uncertainty for the mean KL, which the gate judges by;
 - deep windows: its documented run uses 512 tokens;
+- scoring in pieces: it keeps every position's logits, about 10 GB per arm at
+  16k on Qwen3;
 - Metal and the CPU backend.
 
 **Text and positions:** wikitext-2 `wiki.test.raw`, the tokens of llama.cpp's
-own dump, the second half of each window scored; 6 windows of 512 tokens and one
-of 16,384, more where the uncertainty is wider than the difference.
-**Uncertainty:** that of the per-position difference in KL, infr minus
-llama.cpp, by a bootstrap over blocks of positions, since neighbours are not
-independent. infr passes where the whole interval is at or below zero and fails
-where it is all above. Where it straddles zero, infr is level if the interval is
-narrower than llama.cpp's own mean KL; otherwise the run is undecided and takes
-more text.
+own dump, the second half of each window scored: 6 windows of 512 tokens and one
+of 16,384 to start with, each depth judged on its own.
+
+**Uncertainty:** the 95% interval of the mean per-position difference in KL,
+infr minus llama.cpp, both in the dump's encoding, by a bootstrap over blocks of
+128 consecutive positions, since neighbours are not independent.
+
+**Verdict:**
+
+- the whole interval at or below zero: pass;
+- the whole interval above zero: fail;
+- zero inside it: pass if its half-width is at most 10% of llama.cpp's mean KL,
+  which leaves infr at most about 20% above; otherwise undecided, and the run
+  takes more windows.
 
 Wanted: one command that takes a model, a text, the settings of the two arms and
 llama.cpp's dump, and prints mean KL with its uncertainty, worst KL, top-1

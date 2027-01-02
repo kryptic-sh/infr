@@ -15,13 +15,13 @@ that card, and the top word agrees less often than without it.
 **Decided:** the three accuracy gates
 ([engineering rules](../contributing/engineering-rules.md#what-to-work-on))
 decide, for this and for every int8 kernel. The row stays until they have been
-measured, and goes if it fails one. This replaces the decision of the same day
-to turn it off.
+measured, and goes if it fails one (then `amd-proprietary-rdna4-i8cm-kq-off`
+goes with it, with a changelog entry and a word on the `rx7900xtx-amdwin` page).
+This replaces the decision of the same day to turn it off.
 
 **Open:** the third gate was measured on 512-token windows of Qwen3-1.7B and
-SmolLM3-3B only. Left: 16k and 32k windows, and more models and formats, a
-Bonsai `Q2_0` among them ([`i8cm-kq-per-format`](i8cm-kq-per-format.md)). The
-kernel also runs under RADV with the parameter on, so its rounding can be scored
-on the RX 7900 XTX without Windows, beside llama.cpp with its int8 cooperative
-matrices on. The tool is
-[`real-text-accuracy-gate`](real-text-accuracy-gate.md).
+SmolLM3-3B only. Left: 16k windows, and more models and formats, a Bonsai `Q2_0`
+among them ([`i8cm-kq-per-format`](i8cm-kq-per-format.md)). The kernel also runs
+under RADV with the parameter on, so its rounding can be scored on the RX 7900
+XTX without Windows, beside llama.cpp with its int8 cooperative matrices on. The
+tool is [`real-text-accuracy-gate`](real-text-accuracy-gate.md).

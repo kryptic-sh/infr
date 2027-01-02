@@ -25,11 +25,11 @@ invariants live in [`AGENTS.md`](../../AGENTS.md).
      unnoticed because its text read well.
   3. **Close enough:** on the same real text and the same model file, the logits
      are no further from the f32 reference than llama.cpp's on the same device,
-     shallow and deep: mean KL within its uncertainty, with the worst KL, the
-     top-1 agreement and the perplexity beside it.
-     `crates/infr-llama/tests/int8_prefill_accuracy.rs` has the start of it,
-     Vulkan prefill at 512 tokens for one switch; compare its "dumped" rows with
-     llama.cpp's. What it lacks is in
+     shallow and deep: mean KL no higher than llama.cpp's within an uncertainty
+     small enough to tell, with the worst KL, the top-1 agreement and the
+     perplexity beside it. `crates/infr-llama/tests/int8_prefill_accuracy.rs`
+     has the start of it, Vulkan prefill at 512 tokens for one switch; compare
+     its "dumped" rows with llama.cpp's. What it lacks is in
      [`real-text-accuracy-gate`](../backlog/real-text-accuracy-gate.md), and
      until that exists the owner decides on the figures. Where llama.cpp cannot
      run the model, the owner decides on the figures.

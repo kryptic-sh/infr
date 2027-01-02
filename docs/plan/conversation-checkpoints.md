@@ -51,8 +51,11 @@ only the last turns are read. This answers item 3 of
    (`docs/models/qwen35.md`).
 3. **C2: the paths that take none today** (RX 9060 XT): grammar and
    log-probability replies, the per-token decode, and the MTP path, whose failed
-   snapshot still fails the request
-   ([`qwen35-resume-ring-guard`](../backlog/qwen35-resume-ring-guard.md)).
+   snapshot still fails the request (`?`) where the decode loop degrades: one
+   warning, no snapshot on that slot, and the next mid-chain turn re-prefills
+   from zero. The fit counts the snapshot, so an auto-sized context leaves room
+   for it; the refuse rung does not, since the decode loop survives its refusal,
+   so an explicit `--ctx` that fills the device can still have it refused.
 4. **C3: rings** (Gemma 3 on the Xe1, gpt-oss on the RX 7900 XTX). Save the
    window's rows with the checkpoint, so that Gemma and gpt-oss can resume too.
 5. **C4: more checkpoints in host memory,** with a byte budget and the oldest

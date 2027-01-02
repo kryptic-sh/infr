@@ -9,13 +9,6 @@ it. When a qwen35 chain stops early, the next turn restores a snapshot of the
 state taken at the previous turn's prefill boundary and prefills from there
 instead of from zero. Left:
 
-- **The MTP path's snapshot failure still fails the request** (`?`) where the
-  decode loop degrades: one warning, no snapshot on that slot, and the next
-  mid-chain turn re-prefills from zero. The fit counts the snapshot
-  ([`kv-estimate-left`](kv-estimate-left.md)), so an auto-sized context leaves
-  room for it. The refuse rung does not, since the decode loop survives its
-  refusal, so an explicit `--ctx` that fills the device can still have it
-  refused.
 - **Temperature-0 output can depend on where a chain stopped.** A resumed turn
   re-prefills the previous reply as a batch, where plain reuse had fed it token
   by token; the batched DeltaNet kernels chunk from the dispatch's first row, so
@@ -31,5 +24,6 @@ instead of from zero. Left:
   not been run since the seeded RNG changed, which gives its seed another
   stream.
 
-More than one snapshot per slot is planned in
+More than one snapshot per slot, and the MTP path's snapshot failure, which
+still fails the request, are planned in
 [conversation-checkpoints](../plan/conversation-checkpoints.md).

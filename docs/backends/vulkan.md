@@ -229,8 +229,27 @@ Every weight format in `ALL_DTYPES` (`linear.rs`) has a native kernel on Vulkan
   - **The wire type is `multi.allreduce_dtype`**: `f16` and `bf16` halve the
     traffic and still sum in `f32`. `f32` is the default until the others are
     measured and held to the tolerance gate.
-  - None of it has been timed on two discrete GPUs by us
-    ([`multi-gpu-speed-unmeasured`](../backlog/multi-gpu-speed-unmeasured.md)).
+  - **Speed:** timed by a reporter only
+    ([#219](https://github.com/kryptic-sh/infr/issues/219), `84be4fb5`, 2x Arc
+    A770, Mesa 26.2.4, `-r 3`, t/s; an empty cell was not measured). The two
+    cards shared a dma-buf in system memory; with the host bounce tensor
+    parallel `pp512` was 524.7 (`994ec6e`). On a model that fits one card,
+    tensor parallel is slower than the single card. What is left to measure is
+    in [`multi-gpu-speed-unmeasured`](../backlog/multi-gpu-speed-unmeasured.md).
+
+| Model, mode                                  | `pp512` `f32` | `pp512` `f16` | `tg128` `f32` | `tg128` `f16` |
+| -------------------------------------------- | ------------- | ------------- | ------------- | ------------- |
+| Qwen3-1.7B `Q4_K_M`, one card (`994ec6e`)    | 2,908.9       |               | 162.5         |               |
+| Qwen3-1.7B `Q4_K_M`, `tensor_parallel`       | 1,547.1       | 1,745.6       | 21.6          | 19.2          |
+| Qwen3-1.7B `Q4_K_M`, `pipeline`              |               |               | 127.0         |               |
+| gemma-4-26B-A4B `Q4_K_XL`, `expert_parallel` | 898.2         | 951.3         | 22.5          | 21.7          |
+
+One A770 alone gave 668.7 `pp512` on the same MoE model, at micro-batch 128
+instead of the table's 1024, so the two do not compare directly.
+
+One A770 with an integrated Vega 7 (7 CUs), the same MoE model, the host bounce
+(`ep_p2p = false`), micro-batch 64, `-r 2`: equal expert bands 43.2 `pp512` and
+7.1 `tg128`, `[112, 16]` 54.0 and 7.1, primary offload (`"auto"`) 94.4 and 9.5.
 
 ## Testing and verification
 

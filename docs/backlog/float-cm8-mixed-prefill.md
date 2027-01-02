@@ -23,17 +23,20 @@ the activations of quantized Linears and MoE lowering, `gemm.float_cm8` the
 kernel of F16 and BF16 Linears. So `linear.lineup=float` with
 `gemm.float_cm8=true` still runs those Linears on f16 or bf16 operands.
 
-**Open, before a table row turns the parameter on:** such a run fails where the
-emulated check decides (`GateMode::Emulated`; read in the code, not run).
+**Open, before a table row turns the parameter on:** on a switched card a mixed
+phase passes inside the strictest bound among its types
+([tolerance-by-data-type](../plan/tolerance-by-data-type.md) S9, whose rule is
+not on `main` yet), here the F32 one. Score ERNIE-4.5-0.3B F16, and LFM3-1.7B
+F16 if its gate shows the mix (not run), under that rule. Only if a phase misses
+it:
 
-- (a) Known defects in `tolerance/known_defects/defects.rs`, as Bonsai-1.7B Q1_0
-  has for the same mix: one per configuration for ERNIE-4.5-0.3B F16, and
-  LFM3-1.7B F16 if its gate shows the mix (not run). They excuse the mix only.
-  `RunEnv` and `DeviceScope::Targeted` need the resolved `gemm.float_cm8`, as
-  they have `gemm.float_coopmat`, or an entry is stale, and fails, where the
-  parameter is off.
-- (b) Allow f32 beside f16 operands in the rule. That weakens the check for
-  every device.
+- (a) Known defects in `tolerance/known_defects/defects.rs`, one per
+  configuration and model. They excuse the mix only. `RunEnv` and
+  `DeviceScope::Targeted` need the resolved `gemm.float_cm8`, as they have
+  `gemm.float_coopmat`, or an entry is stale, and fails, where the parameter is
+  off.
+- (b) Judge f32 beside f16 operands by the wider bound of the two. That weakens
+  the check for every device.
 
 Dropping the floor is not enough, because of the tail above, and it costs speed
 on small grids.

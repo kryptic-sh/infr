@@ -34,6 +34,8 @@ at pos 183 over `5.9e-3`, mean `4.6488e-4` over `3.4e-4`, top-k cosine 0.995990
 under 0.9964, with 22 of 22 top-1 agreeing. Against the emulated reference it
 passes (KL `5.8203e-3` of `1.0e-2`).
 
-**Left:** [tolerance-by-data-type](../plan/tolerance-by-data-type.md) S9, the
-switch of the MX550, the RX 7900 XTX and the Raphael. The test stays red until
-then.
+**Left:** nothing outside
+[tolerance-by-data-type](../plan/tolerance-by-data-type.md) S9, which covers
+this item: it closes when the MX550, the RX 7900 XTX and the Raphael are
+switched, and the test stays red until then. The item stays because the
+tolerance table and a tuning row cite it.

@@ -146,6 +146,11 @@ Linears in the GPU's order moved"). The cells seen with a mix:
   - Qwen3.5-0.8B: every int8 and float configuration, on every prompt; also its
     decode under `gpu` and `gpu-ub32`.
 
+**Off by default:** `gemm.float_cm8` mixes F32 and F16-operand prefill Linears
+on an Arc A750
+([`float-cm8-mixed-prefill`](../backlog/float-cm8-mixed-prefill.md)). Score that
+run under the rule before a row turns the parameter on.
+
 **What is expected to fail the rule on the RX 9060 XT:**
 
 - LFM3 Q4 `gpu` 0 prefill, which has the entry

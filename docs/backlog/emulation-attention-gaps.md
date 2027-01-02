@@ -44,11 +44,12 @@
     attention op as the K/V scratch, so a future cast of Q inside an attention
     op would be misread as a K/V rounding; nothing does it today (by reading the
     adapter's `store_f16` callers, not by a test).
-  - **Per op, on a real run's inputs, not measured.** S5f holds the kernels it
-    covers ([`per-kernel-attention-cases`](per-kernel-attention-cases.md) lists
-    the rest) to an f64 reference of the same descriptor on synthetic inputs
-    (`crates/infr-vulkan/src/kernel_precision/attention/reference.rs`); the
-    emulation itself is held to no GPU op's output.
+  - **Per op, on a real run's inputs:** S2c of
+    [gpu-order-emulation](../plan/gpu-order-emulation.md) models the attention
+    kernels' sums and holds them to the GPU's output with the op tap. S5f holds
+    the kernels it covers to an f64 reference on synthetic inputs
+    ([`per-kernel-attention-cases`](per-kernel-attention-cases.md) lists the
+    rest).
   - **Not run:** the Raphael iGPU (`Vulkan1`) and any other device for the
     whole-model attention figures, the `attn_nc_fa` path (declared f32, no block
     width: its tiles are not emulated), split-K decode attention, a quantized KV
@@ -57,11 +58,6 @@
     tests use the synthetic llama, whose head size of 64 makes the score scale a
     power of two, so `q_scaled` is flipped only by `infr_cpu::attn_emu`'s unit
     tests.
-- **What dominates the whole-model distance is not established.** A guess that
-  nobody has measured: the order of each sum, whose last bits can flip a
-  quantizer's codes, and a flipped code moves everything after it. Measuring it
-  per op along a real run (each op's GPU output against the emulation on the
-  GPU's own inputs) would say.
 - **What [tolerance-by-data-type](../plan/tolerance-by-data-type.md) S4 leaves
   (2026-12-08).** The CPU proving ground (`cpu_emulation.rs`,
   `docs/internals/cpu-activations.md`) asserts the whole-model distance on Q4_K

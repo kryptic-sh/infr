@@ -8,8 +8,10 @@ report") over every configuration the gate runs (`gate::runs_for`), from
 `measure_precision` on all three gate prompts with four decode steps, short
 prompts only (no deep case was inventoried). Per
 [tolerance-by-data-type](../plan/tolerance-by-data-type.md) a phase whose
-Linears mix data types is a known defect: S5 lists these, S6 fails them. Report
-only: nothing here changed a bound or a verdict.
+Linears mix data types is a known defect: S5 lists these, S6 fails them. On a
+switched card such a phase passes inside the strictest bound among its types
+(S9), so only the cells that miss it are left to fix or to enter. Report only:
+nothing here changed a bound or a verdict.
 
 Measured on the Windows box, 2026-12-01: Vulkan0 RX 7900 XTX and Vulkan1 Raphael
 iGPU, both on the AMD Windows driver. The per-configuration table is in

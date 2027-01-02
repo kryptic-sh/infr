@@ -19,5 +19,8 @@ GEMV (`gemv.kq_warp_act = exp_int8`) clears the mix but is experimental: it
 fails gemma3's accuracy and buys no speed there (`docs/kernel-tuning.md`,
 [`experimental-int8-kq-warp`](experimental-int8-kq-warp.md)).
 
-**Open:** accept the mix as known, or find another route that keeps `kq_warp`'s
-speed with int8 Linears.
+**Open:** on a switched card the mix passes inside the strictest bound among its
+types ([tolerance-by-data-type](../plan/tolerance-by-data-type.md) S9), so check
+these cells again after the switch of the Xe1 and the MX550. Those that miss it
+need another route that keeps `kq_warp`'s speed with int8 Linears, or stay as
+known defects.

@@ -1178,9 +1178,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - **Metal builds DiffusionGemma's `sc_embT` weight on the GPU** and gathers the
   canvas rows there, so a session start no longer makes the host f32
-  `token_embd` table or the host f16 copy. A report measured about 0.9-1.0 s for
-  the host build on an M3 Max with the 26B; the GPU build has not been timed on
-  a Mac yet (#224).
+  `token_embd` table or the host f16 copy. On an M3 Max with the 26B the weight
+  takes 0.11 s instead of 1.09-1.12 s, and bench setup 0.95-1.00 s instead of
+  2.16-2.57 s (#224).
 - **Metal prefill fuses the half-cast row scale into its producers** — the
   per-row scale (`row_scale_f16`) ahead of a quantized matrix prefill is now
   written by the norm or gated activation before it (`rmsnorm_srow_f32`,

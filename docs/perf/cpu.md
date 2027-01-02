@@ -86,9 +86,8 @@ different in each:
   the HW prefetcher already predicts the stream. At depth the KV cache is the
   cost instead: on a Ryzen 5 7600 with Qwen3-0.6B, attention over the cache was
   74% of decode self time at d4096 and 93% at d16384, and the weight GEMV 11%
-  and 1% (see "Decode attention at depth
-  ([`cpu-decode-attention-depth`](../backlog/cpu-decode-attention-depth.md))"
-  below).
+  and 1% (see "Decode attention at depth" below; what is open is in
+  [cpu-attention-at-depth](../plan/cpu-attention-at-depth.md)).
 - **Prefill (`m > 1`) is compute + cache-reuse-bound.** Weights still stream,
   but each weight row is reused across `m` activation columns, so keeping the
   activation tile resident in L1/L2 is the lever. This is where blocking / tile
@@ -754,9 +753,9 @@ Ryzen 5 7600, 6 threads, kernel 7.3.7, `Qwen3-0.6B` `Q4_K_M`, llama.cpp
 `--config <empty> bench --ngl 0 -t 6 -p 0 -n 64 -d D -r 3`.
 
 **Method.** The whole A/B was one
-`gatr perf --what "[`cpu-decode-attention-depth`](../backlog/cpu-decode-attention-depth.md) fix ABBA: ..." --expires 420`
-call; before each bench run its script waited for load below 1.0 and `Tctl` (the
-`k10temp` sensor, `hwmon5`) below 60 C. Both binaries were built with
+`gatr perf --what "decode attention ABBA: ..." --expires 420` call; before each
+bench run its script waited for load below 1.0 and `Tctl` (the `k10temp` sensor,
+`hwmon5`) below 60 C. Both binaries were built with
 `cargo build --release --locked -p infr-cli`, A from a `git archive` export of
 `dd186a6b` and B in the worktree at `cc021d6f`, both with the tracked
 `.cargo/config.toml` (`target-cpu=native`). Load never fell below 0.84 in this

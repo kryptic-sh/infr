@@ -103,9 +103,8 @@ rules first (bit-identical output, or within the tolerance rows). In order:
 `deepseek2` / V3: [latent-attention-prefill](latent-attention-prefill.md) has
 the faster `Op::Mla` routes and their open points, and
 [`deepseek-mla-occupancy-arm`](../backlog/deepseek-mla-occupancy-arm.md) the
-decode arm;
-[`cpu-decode-attention-depth`](../backlog/cpu-decode-attention-depth.md) on CPU
-at depth. Do not reopen the activation-precision decision
+decode arm; [cpu-attention-at-depth](cpu-attention-at-depth.md) on the CPU at
+depth. Do not reopen the activation-precision decision
 (`docs/models/deepseek.md`, "Activation precision: int8 is not a DeepSeek
 defect"). No `deepseek2` file is cached on the Windows box; V2-Lite has to be
 converted first ([`deepseek-test-files`](../backlog/deepseek-test-files.md)).

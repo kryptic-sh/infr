@@ -6,8 +6,6 @@ On the 9950X3D under Windows, pp512 is level with llama.cpp and decode within
 about 6% (figures and what was declined: `docs/perf/cpu.md`, "Qwen3-1.7B pp512
 and decode"). Not tried:
 
-- **Attention:** a register-blocked q·k tile, several queries against several
-  keys, keeping `dot`'s order so the bits stay.
 - **Decode past 8 threads**, where the gap is. Not profiled. Candidates: the
   per-op handoff (about 480 ops a token), serial ops between the GEMVs, and
   quantizing the same input again for Q, K, V and for gate and up.
@@ -29,5 +27,5 @@ verified:**
 Linux is in the physical-core thread item
 ([`physical-core-threads-off-windows`](physical-core-threads-off-windows.md)).
 
-The attention tile is slice A3 of
+The register-blocked q·k attention tile is slice A3 of
 [cpu-attention-at-depth](../plan/cpu-attention-at-depth.md).

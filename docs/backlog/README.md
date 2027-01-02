@@ -284,7 +284,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Speed up the CPU path for every Bonsai format](bonsai-cpu-speed.md)
 - [Smaller infr-core findings](cpu-arena-boundary.md)
 - [What keeping one CPU backend per model left](cpu-backend-per-model-leftovers.md)
-- [CPU attention at depth trails llama.cpp](cpu-decode-attention-depth.md)
 - [Per-expert paging on the CPU: what is left](cpu-expert-paging-left.md)
 - [What the FMA tier left](cpu-fma-tier-left.md)
 - [CPU bit-identity: what no test would catch](cpu-identity-test-gaps.md)

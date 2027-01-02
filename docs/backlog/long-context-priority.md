@@ -35,8 +35,8 @@ In order:
    [`decode-at-depth-workgroup-width`](decode-at-depth-workgroup-width.md)
    (decode at depth: the design still open), the split-K and flash prefill
    policies at long `kv_len`, and
-   [`cpu-decode-attention-depth`](cpu-decode-attention-depth.md) on the CPU
-   (decode attention at depth). The kernel half of the prefill work is
+   [cpu-attention-at-depth](../plan/cpu-attention-at-depth.md) on the CPU. The
+   kernel half of the prefill work is
    [`flash-prefill-kv-staging`](flash-prefill-kv-staging.md) (never built); what
    is measured is in `docs/perf/vulkan-long-context.md`, "Flash prefill at
    depth: what limits the kernel".

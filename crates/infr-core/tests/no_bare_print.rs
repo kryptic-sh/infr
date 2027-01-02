@@ -46,9 +46,6 @@ const REPORT_FILES: &[&str] = &[
     "infr-prof-rt/src/report.rs",
     // `OpProf::flush`'s per-op table, which feeds the report above.
     "infr-core/src/prof.rs",
-    // infr-metal's `prof.stages` table and its pipeline-cache summary line.
-    "infr-metal/src/profile.rs",
-    "infr-metal/src/shaders.rs",
 ];
 
 /// Test-harness files allowed to carry `// print-ok:` markers: code only a `#[test]` reaches, where

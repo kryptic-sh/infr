@@ -316,9 +316,12 @@ impl Drop for Pipelines {
             Some(a) => a.stats(),
             None => (0, 0, false),
         };
-        // print-ok: the `prof.stages` pipeline-cache REPORT summary line, printed from `Drop` after
-        // the final archive save — same category as `infr_metal::profile`'s table.
-        eprintln!(
+        // The `prof.stages` pipeline-cache REPORT summary line, printed from `Drop` after the final
+        // archive save — same category as `infr_metal::profile`'s table. A stderr that does not
+        // take it loses it: `Drop` must not panic.
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr(),
             "── infr-metal pipelines: library {:.1} ms (front end, NOT cached) │ {} PSOs in \
              {:.1} ms ({} from archive, {} compiled) │ archive +{added}, blob {:.1} KiB{}",
             s.library.as_secs_f64() * 1e3,

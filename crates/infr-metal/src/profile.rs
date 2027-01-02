@@ -4,6 +4,7 @@
 //! per-op command-buffer barrier, not the arithmetic.
 
 use std::collections::HashMap;
+use std::io::Write as _;
 use std::time::Duration;
 
 #[derive(Default)]
@@ -79,11 +80,15 @@ impl Profile {
         let total: Duration = self.per_op.values().map(|(_, d)| *d).sum();
         let total_s = total.as_secs_f64().max(1e-9);
 
-        // print-ok: the `prof.stages` profiling REPORT — same category as
-        // `infr_core::prof::OpProf`'s table (which the next lines feed): column-aligned output the
-        // user asked for, not a diagnostic, and a per-line `tracing` prefix would destroy the
-        // columns.
-        eprintln!("\n── infr-metal profile ({} forwards) ──", self.forwards);
+        // The `prof.stages` profiling REPORT — same category as `infr_core::prof::OpProf`'s table
+        // (which the next lines feed): column-aligned output the user asked for, not a
+        // diagnostic, and a per-line `tracing` prefix would destroy the columns. Nothing can act
+        // on a line stderr does not take, as in `OpProf::flush`.
+        let _ = writeln!(
+            std::io::stderr(),
+            "\n── infr-metal profile ({} forwards) ──",
+            self.forwards
+        );
         if !self.per_op_gpu.is_empty() {
             self.device_table().flush();
         }
@@ -98,14 +103,14 @@ impl Profile {
         // separately rather than as fractions of each other.
         let dwall = self.dispatch_wall.as_secs_f64();
         let f = self.forwards as f64;
-        // print-ok: report line, see above.
-        eprintln!(
+        let _ = writeln!(
+            std::io::stderr(),
             "── CPU encode: {:.1} ms total ({:.2} ms/forward)",
             total_s * 1e3,
             total_s * 1e3 / f
         );
-        // print-ok: report line, see above.
-        eprintln!(
+        let _ = writeln!(
+            std::io::stderr(),
             "── GPU (commit+wait): {:.1} ms total ({:.2} ms/forward) over {} command buffers ({:.2}/forward)",
             dwall * 1e3,
             dwall * 1e3 / f,

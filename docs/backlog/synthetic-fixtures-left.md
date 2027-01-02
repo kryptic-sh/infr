@@ -43,5 +43,5 @@ The order the plan set:
    `qwen3moe`, then `deepseek2` (9.7 GB) and `deepseek-moe-16b` (11 GB).
 4. **Adversarial variants last** (512 experts, a wrapping KV ring): a dims
    change once the shapes exist;
-   [`moe-above-256-experts`](moe-above-256-experts.md) is the case that needs
-   them.
+   [`qwen38-flash-next-verification`](qwen38-flash-next-verification.md) is the
+   case that needs them.

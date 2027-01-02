@@ -13,8 +13,8 @@ are built (both parameters on by default, `docs/internals/int8-activations.md`,
   models' `measure_gpu_tolerance` on both its GPUs; NVIDIA and Intel have no box
   here. The decode and prefill cost was not re-timed with the flip: the figures
   are the earlier A/B's (`docs/internals/int8-activations.md`, "Speed"), and the
-  pp512 figures predate the PR #111 staging rewrite (item 9 of
-  [`pr-audit-findings`](pr-audit-findings.md)); a quiet-window A/B of the
+  pp512 figures predate the PR #111 staging rewrite
+  ([`pr-audit-findings`](pr-audit-findings.md)); a quiet-window A/B of the
   shipped build against both parameters off is owed.
 - **Win back the integrated GPU's decode speed with `mmv_mw.moe_float` on** (a
   faster float GEMV for its decode), without going back to int8.

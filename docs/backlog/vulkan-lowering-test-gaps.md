@@ -22,11 +22,16 @@ error-path leaks are fixed. What is left is all test coverage:
   `submit_nowait` / `submit_wait` undo a recording's staged placements when its
   submit fails, and `Recorder::end_segment` / `discard` free their command
   buffer and pools on an error. Nothing in the repo can make a submit, an
-  `end_command_buffer` or a memory bind fail (same blocker as
-  [`execute-failure-routes`](execute-failure-routes.md)), so none of these, nor
-  the `make_buf_ex` bind-failure cleanup, has a test. The `record_decode_replay`
-  leak does: `tests/replay_error_teardown.rs` makes the recording fail and reads
-  the validation layer's log, and skips visibly without the layer.
+  `end_command_buffer` or a memory bind fail, so none of these, nor the
+  `make_buf_ex` bind-failure cleanup, has a test. The same holds for the op
+  errors that leave `execute_static`'s walk (`StaticLowering::record_op`)
+  through `abort_segment`: only the `lower_op` route has been seen, under the
+  validation layer (`mla_oversized_dims_are_refused`). The `resolve`s of the
+  paged MoE gate and of a streamed weight, `execute_paged_moe` and
+  `stage_dense_linear` fail only on a broken binding or a paging I/O error,
+  which no test makes. The `record_decode_replay` leak does:
+  `tests/replay_error_teardown.rs` makes the recording fail and reads the
+  validation layer's log, and skips visibly without the layer.
 - **The pager's staged-placement journal assumes one recording at a time per
   backend.** Under `serve --parallel N` that holds: every GPU step in
   `generate_dense_backend`, each prefill chunk included, takes the `StepGate`

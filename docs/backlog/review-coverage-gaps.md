@@ -26,10 +26,19 @@ line against later reviews when picking it up.
 - **infr-cpu:** the thread pool, for the claim that results do not depend on the
   thread count.
 
+- **Pull requests #112, #117 and #118:** whether resident buffers and streamed
+  arena slots leave the few bytes of slack that the Q4_0 decoder (like the other
+  word-load decoders) reads past a weight's last block; `cancel_on_hangup`,
+  `arm_deadline` and `DoneGuard` beyond their call sites; the Metal side; the CI
+  workflow edits.
+
 ## Left unread by the 2026-11-12 passes
 
 - **Vulkan:** `matmul_native_off`, `matmul_native_splitk`, `matmul_native_f16a`,
-  `matmul_native_f32a`, `dispatch_gemv_chunked`.
+  `matmul_native_f32a`, `dispatch_gemv_chunked`; the bodies of the native GEMV,
+  mmv and GEMM kernels (dequant and indexing), the DeltaNet recurrence maths,
+  and the `mla`, `quant_kv`, `store_kv_dense`, `quant_turbo` and `embed_gather`
+  shader bodies.
 - **infr-llama:** the MTP graph builders and head loader; the DiffusionGemma
   emitters against their reference fork.
 - **Tests, not read end to end:** most of `infr-metal/tests/parity/` and
@@ -39,7 +48,8 @@ line against later reviews when picking it up.
   `seam/weights.rs`, `recorder/recorder_tests/`; `infr-hub/src/testhttp.rs`; the
   `infr-server` tests.
 - **Formats never compared with a reference:** NVFP4 and the I2_S layout in
-  `infr-gguf`; `turbo.rs`. Q2_0 can be compared with the Bonsai fork now.
+  `infr-gguf`; `turbo.rs` (llama.cpp has no counterpart). Q2_0 can be compared
+  with the Bonsai fork now.
 
 Also not read by the 2026-12-08 pass over `infr-prof`, `infr-prof-rt` and
 `infr-testkit`: `infr_core::decode_spec`, the `infr_gguf` internals the test kit

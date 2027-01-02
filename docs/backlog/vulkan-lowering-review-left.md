@@ -1,4 +1,4 @@
-# Vulkan lowering review, 2026-11-12: what was fixed, refused and left
+# Left by the 2026-11-12 Vulkan lowering review
 
 2026-11-12.
 
@@ -14,10 +14,5 @@ undersized scratch. Left:
 - Two tests hold by construction and prove little:
   `mmv_choice_offers_only_built_variants`' "offered ⇒ built" half, and the new
   gate-vs-table asserts for `native_mrow` / `native_gemm_fma` in `linear.rs`.
-- **Not read by that pass:** the bodies of the native GEMV / mmv / GEMM kernels
-  (dequant and indexing), `streamed_prefill_gemm` (since removed),
-  `native_sg_choice` / `native_rm_choice`, the DeltaNet recurrence maths, the
-  `mla.comp` body, and the `argmax_prob`, `quant_kv`, `store_kv_dense`,
-  `quant_turbo` and `embed_gather` shader bodies.
 - To measure in a quiet window: per-op decode time for `rmsnorm` /
   `rmsnorm_wide` and `deltanet_norm` after the added uniform branch.

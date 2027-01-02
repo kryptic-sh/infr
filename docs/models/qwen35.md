@@ -228,7 +228,7 @@ contract ([bonsai.md](bonsai.md)).
   exceeding local disk; config parses only, never loaded or claimed supported.
   The 512-expert `moe_topk.comp` / `MOE_TOPK_MAX_EXPERTS` ceiling is fixed,
   while >256-expert runtime routing parity stays in
-  [`moe-above-256-experts`](../backlog/moe-above-256-experts.md).
+  [`qwen38-flash-next-verification`](../backlog/qwen38-flash-next-verification.md).
 
 ## References (read for math, reimplement — both MIT)
 

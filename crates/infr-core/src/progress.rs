@@ -14,7 +14,9 @@
 //! label   50% [█████████████▓░░░░░░░░░░░░░░] 4.2 GiB/8.4 GiB (180 MiB/s, ETA 23s)
 //! ```
 
-use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle, TermLike};
+use indicatif::{
+    MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle, TermLike, WeakProgressBar,
+};
 use std::io::{IsTerminal, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
@@ -112,6 +114,9 @@ struct ScreenState {
     /// Keeps the count and the draw target in step across threads. Readers of the count never
     /// take it, so they can run under `indicatif`'s own lock.
     switch: Mutex<()>,
+    /// The bars added to the group that somebody still holds; `indicatif` does not say whether
+    /// any is drawn.
+    added: Mutex<Vec<WeakProgressBar>>,
 }
 
 impl Screen {
@@ -122,6 +127,7 @@ impl Screen {
             shown: Box::new(shown),
             handovers: AtomicUsize::new(0),
             switch: Mutex::new(()),
+            added: Mutex::new(Vec::new()),
         }))
     }
 
@@ -151,7 +157,24 @@ impl Screen {
 
     /// [`bar`] on this screen.
     fn bar(&self, total: Option<u64>, label: &str, unit: Unit) -> ProgressBar {
-        bar_in(&self.0.bars, total, label, unit)
+        self.track(self.0.bars.add(styled_hidden(total, label, unit)))
+    }
+
+    /// Note that `pb` is in a group on this screen.
+    fn track(&self, pb: ProgressBar) -> ProgressBar {
+        let mut added = self.0.added.lock().unwrap_or_else(PoisonError::into_inner);
+        added.retain(|bar| bar.upgrade().is_some());
+        added.push(pb.downgrade());
+        pb
+    }
+
+    /// Whether a bar is held that has not finished, so that a line is drawn below a status line.
+    fn has_live_bar(&self) -> bool {
+        let added = self.0.added.lock().unwrap_or_else(PoisonError::into_inner);
+        added
+            .iter()
+            .filter_map(WeakProgressBar::upgrade)
+            .any(|bar| !bar.is_finished())
     }
 
     /// [`status_line`] into `out`.
@@ -164,7 +187,10 @@ impl Screen {
         if group.is_hidden() {
             let _ = writeln!(out, "{msg}");
         } else {
-            let _ = group.println(msg);
+            // `println` ends no line: a bar below does that. With none, it is ended here.
+            if group.println(msg).is_ok() && !self.has_live_bar() {
+                let _ = writeln!(out);
+            }
         }
     }
 }
@@ -277,13 +303,13 @@ pub fn group() -> MultiProgress {
 
 /// A [`bar`] that draws as one line of `group`.
 pub fn bar_in(group: &MultiProgress, total: Option<u64>, label: &str, unit: Unit) -> ProgressBar {
-    group.add(styled_hidden(total, label, unit))
+    screen().track(group.add(styled_hidden(total, label, unit)))
 }
 
 /// An indeterminate status spinner inside `group`, ticking automatically while visible. Call
 /// `ProgressBar::disable_steady_tick` before finishing or abandoning it.
 pub fn spinner_in(group: &MultiProgress, label: &str) -> ProgressBar {
-    let pb = group.add(styled_hidden(None, label, Unit::Items("")));
+    let pb = screen().track(group.add(styled_hidden(None, label, Unit::Items(""))));
     if !pb.is_hidden() {
         pb.enable_steady_tick(Duration::from_millis(80));
     }
@@ -297,8 +323,9 @@ pub fn status_line(group: &MultiProgress, msg: &str) {
 }
 
 /// Run `write`, which prints to stderr by its own means (a `tracing` event), with `group`'s bars
-/// cleared off the terminal. Each bar comes back at its next update; one that updates while
-/// `write` runs can share its line.
+/// cleared off the terminal. Each bar comes back at its next update. The bars are not held off
+/// meanwhile: one that updates while `write` runs can share its line, and with two or more the
+/// redraw after that can erase it.
 pub fn above_bars(group: &MultiProgress, write: impl FnOnce()) {
     // A terminal that cannot be cleared is not a reason to lose what is to be written.
     let _ = group.clear();
@@ -656,11 +683,27 @@ mod tests {
         let before = term.text().len();
         let mut out = Vec::new();
         screen.write_status(&group, "done", &mut out);
+        assert!(out.is_empty(), "the bar ends the line");
         let drawn = term.text()[before..].to_owned();
         let line = drawn.find("done").expect("the line is drawn");
         let bar = drawn.find("weights").expect("the bar is redrawn");
         assert!(line < bar, "{drawn:?}");
-        assert!(out.is_empty());
+    }
+
+    /// With no bar to follow it, the line has to be ended for what is written next.
+    #[test]
+    fn a_status_line_with_no_bar_below_it_is_ended() {
+        let term = FakeTerm::default();
+        let screen = screen_on(&term);
+        let group = screen.0.bars.clone();
+        let mut out = Vec::new();
+        screen.write_status(&group, "before any bar", &mut out);
+        let done = screen.bar(Some(10), "weights", Unit::Bytes);
+        done.tick();
+        done.finish_and_clear();
+        screen.write_status(&group, "after the last", &mut out);
+        assert!(term.text().contains("after the last"));
+        assert_eq!(out, b"\n\n");
     }
 
     /// Byte sizes format cleanly across IEC units without reporting small files as `0 MiB`.

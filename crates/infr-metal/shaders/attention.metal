@@ -970,7 +970,7 @@ kernel void attnflash_f16kv(device const half*  q   [[buffer(0)]],
 
 // ---- Cooperative flash attention for prefill (f16 KV cache, hd 64 or 128 instantiations): the
 // llama.cpp `kernel_flash_attn_ext` structure — NSG=4 simdgroups cooperate on ONE (8-query tile,
-// head) threadgroup, processing C=64 KV positions per iteration. The phases split the work along
+// head) threadgroup, processing C=64, 128, or 256 KV positions per iteration. The phases split the work along
 // different axes so every lane stays busy (the single-simdgroup attnflash_f16kv above stalls in
 // its scalar softmax, 8 of 32 lanes active, one phase per 16 KV):
 //   QK^T    — the 8 score fragments (64 KV cols x 8 queries) split across simdgroups, 2 each;

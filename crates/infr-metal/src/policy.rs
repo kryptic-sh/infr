@@ -179,10 +179,10 @@ pub const ATTN_FLASH2_C256_KV_BLOCK: usize = 256;
 /// `rows < 256` stays on [`AttnKernel::Flash2Gqa`] / [`AttnKernel::Flash2C128`] /
 /// [`AttnKernel::Flash2`].
 pub const ATTN_FLASH2_C256_MIN_ROWS: usize = 256;
-/// Minimum effective KV span (`min(pos + rows / 2, window)` when windowed) for `hd == 64`
+/// Minimum average causal prefix (`pos + rows / 2`) for non-windowed (`window == 0`) `hd == 64`
 /// [`AttnKernel::Flash2C256`].
 pub const ATTN_FLASH2_C256_HD64_MIN_KV: usize = 4096;
-/// Minimum effective KV span (`min(pos + rows / 2, window)` when windowed) for `hd == 128`
+/// Minimum average causal prefix (`pos + rows / 2`) for non-windowed (`window == 0`) `hd == 128`
 /// [`AttnKernel::Flash2C256`].
 pub const ATTN_FLASH2_C256_HD128_MIN_KV: usize = 8192;
 
@@ -268,20 +268,15 @@ pub fn select_attention<E>(
     // directly.
     let launch_wide = rows * nh >= if wrapped { 256 } else { 128 };
     let avg_prefix = s.pos + rows / 2;
-    let effective_kv = if s.window > 0 {
-        avg_prefix.min(s.window)
-    } else {
-        avg_prefix
-    };
     let c256_min_kv = match hd {
         64 => ATTN_FLASH2_C256_HD64_MIN_KV,
         128 => ATTN_FLASH2_C256_HD128_MIN_KV,
         _ => usize::MAX,
     };
     let flash2 = if s.f16
-        && launch_wide
+        && s.window == 0
         && rows >= ATTN_FLASH2_C256_MIN_ROWS
-        && effective_kv >= c256_min_kv
+        && avg_prefix >= c256_min_kv
         && coop_fits(ATTN_FLASH2_C256_KV_BLOCK)
         && usable(AttnPipe::Flash2C256)?
     {

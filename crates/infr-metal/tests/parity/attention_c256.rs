@@ -45,7 +45,7 @@ fn deep_wide_c256_causal_and_masked_nonfinite_v_match_cpu() {
             720u64,
         ),
     ] {
-        let (rows, nh, nkv) = (257usize, 2usize, 1usize);
+        let (rows, nh, nkv) = (259usize, 2usize, 1usize);
         let kv_len = pos + rows;
         let cache_rows = kv_len.next_multiple_of(16);
         let q_data = rand_f32(rows * nh * hd, seed);
@@ -127,11 +127,12 @@ fn deep_wide_c256_causal_and_masked_nonfinite_v_match_cpu() {
         assert!(max_err <= 1.5e-4, "c256 hd={hd}: {max_err:.6e} > 1.5e-4");
     }
 
-    // Diagonal-mask check: rows 0 and 1 have causal limits `pos` and `pos + 1`, so poisoning
-    // keys `pos + 2..kv_len` inside the same 256-key diagonal block must not contaminate them.
+    // Diagonal-mask check: pick `pos` so tile 0 straddles a 256-key boundary (4352 = 17*256,
+    // 8448 = 33*256), ensuring an `ic + C <= hi_max` bug takes the fast MMA path and fails.
+    // Poison keys `pos + 1..kv_len` and verify row 0 (causal limit `pos`) stays finite and matches.
     for (hd, pos, must_run, seed) in [
-        (64usize, 4103usize, "attnflash2_c256_f16kv_hd64", 730u64),
-        (128usize, 8199usize, "attnflash2_c256_f16kv_hd128", 735u64),
+        (64usize, 4350usize, "attnflash2_c256_f16kv_hd64", 730u64),
+        (128usize, 8446usize, "attnflash2_c256_f16kv_hd128", 735u64),
     ] {
         let (rows, nh, nkv) = (257usize, 2usize, 1usize);
         let kv_len = pos + rows;
@@ -140,7 +141,7 @@ fn deep_wide_c256_causal_and_masked_nonfinite_v_match_cpu() {
         let k_data = rand_f32(cache_rows * nkv * hd, seed + 1);
         let mut v_data = rand_f32(cache_rows * nkv * hd, seed + 2);
         let mut v_ref = v_data.clone();
-        for r_diag in (pos + 2)..kv_len {
+        for r_diag in (pos + 1)..kv_len {
             let bad = match r_diag % 3 {
                 0 => f32::NAN,
                 1 => f32::INFINITY,
@@ -194,8 +195,8 @@ fn deep_wide_c256_causal_and_masked_nonfinite_v_match_cpu() {
         );
         be.assert_kernel_dispatched(must_run);
         be.observe_dispatches(false);
-        // Rows 0 and 1 (causal limits pos and pos+1) must stay finite and match v_ref.
-        for row in 0..2 {
+        // Row 0 (causal limit pos) must stay finite and match v_ref.
+        for row in 0..1 {
             let base = row * nh * hd;
             for c in 0..nh * hd {
                 let w = want[base + c];
@@ -216,85 +217,68 @@ fn deep_wide_c256_causal_and_masked_nonfinite_v_match_cpu() {
 
 #[test]
 #[ignore = "requires a Metal GPU"]
-fn deep_wrapped_swa_ring_takes_c256_when_aligned_and_falls_back_otherwise() {
+fn deep_windowed_swa_stays_on_c64() {
     let be = MetalBackend::new().expect("metal backend");
     let cpu = CpuBackend::new();
     if !ensure_pipes(
         &be,
-        "deep_wrapped_swa_ring_takes_c256_when_aligned_and_falls_back_otherwise",
-        &[
-            ("attnflash2_c256_f16kv_hd64", 128),
-            ("attnflash2_f16kv_hd64", 128),
-        ],
+        "deep_windowed_swa_stays_on_c64",
+        &[("attnflash2_f16kv_hd64", 128)],
     ) {
         return;
     }
 
-    let (rows, nh, nkv, hd, pos, window) =
-        (257usize, 2usize, 1usize, 64usize, 5000usize, 4096usize);
+    let (rows, nh, nkv, hd, pos, window, cap_rows) = (
+        257usize, 2usize, 1usize, 64usize, 5000usize, 4096usize, 4608usize,
+    );
     let kv_len = pos + rows;
     let q_bytes = f32_bytes(&rand_f32(rows * nh * hd, 740));
+    let k_bytes = f16_bytes(&rand_f32(cap_rows * nkv * hd, 741));
+    let v_bytes = f16_bytes(&rand_f32(cap_rows * nkv * hd, 742));
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    let kc = g.input(TensorDesc::new(vec![cap_rows, nkv, hd], DType::F16));
+    let vc = g.input(TensorDesc::new(vec![cap_rows, nkv, hd], DType::F16));
+    let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+    g.push(Op::Attention {
+        q,
+        k_cache: kc,
+        v_cache: vc,
+        dst,
+        rows: rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale: 1.0 / (hd as f32).sqrt(),
+        mask: AttnMask::SlidingWindow(window),
+        pos: pos as u32,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    let bound = vec![(q, q_bytes), (kc, k_bytes), (vc, v_bytes)];
+    let want = run(&cpu, &g, &bound, dst, rows * nh * hd);
+    be.observe_dispatches(true);
+    let got = run(&be, &g, &bound, dst, rows * nh * hd);
+    be.assert_kernel_dispatched("attnflash2_f16kv_hd64");
+    assert!(
+        !be.dispatched_kernel_names()
+            .contains(&"attnflash2_c256_f16kv_hd64"),
+        "unexpectedly dispatched attnflash2_c256_f16kv_hd64 for windowed SWA"
+    );
+    be.observe_dispatches(false);
 
-    for (what, cap_rows, must_run, must_not_run) in [
-        (
-            "aligned 4608",
-            4608usize,
-            "attnflash2_c256_f16kv_hd64",
-            "attnflash2_f16kv_hd64",
-        ),
-        (
-            "misaligned 4672",
-            4672usize,
-            "attnflash2_f16kv_hd64",
-            "attnflash2_c256_f16kv_hd64",
-        ),
-    ] {
-        let k_bytes = f16_bytes(&rand_f32(cap_rows * nkv * hd, 741));
-        let v_bytes = f16_bytes(&rand_f32(cap_rows * nkv * hd, 742));
-        let mut g = Graph::new();
-        let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
-        let kc = g.input(TensorDesc::new(vec![cap_rows, nkv, hd], DType::F16));
-        let vc = g.input(TensorDesc::new(vec![cap_rows, nkv, hd], DType::F16));
-        let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
-        g.push(Op::Attention {
-            q,
-            k_cache: kc,
-            v_cache: vc,
-            dst,
-            rows: rows as u32,
-            kv_len: kv_len as u32,
-            n_head: nh as u32,
-            n_kv: nkv as u32,
-            head_dim: hd as u32,
-            scale: 1.0 / (hd as f32).sqrt(),
-            mask: AttnMask::SlidingWindow(window),
-            pos: pos as u32,
-            sinks: None,
-            key_bias: None,
-            comp: None,
-        });
-        let bound = vec![(q, q_bytes.clone()), (kc, k_bytes), (vc, v_bytes)];
-        let want = run(&cpu, &g, &bound, dst, rows * nh * hd);
-        be.observe_dispatches(true);
-        let got = run(&be, &g, &bound, dst, rows * nh * hd);
-        be.assert_kernel_dispatched(must_run);
-        assert!(
-            !be.dispatched_kernel_names().contains(&must_not_run),
-            "unexpectedly dispatched {must_not_run}"
-        );
-        be.observe_dispatches(false);
-
-        let max_err = want
-            .iter()
-            .zip(&got)
-            .map(|(&w, &m)| {
-                assert!(m.is_finite(), "{what}: non-finite metal output {m}");
-                (w - m).abs() / w.abs().max(1.0)
-            })
-            .fold(0.0f32, f32::max);
-        eprintln!("deep_wrapped_c256 {what} max_err={max_err:.6e}");
-        assert!(max_err <= 1.5e-4, "{what}: {max_err:.6e} > 1.5e-4");
-    }
+    let max_err = want
+        .iter()
+        .zip(&got)
+        .map(|(&w, &m)| {
+            assert!(m.is_finite(), "swa: non-finite metal output {m}");
+            (w - m).abs() / w.abs().max(1.0)
+        })
+        .fold(0.0f32, f32::max);
+    eprintln!("deep_windowed_swa max_err={max_err:.6e}");
+    assert!(max_err <= 1.5e-4, "swa: {max_err:.6e} > 1.5e-4");
 }
 
 #[test]

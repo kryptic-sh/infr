@@ -16,7 +16,7 @@ fn deltanet_picks_only_an_exact_lane_width() {
 
 /// One past the highest KV row `kernel` reads, by walking the shader's own loops (no
 /// sliding window: a window only raises where the loops start). The cooperative kernel is
-/// walked at both of its KV step widths.
+/// walked at all three of its KV step widths (64, 128, 256).
 fn simulated_rows_read(kernel: FlashKernel, pos: usize, rows: usize) -> usize {
     let mut end = 0;
     let mut r0 = 0;
@@ -38,7 +38,7 @@ fn simulated_rows_read(kernel: FlashKernel, pos: usize, rows: usize) -> usize {
             }
         }
         FlashKernel::Coop => {
-            for c in [64, 128] {
+            for c in [64, 128, 256] {
                 let mut r0 = 0;
                 while r0 < rows {
                     let abs_max = pos + (rows - 1).min(r0 + 7);
@@ -69,7 +69,7 @@ fn simulated_rows_read(kernel: FlashKernel, pos: usize, rows: usize) -> usize {
 #[test]
 fn flash_reads_match_the_kernel_loops() {
     for kernel in [FlashKernel::Single, FlashKernel::Coop] {
-        for pos in 0..200 {
+        for pos in 0..600 {
             for rows in 1..=40 {
                 assert_eq!(
                     flash_kv_rows_read(kernel, pos, rows),
@@ -457,13 +457,17 @@ fn deep_wide_f16_prefill_takes_c256_flash_and_degrades_cleanly() {
         AttnKernel::Flash2,
         "pp4096@d0 hd=64",
     );
-    // Sliding window caps effective KV span.
+    // Windowed SWA (unwrapped or wrapped) stays on C=64 until timed.
     check_not_asked(
         deep(512, 32, 8, 16384, 64, 512),
         AttnKernel::Flash2,
         "SWA window=512",
     );
-    // Wrapped ring requires cap_rows % 256 == 0 and wide launch (rows >= 256, rows * nh >= 256).
+    check_not_asked(
+        deep(512, 32, 8, 16384, 64, 4096),
+        AttnKernel::Flash2,
+        "SWA window=4096",
+    );
     let wrapped = |cap_rows: usize| AttnShape {
         f16: true,
         rows: 256,
@@ -476,7 +480,11 @@ fn deep_wide_f16_prefill_takes_c256_flash_and_degrades_cleanly() {
         cap_rows,
         kv_cap_rows: cap_rows,
     };
-    assert_eq!(pick(wrapped(4608), any), AttnKernel::Flash2C256);
+    check_not_asked(
+        wrapped(4608),
+        AttnKernel::Flash2,
+        "wrapped ring window=4096",
+    );
     check_not_asked(wrapped(4672), AttnKernel::Flash2, "wrapped ring % 256 != 0");
     // Missing C=256 pipeline falls back cleanly to C=64.
     assert_eq!(

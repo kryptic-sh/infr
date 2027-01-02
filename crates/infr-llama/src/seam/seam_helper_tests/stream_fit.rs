@@ -2107,7 +2107,7 @@ fn hybrid_vram() -> infr_vulkan::VramInfo {
 }
 
 /// The hybrid's tensors as a file lists them, which is not the order the load takes them in: the
-/// head and the embedding first, and each layer's names sorted.
+/// head and the embedding first, then each kind of weight for every layer together.
 fn hybrid_file_tensors() -> Vec<infr_core::TensorInfo> {
     let t = |name: String, bytes: u64| infr_core::TensorInfo {
         name,
@@ -2122,6 +2122,7 @@ fn hybrid_file_tensors() -> Vec<infr_core::TensorInfo> {
         t("output_norm.weight".into(), norm),
         t("token_embd.weight".into(), q4k(5120, 248_320)),
     ];
+    let mut layers = Vec::new();
     for l in 0..64 {
         let mut layer = vec![
             ("attn_norm.weight", norm),
@@ -2142,13 +2143,14 @@ fn hybrid_file_tensors() -> Vec<infr_core::TensorInfo> {
         } else {
             layer.extend([("attn_k_norm.weight", 1024), ("attn_q_norm.weight", 1024)]);
         }
-        layer.sort_unstable();
-        tensors.extend(
-            layer
-                .into_iter()
-                .map(|(name, bytes)| t(format!("blk.{l}.{name}"), bytes)),
-        );
+        layers.extend(layer.into_iter().map(|(role, bytes)| (role, l, bytes)));
     }
+    layers.sort_unstable();
+    tensors.extend(
+        layers
+            .into_iter()
+            .map(|(role, l, bytes)| t(format!("blk.{l}.{role}"), bytes)),
+    );
     // The streamed groups, which the resident price leaves out.
     for group in hybrid_groups() {
         tensors.push(t(group.comps[0].clone(), group.raw as u64));
@@ -2239,6 +2241,16 @@ fn a_streamed_hybrid_gives_up_blocks_before_its_kv_cache() {
     let cfg = hybrid_config();
     let vram = hybrid_vram();
     let price = hybrid_resident_price(&vram);
+    // The file lists the weights in another order than the load takes them in.
+    assert_eq!(
+        price,
+        super::weight_arena_price(
+            &hybrid_resident_units(),
+            HYBRID_COST,
+            vram.weight_overhead_bp
+        ),
+        "the resident price is the upload order's"
+    );
     let default = {
         let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
         super::dense_stream_fit_ctx(

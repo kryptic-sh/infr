@@ -33,3 +33,11 @@ To measure: the `hca` oracle case at `INFR_KV_TYPE_K=q8_0` against llama.cpp at
 fixture's is 48).
 
 Not measured on `main`; no decision.
+
+**Decide with it (owner, 2027-01-02): K-cache mean-centering.** The Bonsai
+fork's `--kv-mean-center FNAME` (`q4_0` K only) subtracts a per-model bias read
+from a file that a separate calibration tool writes, and refuses a file whose
+recorded rotation (`kv_mean_center.k_rot`) differs from the run's. In the common
+case the bias is defined in the rotated basis, so the rotation comes first. Its
+gain is not measured in infr, and it would be one more KV path on three
+backends.

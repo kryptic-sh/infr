@@ -24,7 +24,7 @@ corruptions, then delete this item.
 Known issue:
 [Staged uploads land wrong under AMD Windows on one Raphael iGPU](../known-issues.md#staged-uploads-land-wrong-under-amd-windows-on-one-raphael-igpu).
 
-**Waiting on the owner:** does the heapr migration count as done? Everything it
-planned is on `main` and its tests passed where they ran; the check above is the
-only one left, and the bug is older than heapr. Recommendation: yes, with the
-check kept here.
+The Ryzen 5 7600's Raphael under the same driver can't stand in: it has no
+separate 256 MiB heap, and had 0 of 160 bad.
+
+The heapr migration counts as done without this check (owner, 2027-01-02).

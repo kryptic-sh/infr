@@ -8,13 +8,10 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 Open plans hold their own questions: see [the list of plans](../plan/README.md).
 
-- [Should infr build the Bonsai fork's K-cache mean-centering?](bonsai-fork-extras.md)
 - [gemma-3-1b's CPU distance is int8 rounding noise](gemma3-cpu-int8-noise.md)
-- [Large staged uploads land wrong on one Raphael iGPU under AMD Windows](igpu-staged-upload-corrupt.md)
 - [The activation split's ratio: speed against margin](int8-activation-split-ratio.md)
 - [Two `native_mmv_mw` tests still divide by the result](mmv-floor-metrics.md)
 - [Qwen3-1.7B's Int8 bound is set by one run](qwen3-1-7b-int8-bound.md)
-- [SiLU and GELU return NaN at negative infinity](silu-gelu-negative-infinity.md)
 - [What the GPU tolerance gate (`testing/gpu-tolerance.md`) cannot see, and left](tolerance-gate-blind-spots.md)
 - [Tolerance rows are keyed by file name](tolerance-rows-by-content.md)
 - [The top-word check where the reference itself is undecided](top-word-check-undecided-reference.md)
@@ -54,6 +51,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [Three ops the GPU computes by another formula than the CPU reference](gpu-cpu-formula-splits.md)
 - [Large activations still overflow in Vulkan's cooperative-matrix GEMMs at the defaults](gpu-large-activation-overflow.md)
 - [The Raphael's int8 deep verdicts sit on their bounds](igpu-deep-int8-one-position.md)
+- [Large staged uploads land wrong on one Raphael iGPU under AMD Windows](igpu-staged-upload-corrupt.md)
 - [Turn the int8 cooperative-matrix prefill off on AMD Windows](int8-prefill-accuracy-default.md)
 - [Two Int8 decode cells of the shadow gate are over their limit on the Raphael](int8-shadow-cells-raphael.md)
 - [The RMS check of the Q6_K GEMV cases is looser than its multiple](kq-gemv-q6k-rms-floor.md)

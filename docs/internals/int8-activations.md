@@ -1164,8 +1164,11 @@ limits pass and all 89 tokens above the 1.000-nat margin agree. The rows pass at
 `logit_dev_max` 1.9923e-03 <= 2.5000e-03). This is one model at one depth,
 against a limit measured at 16,384 tokens. One code misses it by 10.6% on one
 build, and this figure moved by a third between two builds with the previous
-defaults, so one code may pass on another. Two codes stayed at 4.2% and 6.3%.
-The row costs 29% to 43% of prefill speed at d0 and 4% to 22% at depth.
+defaults, so one code may pass on another. Two codes stayed at 4.2% and 6.3%. On
+the computed bounds one code misses as well, in the int8 run of the deep
+Qwen3.5-0.8B test at 8,192 tokens, which two codes pass; the float runs were not
+scored ([figures](../kernel-tuning/gemm.md#gemmmmq_loformat)). The row costs 29%
+to 43% of prefill speed at d0 and 4% to 22% at depth.
 
 Gemma-3's 33-token prompt is the scatter above ("How far one ulp moves the
 33-token prompt"): `gpu_seam_tolerance_gemma3` with the previous defaults

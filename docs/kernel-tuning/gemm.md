@@ -802,6 +802,23 @@ previous defaults `A` (`64c810e43`, `dp4a_kq=true`, `mmq_wide=off`,
   `667.4` -> `886.5 t/s` (`1.328x`) across the whole commit pair. No tolerance
   gate runs a `Q4_0` or `IQ4_XS` model in this repository.
 
+**Accuracy on discrete Xe1 (Arc A750, Mesa ANV 26.3.3, `21925dc54`, 2027-01-02,
+@digitaloten, #208):** `gpu_deep_tolerance_qwen35` (Qwen3.5-0.8B) at 8,192
+tokens, int8 run, against the computed bounds of the emulated gate. No run mixed
+data types.
+
+| Setting                        | Verdict | Prefill KL max (limit) | Prefill KL mean | Decode KL max (limit) | Decode KL mean | Top-1 (prefill, decode) |
+| ------------------------------ | ------- | ---------------------- | --------------- | --------------------- | -------------- | ----------------------- |
+| two codes (default)            | pass    | 1.4998e-6 (1.0000e-2)  | 9.9316e-8       | 1.8654e-3 (1.0000e-2) | 3.3016e-4      | 72/72, 28/28            |
+| one code (`gemm.mmq_lo=false`) | miss    | 2.2015e-2 (1.5145e-2)  | 9.0199e-4       | 5.8018e-3 (1.0000e-2) | 5.9667e-4      | 71/71, 27/27            |
+| two codes, `gemm.mmq_lo_joint` | pass    | 1.9440e-6 (1.0000e-2)  | 1.0193e-7       | 2.8235e-3 (1.0000e-2) | 3.2296e-4      | 72/72, 28/28            |
+
+The miss is one row, position 8234, and its limit includes the order floor.
+Everything else is inside its bound (2.0e-3 for every mean). So
+`intel-xe1-discrete-gemm-mmq-lo` stays on for the computed bounds too, not only
+for the old rows. The float cases were not scored, and the one-code runs of
+Qwen3-0.6B and gemma-3-1b were not finished.
+
 ### `gemm.mmq_lo_joint`
 
 - **Type / default:** `bool`, default `false`.
@@ -844,7 +861,11 @@ here (#199); on this card removing the restore raised `llama.cpp`'s `pp512` and
 depths and models were not measured that way. On gemma-3-1b the joint tile
 passes the binding tolerance rows, while two advisory shadow rows move over
 their bound (prompt 1 decode Int8 `kl_mean` 1.3565e-2 over 5.4757e-3) and joint
-off passes all 24. It stays off by default because no other card has been timed.
+off passes all 24. On Qwen3.5-0.8B the int8 run of the deep test at 8,192 tokens
+passes the emulated gate with almost the figures of the split form (the table
+under [`gemm.mmq_lo`](#gemmmmq_loformat)); its float runs were not scored. It
+stays off by default because no other card has been timed; a discrete Xe1 row is
+open in [`xe1-two-code-prefill-cost`](../backlog/xe1-two-code-prefill-cost.md).
 
 ### `gemm.dp4a_kq` and `gemm.dp4a_kq_min_rows`
 

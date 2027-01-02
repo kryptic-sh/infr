@@ -77,8 +77,11 @@ its inventory until the steps that use them are done.
    - the deep case at 16,384 with the emulated reference
      (`INFR_TOL_DEEP_EMULATE=1`) on every card. Only lower depths are recorded
      so far, among them `gpu_deep_tolerance_qwen3` at 4,096 on the Intel Xe1
-     (`docs/kernel-tuning/attention.md`). The laptop may not have the host
-     memory ([`deep-tolerance-gaps`](../backlog/deep-tolerance-gaps.md));
+     (`docs/kernel-tuning/attention.md`) and the int8 run of
+     `gpu_deep_tolerance_qwen35` at 8,192 on an Arc A750
+     ([`gemm.mmq_lo`](../kernel-tuning/gemm.md#gemmmmq_loformat)). The laptop
+     may not have the host memory
+     ([`deep-tolerance-gaps`](../backlog/deep-tolerance-gaps.md));
    - Qwen3-0.6B at 32k on the RX 7900 XTX, which is over the 16k rows in int8 at
      chunk heights 4 to 7
      ([`qwen3-deep-int8-kl-mean`](../backlog/qwen3-deep-int8-kl-mean.md)) and in

@@ -4,8 +4,11 @@
 
 `intel-xe1-discrete-gemm-mmq-lo` turns `gemm.mmq_lo` on for accuracy: on an Arc
 A750 `gpu_deep_tolerance_qwen3` at 8192 tokens reaches 110.6% of its
-`logit_dev_max` limit with one code, and 4.2% to 6.3% with two. The reporter of
-issue #208 measured the cost on an Arc A770 (v0.11.1, Mesa 26.2.4, `-r 3`),
+`logit_dev_max` limit with one code, and 4.2% to 6.3% with two. One code misses
+the computed bounds too, in the int8 run of the deep Qwen3.5-0.8B test at the
+same depth, so the row stays
+([figures](../kernel-tuning/gemm.md#gemmmmq_loformat)). The reporter of issue
+#208 measured the cost on an Arc A770 (v0.11.1, Mesa 26.2.4, `-r 3`),
 `gemm.dp4a_kq=false` and `gemm.mmq_wide=128x64` in both arms, t/s:
 
 | Model, shape                | One code | Two codes |
@@ -29,9 +32,21 @@ activation quantizer (two-code `*_q8_lo` producer fusion is now implemented for
 `rmsnorm`, `add_rmsnorm`, `rmsnorm_gate`, and the `silu_mul*` / `gelu_mul*` /
 `swiglu_oai_mul*` / `situ_mul*` gated activations).
 
-**To try:** the joint two-code form
-([`gemm.mmq_lo_joint`](../kernel-tuning/gemm.md): one integer sum and one scale
-for both codes); `gemm.mmq_wide` off for short prompts with two codes (pp128 on
+**Next: a discrete Xe1 row for the joint two-code form**
+([`gemm.mmq_lo_joint`](../kernel-tuning/gemm.md#gemmmmq_lo_joint): one integer
+sum and one scale for both codes). It is faster on the A750, and the int8 run of
+the deep Qwen3.5-0.8B test passes with it there (the float runs were not
+scored). @digitaloten is running the deep gemma-3-1b and Qwen3-0.6B tests with
+it. If they pass, the PR with the row was asked on #208 to bring:
+
+- the verdicts of the three deep tests;
+- `pp512` at depth 0 and 16,384 on those models, the default against the joint
+  form, on one binary;
+- the kernel bound test of the joint tiles on the A750.
+
+A timing on an A770 has been asked for too. It decides whether the row covers
+both cards.
+
+**Other ideas:** `gemm.mmq_wide` off for short prompts with two codes (pp128 on
 E4B, Mesa 25.0.7: 838.6 without it, 814.8 with it); two codes only for the
-formats or layers that need them; and whether one code meets the computed bounds
-once Xe1 switches to them.
+formats or layers that need them.

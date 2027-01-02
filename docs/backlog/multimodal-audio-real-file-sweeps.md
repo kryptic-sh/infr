@@ -5,8 +5,8 @@
 All 10 text/phoneme backbones (`qwen2vl`, `qwen3vl`, `qwen3vlmoe`, `paddleocr`,
 `deepseek2-ocr`, `moshi`, `pockettts`, `qwen3tts`, `zonos3`, `kokoro`) plus
 `hunyuan_vl` now pass synthetic CPU (`llama-debug`) and Vulkan parity
-(`crates/infr-llama/tests/`). Metal parity stays in
-[`metal-parity-through-ci`](../plan/metal-parity-through-ci.md).
+(`crates/infr-llama/tests/`). Metal parity is in
+[`metal-new-model-parity`](metal-new-model-parity.md).
 
 Still open:
 

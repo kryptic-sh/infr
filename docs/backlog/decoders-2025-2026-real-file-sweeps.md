@@ -6,8 +6,8 @@ All 16 modern decoder architectures (`lfm2`, `lfm2moe`, `falcon-h1`,
 `granitehybrid`, `plamo2`, `cohere2`, `cohere2moe`, `bailingmoe2`,
 `bailingmoe3`, `dots1`, `dots3note`, `minicpm5_moe`, `mellum`, `afmoe`,
 `gemma3n`, `apertus`) pass synthetic `llama.cpp` CPU parity and synthetic
-Vulkan-vs-CPU parity (`crates/infr-llama/tests/`). Metal parity stays in
-[`metal-parity-through-ci`](../plan/metal-parity-through-ci.md).
+Vulkan-vs-CPU parity (`crates/infr-llama/tests/`). Metal parity is in
+[`metal-new-model-parity`](metal-new-model-parity.md).
 
 Still open where real GGUFs are available:
 

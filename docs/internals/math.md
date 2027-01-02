@@ -1205,8 +1205,8 @@ spec's, they are 89 times it at the start and 4.2e6 times it at `2^24`.
 - **Float controls:** no shader declares `DenormPreserve`,
   `SignedZeroInfNanPreserve`, or `RoundingModeRTE` for f32.
 - **Contraction:** arithmetic outside `precise` may be fused into an fma.
-- **Metal** keeps its built-ins; its RoPE on the built-ins is open
-  ([metal-parity-through-ci](../plan/metal-parity-through-ci.md)).
+- **Metal** keeps its built-ins, except for RoPE, which has ports of `exact_div`
+  and `rope_sincos` in `common.metal` and takes its frequencies from the host.
 
 The transcendentals, norms and softmaxes were never made exact: an idea that was
 not built.

@@ -306,9 +306,9 @@ between the CPU reference and every `writekv_*` kernel.
 arithmetic differences can explain**, to about a factor of 2; a smaller error of
 its own is not ruled out. Measured on one Apple M3 Pro (macOS 26.7.1) and not
 gated: the tolerance table has no Metal rows
-([metal-parity-through-ci](../plan/metal-parity-through-ci.md) S2, S8). Mean KL
-in nats from the reference with the same cache, prefill / 32 decode steps,
-without the first two positions:
+([metal-parity-through-ci](../plan/metal-parity-through-ci.md)). Mean KL in nats
+from the reference with the same cache, prefill / 32 decode steps, without the
+first two positions:
 
 | Model (Q4_K_M) | Prompt tokens | Metal, f16 cache | Metal, `q8_0` cache | Reference, `q8_0`, nudged | What `q8_0` costs the reference |
 | -------------- | ------------- | ---------------- | ------------------- | ------------------------- | ------------------------------- |
@@ -572,7 +572,10 @@ dispatch boundaries; resolved via `objc2-metal`'s `resolveCounterRange`.)
 
 ## Tests
 
-`tests/parity/` — the GPU parity tests vs the CPU reference: every op, and for
+`tests/parity/` — the GPU parity tests vs the CPU reference: most ops (the ones
+without a test are in
+[`metal-new-model-parity`](../backlog/metal-new-model-parity.md) and in
+[metal-parity-through-ci](../plan/metal-parity-through-ci.md)), and for
 quantized Linear every (format × kernel shape) pair including partial tiles, the
 small-m split-K regime at real verify shapes, and deep-coupled quant-KV
 attention at kv_len=2048; attention covers

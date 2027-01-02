@@ -367,6 +367,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [On the MX550 a freed device-local block raises the guard's room about three times its size](nvidia-bar-room-overstated.md)
 - [What the paged early-submit slice found and left](paged-early-submit-left.md)
 - [A run started right after another paged its experts](paged-experts-slow-start.md)
+- [Cut the two long functions of the paged MoE arms at their steps](paged-moe-arms-long-functions.md)
 - [Paged MoE decode: no queue drain per layer, and replay](paged-moe-decode-without-drains.md)
 - [The paged and streamed ring prices are routed; the paged load is unmeasured](paged-ring-heap-charge.md)
 - [Pager survey leftovers: MoE touch costs, test-only GPU pager surface, MoE DRAM policy](pager-survey-leftovers.md)

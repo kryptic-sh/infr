@@ -180,3 +180,19 @@ Recorded 2026-11-13, infr's CPU against `llama-debug` dumps, llama.cpp
 The Q4_K_M differences are the size of llama.cpp's own CPU against Vulkan spread
 on that file (1.2). With Q and K wrongly permuted, the F16 story prompt gives
 4.27 and 4/5, while its probability cosine stays at 0.9992.
+
+## The graph emitters read against llama.cpp
+
+Recorded 2026-11-12 against llama.cpp `57291f2`: every graph emitter then in
+`seam/runner/` was compared op by op with its llama.cpp builder, by reading.
+DeltaNet, the DeepSeek MLA and V4 ratio-0 paths and the MoE routing of every MoE
+architecture match. Left as they are:
+
+- Two differences are numerically negligible: the form of the DeltaNet L2 norm's
+  epsilon, and the clamp of the MoE renormalisation.
+- A `qwen35` file whose `attention.recurrent_layers` is not the periodic layout
+  is refused. No converter writes one.
+- For a `llama4` file with `sliding_window == 0` llama.cpp makes the last layer
+  NoPE and then asserts; infr ropes every layer. No such file is known.
+
+Not read by that pass: the DiffusionGemma emitters, whose reference is a fork.

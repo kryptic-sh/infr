@@ -379,13 +379,12 @@ not run here:
 Since then `main` took the fork's compute-ring change (PR 106), now the tuning
 parameter `queue.family`: `auto`, which takes a compute-only family, on every
 discrete device by default, this card included, and on an integrated GPU under
-the AMD Windows driver (`INFR_TUNE=queue.family=graphics` turns it off). amdgpu
-documents a longer job timeout for compute rings than for the graphics ring [R:
-the kernel's `lockup_timeout` parameter], so the 2 s above may no longer be the
-limit that applies to that card by default. **The work bound's 2 s assumption is
-unverified on the compute ring**: no reset was ever provoked there, on any
-driver. The bound keeps assuming 2 s, the tighter figure, which also covers the
-universal family and Windows
+the AMD Windows driver (`INFR_TUNE=queue.family=graphics` turns it off). On
+kernels 7.3.5 and 7.3.6 amdgpu's `lockup_timeout` gives the compute ring the
+same 2000 ms default as the others; no other kernel or driver was read. **The
+work bound's 2 s assumption is unverified on the compute ring**: no reset was
+ever provoked there, on any driver. The bound keeps assuming 2 s, the tighter
+figure, which also covers the universal family and Windows
 ([`rx580-pr-parameters-open`](../backlog/rx580-pr-parameters-open.md), and
 `docs/kernel-tuning/device-memory-submit.md`, `queue.family`, for what to
 measure on Linux).

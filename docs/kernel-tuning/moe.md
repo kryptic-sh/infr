@@ -126,6 +126,15 @@ where `Q4_K`/`Q6_K` gain (`Qwen3.6-35B-A3B` `+6.75%` `pp512@d0` / `+4.88%`
 `pp2048@d0`). Requires int8 cooperative matrices, the accumulator-layout probe,
 and `k % 64 == 0 && n % 64 == 0`. Disabled under `linear.lineup = float`.
 
+Measured on `gpt-oss-20b` `MXFP4` (RX 7900 XTX RADV, 2026-12-30, ABBA under
+`gatr perf`, off against on): `pp512@d0` 5,217.5 against 4,691.6 t/s,
+`pp4096@d16384` 3,377.7 against 3,236.5 (−4.18%), `tg64@d0` flat (one row stays
+at or below `moe.small_m`). Per dispatch the tile is about 15% slower in both
+stages: gate/up 1,039.2 against 1,193.2 µs, down 1,065.9 against 1,229.1 µs. The
+`Q4_K` gate/up tile of `Qwen3.6-35B-A3B` is 18.8% faster at `pp512` (454.8
+against 369.3 µs) and 9.7% at `pp2048`. Greedy output was identical for 64
+tokens on both models.
+
 ### `moe.coopmat_q5_0_q8_0`
 
 - **Type / default:** `bool`, default `false` (on for discrete AMD RDNA3 under

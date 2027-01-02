@@ -48,6 +48,12 @@ block of a real file both ways and compares bit for bit. Anything else is a new
 `DType` with a host dequant, CPU, Vulkan and Metal kernels, and tolerance rows.
 A conversion that loses precision is never done silently at load.
 
+**A tensor is looked up by scanning the names,** so a load costs about n² name
+comparisons: around 10⁶ for 1,000 tensors, milliseconds against seconds of load.
+An index was declined (2026-11-12): `infr-llama` has more such scans than the
+loader's own, so indexing one place would not remove the cost. It is worth
+reopening only with a measured lookup time on a file of about 2,000 tensors.
+
 ## Hugging Face directories
 
 `Gguf::open` takes the directory, single-file or sharded

@@ -1068,9 +1068,10 @@ KV cache on disk is not a non-goal: the owner decided on it on 2026-11-25
 Recorded 2026-11-15, when the streamed-at-resident-speed plan (last present at
 `90540239`) landed its steps 0 to 4 and 6 on Vulkan. Its goal and the
 measurements follow as the plan wrote them; "step N" names that plan's steps.
-Step 5 (Linear+Add fused for streamed weights) and step 7 (early submit off for
-the static forwards of a session that holds every block, only if a gap remains)
-were not built: they are in
+Step 5 (Linear+Add fused for streamed weights) landed later, in `6fd58c542`, so
+what follows describes the unfused state. Step 7 (early submit off for the
+static forwards of a session that holds every block, only if a gap remains) was
+not built: it is in
 [`float-dense-streaming-left`](../backlog/float-dense-streaming-left.md).
 
 **Goal:** on Vulkan, a dense model that streams (disk → host tier → VRAM arena)
@@ -1379,7 +1380,7 @@ What was built:
   nothing, and fails with an error if a streamed weight is not in that set.
 - **Fusion.** The recording drops the Linear+Add fusion of a streamed weight
   through the same helper the static path uses (`unfuse_streamed_adds`); keeping
-  the pairs fused is still step 5.
+  the pairs fused was step 5, done since (`6fd58c542`).
 - **Statistics.** A replayed step calls no `stage`, so it counts no hit and
   moves no recency; with a slot per block there is no victim to choose, so
   recency decides nothing. `paging.stats` and `dense_pager_totals` say so.

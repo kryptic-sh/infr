@@ -112,6 +112,12 @@ The chat template is read from each GGUF's own `tokenizer.chat_template`.
 | Zonos3                          | `zonos3`           | Synthetic | Synthetic    | Wired (open)        | Hybrid gated-DeltaNet (`1e-6` weightless L2 QK norm) + NORM-RoPE GQA (`attn_q_norm`, head-wise `attn_gate`), `emb_norm`, cross-layer `Op::AttnRes` routing, leading dense SiLU blocks + LatentMoE (`SoftmaxWeight` gating), and tied `output`; synthetic CPU (`llama-debug`) and Vulkan parity pass; Metal load admitted; audio codec, GPU parity and real-file checks open.                                                                                                                                                                                                                                                                                                               |
 | Kokoro                          | `kokoro`           | Synthetic | Synthetic    | Wired (open)        | PL-BERT / ALBERT phoneme encoder with bottleneck `position_embd` + `token_embd_norm` / `token_embd_proj`, weight-tied `blk.0` layers, NoPE bidirectional MHA, post-attention/post-FFN LayerNorms, and ungated `Op::Gelu` FFN; synthetic CPU (`llama-debug`) and Vulkan parity pass; Metal load admitted; StyleTTS2/iSTFTNet vocoder, GPU parity and real-file checks open.                                                                                                                                                                                                                                                                                                                 |
 
+**LFM3 files infr refuses and llama.cpp accepts:** attention layers with
+different KV head counts, a scalar `head_count_kv`, layers that disagree on
+sandwich norms, and a `sliding_window_pattern` shorter than the layer count. No
+such file was known on 2026-11-15; a refusal is lifted when a real file needs
+it.
+
 ## Fine-tunes and speculative decoding
 
 Fine-tunes on these backbones run unchanged: **Ornith-1.0** on `qwen35` (9B) and

@@ -5,13 +5,22 @@
 Read this first when picking up the project. Replace it, do not append to it,
 whenever the queue changes.
 
-**Next release (owner, 2027-01-02):** pause and cut one once the slices in
-flight land — v0.13.0 by the below-1.0 minor rule, since `[Unreleased]` carries
-`Breaking` entries; the section is the audit. The full round owed since v0.12.0
-is still owed on the tag. Also owed before the tag: a tolerance gate run with
-the float lineup forced, gemma-3 included, since `[Unreleased]` turns that
-lineup on for cards without an accelerated int8 dot and no gate has run with it
-([`kq-fma-gemm-default`](kq-fma-gemm-default.md)).
+**Next release (owner, 2027-01-02):** deferred. Work goes on with the backlog
+and the plans, and slices land as they are ready. It will be v0.13.0 by the
+below-1.0 minor rule, since `[Unreleased]` carries `Breaking` entries. Before
+its tag:
+
+- the full round owed since v0.12.0;
+- a tolerance gate run with the float lineup forced, gemma-3 included, since
+  `[Unreleased]` turns that lineup on for cards without an accelerated int8 dot
+  and no gate has run with it ([`kq-fma-gemm-default`](kq-fma-gemm-default.md));
+- the decode regression on the RX 9060 XT under RADV: Qwen3-0.6B `Q4_K_M`
+  `tg128@d0` went from 489 t/s at `1a45735d4` to 465 at `52f1da56e`, because
+  `native_q4k_rm2_reg` ran at 64 lanes and is now pinned to 32 (`9dccd8ed0`).
+  infr-linux-9060xt is writing a width per kernel family; the other cards are
+  being measured;
+- the cause of DiffusionGemma's tolerance failure
+  ([`diffusion-tolerance-case`](diffusion-tolerance-case.md)).
 
 **Owed since v0.12.0:** the full round. The release was cut without it, since
 the other machines had been stopped. On its last code commit passed: the CPU

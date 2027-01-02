@@ -32,6 +32,8 @@ run the fallback. Route assertions make that visible, and
   S17 and S18, and in S16 the `RmsNormAdd` half (it replaces a host loop). It
   puts OFF by default S16's plain-`Rope` half, which replaces the static
   `rope_f32` GPU dispatch with a taped one; its switch stays for users to try.
+  **Changed by the owner on 2027-01-02:** that half stays on, without a switch
+  (S16 below).
 - **Whole-model check.** It runs on pushes to `main`, in `ci.yml`'s macOS job.
 - **Bandwidth probes.** `tests/gemv_bw.rs`, `deltanet_bw.rs`, `moe_bw.rs` and
   `dispatch_overhead.rs` move out of the default macOS job into the dispatch
@@ -227,9 +229,13 @@ What these slices built is in the code, its tests and
 - **S13, dense EXL3:** no whole EXL3 model has run
   ([model-formats](model-formats.md) S7e); Qwen3-0.6B rides on S2.
 - **S15, the sliding-window ring cache:** no whole Gemma 3 1B check.
-- **S16, plain `Op::Rope` in the tape:** it is on, with no switch
-  (`replay_shape` admits `Op::Rope`), where the owner's decision above asked for
-  off by default behind one. See the open questions.
+- **S16, plain `Op::Rope` in the tape:** on, with no switch of its own
+  (`replay_shape` admits `Op::Rope`); `INFR_SEAM_REPLAY=0` turns the whole tape
+  off. Correct on an M3 Pro: `@digitaloten`'s full `infr-metal` runs with
+  `--include-ignored` (#252, #253) hold
+  `plain_rope_dyn_replay_is_bit_identical_to_static`. **Its speed is
+  unverified:** no run on record compares a llama-shaped model's decode with the
+  tape on and off.
 
 S5, S11, S14, S17 and S19 to S21 are finished.
 
@@ -285,10 +291,6 @@ pipeline cache"); `tests/pcache.rs` prints the same table on any Mac.
    S2 and S8? Its op-level check may need only S1 and a Metal write and read;
    its whole-model check would need S2, and the shadow gate S8. Decide, then
    [pq2_0m-kv-cache](pq2_0m-kv-cache.md) can say so.
-5. **May S16's taped plain `Rope` stay on without a switch?** The decision of
-   2026-12-13 wanted it off by default. It gives the static kernel's bits
-   (`plain_rope_dyn_replay_is_bit_identical_to_static`), and without it every
-   llama-shaped model decodes off the tape. Recommended: keep it on.
 
 ## Part 2 — Metal op-fusion parity with Vulkan
 

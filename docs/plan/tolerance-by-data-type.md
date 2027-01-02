@@ -48,8 +48,9 @@ The owner's decisions (2026-12-01):
 
 - **Classes by the math a run performed**, not by its configuration name: F32,
   F16 operand, BF16 operand, Int8, KV8 and FP8 (reserved until its kernels have
-  a case: [`rdna4-matrix-units`](../backlog/rdna4-matrix-units.md)). A phase is
-  judged by its coarsest class, with the KV format on top.
+  a case: [`rdna4-matrix-units`](../backlog/rdna4-matrix-units.md)). A phase
+  that mixes classes is judged by the strictest bound among them, and the mix is
+  still printed (owner, 2026-12-22; S9 builds it). The KV format comes on top.
 - **A run's bound comes from the CPU reference with the data type emulated,**
   times one fixed margin per metric, the same for every class. Nobody edits the
   figures, and adding a device never changes them. The same bound applies at

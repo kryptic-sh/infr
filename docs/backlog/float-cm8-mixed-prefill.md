@@ -36,7 +36,8 @@ it:
   `gemm.float_coopmat`, or an entry is stale, and fails, where the parameter is
   off.
 - (b) Judge f32 beside f16 operands by the wider bound of the two. That weakens
-  the check for every device.
+  the check for every device and reverses the owner's rule of 2026-12-22, the
+  strictest bound, so it needs the owner's yes.
 
 Dropping the floor is not enough, because of the tail above, and it costs speed
 on small grids.

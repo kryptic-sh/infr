@@ -10,10 +10,12 @@ tree.
 
 - **May a table of a GPU built-in's errors go into the repository?** (S2a) At 2
   bits an entry one binade is about 2 MB, `sqrt` and `inversesqrt` need two, and
-  `exp2` may need another shape. Options: commit it; or a precise version of the
-  built-in in the kernel (D1 (b)), which costs speed. Asked once S2a has, for
-  each built-in, its error, its share of the gap and what the precise version
-  costs.
+  `exp2` may need another shape. Options: commit it; read the table from the GPU
+  at test time instead, which follows the GPU's error by construction and so
+  needs a limit of its own against the correctly rounded value; or a precise
+  version of the built-in in the kernel (D1 (b)), which costs speed. Asked once
+  S2a has, for each built-in, its error, its share of the gap and what the
+  precise version costs.
 
 ## Why
 

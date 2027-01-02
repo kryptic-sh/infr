@@ -35,6 +35,16 @@ default for an untested GPU. This plan's Float lineup is the fast path for class
 `auto` rule becomes a row value, and its tiles join the reference only by
 [reference-kernels](reference-kernels.md)'s per-op ranking (its S12).
 
+## Waiting on the owner
+
+Both wait for figures or earlier slices; the rules are under
+[Owner's decisions](#owners-decisions-2026-11-26) and
+[The RX 580 run](#the-rx-580-run).
+
+- **Int8 or float where int8 is clearly faster** on a GPU with a native int8 dot
+  (S7): case by case, from S7's accuracy and speed figures.
+- **Posting the RX 580 request on GitHub**, once S1 and S3 to S6 are on `main`.
+
 ## The rule
 
 **A model runs all-float or all-int8 on a device, never a mix.** The lineup is

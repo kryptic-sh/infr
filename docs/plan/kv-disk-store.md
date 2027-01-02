@@ -10,6 +10,11 @@ is the outside proposal it answers.
 Of this plan only R0 (the order the spill and the weights' host tier are priced
 in) is built; nothing is measured yet. Every figure marked **guess** is one.
 
+## Waiting on the owner
+
+- **Is the disk store on or off by default?** Off until it is measured; the
+  question waits for those figures.
+
 ## Decided by the owner (2026-11-25)
 
 - **The goal is the full disk → RAM → VRAM tier for the KV cache**, the way

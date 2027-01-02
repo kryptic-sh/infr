@@ -149,6 +149,10 @@ fn host_top_experts(scores: &[f32], n_used: usize) -> Vec<usize> {
 /// Rows per chunk of the device path, which bounds the expert scratch.
 const CHUNK: usize = 256;
 
+/// Scratch pool tag of the grouped path's per-row scales for the down projection's activations
+/// (`MetalBackend::scratch_buf` keys one pooled buffer per tag; used by no other caller).
+const SCRATCH_MOE_SROW_ACT: u8 = 35;
+
 /// One `Op::MoeFfn` once the refusals have passed, for whichever path takes it.
 #[derive(Clone, Copy)]
 struct MoeArgs {
@@ -788,7 +792,7 @@ impl MetalBackend {
             &p,
             cr * n_used * nffx,
         );
-        let srow_act = self.row_scale_f16(r, act_t, cr * n_used, nffx, 28)?;
+        let srow_act = self.row_scale_f16(r, act_t, cr * n_used, nffx, SCRATCH_MOE_SROW_ACT)?;
         gemm(
             self,
             r,

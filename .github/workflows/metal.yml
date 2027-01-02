@@ -32,7 +32,7 @@ on:
         type: string
         default: >-
           --lib --test parity --test shared_decode_parity --test kernel_names
-          --test backend --test device_facts --test policy
+          --test backend --test device_facts --test policy --test scratch_tags
       probes:
         description: >-
           Bandwidth probe binaries to run too, space separated (gemv_bw

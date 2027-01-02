@@ -727,7 +727,8 @@ cargo nextest run --workspace --locked --no-fail-fast
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test -p infr-metal --locked --lib --test parity \
   --test shared_decode_parity --test kernel_names --test backend \
-  --test device_facts --test policy --test pcache --test pcache_blob \
+  --test device_facts --test policy --test scratch_tags --test pcache \
+  --test pcache_blob \
   -- --include-ignored --nocapture
 INFR_TEST_REQUIRE_MODELS=1 cargo nextest run -p infr-llama --locked \
   --test cpu_backend -j 1 --no-fail-fast -E 'test(/^metal::/)'

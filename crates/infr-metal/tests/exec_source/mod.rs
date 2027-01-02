@@ -44,7 +44,7 @@ pub fn exec_files() -> &'static [(String, String)] {
 /// CRLF line endings so Windows checkouts (`core.autocrlf=true`) split identically to LF.
 #[allow(
     dead_code,
-    reason = "shared by kernel_names and policy tests; not every helper is called by both"
+    reason = "each test that includes this module calls only some of its helpers"
 )]
 pub fn strip_inline_test_mod(raw: &str) -> String {
     let normalized = raw.replace("\r\n", "\n");
@@ -61,7 +61,7 @@ pub fn strip_inline_test_mod(raw: &str) -> String {
 /// inline `#[cfg(test)] mod tests` blocks), each with its path under `src/`.
 #[allow(
     dead_code,
-    reason = "shared by kernel_names and policy tests; not every helper is called by both"
+    reason = "each test that includes this module calls only some of its helpers"
 )]
 pub fn all_src_files() -> &'static [(String, String)] {
     static FILES: OnceLock<Vec<(String, String)>> = OnceLock::new();
@@ -86,7 +86,7 @@ pub fn all_src_files() -> &'static [(String, String)] {
 
 #[allow(
     dead_code,
-    reason = "shared by kernel_names and policy tests; only all_src_files calls this"
+    reason = "only all_src_files calls this, and not every including test calls that"
 )]
 fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
     for entry in std::fs::read_dir(dir).expect("read src dir") {
@@ -105,7 +105,7 @@ fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
 /// The text of every one of [`exec_files`], joined.
 #[allow(
     dead_code,
-    reason = "shared by kernel_names and policy tests; not every helper is called by both"
+    reason = "each test that includes this module calls only some of its helpers"
 )]
 pub fn exec_src() -> &'static str {
     static SRC: OnceLock<String> = OnceLock::new();

@@ -286,7 +286,6 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [Metal's pipeline archive saves leave folders in the GPU archiver cache](metal-gpuarchiver-folders.md)
 - [Metal: most newer architectures and several ops have no check against the CPU](metal-new-model-parity.md)
 - [Metal: what the slice written without a Mac left](metal-replay-leftovers.md)
-- [A Metal MoE row-scale call shares scratch tag 28 with the EB sampler](metal-scratch-tag-28-collision.md)
 - [Metal shaders and tests: what the 2026-11-12 read left](metal-shader-read-leftovers.md)
 
 ## Models and formats

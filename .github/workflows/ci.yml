@@ -636,8 +636,8 @@ jobs:
         run:
           cargo test -p infr-metal --locked --lib --test parity --test
           shared_decode_parity --test kernel_names --test backend --test
-          device_facts --test policy --test pcache --test pcache_blob --
-          --include-ignored --nocapture
+          device_facts --test policy --test scratch_tags --test pcache --test
+          pcache_blob -- --include-ignored --nocapture
       - name: cargo test -p infr-metal --doc
         if: ${{ !cancelled() && steps.checks.outputs.setup-ok == 'true' }}
         run: cargo test -p infr-metal --locked --doc

@@ -61,12 +61,11 @@ how they round their operands.
 Measured on 2026-12-06 on the RX 7900 XTX under the AMD proprietary driver
 2.0.353 (Windows), at the device's defaults, in
 `crates/infr-vulkan/tests/f16_operand_rounding.rs` on the remote branch
-`xtx-win/coopmat-neg-zero-parked`, not on `main`. The branch's own entry of this
-name
-([`coopmat-negative-zero-product`](../../backlog/coopmat-negative-zero-product.md))
-is in that branch's backlog, on `origin/xtx-win/s6-pq2_0m-kv-parked`. The setup
-and the first and third findings are from `fe3e6284`: a prefill `Op::Linear` on
-an identity weight, int8 tiers off, through `native_gemm_f16` (F16),
+`xtx-win/coopmat-neg-zero-parked`, not on `main`. The branch's own entry on it
+is in that branch's backlog, on `origin/xtx-win/s6-pq2_0m-kv-parked`; what is
+open is in [pq2_0m-kv-cache](../../plan/pq2_0m-kv-cache.md) S2. The setup and
+the first and third findings are from `fe3e6284`: a prefill `Op::Linear` on an
+identity weight, int8 tiers off, through `native_gemm_f16` (F16),
 `native_gemm_warp_*_n128_ag` after `store_f16` (Q8_0, Q4_0) and
 `native_gemm_q2_0` (Q2_0), with the tests
 `prefill_gemm_f16_operands_round_to_nearest_even` and

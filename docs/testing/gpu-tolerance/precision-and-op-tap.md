@@ -1140,9 +1140,9 @@ emulated reference in the gate:
   int8 paths is still unattributed;
   [tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S5's per-op
   comparison is the tool that would say. The XTX's cooperative-matrix bias
-  ([`coopmat-negative-zero-product`](../../backlog/coopmat-negative-zero-product.md))
-  was not separated from these figures: no run here took a non-coopmat int8 path
-  on the same device. Not taken: `Vulkan1`, any other driver, the deep case, and
+  ([pq2_0m-kv-cache](../../plan/pq2_0m-kv-cache.md) S2) was not separated from
+  these figures: no run here took a non-coopmat int8 path on the same device.
+  Not taken: `Vulkan1`, any other driver, the deep case, and
   `gpu_emulated_reference`'s whole-model rms.
 
 **Attention** ([tolerance-by-data-type](../../plan/tolerance-by-data-type.md)

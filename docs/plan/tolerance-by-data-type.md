@@ -88,13 +88,12 @@ GEMMs, the order of a flash kernel's online-softmax rescale, fused ops that do
 not declare their intermediate precision (`QkNormRope`'s inside), and the RX
 7900 XTX's cooperative-matrix GEMMs pulling a negative activation times a zero
 weight one f32 step toward −∞
-([`coopmat-negative-zero-product`](../backlog/coopmat-negative-zero-product.md)):
+([findings](../testing/gpu-tolerance/findings.md#the-rx-7900-xtxs-negative-times-zero-product-on-the-amd-windows-driver)):
 an emulation that rounds the operands exactly still differs from that path by
 this bias. S5d2 fitted and models the accumulate per kernel
 (`Order::CoopmatRdna3`); the whole-model emulation does not, and
 [pq2_0m-kv-cache](pq2_0m-kv-cache.md) S2 decides with this plan whether it
-should
-([`coopmat-negative-zero-product`](../backlog/coopmat-negative-zero-product.md)).
+should.
 
 **Risks:** an emulator that shares a bug with the kernel (mitigated by the f32
 anchor, emulators written from the spec, and known-answer tests); a kernel whose

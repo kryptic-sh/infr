@@ -11,6 +11,21 @@ is a measurement and may run earlier only if the owner says so.
 Closes S6 of the Bonsai support plan (closed 2026-12-15, its record
 `docs/models/bonsai.md`).
 
+## Waiting on the owner
+
+- **The rule for the bound** (S2, which does not land before the answer). The
+  ruling of 2026-12-06, the model's Float row plus 4 times the CPU reference's
+  floor, needs hand-set rows, and the switch-over ends those. Proposed: the
+  shadow gate's bound, the emulated noise floor times the fixed multiple.
+- **Metal** (S4, decided after S2): build a write and a read for `pq2_0m`, or
+  keep refusing it and say why in the docs.
+- **The parked branch** `xtx-win/s6-pq2_0m-kv-parked`: may it be deleted when
+  the plan ships?
+
+Two more come up only on a result: what to do for `qwen3` if S0 shows
+Bonsai-1.7B garbling too (refuse, warn, or leave it as the fork behaves), and
+each known defect or `NotEmulated` case that S2 would need.
+
 ## Goal
 
 `infr` stores the KV cache as `PQ2_0M` (`kv.type_k` / `kv.type_v` = `"pq2_0m"`),
@@ -98,10 +113,9 @@ does not copy them:
   both layer kinds rotate.
 - `B-PQ2_0M-BOUNDS`: what a GPU run may be held to. Its measurements are the
   input to S2.
-- [`coopmat-negative-zero-product`](../backlog/coopmat-negative-zero-product.md):
-  the RX 7900 XTX's coopmat multiply (AMD Windows driver 2.0.353) biases a sum
+- The RX 7900 XTX's coopmat multiply (AMD Windows driver 2.0.353) biases a sum
   with a negative-times-zero product toward -inf. Not specific to pq2_0m, but it
-  is the candidate for the first-row gap there.
+  is the candidate for the first-row gap there (S2).
   [tolerance-by-data-type](tolerance-by-data-type.md) owns whether the emulation
   models it.
 
@@ -193,19 +207,19 @@ The branch's whole-model GPU runs sat far from the CPU: worst KL 0.428
 defaults (`B-PQ2_0M-BOUNDS`). That is mostly the format's sensitivity: scaling K
 and V by `1 + 2^-20` before the write moved the CPU's own last row by KL 4.6e-4
 and 0.375 at pq2_0m, against 6.9e-7 and 1.5e-4 at f16. The coopmat first-row gap
-may be a device effect on top
-([`coopmat-negative-zero-product`](../backlog/coopmat-negative-zero-product.md)).
-A bound taken from f32 would be meaningless, so the bound is taken from the
-emulated reference.
+may be a device effect on top: the negative-times-zero product, below. A bound
+taken from f32 would be meaningless, so the bound is taken from the emulated
+reference.
 
-**The rule changes, and the owner confirms it.** The owner's 2026-12-06 ruling
-(`B-PQ2_0M-BOUNDS`: a quantized-KV row is the model's Float row plus 4 times the
-CPU reference's floor) assumed hand-set `TABLE` rows. After the shadow-gate
-switch-over ([computed-limits](computed-limits.md) Step 3), the shadow gate
-replaces `TABLE` and `DEEP_TABLE`, so that rule cannot apply. The bound is the
-shadow gate's: the emulated noise floor times the fixed multiple. S2 takes this
-change of rule to the owner and does not land until the owner confirms. The
-ruling's floor measurements stay as the expectations to compare with.
+**The rule changes, and the owner confirms it** ([open](#waiting-on-the-owner)).
+The owner's 2026-12-06 ruling (`B-PQ2_0M-BOUNDS`: a quantized-KV row is the
+model's Float row plus 4 times the CPU reference's floor) assumed hand-set
+`TABLE` rows. After the shadow-gate switch-over
+([computed-limits](computed-limits.md) Step 3), the shadow gate replaces `TABLE`
+and `DEEP_TABLE`, so that rule cannot apply. The bound is the shadow gate's: the
+emulated noise floor times the fixed multiple. S2 takes this change of rule to
+the owner and does not land until the owner confirms. The ruling's floor
+measurements stay as the expectations to compare with.
 
 **The code S2 adds**, named from `crates/infr-llama/src/tolerance/shadow.rs` and
 `shadow/`, `offsets.rs` and `offsets.toml` as on `main` today:
@@ -247,13 +261,27 @@ or it is wrong.
 `NotEmulated` case needs the owner's OK and an open backlog id. S2 does not land
 while a gap is unexplained. Never a widened bound.
 
-**[`coopmat-negative-zero-product`](../backlog/coopmat-negative-zero-product.md):**
-S2 decides with [tolerance-by-data-type](tolerance-by-data-type.md) whether the
-emulation models the negative-times-zero bias. If it does, the WMMA probe on the
-parked branch `xtx-win/coopmat-neg-zero-parked` (`9ca40627`) is ported as the
-test that confirms the bias (weights of -0 included, as the entry's next steps
-say), and the entry is closed or rewritten with the result. If it does not, the
-entry stays open and the branch stays.
+**The negative-times-zero product.** The XTX's cooperative matrices move a sum
+with a negative activation times a zero weight one f32 step toward minus
+infinity
+([findings](../testing/gpu-tolerance/findings.md#the-rx-7900-xtxs-negative-times-zero-product-on-the-amd-windows-driver)).
+Under RADV the fitted accumulate explains it (`coopmat_rdna3_step`,
+`Order::CoopmatRdna3`), per kernel. S2 decides with
+[tolerance-by-data-type](tolerance-by-data-type.md) whether the whole-model
+emulation (`CpuBackend::reference_emulating`) models it, and answers what is
+still open:
+
+- whether AMD's Windows driver follows the same rule (not tested);
+- weights of -0;
+- whether this is the first-row gap on Bonsai.
+
+S2 ports the parked branch's test file to `main` whether or not the emulation
+models the bias: `crates/infr-vulkan/tests/f16_operand_rounding.rs` on
+`xtx-win/coopmat-neg-zero-parked` (`9ca40627`), with `probe_wmma`,
+`probe_subnormals` and the two `prefill_gemm_*` tests. It exists nowhere else,
+and the findings section above cites it. The WMMA probe then confirms the bias,
+weights of -0 included. The answers go into that section, which from then on
+cites `main`.
 
 - **Machine:** every device, each its own run, as
   [tolerance-by-data-type](tolerance-by-data-type.md) S7 did: the RX 7900 XTX
@@ -303,8 +331,8 @@ The fork has no Metal support to compare with, so the reference is infr's CPU.
 The shadow gate skips Metal (`precision: None`), so it cannot be the check.
 
 - **Does:** a Metal write and read for pq2_0m, then lift the refusal. Or, if the
-  owner decides against it, the refusal stays and the docs say why. S4 is
-  decided after S2.
+  owner decides [against it](#waiting-on-the-owner), the refusal stays and the
+  docs say why. S4 is decided after S2.
 - **Verified by:** an op-level Metal version of
   `pq2_0m_rotated_attention_vulkan_tracks_cpu` (the CPU's codes in both caches,
   attention within a bound), run in CI's macOS job. The alternative is a Metal
@@ -345,6 +373,6 @@ The shadow gate skips Metal (`precision: None`), so it cannot be the check.
 Close out as `AGENTS.md` says: leftovers to the backlog, this file deleted, this
 plan's line in the index (`docs/plan/README.md`) marked done, and the branch
 `xtx-win/s6-pq2_0m-kv-parked` deleted after the owner agrees. The branch
-`xtx-win/coopmat-neg-zero-parked` is deleted if S2 closed
-[`coopmat-negative-zero-product`](../backlog/coopmat-negative-zero-product.md),
-and stays, named in the entry, if the entry is still open.
+`xtx-win/coopmat-neg-zero-parked` is deleted once its probe and tests are on
+`main`, and stays until then. What S2 left open of the three questions on the
+negative-times-zero product becomes a backlog item.

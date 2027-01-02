@@ -58,7 +58,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 - [Remove the old accuracy workarounds once each kernel has its own bound](accuracy-workarounds.md)
 - [On AMD Windows the default route's float decode is over its deep bound at small chunk heights](amdwin-deep-float-decode.md)
-- [Whether to emulate the RX 7900 XTX's negative-times-zero product](coopmat-negative-zero-product.md)
 - [Qwen3's deep float run on the 9950X3D's iGPU is not confirmed](deep-igpu-float-rerun.md)
 - [What the deep-context tolerance check leaves](deep-tolerance-gaps.md)
 - [Default-on kernels that fail accuracy go default off](default-kernel-accuracy-audit.md)

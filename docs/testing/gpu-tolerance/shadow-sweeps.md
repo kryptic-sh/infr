@@ -58,7 +58,7 @@ known-defects list and follow-up kernel/emulation fixes):
      `offset = 2.0649e-3` / `bound = 5.1622e-3`, `0.35x`).
    - Root cause: on `Vulkan0`, prefill computes in `F16-operand` (RDNA3 WMMA
      coopmat, whose accumulate rounding
-     ([`coopmat-negative-zero-product`](../../backlog/coopmat-negative-zero-product.md),
+     ([pq2_0m-kv-cache](../../plan/pq2_0m-kv-cache.md) S2,
      [The RDNA3 cooperative-matrix accumulate](findings.md#the-rdna3-cooperative-matrix-accumulate))
      is modelled per kernel, not whole-model) before quantizing K/V into `q8_0`;
      1-ulp prefill perturbations flip `q8_0` KV codes that amplify at decode

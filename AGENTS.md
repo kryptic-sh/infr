@@ -551,7 +551,7 @@ files.
   coherent, and real text is no further from f32 than llama.cpp:
   [`engineering-rules.md`](docs/contributing/engineering-rules.md).
 - **Two settings that pass:** more exact if under 3% slower, else the faster.
-- **New tolerance tests use computed limits** (`emulated_only`): no new rows.
+- **Tolerance tests use computed limits** (`emulated_only`), new or touched.
 - **No backward compatibility before 1.0:** remove or rename keys, flags, env
   vars, tuning params and public APIs outright with a `Breaking` changelog
   entry. Keep unproven `exp_` kernels behind tuning params (`table.toml` never

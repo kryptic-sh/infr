@@ -22,6 +22,15 @@ invariants live in [`AGENTS.md`](../../AGENTS.md).
      rounding is acceptable. A limit is never widened to fit. A fail against the
      older fitted rows (`TABLE`, `DEEP_TABLE`) where the computed limit passes
      does not count: those rows are being replaced.
+
+     **Move the tests along with the work (owner, 2027-01-02).** A new test uses
+     computed limits, and a slice also moves the older tests of the kernels and
+     routes it changes: fitted rows, stored hashes and fixed cosine floors
+     become computed limits. Do it in a commit of its own. The new test is seen
+     to fail on a planted fault before the old one goes, and covers what that
+     one covered. Where the emulation does not reach a kernel yet, the old test
+     stays and a backlog item says what is missing.
+
   2. **Coherent:** greedy replies of the real model read well. This is needed
      but never enough: a doubled residual in every DeepSeek-V2 style model went
      unnoticed because its text read well.

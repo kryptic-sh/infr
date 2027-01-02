@@ -380,7 +380,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [BitNet's CPU test misses its bound on AVX-512](bitnet-cpu-reference-bound.md)
 - [A `bitnet-b1.58` `i2_s` model does not stream](bitnet-i2s-streaming.md)
 - [What moving the device class into the pins left](device-class-pins-left.md)
-- [Unattributed crossover figure in `docs/internals/disk-streaming.md` §1.3](disk-streaming-crossover.md)
 - [What the explicit `--ctx N` fit ladder still does not cover](explicit-ctx-ladder-gaps.md)
 - [What float dense streaming left](float-dense-streaming-left.md)
 - [Model downloads: what is unmeasured and untested](hub-download-left.md)

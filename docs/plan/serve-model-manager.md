@@ -15,7 +15,7 @@ client (T1 `b92eccbc7`, T2 `cf9f4c89d`, T3 `ce09ad5a6`), the manager in
 `infr-server` (M1 `dda0f6480`), lazy loading, parking and the model keys (M2
 `bfc2e5a9f`, `9482dbb4a`) and the per-device ledger (M3 `aa1613284`, with the
 gaps listed under "What is built"). Left: T0, the rest of M3, M4 to M6.
-Shrinking a model's share (the D slices named below) moved to
+Shrinking a model's share moved to
 [model-memory-sharing](model-memory-sharing.md). Statements marked **guess** are
 guesses; a cost marked "not measured" names the measurement that would give it.
 
@@ -129,7 +129,7 @@ code:
   pager can stop using slots (`evict` returns one to the free list) but the
   arena's memory is only freed with the pool. Nothing equivalent to
   [kv-disk-store](kv-disk-store.md) R3's shrinkable host arena exists for VRAM,
-  and no plan builds one.
+  and [model-memory-sharing](model-memory-sharing.md) builds one, per layer.
 - **Promotion back is the pager's ordinary fill.** A dense pool fills a free
   slot on a miss (`DensePagerSession::stage`), and replay returns when every
   block holds a slot (`holds_every_block`, step 3 in
@@ -175,8 +175,9 @@ needs a VRAM pool that can give slots back
 replay (the closed pager-eviction plan step 5), the weight-alias promotion
 (`pager::WeightAliases`, `VulkanBackend::promote_moe_layer`) and the pager drop
 (`retire_pager`), and a bit-identity check of paged against resident MoE. Since
-shares are the interface from M3 on, the D slices change what a model does
-inside its share, not the manager.
+shares are the interface from M3 on, S4 and S5 of
+[model-memory-sharing](model-memory-sharing.md) change what a model does inside
+its share, not the manager.
 
 ## What a transition costs
 
@@ -235,9 +236,10 @@ several streamed models therefore waits on R1 (pricing) and R3 (giving back).
 Inherited and not re-argued: the declined whole re-placement
 (`docs/internals/disk-streaming.md` §3.8) inside a running model (the manager
 parks a model whole or changes its share; it never re-places it in place), the
-"never demote" rule for experts, which holds until the D slices give demotion a
-share to answer to, [kv-disk-store](kv-disk-store.md)'s same-setup-only key, and
-the closed streaming plan item A4 (`--parallel N` under a tight host budget,
+"never demote" rule for experts, which holds until S6 of
+[model-memory-sharing](model-memory-sharing.md) gives demotion a share to answer
+to, [kv-disk-store](kv-disk-store.md)'s same-setup-only key, and the closed
+streaming plan item A4 (`--parallel N` under a tight host budget,
 [`tiered-paging-phase4-5`](../backlog/tiered-paging-phase4-5.md)) applying per
 model.
 
@@ -275,8 +277,8 @@ plan did.
 - **Batching per model:** when a model becomes resident, its queued requests run
   before the next switch, up to `serve.switch_hold_secs` while other models
   wait.
-- **Demote instead of park** (D slices): a smaller share keeps both models
-  serving, slower, with no reload stall.
+- **Demote instead of park** ([model-memory-sharing](model-memory-sharing.md)
+  S5): a smaller share keeps both models serving, slower, with no reload stall.
 - **Refuse early:** with a queue timeout set, a request that cannot be served in
   time is answered `503` with `Retry-After` instead of waiting.
 
@@ -299,7 +301,7 @@ plan did.
 
 - **Before [kv-disk-store](kv-disk-store.md):** lost. Every slot's KV and the
   prefix cache go with the backend; the next request prefills. A demoted model
-  keeps its KV: the D slices take weight slots, not KV.
+  keeps its KV: shrinking takes weights, not KV.
 - **Kept in RAM:** declined. It is [kv-disk-store](kv-disk-store.md)'s RAM block
   cache (S10) by another route, with a second format.
 - **After [kv-disk-store](kv-disk-store.md) S5 and S6:** at park, the slots'
@@ -366,17 +368,18 @@ Under the accuracy rule, every slice shows its output unchanged:
 Each ships alone, through coder then reviewer, with a test that can fail. T0
 blocks nothing.
 
-| #   | Slice                                                                                                                                                                                                                                                               | Depends on                                      | Unlocks                                                            |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------ |
-| T0  | Measure only: per forced run, backend creation, weight upload, pipeline creation (warm and cold pipeline cache) and the run itself, gate models, both GPUs; and the gate with the CPU-reference cache off, cold and warm, alternated in a quiet window on both GPUs | —                                               | reload costs for M4 and D3                                         |
-| M3  | The rest: a byte budget per device, placement sized against the share, percentage shares, the measured charge, the chosen chunk and KV formats in the recorded placement, a retry back-off and a park timeout                                                       | —                                               | co-residency that adds up; expert placement Q and D read the share |
-| M4  | Policy under contention: pins, priority, LRU, minimum residency, the batching hold, the queue timeout; the trace recorder and the thrash test                                                                                                                       | M3                                              | the policy measurement                                             |
-| M5  | Streamed models priced in the host ledger, split by recency; give back on park                                                                                                                                                                                      | M3, [kv-disk-store](kv-disk-store.md) R1 and R3 | several streamed models in one server                              |
-| M6  | KV through the disk store at park                                                                                                                                                                                                                                   | M2, [kv-disk-store](kv-disk-store.md) S5 and S6 | parked conversations survive                                       |
+| #   | Slice                                                                                                                                                                                                                                                               | Depends on                                      | Unlocks                                                                              |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------------------ |
+| T0  | Measure only: per forced run, backend creation, weight upload, pipeline creation (warm and cold pipeline cache) and the run itself, gate models, both GPUs; and the gate with the CPU-reference cache off, cold and warm, alternated in a quiet window on both GPUs | —                                               | reload costs for M4 and for shrinking                                                |
+| M3  | The rest: a byte budget per device, placement sized against the share, percentage shares, the measured charge, the chosen chunk and KV formats in the recorded placement, a retry back-off and a park timeout                                                       | —                                               | co-residency that adds up; `seam::next_promotable` and `retire_pager` read the share |
+| M4  | Policy under contention: pins, priority, LRU, minimum residency, the batching hold, the queue timeout; the trace recorder and the thrash test                                                                                                                       | M3                                              | the policy measurement                                                               |
+| M5  | Streamed models priced in the host ledger, split by recency; give back on park                                                                                                                                                                                      | M3, [kv-disk-store](kv-disk-store.md) R1 and R3 | several streamed models in one server                                                |
+| M6  | KV through the disk store at park                                                                                                                                                                                                                                   | M2, [kv-disk-store](kv-disk-store.md) S5 and S6 | parked conversations survive                                                         |
 
-Before [kv-disk-store](kv-disk-store.md) lands: T0, M3 and M4. The promotion
-policy (`seam::next_promotable`, `MoePromotion`) and the pager drop
-(`retire_pager`) are what must read the share once M3 exists.
+Before [kv-disk-store](kv-disk-store.md) lands: T0, M3 and M4, in that order,
+then S5 of [model-memory-sharing](model-memory-sharing.md). The promotion policy
+(`seam::next_promotable`, `MoePromotion`) and the pager drop (`retire_pager`)
+are what must read the share once M3 exists.
 
 ## Open decisions for the owner
 
@@ -407,7 +410,8 @@ Still open:
 - **14. Demotable models load streamed: no longer a question.** The owner chose
   another design on 2027-01-02: every resident model can shrink, without being
   loaded streamed and without a cost while it is whole. It is
-  [model-memory-sharing](model-memory-sharing.md), which replaces D1 to D4.
+  [model-memory-sharing](model-memory-sharing.md), which replaces the D slices
+  this plan had.
 
 ## Out of scope
 

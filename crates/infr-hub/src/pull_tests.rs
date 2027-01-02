@@ -2178,7 +2178,12 @@ fn finished_shard_bars_clear_so_block_stays_bounded_by_pull_jobs() {
         }
         fn flush(&self) -> std::io::Result<()> {
             let mut s = self.0.lock().unwrap();
-            let visible = s.rows.iter().filter(|r| !r.trim().is_empty()).count();
+            // A finished file's status line stays on screen above the bars; it is not a bar.
+            let visible = s
+                .rows
+                .iter()
+                .filter(|r| !r.trim().is_empty() && !r.starts_with('\u{2713}'))
+                .count();
             s.max_visible = s.max_visible.max(visible);
             s.last_visible = visible;
             Ok(())

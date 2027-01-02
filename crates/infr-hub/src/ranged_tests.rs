@@ -2,6 +2,52 @@ use super::*;
 use crate::download::Object;
 use crate::probe::{parse_content_range, parse_unsatisfied_range, probe};
 
+/// A terminal every write to fails.
+#[derive(Debug)]
+struct BrokenTerm;
+
+impl indicatif::TermLike for BrokenTerm {
+    fn width(&self) -> u16 {
+        80
+    }
+    fn move_cursor_up(&self, _n: usize) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+    fn move_cursor_down(&self, _n: usize) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+    fn move_cursor_right(&self, _n: usize) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+    fn move_cursor_left(&self, _n: usize) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+    fn write_line(&self, _s: &str) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+    fn write_str(&self, _s: &str) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+    fn clear_line(&self) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+    fn flush(&self) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+}
+
+#[test]
+fn a_restart_warning_survives_a_terminal_that_cannot_be_written() {
+    let group = MultiProgress::with_draw_target(indicatif::ProgressDrawTarget::term_like(
+        Box::new(BrokenTerm),
+    ));
+    let pb = group.add(ProgressBar::new(10));
+    pb.tick();
+    warn_restart(&group, "why");
+    // Panicked here before: the warning's own panic had poisoned the group.
+    warn_restart(&group, "why again");
+}
+
 #[test]
 fn content_range_parses_the_forms_that_matter() {
     assert_eq!(parse_content_range("bytes 0-0/1000"), Some((0, 0, 1000)));
@@ -325,7 +371,15 @@ fn a_wrong_length_partial_returns_wrong_length() {
         }
         let budget = ConnBudget::new(2);
         let mut claim = budget.claim();
-        match run(&obj, &tmp, Some(plan), &probe, &mut claim, &pb) {
+        match run(
+            &obj,
+            &tmp,
+            Some(plan),
+            &probe,
+            &mut claim,
+            &pb,
+            &MultiProgress::new(),
+        ) {
             Err(RangedError::WrongLength(_)) => {}
             Ok(()) => panic!("{case}: expected WrongLength, got Ok"),
             Err(RangedError::Changed(why)) => {

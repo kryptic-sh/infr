@@ -29,6 +29,7 @@ use crate::parts::{self, Plan};
 use crate::probe::{Probe, parse_content_range};
 use indicatif::{MultiProgress, ProgressBar};
 use infr_core::error::Error;
+use infr_core::progress;
 use infr_core::shutdown::shutdown_requested;
 use infr_plat::fileio::write_all_at;
 use reqwest::StatusCode;
@@ -77,6 +78,7 @@ pub fn run(
     probe: &Probe,
     claim: &mut Claim<'_>,
     pb: &ProgressBar,
+    group: &MultiProgress,
 ) -> std::result::Result<(), RangedError> {
     let label = obj.label;
     if obj.oid.is_none() && probe.validator.is_none() {
@@ -145,8 +147,9 @@ pub fn run(
         stop: AtomicBool::new(false),
         err: Mutex::new(None),
         pb,
+        group,
     };
-    pb.suspend(|| {
+    progress::above_bars(group, || {
         debug!(
             "{label}: {} of {} chunks left, {conns} connection(s)",
             job.plan.lock().expect(PLAN_LOCK).remaining(),
@@ -158,7 +161,7 @@ pub fn run(
     std::thread::scope(|scope| {
         for permit in permits {
             if let Err(e) = spawn_worker(scope, job, budget, permit) {
-                job.pb.suspend(|| {
+                progress::above_bars(job.group, || {
                     warn!("{label}: could not spawn chunk worker ({e}); continuing with fewer")
                 });
                 break;
@@ -282,6 +285,8 @@ struct Job<'a> {
     stop: AtomicBool,
     err: Mutex<Option<RangedError>>,
     pb: &'a ProgressBar,
+    /// The group `pb` draws in.
+    group: &'a MultiProgress,
 }
 
 impl Job<'_> {
@@ -329,8 +334,9 @@ fn grow<'s>(scope: &'s std::thread::Scope<'s, '_>, job: &'s Job<'s>, budget: &'s
         && let Some(permit) = budget.try_grow()
         && let Err(e) = spawn_worker(scope, job, budget, permit)
     {
-        job.pb
-            .suspend(|| debug!("{}: could not grow chunk workers ({e})", job.label));
+        progress::above_bars(job.group, || {
+            debug!("{}: could not grow chunk workers ({e})", job.label)
+        });
     }
 }
 
@@ -455,7 +461,7 @@ fn fetch_chunk<'s>(
                 {
                     return Err(RangedError::Fatal(Error::Other(why)));
                 }
-                job.pb.suspend(|| {
+                progress::above_bars(job.group, || {
                     warn!(
                         "{why}; retrying (attempt {} of {CHUNK_ATTEMPTS})",
                         attempt + 1
@@ -691,7 +697,7 @@ fn read_cell(
 /// and the reason it happened is the difference between "the repo was updated" and "something is
 /// wrong with this mirror".
 pub fn warn_restart(progress: &MultiProgress, why: &str) {
-    progress.suspend(|| warn!("{why}"));
+    progress::above_bars(progress, || warn!("{why}"));
 }
 
 #[cfg(test)]

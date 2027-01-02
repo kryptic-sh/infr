@@ -4,6 +4,10 @@
 //! Every display lives on one [`Screen`], so [`hand_over_terminal`] can keep all of them off the
 //! terminal while a child process owns it.
 //!
+//! Nothing here, and no caller, may use `indicatif`'s `suspend` (on a group or a bar): it unwraps
+//! its terminal writes under the group's lock, so one failed write panics and poisons every later
+//! display. Use [`status_line`] or [`above_bars`].
+//!
 //! Layout is a single auto-width line: details on the left/right, the bar fills the middle:
 //! ```text
 //! label   92% [█████████████████████████▓░░] 37/40 layers (3s)
@@ -152,12 +156,16 @@ impl Screen {
 
     /// [`status_line`] into `out`.
     fn write_status(&self, group: &MultiProgress, msg: &str, out: &mut dyn Write) {
-        group.suspend(|| {
-            if !self.is_handed_over() {
-                // Nothing can act on a status line that cannot be written.
-                let _ = writeln!(out, "{msg}");
-            }
-        });
+        if self.is_handed_over() {
+            return;
+        }
+        // Nothing can act on a status line that cannot be written. `println` draws nothing on a
+        // hidden group, so a piped run gets the line from `out`.
+        if group.is_hidden() {
+            let _ = writeln!(out, "{msg}");
+        } else {
+            let _ = group.println(msg);
+        }
     }
 }
 
@@ -282,10 +290,19 @@ pub fn spinner_in(group: &MultiProgress, label: &str) -> ProgressBar {
     pb
 }
 
-/// Print one clean human-facing status line to stderr, suspended cleanly around any active bars in
-/// `group` and always terminated with a newline. Dropped while the terminal is handed over.
+/// Print one clean human-facing status line on its own row, above any active bars in `group`:
+/// through the group where it draws, else to stderr. Dropped while the terminal is handed over.
 pub fn status_line(group: &MultiProgress, msg: &str) {
     screen().write_status(group, msg, &mut std::io::stderr());
+}
+
+/// Run `write`, which prints to stderr by its own means (a `tracing` event), with `group`'s bars
+/// cleared off the terminal. Each bar comes back at its next update; one that updates while
+/// `write` runs can share its line.
+pub fn above_bars(group: &MultiProgress, write: impl FnOnce()) {
+    // A terminal that cannot be cleared is not a reason to lose what is to be written.
+    let _ = group.clear();
+    write();
 }
 
 /// Shorten `label` in the middle with `…` when it exceeds `max_chars` so transient progress bars
@@ -567,6 +584,83 @@ mod tests {
         drop(held);
         screen.write_status(&group, "after", &mut out);
         assert_eq!(out, b"after\n");
+    }
+
+    /// A terminal every write to fails, as a closed or full one does.
+    #[derive(Debug)]
+    struct BrokenTerm;
+
+    fn broken() -> std::io::Result<()> {
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+
+    impl TermLike for BrokenTerm {
+        fn width(&self) -> u16 {
+            80
+        }
+        fn move_cursor_up(&self, _n: usize) -> std::io::Result<()> {
+            broken()
+        }
+        fn move_cursor_down(&self, _n: usize) -> std::io::Result<()> {
+            broken()
+        }
+        fn move_cursor_right(&self, _n: usize) -> std::io::Result<()> {
+            broken()
+        }
+        fn move_cursor_left(&self, _n: usize) -> std::io::Result<()> {
+            broken()
+        }
+        fn write_line(&self, _s: &str) -> std::io::Result<()> {
+            broken()
+        }
+        fn write_str(&self, _s: &str) -> std::io::Result<()> {
+            broken()
+        }
+        fn clear_line(&self) -> std::io::Result<()> {
+            broken()
+        }
+        fn flush(&self) -> std::io::Result<()> {
+            broken()
+        }
+    }
+
+    /// A terminal that cannot be written to fails no caller and poisons nothing: the next line,
+    /// bar and hand-over work as on any other.
+    #[test]
+    fn a_failed_terminal_write_poisons_nothing() {
+        let screen = Screen::new(|| ProgressDrawTarget::term_like(Box::new(BrokenTerm)));
+        let group = screen.0.bars.clone();
+        let pb = screen.bar(Some(10), "first", Unit::Bytes);
+        pb.tick();
+
+        screen.write_status(&group, "a line", &mut Vec::new());
+        let mut wrote = false;
+        above_bars(&group, || wrote = true);
+        assert!(wrote);
+
+        screen.bar(Some(10), "second", Unit::Bytes).tick();
+        drop(screen.hand_over());
+        pb.finish_and_clear();
+        group.remove(&pb);
+        screen.write_status(&group, "another line", &mut Vec::new());
+    }
+
+    /// A status line on a terminal that draws bars goes to that terminal, above them.
+    #[test]
+    fn a_status_line_goes_above_the_bars() {
+        let term = FakeTerm::default();
+        let screen = screen_on(&term);
+        let group = screen.0.bars.clone();
+        let pb = screen.bar(Some(10), "weights", Unit::Bytes);
+        pb.tick();
+        let before = term.text().len();
+        let mut out = Vec::new();
+        screen.write_status(&group, "done", &mut out);
+        let drawn = term.text()[before..].to_owned();
+        let line = drawn.find("done").expect("the line is drawn");
+        let bar = drawn.find("weights").expect("the bar is redrawn");
+        assert!(line < bar, "{drawn:?}");
+        assert!(out.is_empty());
     }
 
     /// Byte sizes format cleanly across IEC units without reporting small files as `0 MiB`.

@@ -8,6 +8,7 @@ use crate::http::{Claim, ConnBudget, Permit};
 use crate::snapshot::{check_relative, link_into_snapshot, links_a_blob, write_text_atomic};
 use indicatif::MultiProgress;
 use infr_core::error::{Error, Result};
+use infr_core::progress;
 use infr_core::shutdown::shutdown_requested;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::{
@@ -233,7 +234,7 @@ pub fn fetch_all(
             {
                 Ok(h) => handles.push(h),
                 Err(e) => {
-                    progress.suspend(|| {
+                    progress::above_bars(progress, || {
                         warn!(
                             "hf:{repo}: could not spawn download worker ({e}); continuing with \
                              fewer"

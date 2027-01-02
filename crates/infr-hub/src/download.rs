@@ -391,7 +391,15 @@ fn fetch_ranged(
     let mut existing = existing;
     let mut restarted = false;
     loop {
-        match ranged::run(obj, ranged_tmp, existing.take(), &probe, &mut claim, &pb) {
+        match ranged::run(
+            obj,
+            ranged_tmp,
+            existing.take(),
+            &probe,
+            &mut claim,
+            &pb,
+            progress,
+        ) {
             Ok(()) => return Ok(Some((ranged_tmp.to_path_buf(), pb))),
             // The object is not the one the partial belongs to — the case that must never become
             // "continue anyway". Throw those bytes away and try once from nothing.
@@ -558,7 +566,7 @@ fn fetch_stream(
         match response_validator(resp.headers()) {
             Some(v) => {
                 if let Err(e) = fs::write(meta, v) {
-                    progress.suspend(|| {
+                    progress::above_bars(progress, || {
                         warn!(
                             "{label}: could not save the resume validator ({e}); an interrupted \
                              download will restart from zero unless the file has a sha256"

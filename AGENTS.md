@@ -548,11 +548,10 @@ files.
 ### What to work on
 
 - **Priority:** blockers, accuracy defects, new model families, speed gaps,
-  cleanup; accuracy and depth come first. Details:
+  cleanup; accuracy and depth first:
   [`engineering-rules.md`](docs/contributing/engineering-rules.md).
 - **Two correct settings:** the more exact one wins if it costs under 3% speed.
-- **New tolerance tests use computed limits** (`emulated_only: true`), never a
-  new `TABLE` or `DEEP_TABLE` row.
+- **New tolerance tests use computed limits** (`emulated_only`): no new rows.
 - **No backward compatibility before 1.0:** remove or rename keys, flags, env
   vars, tuning params and public APIs outright with a `Breaking` changelog
   entry. Keep unproven `exp_` kernels behind tuning params (`table.toml` never

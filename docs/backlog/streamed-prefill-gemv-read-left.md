@@ -13,8 +13,6 @@
   and `sg`: `Recorder::linear_native_rm_v2_at` builds the others with
   `VulkanBackend::kernel`, which pins no subgroup size. Pinning one changes the
   size they run at on AMD, so it needs a decode measurement first.
-- **`native_gemm_mmq_nvfp4.comp`'s `ue4m3` uses `exp2()`**, which GLSL does not
-  require to be exact.
 - **Tests that cover no production code:**
   `deltanet_shared_capacity_boundaries`, the `routing_rejects_*` tests and most
   of `integrated_routing_and_bank_layout` in `tests/gemm_bench.rs`;

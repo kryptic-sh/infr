@@ -14,9 +14,10 @@ the test suite.
 client (T1 `b92eccbc7`, T2 `cf9f4c89d`, T3 `ce09ad5a6`), the manager in
 `infr-server` (M1 `dda0f6480`), lazy loading, parking and the model keys (M2
 `bfc2e5a9f`, `9482dbb4a`) and the per-device ledger (M3 `aa1613284`, with the
-gaps listed under "What is built"). Left: T0, the rest of M3, M4 to M6, D1 to
-D4. Statements marked **guess** are guesses; a cost marked "not measured" names
-the measurement that would give it.
+gaps listed under "What is built"). Left: T0, the rest of M3, M4 to M6.
+Shrinking a model's share (the D slices named below) moved to
+[shared-device-memory](shared-device-memory.md). Statements marked **guess** are
+guesses; a cost marked "not measured" names the measurement that would give it.
 
 The expert-placement recovery plan is closed and its file deleted: the shipped
 code is `settle_vram_reading`, `pager::WeightAliases` and
@@ -364,17 +365,13 @@ Under the accuracy rule, every slice shows its output unchanged:
 Each ships alone, through coder then reviewer, with a test that can fail. T0
 blocks nothing.
 
-| #   | Slice                                                                                                                                                                                                                                                               | Depends on                                                                                                                                                                                                               | Unlocks                                                            |
-| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------ |
-| T0  | Measure only: per forced run, backend creation, weight upload, pipeline creation (warm and cold pipeline cache) and the run itself, gate models, both GPUs; and the gate with the CPU-reference cache off, cold and warm, alternated in a quiet window on both GPUs | —                                                                                                                                                                                                                        | reload costs for M4 and D3                                         |
-| M3  | The rest: a byte budget per device, placement sized against the share, percentage shares, the measured charge, the chosen chunk and KV formats in the recorded placement, a retry back-off and a park timeout                                                       | —                                                                                                                                                                                                                        | co-residency that adds up; expert placement Q and D read the share |
-| M4  | Policy under contention: pins, priority, LRU, minimum residency, the batching hold, the queue timeout; the trace recorder and the thrash test                                                                                                                       | M3                                                                                                                                                                                                                       | the policy measurement                                             |
-| M5  | Streamed models priced in the host ledger, split by recency; give back on park                                                                                                                                                                                      | M3, [kv-disk-store](kv-disk-store.md) R1 and R3                                                                                                                                                                          | several streamed models in one server                              |
-| M6  | KV through the disk store at park                                                                                                                                                                                                                                   | M2, [kv-disk-store](kv-disk-store.md) S5 and S6                                                                                                                                                                          | parked conversations survive                                       |
-| D1  | Load a demotable dense model streamed with a slot for every block, its chunk pinned to the resident one; bit identity against resident and decode within the figures of `docs/internals/disk-streaming.md` §9                                                       | M3, [`float-dense-streaming-left`](../backlog/float-dense-streaming-left.md) (the fusion for the last percent)                                                                                                           | the top rung of the ladder                                         |
-| D2  | VRAM pools that give slots back and take more: a pool's arena in several BDA buffers, a buffer freed once its slots are evicted, a buffer added to grow; the placement epoch moves on both                                                                          | D1                                                                                                                                                                                                                       | shares that shrink and grow; also the bigger-arena fallback        |
-| D3  | The manager lowers and raises shares: demote by D2, the host tier takes the blocks, promotion by the pager's fill; the policy chooses demote or park from T0's reload costs and M4's trace; `/status` gains `streamed_slots` (held of total) for a demoted model    | D2, M4, M5; the closed streaming plan item A1 for models beyond llama-shaped projections                                                                                                                                 | partial demotion for dense models                                  |
-| D4  | The same for MoE expert pools                                                                                                                                                                                                                                       | D3, the closed pager-eviction plan step 5 (paged replay), the weight-alias promotion (`pager::WeightAliases`, `VulkanBackend::promote_moe_layer`) and `retire_pager`, a bit-identity check of paged against resident MoE | partial demotion for MoE models                                    |
+| #   | Slice                                                                                                                                                                                                                                                               | Depends on                                      | Unlocks                                                            |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------ |
+| T0  | Measure only: per forced run, backend creation, weight upload, pipeline creation (warm and cold pipeline cache) and the run itself, gate models, both GPUs; and the gate with the CPU-reference cache off, cold and warm, alternated in a quiet window on both GPUs | —                                               | reload costs for M4 and D3                                         |
+| M3  | The rest: a byte budget per device, placement sized against the share, percentage shares, the measured charge, the chosen chunk and KV formats in the recorded placement, a retry back-off and a park timeout                                                       | —                                               | co-residency that adds up; expert placement Q and D read the share |
+| M4  | Policy under contention: pins, priority, LRU, minimum residency, the batching hold, the queue timeout; the trace recorder and the thrash test                                                                                                                       | M3                                              | the policy measurement                                             |
+| M5  | Streamed models priced in the host ledger, split by recency; give back on park                                                                                                                                                                                      | M3, [kv-disk-store](kv-disk-store.md) R1 and R3 | several streamed models in one server                              |
+| M6  | KV through the disk store at park                                                                                                                                                                                                                                   | M2, [kv-disk-store](kv-disk-store.md) S5 and S6 | parked conversations survive                                       |
 
 Before [kv-disk-store](kv-disk-store.md) lands: T0, M3, M4, D1 and D2. The
 promotion policy (`seam::next_promotable`, `MoePromotion`) and the pager drop
@@ -406,12 +403,10 @@ Still open:
   [kv-disk-store](kv-disk-store.md)'s ledger, only if decision 4 builds one:
   below the weights' host tier (it saves one reload per wake, a per-burst value)
   and above cached KV blocks, recommended, or below them.
-- **14. Demotable models load streamed.** Under the D slices a model that may be
-  demoted loads streamed from the start (within 2% of resident decode on the
-  figures in `docs/internals/disk-streaming.md` §9, bit-identical at the same
-  chunk), or loads resident and is parked whole when its share must shrink.
-  Recommend streamed only for models with a `min_vram` set, so nothing changes
-  for the rest.
+- **14. Demotable models load streamed: no longer a question.** The owner chose
+  another design on 2027-01-02: every resident model can shrink, without being
+  loaded streamed and without a cost while it is whole. It is
+  [shared-device-memory](shared-device-memory.md), which replaces D1 to D4.
 
 ## Out of scope
 
@@ -420,7 +415,8 @@ Still open:
 - Multi-GPU splits of one model (pipeline, tensor and expert parallel) under the
   manager: they bypass the tiers too (the closed streaming plan item A5); a
   declared model that asks for one is refused by name.
-- One backend, pager or allocator shared by several models.
+- One backend, pager or allocator shared by several models:
+  [shared-device-memory](shared-device-memory.md).
 - Moving a resident model between devices without a park.
 - Adding models at run time; the set is declared
   ([`serve-model-hot-reload`](../backlog/serve-model-hot-reload.md)).

@@ -8,6 +8,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **A chat completion tool is checked more strictly:** one without
+  `type: "function"`, with a `description` that is neither a string nor `null`,
+  or with a `defer_loading` that is not a boolean now answers `400` naming
+  `tools`.
 - **`infr bench` on a DiffusionGemma model given none of `-p`, `-n` and `-d` no
   longer times a 512-token prefill.** It runs three fixed chat prompts through
   the model's chat template (a coding task as the main figure, a short question
@@ -138,6 +142,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`infr serve` and `infr multi` listen on a Unix socket with
+  `--addr unix:/absolute/path`** (Linux and macOS). Only your user can open it,
+  and it is removed on exit; a `<path>.lock` file beside it stays.
+- **`infr bench` times embedding-only models:** `-p N` reports prompt tokens and
+  embeddings per second. `-p` has to fit the model's context.
 - **Long chats read faster on Metal:** wide prefill deep in a context takes
   cooperative flash attention over 256 KV positions per step instead of 64
   (`attnflash2_c256_f16kv_hd64` and `_hd128`; launches of at least 256 rows on
@@ -1218,6 +1227,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Chat templates get each tool as llama-server rebuilds it** (`name`,
+  `description`, `parameters`; a `null` description reads as empty), so prompts
+  match its prompts where a request had other keys or another key order. An
+  empty `tools` array reaches the template as no tools.
+- **`infr compare` refuses an embedding model by name.**
 - **Metal K-quant prefill decodes blocks with aligned `uint4` loads and `uchar4`
   unpacking** (`decode16_q4k`, `decode16_q5k`, `DEC16_Q6K` in
   `linear_decode.metal`), with the same bits as before. On an M3 Pro, `pp512`
@@ -1645,6 +1659,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **A terminal or stderr that cannot be written no longer panics or aborts
+  infr:** progress displays carry on, and commands keep their exit status.
+- **Replayed tool-call arguments that are not JSON are refused with `400`**
+  where the chat template takes an object. A JSON string is not mistaken for
+  one, and an empty string reads as `{}`.
 - **`infr serve` and `infr multi` start embedding-only models on Vulkan**
   (`gemma-embedding`, `gemma-embedding2`, `llama-embed`, `nomic-bert`,
   `modern-bert`, `jina-bert`) instead of exiting with "embedding-only encoder

@@ -30,7 +30,8 @@ starts the process again; without it the server stays down. The default, `0`,
 never exits for idle. Every request counts as activity, `/health`, `/metrics`
 and `/status` included, so a probe that comes more often than the interval keeps
 the server up. Once the server has decided to stop, a new request that still
-reaches it is answered `503`.
+reaches it is answered `503`. `infr launch` ignores the key: its server runs for
+as long as the harness does.
 
 ### Multi-model serving (`infr serve A B` and `[serve.models.<id>]`)
 

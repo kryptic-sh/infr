@@ -603,6 +603,70 @@ fn a_missing_harness_binary_stops_the_server_and_names_the_fix() {
     }
 }
 
+/// A generator no request ever reaches.
+struct NeverAsked;
+impl infr_server::ChatGenerator for NeverAsked {
+    fn status(&self) -> infr_server::GeneratorStatus {
+        infr_server::GeneratorStatus {
+            backend: "cpu",
+            device: None,
+            ctx_per_slot: None,
+            memory: None,
+        }
+    }
+
+    fn vocab_size(&self) -> usize {
+        1
+    }
+
+    fn chat(
+        &self,
+        _messages: &[infr_chat::ChatMessage],
+        _tools: Option<&serde_json::Value>,
+        _tool_choice: Option<&infr_chat::ToolChoice>,
+        _params: &infr_server::GenParams,
+        _cancel: &Arc<AtomicBool>,
+        _on_delta: &mut dyn FnMut(infr_chat::Delta),
+    ) -> anyhow::Result<infr_server::ChatOutcome> {
+        anyhow::bail!("never asked")
+    }
+}
+
+/// A harness that waits for its user sends nothing, for longer than any idle interval.
+#[test]
+fn the_launch_server_does_not_exit_for_idle() {
+    let mut cfg = Config::default();
+    cfg.serve.idle_exit_secs = 1;
+    let rt = tokio::runtime::Runtime::new().expect("a runtime");
+    let listener = rt
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .expect("a loopback listener");
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let mut server = rt.spawn(serve_harness(
+        Arc::new(NeverAsked),
+        "m".into(),
+        listener,
+        1,
+        cfg,
+        async move {
+            let _ = stop_rx.await;
+        },
+    ));
+    rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(3), &mut server)
+            .await
+            .expect_err("the server exited while the harness was still there");
+        stop_tx
+            .send(())
+            .expect("the server is listening for the stop");
+        tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .expect("the server did not stop")
+            .expect("join")
+            .expect("serve");
+    });
+}
+
 fn env_map(env: &[(&'static str, OsString)]) -> HashMap<&'static str, String> {
     env.iter()
         .map(|(k, v)| (*k, v.to_str().expect("UTF-8 env value").to_string()))

@@ -71,6 +71,22 @@ fn exit_code(status: ExitStatus) -> i32 {
     }
 }
 
+/// Serve the harness until `stop`. `serve.idle_exit_secs` does not apply: an idle exit would take
+/// the server from under a harness that is only waiting for its user.
+async fn serve_harness(
+    generator: Arc<dyn infr_server::ChatGenerator>,
+    model_id: String,
+    listener: tokio::net::TcpListener,
+    n_slots: usize,
+    mut cfg: Config,
+    stop: impl std::future::Future<Output = ()> + Send + 'static,
+) -> anyhow::Result<()> {
+    cfg.serve.idle_exit_secs = 0;
+    let cfg = Arc::new(cfg);
+    infr_server::serve_listener_with_shutdown(generator, model_id, listener, n_slots, cfg, stop)
+        .await
+}
+
 /// Wait for `child` to exit. Once the process has been signalled, give the child a short grace to
 /// leave on its own and then end it, so Ctrl-C or a kill of `infr launch` never leaves the harness
 /// running behind the exiting wrapper.
@@ -206,12 +222,12 @@ pub fn cmd_launch(
         n_slots,
         ..
     } = ready;
-    let server = rt.spawn(infr_server::serve_listener_with_shutdown(
+    let server = rt.spawn(serve_harness(
         generator,
         model_id.clone(),
         listener,
         n_slots,
-        cfg.clone(),
+        Config::clone(cfg),
         stop,
     ));
     tracing::info!(

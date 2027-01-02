@@ -95,7 +95,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Qwen3-0.6B's `gpu-float-ub32` prefill is 3% over its bound on the RX 7900 XTX](qwen3-ub32-prefill-rdna3.md)
 - [Int8 phases mix F32 and Int8 where `gemv.kq_warp` is on](qwen35-mixed-decode.md)
 - [RADV's `packHalf2x16` truncates instead of rounding to nearest even](radv-packhalf2x16-truncates.md)
-- [Mixed prefill phases block switching the AMD RADV cards to the new gate](rdna-mixed-phase-switch.md)
 - [Where the fitted RDNA3 coopmat accumulate is untested](rdna3-coopmat-accumulate-untested.md)
 - [RDNA4's cooperative-matrix accumulate: what is unmodelled and the speed to win back](rdna4-coopmat-accumulate.md)
 - [Bonsai-1.7B `Q1_0` is over its `Float` row on the RX 9060 XT under RADV](rdna4-q1-float-row.md)

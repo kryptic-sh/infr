@@ -103,14 +103,70 @@ fail); the CPU cost of a reference run per precision profile.
 
 ## Slices left
 
-| #   | Slice                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Verified by                                                                                                                                                                                                                                  |
-| --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| S7  | The RX 7900 XTX under AMD Windows has had no shadow run; the entries other runs still need are in [`shadow-gate-findings`](../backlog/shadow-gate-findings.md)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | 0 unexpected and 0 stale lines, or entries that name their item                                                                                                                                                                              |
-| S9  | Switch over, card by card or case by case: on a switched card or case only the new gate binds, and `TABLE` and `DEEP_TABLE` do not (owner, 2026-12-22). A case switched on its own names its runs itself, without `TABLE` rows. A mixed phase passes inside the strictest bound among its types ([`rdna-mixed-phase-switch`](../backlog/rdna-mixed-phase-switch.md)). A phase the new gate cannot score there fails unless a known-defect entry names it; it never falls back to the old rows. A run in which no prompt was scored fails even when known defects account for every refusal, so EXL3's graph mismatch is fixed before the first card is switched. The greedy token check stays binding on every card, unless it is ever proven redundant (owner, 2026-12-22). Once every card is switched, both tables go; a model registry replaces "which rows exist"; docs rewritten; planted bugs re-run on each device and still red | the full gate, every planted bug red on every device                                                                                                                                                                                         |
-| S10 | Remove the old accuracy workarounds (owner's direction, 2026-12-09; the list, the rule and what each still owes are [`accuracy-workarounds`](../backlog/accuracy-workarounds.md)). The compensated sum and split-K reduce of the fp32 K-quant GEMM are gone (`docs/testing/gpu-tolerance/findings.md`, "The fp32 K-quant prefill GEMM in the float runs"); that reopens gemma-3's `FloatNoCoopmat` `TABLE` row with `gemm.kq_fma` on, until S9 retires the table                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | per workaround: its case (or S7) passing without it; where removal changes a declared data type, the f32-anchored offset within its budget or today's row on the model that motivated it; an A/B under `gatr perf` at shallow and deep cells |
+| #   | Slice                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | Verified by                                                                                                                                                                                                                                  |
+| --- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| S7  | The RX 7900 XTX under AMD Windows has had no shadow run; the entries other runs still need are in [`shadow-gate-findings`](../backlog/shadow-gate-findings.md)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | 0 unexpected and 0 stale lines, or entries that name their item                                                                                                                                                                              |
+| S9  | Switch over, card by card or case by case: on a switched card or case only the new gate binds, and `TABLE` and `DEEP_TABLE` do not (owner, 2026-12-22). A case switched on its own names its runs itself, without `TABLE` rows. A mixed phase passes inside the strictest bound among its types (owner, 2026-12-22; see below). A phase the new gate cannot score there fails unless a known-defect entry names it; it never falls back to the old rows. A run in which no prompt was scored fails even when known defects account for every refusal, so EXL3's graph mismatch is fixed before the first card is switched. The greedy token check stays binding on every card, unless it is ever proven redundant (owner, 2026-12-22). Once every card is switched, both tables go; a model registry replaces "which rows exist"; docs rewritten; planted bugs re-run on each device and still red | the full gate, every planted bug red on every device                                                                                                                                                                                         |
+| S10 | Remove the old accuracy workarounds (owner's direction, 2026-12-09; the list, the rule and what each still owes are [`accuracy-workarounds`](../backlog/accuracy-workarounds.md)). The compensated sum and split-K reduce of the fp32 K-quant GEMM are gone (`docs/testing/gpu-tolerance/findings.md`, "The fp32 K-quant prefill GEMM in the float runs"); that reopens gemma-3's `FloatNoCoopmat` `TABLE` row with `gemm.kq_fma` on, until S9 retires the table                                                                                                                                                                                                                                                                                                                                                                                                                                   | per workaround: its case (or S7) passing without it; where removal changes a declared data type, the f32-anchored offset within its budget or today's row on the model that motivated it; an A/B under `gatr perf` at shallow and deep cells |
 
-S9 is built on the branch `rdna4-linux/gate-switch` (a list of switched cards,
-empty, and the rule for mixed phases), which is not on `main`.
+### S9, built and left
+
+It is built on the branch `rdna4-linux/gate-switch` (a list of switched cards,
+empty, and the rule for mixed phases), which is not on `main`. On `main` the
+shadow gate still reports "mixed Linear data types", which fails once a card is
+in `SWITCHED_DEVICES`. Until then `scripts/score-gate-log.py` scores a saved
+gate log by the rule (`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "In
+the gate"). Under the rule the mix is still printed.
+
+**When it is on `main`:** rerun both RDNA cards below, enter what still fails as
+a known defect or fix it, and score Gemma-3 and the MoE models on the XTX, which
+the first run left out. ERNIE's int8 decode, over its bound in that run, is
+inside it with the GPU's sum order emulated (same doc, "What computing the int8
+Linears in the GPU's order moved"). The cells seen with a mix:
+
+- **RX 7900 XTX** (`d74f845f`, Mesa 26.3.2), prefill, F16-operand GEMMs beside
+  F32 or Int8 tails: Qwen3-0.6B, ERNIE-0.3B Q4 and Ternary-Bonsai-2-2B `Q2_0`
+  and `PQ2_0` (`gpu`, `gpu-ub32`; all but ERNIE also `gpu-float-ub32`),
+  Ternary-Bonsai-2-2B `PTQ1_0` (`gpu-ub32`), Qwen3-1.7B (`gpu-float-ub32`), LFM3
+  and Qwen3.5-0.8B (every int8 and float configuration with coopmat, on every
+  prompt).
+- **RX 7900 XTX, the Bonsai `Int8` rows' runs** (2026-12-27, Mesa 26.3.3),
+  prefill: Bonsai-1.7B `Q1_0` `gpu-float` and `gpu-float-ub32` on all three
+  prompts, and Ternary-Bonsai-2-2B `PTQ1_0` `gpu` 0, `gpu-ub32` 0 and 1, and
+  `gpu-float-ub32` 1. `Q1_0`'s int8 configurations log `F32` beside `Int8` there
+  and on the Ryzen 9950X3D's integrated GPU.
+- **RX 9060 XT** (2026-12-24, `70cb7b8e`, Mesa 26.3.1), by prompt, without the
+  cells that match a mixed-phase entry (the 2026-12-12 sweep's are in the same
+  doc, "Mixed phases, by model"). Prefill:
+  - ERNIE-0.3B Q4: `gpu` 0; `gpu-ub32` 0 and 1.
+  - Qwen3-0.6B: `gpu` 0; `gpu-ub32` 0 and 1; `gpu-float-ub32` 1.
+  - LFM3 Q4: `gpu-ub32` 0.
+  - Qwen3-1.7B: `gpu-ub32` 1; `gpu-float-ub32` 1.
+  - Ternary-Bonsai-2-2B `Q2_0` and `PQ2_0`: `gpu` 0; `gpu-ub32` 0 and 1;
+    `gpu-float-ub32` 1. `PTQ1_0`: `gpu-ub32` 1.
+  - Qwen3.5-0.8B: every int8 and float configuration, on every prompt; also its
+    decode under `gpu` and `gpu-ub32`.
+
+**What is expected to fail the rule on the RX 9060 XT:**
+
+- LFM3 Q4 `gpu` 0 prefill, which has the entry
+  `lfm3-q4-gpu-prefill-mixed-f16-int8-rdna4`: it is outside the F16-operand
+  floor, and the F16-operand offsets of the same prompt's `gpu-float` prefill
+  (KL max 3.2809e-6, mean 1.3930e-6, 2026-12-26) are small enough that the
+  computed bound stays at the floor.
+- From a gate log of 2026-12-26 (without ERNIE, Qwen3-1.7B, Qwen3.5-0.8B and the
+  deep gates): gemma-3-1b's first tokens on the 12-token prompt
+  ([`short-prompt-int8-accuracy`](../backlog/short-prompt-int8-accuracy.md)),
+  and Ternary-Bonsai-2-2B `Q2_0` and `PQ2_0` on theirs, whose KL mean is 1.1
+  times the limit in the first tokens (1.61e-4 against 1.47e-4) and in the
+  prefill (7.46e-5 against 7.04e-5).
+
+**To check when the branch is finished:** is a known-defect entry for one card
+still applied to every card of its class? `d3cf69be2` ("scope known defects by
+device id", on the branch `intel/exl3-emulated-graph`) has two tests for it that
+are neither on `main` nor on that branch,
+`an_unknown_device_fact_matches_no_scope_that_names_one` and
+`the_narrowed_entries_leave_other_cards_in_the_bucket_alone`.
 
 Work that measures against tolerance and lands before S9 is judged by the shadow
 gate as well as today's rows.

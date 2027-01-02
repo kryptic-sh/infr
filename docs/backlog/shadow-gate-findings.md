@@ -17,8 +17,8 @@ Owed:
 - **The RX 7900 XTX under AMD Windows** has had no shadow run.
 - **What the RX 9060 XT (RADV) gate run of 2026-12-24 (`70cb7b8e`) left open.**
   Its `UNEXPECTED` lines: mixed phases
-  ([`rdna-mixed-phase-switch`](rdna-mixed-phase-switch.md)), and Gemma-3 `gpu`
-  and `gpu-ub32` prompt 0 first-position `kl_max` and `kl_mean` over their
+  ([tolerance-by-data-type](../plan/tolerance-by-data-type.md) S9), and Gemma-3
+  `gpu` and `gpu-ub32` prompt 0 first-position `kl_max` and `kl_mean` over their
   bounds.
 - **Intel Arc A750 (Mesa 26.3.3 ANV) ERNIE-Q4 `gpu` prompt 1 decode under
   `attn_decode.g4_rowsplit` (2026-12-28).** Enabling row-split 4-head decode on

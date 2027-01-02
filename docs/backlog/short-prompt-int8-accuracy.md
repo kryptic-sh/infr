@@ -9,7 +9,7 @@ the gate's 12-token prompt are 2.23e-2 (KL max) from the emulated int8
 reference, against a computed limit of 6.36e-3
 ([tolerance-by-data-type](../plan/tolerance-by-data-type.md) S9, the strictest
 bound of a mixed phase). It is one of the two causes that keep the card off the
-new gate ([`rdna-mixed-phase-switch`](rdna-mixed-phase-switch.md)).
+new gate (the same plan, "S9, built and left").
 
 The int8 multi-row GEMV (`native_mmv_mrow_*`, prefills of 2 to 16 rows) carries
 it. Its size floor `mmv_mrow.min_elems` is 0 by default, on every card. Distance

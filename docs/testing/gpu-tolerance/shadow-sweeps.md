@@ -446,7 +446,7 @@ RADV, phases still mix data types in many cells: prefill under `gpu` as well as
 under the `ub32` and float configurations, and decode too (Qwen3.5 `gpu` and
 `gpu-ub32` among them). Some cells match a mixed-phase entry and the others are
 logged as `UNEXPECTED`, which is advisory under the default gate mode
-([`rdna-mixed-phase-switch`](../../backlog/rdna-mixed-phase-switch.md)). LFM3 Q4
+([tolerance-by-data-type](../../plan/tolerance-by-data-type.md) S9). LFM3 Q4
 `gpu` prompt 0 prefill mixes F16-operand
 (`native_gemm_warp_q6k_n128_ag_bm16_fa`) and Int8/b32
 (`native_mmv_mrow_q4k_m16_packed_meta`, `native_mmv_mrow_q6k_m16`) on the RX

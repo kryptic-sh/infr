@@ -280,8 +280,9 @@ on 2026-12-26, or on the date an entry gives.
   [other discrete cards are untimed](../backlog/xe1-discrete-rows-untimed.md)).
 - **Width the driver picks** (#184). An array of one slot per subgroup sized for
   16 lanes overflows at 8. Size by the smallest width or pin it. Elsewhere:
-  fixed in the Vulkan `reg` GEMV; unpinned FP reductions are
-  [listed](../backlog/unpinned-subgroup-width.md).
+  fixed in the Vulkan `reg` GEMV; every FP reduction is pinned, and
+  `unpinned_fp_subgroup_add_kernels_are_explicitly_listed` refuses a new
+  unpinned one.
 - **Silent fallback** (#27, #28, #82). On Metal a kernel missing from the
   library, or a route mapped to another format's kernel, gave slow or wrong
   output with no error (35 against 104 t/s; zeros and NaN). Assert the

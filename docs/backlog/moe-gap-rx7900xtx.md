@@ -65,10 +65,10 @@ ms against llama.cpp's 129.4 ms; what is left, largest first:
   per call (54 calls), ~2.3 ms per pp512. Small; the Q6_K down that was 3x
   behind is now at parity (1087.5 vs 1071.3 us).
 - **Activation quant passes:** `quant_q8_gather` 97.9 us + `quant_q8` 73.2 us
-  per MoE layer; llama.cpp's `MUL_MAT_ID` quantizes inside its own pipeline. The
-  resident batched arm's gate/up quantize is since hoisted to once per row (see
-  [`kernel-tuning/moe.md`](../kernel-tuning/moe.md), "Batched MoE activation
-  quantize"); the paged arm still runs `quant_q8_gather`.
+  per MoE layer; llama.cpp's `MUL_MAT_ID` quantizes inside its own pipeline.
+  Both batched arms quantize once per row now, the paged one since `e55aa96c1`
+  (see [`kernel-tuning/moe.md`](../kernel-tuning/moe.md), "Batched MoE
+  activation quantize"); the figure has not been taken again on this driver.
 - **Decode:** the figures are in `perf/devices/rx7900xtx-amdwin.md`. Per-op the
   id-indexed expert GEMVs are close; per-token device time (no replay) is below
   the wall time, so part of the rest is host/submit side and was not profiled.

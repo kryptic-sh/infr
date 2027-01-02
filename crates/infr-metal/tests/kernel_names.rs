@@ -111,7 +111,7 @@ fn q5k_reconstructs_four_codes_per_word() {
     );
     asserts_token_seq(src, "uint packed = (q & 0x0F0F0F0Fu)");
     asserts_token_seq(src, "(h & 0x01010101u) << 4u");
-    asserts_token_seq(src, "packed >> 24u");
+    asserts_token_seq(src, "as_type<uchar4>(packed)");
 }
 
 #[test]

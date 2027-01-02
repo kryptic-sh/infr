@@ -548,9 +548,10 @@ files.
 
 ### What to work on
 
-- **Priority:** blockers, then accuracy defects, then new model families, then
-  speed gaps, then cleanup; accuracy and depth come first. Details:
+- **Priority:** blockers, accuracy defects, new model families, speed gaps,
+  cleanup; accuracy and depth come first. Details:
   [`engineering-rules.md`](docs/contributing/engineering-rules.md).
+- **Two correct settings:** the more exact one wins if it costs under 3% speed.
 - **No backward compatibility before 1.0:** remove or rename keys, flags, env
   vars, tuning params and public APIs outright with a `Breaking` changelog
   entry. Keep unproven `exp_` kernels behind tuning params (`table.toml` never

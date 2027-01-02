@@ -23,6 +23,14 @@ invariants live in [`AGENTS.md`](../../AGENTS.md).
   accuracy costs speed, take the accuracy, then look for a way to win the speed
   back without giving it up. An accuracy gap that exists today is a defect to
   investigate and close, not a cost that was accepted.
+- **Between two correct settings (owner, 2027-01-02):** where both stay within
+  the bounds and differ in how much they round, such as the ratio at which an
+  activation block is split, the more exact one wins if it costs less than 3% of
+  the speed. Measure both: the accuracy over every gate model, against the f32
+  reference, and the speed of prefill and decode. At 3% or more the faster one
+  stays, and its docs hold the figures. A tolerance test cannot make this
+  choice, since it passes either setting. This is no allowance for a change that
+  loses accuracy.
 - Depth outweighs shallow work. A performance change that makes shallow prefill
   or decode (short prompts, small KV depth) slower is acceptable when it makes
   long or deep prefill and decode (long prompts, deep KV) faster: coding agents

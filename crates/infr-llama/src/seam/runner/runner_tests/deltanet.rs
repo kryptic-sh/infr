@@ -196,7 +196,7 @@ fn qwen35_strided_prefill_emits_no_copy_strided() {
 
 /// The Vulkan half of `qwen35_strided_deltanet_matches_packed_on_cpu`: the strided decode
 /// kernel, keyed on the op's own `src_stride`, scores like the CPU reference.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn qwen35_strided_deltanet_vulkan_matches_cpu() {

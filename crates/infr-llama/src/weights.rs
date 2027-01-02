@@ -183,6 +183,7 @@ pub fn upload_units_with(
 }
 
 /// [`upload_units_with`] for a tensor that is not widened to `f32` at load.
+#[cfg(any(test, vulkan_backend))]
 pub fn upload_units(t: &TensorInfo, mode: infr_core::Exl3Weights) -> Vec<u64> {
     upload_units_with(t, mode, false)
 }

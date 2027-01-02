@@ -114,8 +114,8 @@ enum Queue {
 impl Queue {
     fn of(self, state: &AppState) -> Arc<Semaphore> {
         match self {
-            Self::Prepare => state.models[0].prepares.clone(),
-            Self::Slot => state.models[0].slots.clone(),
+            Self::Prepare => state.manager.models()[0].prepares.clone(),
+            Self::Slot => state.manager.models()[0].slots.clone(),
         }
     }
 }
@@ -443,7 +443,7 @@ async fn end(route: &Route, way: Way, stream: bool) -> (AppState, Router) {
             assert!(reply.contains(route.cut), "{reply}");
         }
         Way::ShuttingDown => {
-            state.models[0].slots.close();
+            state.manager.models()[0].slots.close();
             let want = if stream && route.opens_early {
                 200
             } else {
@@ -491,7 +491,7 @@ async fn end(route: &Route, way: Way, stream: bool) -> (AppState, Router) {
             assert!(client.await.unwrap_err().is_cancelled());
             release.send(()).unwrap();
             // The permit is returned when the abandoned preparation ends.
-            let permits = &state.models[0].prepares;
+            let permits = &state.manager.models()[0].prepares;
             until("never finished", || permits.available_permits() == 1).await;
         }
         Way::LeavesGenerating(_) => {
@@ -504,7 +504,7 @@ async fn end(route: &Route, way: Way, stream: bool) -> (AppState, Router) {
                 assert!(client.await.unwrap_err().is_cancelled());
             }
             // The slot is freed after whatever the generation counts.
-            let slots = &state.models[0].slots;
+            let slots = &state.manager.models()[0].slots;
             until("never cancelled", || slots.available_permits() == 1).await;
         }
         Way::LeavesAfterReply if stream => {
@@ -517,7 +517,7 @@ async fn end(route: &Route, way: Way, stream: bool) -> (AppState, Router) {
                 text.push_str(std::str::from_utf8(data.data_ref().unwrap()).unwrap());
             }
             drop(body);
-            let slots = &state.models[0].slots;
+            let slots = &state.manager.models()[0].slots;
             until("never finished", || slots.available_permits() == 1).await;
         }
         Way::LeavesAfterReply => {

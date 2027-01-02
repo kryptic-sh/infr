@@ -12,3 +12,8 @@ version where `mtp_enabled()` was false, so the options remain: (a) edit the
 `0.4.0` section to note it was parked at the time, which rewrites released
 history; or (b) leave released history untouched and state the re-enablement in
 the next release notes.
+
+`[Unreleased]` already announces the re-enablement, which is what (b) asks for.
+
+Recommendation (not an answer): (b), and delete this item once the next release
+is cut.

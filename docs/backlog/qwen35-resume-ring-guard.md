@@ -27,12 +27,9 @@ instead of from zero. Left:
   tests are `#[ignore]` and need a device whose `max_decode_chain` is at least
   2; the iGPU's watchdog caps it at 1, so there they print a skip naming the
   reason (`with_q35_vulkan`), and they run only on the RX 7900 XTX.
-- [`overlap-decode-chains`](overlap-decode-chains.md) leans on rows past
-  `last_written` being ignored. That is no longer true for ring and qwen35
-  sessions, which now track them; re-read
-  [`overlap-decode-chains`](overlap-decode-chains.md) with that in mind before
-  building it.
-- The DiffusionGemma "Paris" coherence tests in
-  `tests/cpu_backend/diffusion_gemma.rs` have not been re-run since the seeded
-  RNG changed (every even seed, the default 42 included, now draws a different
-  stream); the model is not on the dev machine.
+- **DiffusionGemma:** run `diffusion_gemma_decode_matches_oracle` again. It has
+  not been run since the seeded RNG changed, which gives its seed another
+  stream.
+
+More than one snapshot per slot is planned in
+[conversation-checkpoints](../plan/conversation-checkpoints.md).

@@ -23,8 +23,9 @@
 //! - The prefill GEMM's narrow-n split-K count (Vulkan `split_k_plan`, Metal's `ks_split`). Both
 //!   estimate "does the tile grid fill the device" and split k to fill it, but over DIFFERENT tile
 //!   geometry (Vulkan 64x128 coopmat vs Metal 32x64 threadgroup) with different fill targets and
-//!   different tail rules. Unifying them would mean a config struct with one field per line of
-//!   either formula.
+//!   different tail rules; Vulkan also gates a half-filled grid above half the window on the
+//!   per-split depth `k / splits`. Unifying them would mean a config struct with one field per
+//!   line of either formula.
 //! - Per-dtype / per-vendor kernel-coverage sets (`native_mrow_kernel_name`,
 //!   `mrow_int8_dtype_ok`, Metal's `prefer_*`): capability, not arithmetic — candidate G's
 //!   territory, and already predicate-shaped.

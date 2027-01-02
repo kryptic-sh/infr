@@ -58,3 +58,10 @@ Ternary-Bonsai-2-2B `Q2_0` and `PQ2_0` on theirs, whose KL mean is 1.1 times the
 limit in the first tokens (1.61e-4 against 1.47e-4) and in the prefill (7.46e-5
 against 7.04e-5). ERNIE, Qwen3-1.7B, Qwen3.5-0.8B and the deep gates were not in
 that log.
+
+To check when `rdna4-linux/gate-switch` is finished: is a known-defect entry for
+one card still applied to every card of its class? `d3cf69be2` ("scope known
+defects by device id", on the branch `intel/exl3-emulated-graph`) has two tests
+for it that are neither on `main` nor on that branch,
+`an_unknown_device_fact_matches_no_scope_that_names_one` and
+`the_narrowed_entries_leave_other_cards_in_the_bucket_alone`.

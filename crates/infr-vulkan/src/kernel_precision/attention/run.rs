@@ -10,6 +10,8 @@ pub(super) struct AttnRun {
     pub(super) tags: Vec<DispatchTag>,
     /// The device ran cooperative matrices for this run.
     pub(super) coopmat: bool,
+    /// `attn_flash_cm8` was ready for this run (`VulkanBackend::attn_cm8_ready`).
+    pub(super) attn_cm8: bool,
     /// `mla_sg`'s tier was open to the run (`kernels::mla_sg_tier`: the device pins the subgroup
     /// width its fixup sums, and the case left `mla.sg_enabled` on).
     pub(super) mla_sg: bool,
@@ -65,6 +67,12 @@ fn finish(be: &VulkanBackend, case: &AttnCase, got: Vec<f32>) -> AttnRun {
         phase.inconsistent.is_empty(),
         "inconsistent dispatches: {phase}"
     );
+    // Device init turns the parameter off where the tile or its pin is missing, so on here means the
+    // layout probe refused a card that has both: a failure, not a kernel the card cannot take.
+    assert!(
+        !be.tuning().flash_cm8 || be.attn_cm8_ready(),
+        "the device has the 8x8x16 tile and its layout probe refused it"
+    );
     let facts = &be.tuning_report().device;
     AttnRun {
         got,
@@ -75,6 +83,7 @@ fn finish(be: &VulkanBackend, case: &AttnCase, got: Vec<f32>) -> AttnRun {
         ),
         tags: be.precision_log().tags(),
         coopmat: be.caps().f16_coopmat(),
+        attn_cm8: be.attn_cm8_ready(),
         mla_sg: crate::kernels::mla_sg_tier(be.tuning(), be.caps()),
         mrows_sg: be.tuning().attn_mrows_subgroup,
         unit: CoopmatUnit::of(facts.arch),
@@ -153,6 +162,14 @@ fn run_mla(case: &AttnCase, inp: &MlaInputs) -> Option<AttnRun> {
     let kc = g.input(TensorDesc::new(vec![inp.cap * key_len], DType::F16));
     let wk = g.weight(TensorDesc::new(vec![inp.wk.len()], DType::F32));
     let wv = g.weight(TensorDesc::new(vec![inp.wv.len()], DType::F32));
+    let ff = inp
+        .freq_factors
+        .as_ref()
+        .map(|v| g.weight(TensorDesc::new(vec![v.len()], DType::F32)));
+    let kb = inp
+        .key_bias
+        .as_ref()
+        .map(|v| g.input(TensorDesc::new(vec![v.len()], DType::F32)));
     let dst = g.output(TensorDesc::new(vec![n], DType::F32));
     g.push(Op::Mla {
         q,
@@ -172,22 +189,23 @@ fn run_mla(case: &AttnCase, inp: &MlaInputs) -> Option<AttnRun> {
         mask: AttnMask::Causal,
         pos: case.pos() as u32,
         theta: 10_000.0,
-        freq_factors: None,
-        key_bias: None,
+        freq_factors: ff,
+        key_bias: kb,
         sinks: None,
     });
-    let got = infr_testkit::run_graph(
-        &be,
-        &g,
-        &[
-            (q, infr_testkit::f32_bytes(&inp.q)),
-            (kc, infr_testkit::f16_bytes(&inp.cache)),
-            (wk, infr_testkit::f32_bytes(&inp.wk)),
-            (wv, infr_testkit::f32_bytes(&inp.wv)),
-        ],
-        dst,
-        n,
-    );
+    let mut bindings = vec![
+        (q, infr_testkit::f32_bytes(&inp.q)),
+        (kc, infr_testkit::f16_bytes(&inp.cache)),
+        (wk, infr_testkit::f32_bytes(&inp.wk)),
+        (wv, infr_testkit::f32_bytes(&inp.wv)),
+    ];
+    if let (Some(id), Some(vals)) = (ff, inp.freq_factors.as_deref()) {
+        bindings.push((id, infr_testkit::f32_bytes(vals)));
+    }
+    if let (Some(id), Some(vals)) = (kb, inp.key_bias.as_deref()) {
+        bindings.push((id, infr_testkit::f32_bytes(vals)));
+    }
+    let got = infr_testkit::run_graph(&be, &g, &bindings, dst, n);
     Some(finish(&be, case, got))
 }
 
@@ -501,12 +519,15 @@ pub(super) fn unreachable_reason(case: &AttnCase, run: &AttnRun) -> Option<&'sta
     if case.family == "attn_flash" && !run.coopmat {
         return Some("the device runs no cooperative matrices, so prefill takes attn_nc_fa");
     }
+    if case.family == "attn_flash_cm8" && !run.attn_cm8 {
+        return Some("the device has no verified 8x8x16 f16 cooperative matrix at subgroup 8");
+    }
     if case.stem.ends_with("_sg16") && run.mrows_sg != 16 {
         return Some(
             "the device cannot pin subgroup width 16, so attn_mrows runs the 32-lane build",
         );
     }
-    (case.kind == (Kind::Mla { sg: true }) && !run.mla_sg).then_some(
+    (matches!(case.kind, Kind::Mla { sg: true, .. }) && !run.mla_sg).then_some(
         "the device cannot pin the subgroup width mla_sg's fixup sums, so latent attention takes mla",
     )
 }
@@ -562,8 +583,10 @@ pub(super) fn run_attention_family(id: &str) {
         match score_run(&case, &inp, &r, &r.got) {
             Ok(score) => {
                 let verdict = score.verdict();
-                let unit = if matches!(r.unit, CoopmatUnit::Unmodelled | CoopmatUnit::Rdna4)
-                    && id == "attn_flash"
+                let unit = if matches!(
+                    r.unit,
+                    CoopmatUnit::Unmodelled | CoopmatUnit::Rdna4 | CoopmatUnit::Xe1
+                ) && id == "attn_flash"
                 {
                     "; attention tiles are not modelled on this coopmat unit, floored as sequential"
                 } else {

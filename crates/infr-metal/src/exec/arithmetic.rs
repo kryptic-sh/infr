@@ -1,5 +1,6 @@
 //! `run_op`'s arms for the ops that compute their output from their inputs by arithmetic.
 
+use super::resident::SrowCache;
 use super::*;
 
 impl MetalBackend {
@@ -572,7 +573,6 @@ impl MetalBackend {
         let (rows, nff) = (rows as usize, nff as usize);
         let bg = self.ensure_device(r, gu)?;
         let bd = self.dev_dst(r, dst, rows * nff)?;
-        let pso = self.pipelines.get("gatedactfused_f32")?;
         let act_code = policy::gated_act_code(act);
         let mut p = (rows as u32).to_ne_bytes().to_vec();
         p.extend_from_slice(&(nff as u32).to_ne_bytes());
@@ -584,7 +584,33 @@ impl MetalBackend {
         let (p0, p1) = policy::gated_act_extra_params(act);
         p.extend_from_slice(&p0.to_ne_bytes());
         p.extend_from_slice(&p1.to_ne_bytes());
-        self.encode_w(r, &pso, &[bg.as_ref(), bd.as_ref()], 1 << 1, &p, rows * nff);
+        let srow_pso = (rows >= 32
+            && r.tape.is_none()
+            && self.next_linear_reads_srow(cx.g, cx.idx, dst, rows, nff))
+        .then(|| self.pipelines.get("gatedactfused_srow_f32").ok())
+        .flatten()
+        .filter(|pl| pl.max_total_threads_per_threadgroup() >= 256);
+        if let Some(pso) = srow_pso {
+            let srow = self.scratch_buf(rows, 27)?;
+            self.encode_tg_w(
+                r,
+                &pso,
+                &[bg.as_ref(), bd.as_ref(), srow.as_ref()],
+                (1 << 1) | (1 << 2),
+                &p,
+                rows * 256,
+                256,
+            );
+            r.srow_cache = Some(SrowCache {
+                src: bd.clone(),
+                m: rows,
+                k: nff,
+                srow,
+            });
+        } else {
+            let pso = self.pipelines.get("gatedactfused_f32")?;
+            self.encode_w(r, &pso, &[bg.as_ref(), bd.as_ref()], 1 << 1, &p, rows * nff);
+        }
         r.loc[dst.0 as usize] = Loc::Device;
         Ok(())
     }

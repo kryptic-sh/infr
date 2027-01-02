@@ -158,6 +158,16 @@ pub struct SpinPool {
     in_run: AtomicBool,
 }
 
+/// RAII guard ensuring a worker checks in on `done` even if an unexpected unwind escapes
+/// [`Shared::drain_catching`] or [`Shared::record_panic`].
+struct CheckIn<'a>(&'a Shared);
+
+impl Drop for CheckIn<'_> {
+    fn drop(&mut self) {
+        self.0.done.fetch_add(1, Ordering::Release);
+    }
+}
+
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 fn worker_loop(me: usize, shared: Arc<Shared>) {
     // Baseline generation is the CONSTRUCTION-time value (0), not a fresh load: a worker whose
@@ -222,13 +232,13 @@ fn worker_loop(me: usize, shared: Arc<Shared>) {
         // worker (and all others) increment `done` — see `Shared::job`'s doc.
         let job = unsafe { *shared.job.get() };
         let n = shared.n_tasks.load(Ordering::Acquire);
-        match job {
-            Some(job) => shared.drain_catching(n, job),
-            None => shared.record_panic(Box::new("spin-pool: seq bumped without a job")),
+        {
+            let _check_in = CheckIn(&shared);
+            match job {
+                Some(job) => shared.drain_catching(n, job),
+                None => shared.record_panic(Box::new("spin-pool: seq bumped without a job")),
+            }
         }
-        // Reached on every path, since a panic in a task was caught above: a worker that skipped
-        // this check-in would leave `run` waiting on `done` forever.
-        shared.done.fetch_add(1, Ordering::Release);
     }
 }
 
@@ -1026,6 +1036,62 @@ mod tests {
                 });
             });
             assert_eq!(msg.as_deref(), Some("nested task 5 failed"));
+            assert_whole(&pool);
+        })
+    }
+
+    /// Two workers panicking simultaneously with a payload whose `Drop` panics must neither kill a
+    /// worker nor leave `run` spinning: the first payload propagates to the caller, the second is
+    /// disposed of without unwinding out of the worker, and every worker stays alive.
+    #[test]
+    fn simultaneous_worker_panics_with_panicking_drop_payloads_finish_and_keep_the_pool_whole() {
+        within(|| {
+            struct PanicOnDrop(Arc<AtomicUsize>);
+            impl Drop for PanicOnDrop {
+                fn drop(&mut self) {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                    panic!("panic payload drop boom");
+                }
+            }
+
+            let pool = SpinPool::with_threads(&CpuCfg::default(), WORKER_THREADS);
+            let drops = Arc::new(AtomicUsize::new(0));
+            let worker_slot = AtomicUsize::new(0);
+            let both_workers = std::sync::Barrier::new(2);
+            let both_entered = AtomicBool::new(false);
+
+            let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                pool.run(WORKER_THREADS, &|_| {
+                    if on_worker() {
+                        let id = worker_slot.fetch_add(1, Ordering::SeqCst);
+                        if id < 2 {
+                            both_workers.wait();
+                            both_entered.store(true, Ordering::Release);
+                            std::panic::panic_any(PanicOnDrop(Arc::clone(&drops)));
+                        }
+                    }
+                    // Hold the caller and any third worker until both panicking workers pass the
+                    // barrier so neither drains the pool before both enter their panic path.
+                    wait_for(&both_entered);
+                });
+            }));
+
+            let payload = caught.expect_err("one of the worker panics must reach the caller");
+            assert!(
+                payload.is::<PanicOnDrop>(),
+                "expected the custom PanicOnDrop payload to propagate"
+            );
+            assert_eq!(
+                drops.load(Ordering::Relaxed),
+                1,
+                "the second worker's discarded payload must be dropped inside record_panic"
+            );
+
+            let drop_caught =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(payload)));
+            assert!(drop_caught.is_err());
+            assert_eq!(drops.load(Ordering::Relaxed), 2);
+
             assert_whole(&pool);
         })
     }

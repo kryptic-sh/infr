@@ -433,7 +433,7 @@ fn paged_swiglu_oai_and_biases_match_cpu() {
 }
 
 /// Multi-row (`rows = 4`) paged MoE dispatches `native_mmv_idm_<fmt>_paged` and fuses activation
-/// Q8 quantization (`fuses_act_q8`) across all six small-M int8 formats, matching the CPU
+/// Q8 quantization (`fuses_act_q8`) across all seven small-M int8 formats, matching the CPU
 /// reference.
 #[test]
 #[ignore = "requires a Vulkan GPU"]
@@ -460,6 +460,12 @@ fn paged_small_m_int8_and_fuses_act_q8_match_cpu() {
         (
             DType::Q4K,
             "native_mmv_idm_q4k_paged",
+            false,
+            Activation::Silu,
+        ),
+        (
+            DType::Q5K,
+            "native_mmv_idm_q5k_paged",
             false,
             Activation::Silu,
         ),

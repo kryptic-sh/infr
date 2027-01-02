@@ -1,9 +1,8 @@
-# CLI, hub, chat templates and platform crate, 2026-11-12: fixed and left
+# Model copies, crash leftovers and weak tests in the CLI, hub and platform crates
 
 2026-11-12.
 
-`infr-cli`, `infr-hub`, `infr-chat` (outside `stream.rs` / `tools.rs`) and
-`infr-plat` were read in full (production code; not their tests). Left:
+Left by a full read of `infr-cli`, `infr-hub`, `infr-chat` and `infr-plat`:
 
 - **A copy is recognised as a blob only by size.** On a filesystem with neither
   symlinks nor hard links the snapshot holds copies, which doubles disk use per
@@ -11,23 +10,14 @@
   fails rather than keeping the file.
 - Temp files left by OTHER processes that crashed between link and rename are
   not swept; with the copy fallback one is model-sized.
-- **Run on Windows 11 on 2026-11-13** (and by CI's `windows-2025` test job): the
-  `MoveFileExW` commit, the symlink → hard link → copy fallback (the refusals
-  are injected, so the hard-link and copy arms run even where symlinks work) and
-  file identity by volume serial and file index. The run found the commit
-  refusing a memory-mapped destination (fixed; see
-  [`windows-leftovers`](windows-leftovers.md)). **Not run:** a real power loss,
-  or a filesystem that refuses a directory sync.
-- **Tests that did not test.** Two dozen model-gated tests in
-  `tests/cpu_backend.rs` returned early and counted as passed in every CI job;
-  they are `#[ignore = "needs …"]` now, so that job runs the tests whose model
-  it has and reports the rest as ignored. The CPU `decode_parity` sweeps use the
-  decoder the kernels share, so they prove the GEMV path and cannot see a decode
-  bug: `infr-gguf` gained known-answer tests for Q8_0, Q3_K, Q4_K, Q5_K and Q6_K
-  transcribed from `ggml-quants.c`. Of the `cpu_golden_qwen3_quant_*` tests, CI
-  runs only the Q4_K_M one. Still open from the test read: several Metal
-  attention parity tests use a tolerance about as wide as one key's
-  contribution, so they cannot catch an off-by-one mask; `pcache.rs`'s
-  round-trip test returns before any assertion on a device without binary
-  archives; the Metal `*_probe` and `*_wall` tests assert nothing and run in CI
-  under `--include-ignored`.
+
+- **Not run on Windows:** a real power loss during a commit, or a filesystem
+  that refuses a directory sync.
+- **The CPU `decode_parity` sweeps use the decoder the kernels share**, so they
+  prove the GEMV path and cannot see a decode bug. `infr-gguf` has known-answer
+  tests from `ggml-quants.c` for Q8_0, Q3_K, Q4_K, Q5_K and Q6_K only.
+- **Metal tests that prove little:** several attention parity tests use a
+  tolerance about as wide as one key's contribution, so they cannot catch an
+  off-by-one mask; `pcache.rs`'s round-trip test returns before any assertion on
+  a device without binary archives; the `*_probe` and `*_wall` tests assert
+  nothing and run in CI under `--include-ignored`.

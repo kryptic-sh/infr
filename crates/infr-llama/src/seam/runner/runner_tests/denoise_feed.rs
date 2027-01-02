@@ -23,6 +23,11 @@ struct CardOutput {
     int8: bool,
     /// Computed so in a declared order, with nothing but an addition of its own behind it.
     exact: bool,
+    /// The largest rounding bound of the unit's ops up to and including the ops that wrote this
+    /// output. A fused epilogue (a GEMM writing its softcap or residual in the same dispatch) is
+    /// one output the unit's ops together produced, so it is held to the widest bound of the ops
+    /// behind it, not to the last one alone; an output of an earlier op keeps that op's bound.
+    bound: f32,
 }
 
 impl CardOutput {
@@ -134,20 +139,34 @@ impl Feed {
                     .all(|&op| declared(op) || matches!(unit.graph.ops[op], Op::Add { .. }));
             let int8 = unit.ops.iter().any(|&op| entry(op).is_some_and(is_int8));
             for (tensor, bytes) in &unit.outputs {
-                let (op, position) = unit
+                // An in-place fused epilogue (a `Linear` writing the softcap into its own dst) has
+                // the unit's ops writing the same tensor: the output is that of the LAST writer,
+                // which is where the op-by-op emulation stops writing it.
+                let (at, op, position) = unit
                     .ops
                     .iter()
-                    .find_map(|&op| {
+                    .enumerate()
+                    .rev()
+                    .find_map(|(at, &op)| {
                         let written = unit.graph.ops[op].io().1;
-                        written.iter().position(|t| t == tensor).map(|p| (op, p))
+                        written
+                            .iter()
+                            .position(|t| t == tensor)
+                            .map(|p| (at, op, p))
                     })
                     .expect("an op of the unit writes its output");
+                // Only the ops up to this writer produced it, so the bound is theirs alone.
+                let bound = unit.ops[..=at]
+                    .iter()
+                    .map(|&op| rounding(&unit.graph.ops[op]))
+                    .fold(0.0, f32::max);
                 let written = (unit.phase, id, unit.forward, op, position);
                 let output = CardOutput {
                     dtype: unit.graph.desc(*tensor).dtype,
                     bytes: bytes.clone(),
                     int8,
                     exact,
+                    bound,
                 };
                 assert!(card.insert(written, output).is_none(), "{written:?} twice");
             }
@@ -299,11 +318,166 @@ impl Probe for Feed {
                     int8: card.int8,
                     exact,
                     apart: apart(theirs, ours, exact, card.dtype == DType::F16),
-                    bound: if exact { 0.0 } else { rounding(op) },
+                    bound: if exact { 0.0 } else { card.bound },
                 });
                 fed.copy_from_slice(theirs);
             }
             values[tensor.0 as usize] = fed;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use infr_core::TensorId;
+    use infr_core::precision::{DispatchTag, Inconsistent, Untagged, graph_id};
+    use infr_core::tensor::TensorDesc;
+    use infr_vulkan::op_tap::TappedUnit;
+
+    /// An in-place fused epilogue (a `Linear` immediately followed by `Softcap(x = dst, dst =
+    /// dst)`) has both of the unit's ops writing the same tensor: the unit's output belongs to the
+    /// LAST writer (where the op-by-op emulation stops writing it) and is held to the widest bound
+    /// of the unit's ops up to that writer, so the emulated softcap is compared against the card's
+    /// fused output.
+    #[test]
+    fn an_in_place_fused_softcap_output_is_the_last_writers_with_the_units_bound() {
+        const IN_F: u32 = 64;
+        const OUT_F: u32 = 4;
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![1, IN_F as usize], DType::F32));
+        let w = g.weight(TensorDesc::new(
+            vec![OUT_F as usize, IN_F as usize],
+            DType::F32,
+        ));
+        let d = g.internal(TensorDesc::new(vec![OUT_F as usize], DType::F32));
+        g.push(Op::Linear {
+            x,
+            weight: w,
+            dst: d,
+            m: 1,
+            in_f: IN_F,
+            out_f: OUT_F,
+            w_off: 0,
+        });
+        g.push(Op::Softcap {
+            x: d,
+            dst: d,
+            cap: 30.0,
+            n: OUT_F,
+        });
+        let id = graph_id(&g);
+        let card: Vec<f32> = vec![1.0, 2.0, -3.0, 4.0];
+        let bytes: Vec<u8> = card.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let tapped = Tapped {
+            units: vec![TappedUnit {
+                phase: Phase::Denoise,
+                forward: 0,
+                live_pos: None,
+                graph: Arc::new(g.clone()),
+                ops: vec![0, 1],
+                inputs: Vec::new(),
+                outputs: vec![(d, Arc::new(bytes))],
+            }],
+            untapped: Vec::new(),
+        };
+        let report = PrecisionReport::from_tags(
+            std::iter::empty::<&DispatchTag>(),
+            std::iter::empty::<&Untagged>(),
+            std::iter::empty::<&Inconsistent>(),
+        );
+        let mut feed = Feed::new(&tapped, &report);
+        let unit_bound = IN_F as f32 * f32::EPSILON;
+        assert_eq!(feed.card.len(), 1);
+        assert!(
+            feed.card.contains_key(&(Phase::Denoise, id, 0, 1, 0)),
+            "filed at {:?}",
+            feed.card.keys().collect::<Vec<_>>()
+        );
+        assert_eq!(feed.card[&(Phase::Denoise, id, 0, 1, 0)].bound, unit_bound);
+
+        // Emulated op by op: the Linear's own output is not compared (the card wrote nothing
+        // there to compare) and keeps our values; the Softcap's output is compared against the
+        // card's fused value at the unit's bound, and the card's values are fed in.
+        let ours = vec![0.25f32, 0.5, 0.75, 1.0];
+        let mut values = vec![Vec::new(), Vec::new(), ours.clone()];
+        let site = |op| Site {
+            phase: Phase::Denoise,
+            graph: id,
+            forward: 0,
+            op,
+        };
+        feed.after(site(0), &g, &mut values);
+        assert!(
+            feed.gaps.is_empty(),
+            "the Linear was compared against the fused unit"
+        );
+        assert_eq!(values[d.0 as usize], ours);
+        feed.after(site(1), &g, &mut values);
+        assert_eq!(feed.gaps.len(), 1);
+        let gap = &feed.gaps[0];
+        assert_eq!(gap.written, (Phase::Denoise, id, 0, 1, 0));
+        assert_eq!(gap.op, "Softcap");
+        assert_eq!(gap.bound, unit_bound);
+        assert_eq!(values[d.0 as usize], card);
+        let _: TensorId = d;
+    }
+
+    /// An output written by an earlier op of the unit keeps that op's own bound: the wider bound of
+    /// a later op belongs only to the output the later op wrote.
+    #[test]
+    fn an_earlier_output_of_a_unit_keeps_its_own_bound() {
+        const NE: u32 = 64;
+        const ROWS: u32 = 4;
+        const N: u32 = ROWS * NE;
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(
+            vec![ROWS as usize, NE as usize],
+            DType::F32,
+        ));
+        let w = g.weight(TensorDesc::new(vec![NE as usize], DType::F32));
+        let sum = g.internal(TensorDesc::new(vec![N as usize], DType::F32));
+        let y = g.internal(TensorDesc::new(vec![N as usize], DType::F32));
+        g.push(Op::Add {
+            a: x,
+            b: x,
+            dst: sum,
+            n: N,
+        });
+        g.push(Op::RmsNorm {
+            x: sum,
+            weight: w,
+            dst: y,
+            rows: ROWS,
+            dim: NE,
+            eps: 1e-6,
+        });
+        let id = graph_id(&g);
+        let bytes: Arc<Vec<u8>> = Arc::new(vec![0u8; N as usize * 4]);
+        let tapped = Tapped {
+            units: vec![TappedUnit {
+                phase: Phase::Denoise,
+                forward: 0,
+                live_pos: None,
+                graph: Arc::new(g),
+                ops: vec![0, 1],
+                inputs: Vec::new(),
+                outputs: vec![(sum, bytes.clone()), (y, bytes)],
+            }],
+            untapped: Vec::new(),
+        };
+        let report = PrecisionReport::from_tags(
+            std::iter::empty::<&DispatchTag>(),
+            std::iter::empty::<&Untagged>(),
+            std::iter::empty::<&Inconsistent>(),
+        );
+        let feed = Feed::new(&tapped, &report);
+        let bound_of = |op| feed.card[&(Phase::Denoise, id, 0, op, 0)].bound;
+        assert_eq!(bound_of(0), 16.0 * f32::EPSILON, "the Add's own output");
+        assert_eq!(
+            bound_of(1),
+            NE as f32 * f32::EPSILON,
+            "the RmsNorm's output keeps the wider bound of the pair"
+        );
     }
 }

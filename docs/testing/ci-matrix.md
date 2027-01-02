@@ -10,21 +10,23 @@ Known issue:
 [A package-feed outage fails the `glslc` install, and the run](../known-issues.md#a-package-feed-outage-fails-the-glslc-install-and-the-run),
 [A GitHub macOS job never gets a runner](../known-issues.md#a-github-macos-job-never-gets-a-runner).
 
-Each OS has one job, built on `kryptic-sh/actions/rust-checks`: `linux`
-(`ubuntu-26.04`), `windows` (`windows-2025`) and `macos` (`macos-15`). The
+Each OS has one job per ABI, built on `kryptic-sh/actions/rust-checks`: `linux`
+(`ubuntu-26.04`), `windows` (`windows-2025`, MSVC), `windows-gnu`
+(`windows-2025`, `x86_64-pc-windows-gnu` / MinGW) and `macos` (`macos-15`). The
 action sets up the toolchain, the cache and nextest, then runs each generic
 check as a step of its own, each even when an earlier one failed, and fails at
 its end naming every failed check; the job's own steps follow it, gated on its
 `setup-ok` output (`!cancelled() && steps.checks.outputs.setup-ok == 'true'`),
-so a broken setup is reported once. One job per OS, rather than a job per check,
-keeps the number of concurrent jobs and the runner starts, checkouts and
+so a broken setup is reported once. One job per OS/ABI, rather than a job per
+check, keeps the number of concurrent jobs and the runner starts, checkouts and
 toolchain installs down, and one platform's failure never hides another's.
 
-| Job       | `rust-checks` runs                                                                                        | Steps after it                                                                                                    |
-| --------- | --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| `linux`   | fmt, doc (intra-doc links), audit, machete, clippy and two clippy feature sets, build, nextest, doc tests | the planted-bug CPU demonstration                                                                                 |
-| `windows` | clippy, build, nextest, doc tests                                                                         | the two CPU goldens and three `/v1/completions` real-model tests                                                  |
-| `macos`   | clippy, build, nextest, doc tests                                                                         | Metal parity suite, Metal doc tests, two CPU goldens and three completions tests, kbench, dist dry run, CPU bench |
+| Job           | `rust-checks` runs                                                                                        | Steps after it                                                                                                    |
+| ------------- | --------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `linux`       | fmt, doc (intra-doc links), audit, machete, clippy and two clippy feature sets, build, nextest, doc tests | the planted-bug CPU demonstration                                                                                 |
+| `windows`     | clippy, build, nextest, doc tests                                                                         | the two CPU goldens and three `/v1/completions` real-model tests                                                  |
+| `windows-gnu` | clippy, build, nextest, doc tests (`stable-x86_64-pc-windows-gnu`, `msvcrt.dll`)                          | none (CPU goldens stay on `windows`)                                                                              |
+| `macos`       | clippy, build, nextest, doc tests                                                                         | Metal parity suite, Metal doc tests, two CPU goldens and three completions tests, kbench, dist dry run, CPU bench |
 
 The two clippy feature sets (`infr-llama/mutations`, and `profile` on
 `infr-cli`) are Linux only: the code is the same on every platform. The `macos`
@@ -118,15 +120,15 @@ build jobs skips a release.
   them from the cache, so on Linux only the cache layout and the GGUF open are
   exercised, not infr's own downloader; and the `macos` job downloads only the
   two CPU-golden models, never the model a Metal test loads.
-- **`metal-check`** cross-lints for `aarch64-apple-darwin` from the Linux
-  runner. It covers the eight pure-Rust crates built for macOS (`infr-vulkan` is
-  compiled out on macOS); `ring` (via rustls → reqwest → infr-hub, used by
-  `infr-cli` and `infr-llama`'s dev-dependencies) is C/assembly and needs an
-  Apple toolchain, which rules out those crates (`infr-chat` and `infr-server`
-  are pure Rust via `tknz`, though `metal-check` still lists the original eight
-  crates). Those are covered by the native jobs. Keeping this job is about
-  latency, not coverage: an arch-conditional problem fails here in about a
-  minute instead of three.
+- **`metal-check`** cross-lints the entire workspace from the Linux runner
+  across `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`, and
+  `x86_64-pc-windows-gnu`. Replacing `ring` (and its C/assembly `cc` build) with
+  pure-Rust `rustls-graviola` means every workspace crate — including
+  `infr-hub`, `infr-llama`, and `infr-cli` — cross-lints on Linux without a
+  macOS SDK or Windows C++ toolchain (`install-glslc` provides `glslc` for
+  `infr-vulkan` on the two Windows targets). Keeping this job is about latency,
+  not coverage: a `cfg`-gated or arch-conditional problem fails here on Linux
+  before spending macOS or Windows runner minutes.
 - **`linux-arm-check`** runs `cargo-zigbuild check` over the whole workspace,
   all targets, for `aarch64-unknown-linux-gnu`, on pull requests and pushes to
   `main` (not tags). `dist` is the only other job that compiles that target, and
@@ -169,13 +171,13 @@ reasons to the job summary, and emits per-job booleans plus `allow-skipped` for
   (`cargo metadata --no-deps --locked` and `no_local_file_citations`, plus
   `tolerance::known_defects::tests` when `docs/backlog/` changes), skipping the
   OS build, test, and golden jobs.
-- **`crates/infr-vulkan/`-only changes** run `linux`, `windows`, `build`, and
-  `linux-arm-check`, skipping `macos` and `metal-check` (`infr-vulkan` is
-  compiled out on macOS) as well as CPU real-model jobs (`cpu-goldens`,
-  `windows-smoke`).
-- **`crates/infr-metal/`-only changes** run `linux`, `windows`, `build`,
-  `metal-check`, `linux-arm-check`, and `macos`, skipping `cpu-goldens` and
-  `windows-smoke`.
+- **`crates/infr-vulkan/`-only changes** run `linux`, `windows`, `windows-gnu`,
+  `build`, and `linux-arm-check`, skipping `macos` and `metal-check`
+  (`infr-vulkan` is compiled out on macOS) as well as CPU real-model jobs
+  (`cpu-goldens`, `windows-smoke`).
+- **`crates/infr-metal/`-only changes** run `linux`, `windows`, `windows-gnu`,
+  `build`, `metal-check`, `linux-arm-check`, and `macos`, skipping `cpu-goldens`
+  and `windows-smoke`.
 - **Shared crates** (`infr-core`, `infr-gguf`, `infr-cpu`, `infr-chat`,
   `infr-hub`, `infr-plat`, `infr-llama`, `infr-server`, `infr-cli`, `infr-prof`,
   `infr-prof-rt`, `infr-testkit`) select all PR check jobs.
@@ -192,12 +194,12 @@ On a pull request each target is compiled by something else, or by nothing.
 `x86_64-apple-darwin` is not a release target: the last release with an Intel
 macOS archive is v0.9.1.
 
-| Target                      | Compiled on a pull request by                                         |
-| --------------------------- | --------------------------------------------------------------------- |
-| `x86_64-unknown-linux-gnu`  | `linux`, `build` (release)                                            |
-| `aarch64-unknown-linux-gnu` | `linux-arm-check` (check only, no link)                               |
-| `x86_64-pc-windows-msvc`    | `windows`, `windows-smoke` (release)                                  |
-| `aarch64-apple-darwin`      | the `macos` job on `macos-15`; `metal-check` cross-lints eight crates |
+| Target                      | Compiled on a pull request by                                                 |
+| --------------------------- | ----------------------------------------------------------------------------- |
+| `x86_64-unknown-linux-gnu`  | `linux`, `build` (release)                                                    |
+| `aarch64-unknown-linux-gnu` | `linux-arm-check` (check only, no link)                                       |
+| `x86_64-pc-windows-msvc`    | `windows`, `windows-smoke` (release); `metal-check` cross-lints the workspace |
+| `aarch64-apple-darwin`      | the `macos` job on `macos-15`; `metal-check` cross-lints the workspace        |
 
 What only a push exercises: a release-profile build for aarch64 Linux and the
 macOS target, `CARGO_PROFILE_RELEASE_STRIP=debuginfo`, the glibc 2.28 link
@@ -233,15 +235,16 @@ replaces `.cargo/config.toml`'s `target-cpu=native` (see below).
   streams `llvm-tools`'s `llvm-objdump` over the binary and fails if legacy-SSE
   move count is zero or VEX/EVEX moves exceed 25% of legacy-SSE moves
   ([`x86-baseline-release`](../backlog/x86-baseline-release.md)).
-- **The `windows` job builds `x86_64-pc-windows-msvc`.** The nine pure-Rust
-  crates (`infr-plat`, `infr-prof`, `infr-prof-rt`, `infr-core`, `infr-gguf`,
-  `infr-cpu`, `infr-vulkan`, `infr-metal`, `infr-testkit`) cross-lint directly
-  on `x86_64-pc-windows-msvc` from Linux (`AGENTS.md`), while the `infr-hub`
-  dependents (`infr-llama` dev-dependencies, `infr-cli`) pull `ring`
-  (C/assembly), which needs `lib.exe` on `msvc` and stays covered by the native
-  `windows` job (`infr-chat` and `infr-server` are pure Rust via `tknz`). A
-  local cross-lint is therefore a fast pre-check and not a substitute for the
-  runner.
+- **The `windows` job builds `x86_64-pc-windows-msvc`, and `windows-gnu` builds
+  `x86_64-pc-windows-gnu`.** `windows-gnu` exports
+  `RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu` in its job `env` alongside
+  `rust-checks`'s `toolchain` input so `cargo` overrides `rust-toolchain.toml`'s
+  bare `channel = "stable"` (which otherwise selects MSVC on the Windows
+  runner). With `ring` replaced by pure-Rust `rustls-graviola`, all workspace
+  crates cross-lint directly on both `x86_64-pc-windows-msvc` and
+  `x86_64-pc-windows-gnu` from Linux (`metal-check`). A local cross-lint is
+  still a fast pre-check (no linking or tests) and not a substitute for the
+  native runners.
 - **`dist`'s only matrix value is `target`, and its name is the static
   `Package, dry run on main and release on tags`.** GitHub names each leg
   `Package, dry run on main and release on tags (<target>)` from that. A name
@@ -268,17 +271,20 @@ replaces `.cargo/config.toml`'s `target-cpu=native` (see below).
   digest and runs `pacman -Sy archlinux-keyring` followed by `pacman -Su` inside
   `docker run` before generating `.SRCINFO`.
 - **`rust-toolchain.toml` names `stable`, and the jobs follow it.** Every
-  toolchain step is `kryptic-sh/actions/rust-setup` or `rust-checks` with no
-  `toolchain` input, so it installs what the file names (`stable`, with its
-  `clippy` and `rustfmt`) and syncs that channel to the latest release before
-  anything is built, so a runner's older preinstalled stable is not the one
-  tested. `rust-setup` takes `targets` and `components` for the rest, so no job
-  runs `rustup update` or `rustup target add` by hand; the `llvm-tools`
-  component of the `dist` job is still added with `rustup`, because it is added
-  later in the job. Every `rust-setup` call passes `cache: false` (rust-cache is
-  a step of its own, with `save-if: ${{ github.ref == 'refs/heads/main' }}` — or
-  `"false"` on `docs-check` — and the job's key), while `rust-checks` caches
-  itself with `cache-on-failure: 'false'` and
+  toolchain step except `windows-gnu` is `kryptic-sh/actions/rust-setup` or
+  `rust-checks` with no `toolchain` input, so it installs what the file names
+  (`stable`, with its `clippy` and `rustfmt`) and syncs that channel to the
+  latest release before anything is built, so a runner's older preinstalled
+  stable is not the one tested. `windows-gnu` is the exception: it passes
+  `toolchain: stable-x86_64-pc-windows-gnu` (alongside `RUSTUP_TOOLCHAIN` in
+  `env`) so the Windows runner selects the GNU host toolchain instead of MSVC.
+  `rust-setup` takes `targets` and `components` for the rest, so no job runs
+  `rustup update` or `rustup target add` by hand; the `llvm-tools` component of
+  the `dist` job is still added with `rustup`, because it is added later in the
+  job. Every `rust-setup` call passes `cache: false` (rust-cache is a step of
+  its own, with `save-if: ${{ github.ref == 'refs/heads/main' }}` — or `"false"`
+  on `docs-check` — and the job's key), while `rust-checks` caches itself with
+  `cache-on-failure: 'false'` and
   `save-if: ${{ github.ref == 'refs/heads/main' }}`. Saving only from `main`
   keeps branch runs from filling GitHub's 10 GB repository cache limit with
   entries `main` cannot read (at the cost of a cold build on branches when
@@ -296,11 +302,11 @@ replaces `.cargo/config.toml`'s `target-cpu=native` (see below).
   names (`infr-prof-rt`, through `#[infr_prof::instrument]`) is listed under
   `[package.metadata.cargo-machete]` in its manifest with the reason.
 - **`ci-verdict` is the run's one verdict.** It needs `changes`, `docs-check`,
-  and every check job of `ci.yml` (`linux`, `windows`, `cpu-goldens`, `build`,
-  `metal-check`, `linux-arm-check`, `macos`, `windows-smoke`, and `dist`), runs
-  `if: !cancelled()` (and not on a pull request's `closed` event, where every
-  check job and `ci-verdict` itself are skipped), and calls
-  `kryptic-sh/actions/ci-verdict` with
+  and every check job of `ci.yml` (`linux`, `windows`, `windows-gnu`,
+  `cpu-goldens`, `build`, `metal-check`, `linux-arm-check`, `macos`,
+  `windows-smoke`, and `dist`), runs `if: !cancelled()` (and not on a pull
+  request's `closed` event, where every check job and `ci-verdict` itself are
+  skipped), and calls `kryptic-sh/actions/ci-verdict` with
   `allow-skipped: ${{ needs.changes.outputs.allow-skipped }}`. Only jobs that
   `changes` intentionally omitted (`docs-check` on code/non-PR runs, `dist` on
   pull requests, `linux-arm-check` on tags, and unaffected jobs on scoped pull

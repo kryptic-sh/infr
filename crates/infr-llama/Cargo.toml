@@ -13,9 +13,14 @@ homepage.workspace = true
 workspace = true
 
 [features]
+default = ["vulkan", "metal"]
+# Vulkan GPU backend (Linux and Windows; ignored on macOS where Metal is the GPU backend).
+vulkan = ["dep:infr-vulkan"]
+# Metal GPU backend (macOS only; ignored on Linux and Windows).
+metal = ["dep:infr-metal"]
 # Host instrumentation: turns every `#[cfg_attr(feature = "profile", infr_prof::instrument)]` live
 # (`docs/perf/playbook.md`). Off by default: a normal build has no profiling code.
-profile = ["dep:infr-prof", "infr-core/profile", "infr-gguf/profile", "infr-cpu/profile", "infr-vulkan/profile"]
+profile = ["dep:infr-prof", "infr-core/profile", "infr-gguf/profile", "infr-cpu/profile", "infr-vulkan?/profile"]
 # Compiles `infr_llama::mutation`: bugs a test plants in one loaded model's graph
 # (`SeamModel::plant`), so the GPU tolerance gate can be shown to fail on them
 # (`docs/testing/gpu-tolerance/mutations.md`, "Mutations"). Off by default: a normal build has no trace of them.
@@ -31,7 +36,7 @@ infr-gguf.workspace = true
 infr-cpu.workspace = true
 infr-plat.workspace = true
 serde_json.workspace = true
-llguidance.workspace = true
+mskr.workspace = true
 half.workspace = true
 rngr.workspace = true
 bytemuck.workspace = true
@@ -55,7 +60,7 @@ infr-testkit.workspace = true
 serde.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-infr-metal.workspace = true
+infr-metal = { workspace = true, optional = true }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
-infr-vulkan.workspace = true
+infr-vulkan = { workspace = true, optional = true }

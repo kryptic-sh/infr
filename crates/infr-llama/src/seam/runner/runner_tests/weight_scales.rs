@@ -1,14 +1,15 @@
 //! End-to-end synthetic tests for per-tensor `.scale` weight application (dense, MoE, and
 //! 1.0 no-op omission) and dual-FFN Expert Parallelism (`gemma4_moe`).
 
-use super::harness::{
-    Q35_NE, Q35_VOCAB, bits, fresh_logits, open_synthetic, q35_values, with_tokenizer,
-    with_vulkan_run,
-};
+use super::harness::{Q35_NE, Q35_VOCAB, bits, fresh_logits, open_synthetic, q35_values};
+#[cfg(vulkan_backend)]
+use super::harness::{with_tokenizer, with_vulkan_run};
 use super::{Config, EngineConfig, Gguf};
 use infr_core::DType;
 use infr_core::graph::Op;
-use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
+#[cfg(vulkan_backend)]
+use infr_testkit::gguf::TempGguf;
+use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TensorSpec};
 
 const NFF: usize = 32;
 const HD: usize = Q35_NE / 2;
@@ -217,6 +218,10 @@ fn build_decode_scale_stats(be: &infr_cpu::CpuBackend, g: &Gguf, cfg: &Config) -
             span: None,
             layer_taps: Vec::new(),
             shared_kv_tap: Vec::new(),
+            eb_sample: false,
+            eb_stats: false,
+            sparse_sc: false,
+            sc_fused: false,
         },
     );
     let n_scale = graph
@@ -316,7 +321,7 @@ fn dense_weight_scales_match_prescaled_weights_and_unit_scale_omits_op() {
 }
 
 /// Non-1.0 dense `.scale` tensors on quantized `Q8_0` weights match CPU logits on Vulkan.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn dense_weight_scales_vulkan_matches_cpu() {
@@ -395,7 +400,7 @@ fn dense_weight_scales_vulkan_matches_cpu() {
 /// 1-layer synthetic `qwen3moe` model (`ne=32`, `nff=32`, `4` experts, `2` used). When `dtype` is
 /// `DType::Q8_0`, projections are encoded from `0.25`-amplitude `q35_values` via
 /// `quantize_q8_0_row` so multi-stage int8 activations stay well-conditioned against F32 CPU.
-fn qwen3moe_model(dtype: DType) -> SyntheticModel {
+pub(super) fn qwen3moe_model(dtype: DType) -> SyntheticModel {
     let n_expert = 4usize;
     let k = |s: &str| format!("qwen3moe.{s}");
     let u = |s: &str, v: usize| (k(s), Meta::U32(v as u32));
@@ -599,7 +604,7 @@ fn moe_weight_scales_match_prescaled_weights() {
 
 /// Non-1.0 MoE `.scale` tensors on quantized `Q8_0` banks match CPU logits on Vulkan across
 /// batched prefill and small-m decode.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn moe_weight_scales_vulkan_matches_cpu() {
@@ -677,6 +682,7 @@ fn moe_weight_scales_vulkan_matches_cpu() {
 
 /// Synthetic dual-FFN `gemma4_moe` GGUF (`2` layers: SWA + full, `4` experts, `2` used, with both
 /// `ffn_down_exps.scale` and `ffn_gate_up_exps.scale`).
+#[cfg(vulkan_backend)]
 fn gemma4_moe_ep_model() -> SyntheticModel {
     let ne = 32usize;
     let nff = 32usize;
@@ -802,7 +808,7 @@ fn gemma4_moe_ep_model() -> SyntheticModel {
 /// Dual-FFN `gemma4_moe` (with dense branch carried across the MoE cut and both `in_scale` and
 /// `down_scale` sharded by band) produces identical tokens across 2 EP ranks on one device (`&[0, 0]`)
 /// vs 1 rank (`&[0]`).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn ep_gemma4_moe_2_ranks_on_one_device_matches_1_rank() {

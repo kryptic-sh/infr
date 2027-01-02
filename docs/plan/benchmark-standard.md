@@ -1,8 +1,10 @@
 # One benchmark standard for every device page
 
-**Status:** approved by the owner (2026-12-14); S1 done (`80b9b612`), S2 half
-done; self-describing runs done; S3 and S4 next. Source: an audit of
-`docs/perf/devices/`.
+**Status:** approved by the owner (2026-12-14). Done: S1 (`80b9b612`), the depth
+fill of `infr bench` (S2), self-describing runs (`e366a8952`), and the standard
+cells on the pages of the RX 7900 XTX and the RX 9060 XT under RADV, the M3 Pro
+and the Arc A770. Left: the rest of S2, S3, and S4 on the other cards. Source:
+an audit of `docs/perf/devices/`.
 
 ## Goal
 
@@ -87,15 +89,12 @@ Not covered, and why:
 - Record the infr sha, llama.cpp's `build_commit` and build type, the driver and
   kernel, f16 KV with `-fa auto`, and each tool's ubatch. These go in the page's
   `Runs` entry with the date, the exact command, the arm order, the reps and the
-  load or `gatr perf` window; per-cell spread and load go in
-  `infr compare --standard`'s detail table under the entry.
+  load or `gatr perf` window; the per-cell spread and load of
+  `infr compare --standard`'s detail table are folded into the entry as ranges
+  (`docs/perf/README.md`).
 - Q8 KV (`q8_0`) is an opt-in secondary arm, recorded in the `Runs` entry's
   detail table; keeping opt-in Q8 numbers there leaves the summary table's
-  `(model, quant, shape)` key unambiguous for the primary f16 arm. When
-  `kv.type_k` / `kv.type_v` are set, `infr compare` must forward `-ctk` / `-ctv`
-  to `llama-bench` so both tools run the same KV configuration; that forwarding
-  landed in `e407c1254` (tested in
-  `crates/infr-cli/src/compare/compare_tests.rs`).
+  `(model, quant, shape)` key unambiguous for the primary f16 arm.
 - `pp512@d0` can measure clock ramping on RADV RDNA4
   (`docs/perf/benchmarking.md`).
 
@@ -160,8 +159,8 @@ as such, never dropped silently.
 references:
 
 - The standard goes into `docs/perf/benchmarking.md` (fix its 8B `Q6_K` model
-  list), the "Performance claims" section of `AGENTS.md`, and
-  `docs/perf/results.md`.
+  list), the "Performance claims" section of
+  `docs/contributing/workflow-and-delivery.md`, and `docs/perf/results.md`.
 - `results.md`'s column definitions spell depths `@d16384` and `@d32768`, where
   the standard uses `@d16k` and `@d32k`, and must match.
 
@@ -169,10 +168,12 @@ references:
 rewrites its device page's summary table, which holds every model tested on the
 card (`docs/perf/README.md`), deleting what it supersedes:
 
-- mxaddict-pc: XTX RADV, Raphael RADV 64 GB.
-- linux-9060xt: 9060 XT RADV, Raphael RADV 32 GB.
-- windows-9060xt: 9060 XT AMD Windows, Raphael AMD Windows 32 GB.
+- mxaddict-pc: Raphael RADV 64 GB.
+- linux-9060xt: Raphael RADV 32 GB.
+- windows-9060xt: 9060 XT AMD Windows (`pp512@dD`, `pp4k@dD` and `pp8k@d0`),
+  Raphael AMD Windows 32 GB.
 - office-infr: Xe1, MX550.
+- the Arc A750's contributor: everything but `pp512`.
 
 The XTX and Raphael AMD Windows pages (the 64 GB machine) need a Windows boot of
 this machine, so they stay open.
@@ -181,7 +182,7 @@ this machine, so they stay open.
 
 - The AMD Windows pages have no `pp512@d16k` or `pp512@d32k` row against
   llama.cpp; the MX550 and 64 GB Raphael RADV pages have no `@d32k` one, and the
-  32 GB Raphael RADV page no `@d16k` one.
+  32 GB Raphael RADV page no `@d16k` one (checked again 2027-01-02).
 - Several pages have `-r 1` rows (each machine checks its own).
 - Mixed trees in one table: Xe1, MX550.
 - Turn `pg8192,512@32k` exceeds Qwen3's trained window on all four dGPU pages.

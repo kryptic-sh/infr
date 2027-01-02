@@ -391,6 +391,18 @@ pub(super) const ATTN: &[Entry] = &[
         "attn_decode_g4_dynac",
         &["-DGQA_G=4", "-DUSE_PARAMS", "-DSELF_CHUNK"],
     ),
+    // `attn_decode.g4_rowsplit`: 4×SIMD32 two-phase row-split (128 threads, 1 query head per
+    // pinned 32-lane subgroup) for hd=128 without a window at GQA_G=4.
+    (
+        "attn_decode",
+        "attn_decode_g4_rowsplit",
+        &["-DGQA_G=4", "-DG4_ROWSPLIT"],
+    ),
+    (
+        "attn_decode",
+        "attn_decode_g4_rowsplit_dynac",
+        &["-DGQA_G=4", "-DG4_ROWSPLIT", "-DUSE_PARAMS", "-DSELF_CHUNK"],
+    ),
     // The same decode-only kernel widened to the other head dims and to sliding windows,
     // as a FAMILY of build-time specializations (one kernel handling every axis at runtime is
     // just `attn_partial` again, and the whole win was deleting arms). Two axes:
@@ -1033,6 +1045,30 @@ pub(super) const ATTN: &[Entry] = &[
     // Each subgroup owns 16 rows outright (attn_flash.sg_rows): bit-identical to the above.
     ("attn_flash_sg", "attn_flash_sg", &[]),
     ("attn_flash_sg", "attn_flash_sg_hd64", &["-DHD_TILE=64u"]),
+    // Prefill flash attention on 8x8x16 f16 cooperative matrices (Intel DG2 XMX,
+    // `attn_flash.cm8`), at exactly these head dims; `-DGQA_G` heads of one kv group a workgroup.
+    ("attn_flash_cm8", "attn_flash_cm8_hd128", &["-DHD_DIM=128"]),
+    (
+        "attn_flash_cm8",
+        "attn_flash_cm8_hd128_g2",
+        &["-DHD_DIM=128", "-DGQA_G=2u"],
+    ),
+    (
+        "attn_flash_cm8",
+        "attn_flash_cm8_hd128_g4",
+        &["-DHD_DIM=128", "-DGQA_G=4u"],
+    ),
+    ("attn_flash_cm8", "attn_flash_cm8_hd256", &["-DHD_DIM=256"]),
+    (
+        "attn_flash_cm8",
+        "attn_flash_cm8_hd256_g2",
+        &["-DHD_DIM=256", "-DGQA_G=2u"],
+    ),
+    (
+        "attn_flash_cm8",
+        "attn_flash_cm8_hd256_g4",
+        &["-DHD_DIM=256", "-DGQA_G=4u"],
+    ),
     // Fresh-accumulator twins (`-DFRESH_ACC`, `attn_flash.fresh_acc`) of the hd=128, hd=64, and
     // hd=256 builds the coopmat flash prefill takes over a bound or BDA f16 cache: each KV block's
     // P.V sums in a zeroed tile added into the running O in f32. The plain builds stay
@@ -1534,10 +1570,11 @@ pub(super) const NC_FA: &[Entry] = &[
     // Non-coopmat shared-memory fma flash-attention prefill (adapter/lower/attention/route.rs
     // `nc_fa_ok`, see attn_nc_fa.comp): the attention companion of the fma GEMM tier above. No
     // subgroup ops. One build per head-dim ceiling (hd<=128, hd<=256, hd<=512), the recorder
-    // picking the smallest that fits the layer. Shared memory depends on `HD_MAX` (because
-    // `Q_ONCE` stages the whole query tile for hd<=128 and hd<=512): every non-`_r64` build
-    // stays within the 32 KB every device guarantees (hd<=128 BM=32: 27520 B, hd<=256 BM=32:
-    // 21632 B, hd<=512 BM=16: 31168 B), while the BM=64 (`_r64`) builds use more
+    // picking the smallest that fits the layer. Shared memory depends on `HD_MAX` and on
+    // `Q_ONCE` (which stages the whole query tile for hd<=128 and the base hd<=512 build, and is
+    // off for hd<=256 and the `_r32` tile): every non-`_r64` build stays within the 32 KB every
+    // device guarantees (hd<=128 BM=32: 27520 B, hd<=256 BM=32: 21632 B, hd<=512 BM=16: 31168 B,
+    // the tiled hd<=512 BM=32 `_r32`: 23680 B), while the BM=64 (`_r64`) builds use more
     // (`kernels::NC_FA_ROWS64_SHARED_BYTES`, up to 46848 B).
     ("attn_nc_fa", "attn_nc_fa_hd128", &[]),
     ("attn_nc_fa", "attn_nc_fa_hd256", &["-DHD_MAX=256"]),
@@ -1553,6 +1590,15 @@ pub(super) const NC_FA: &[Entry] = &[
         "attn_nc_fa",
         "attn_nc_fa_bidir_hd512",
         &["-DHD_MAX=512", "-DBIDIR"],
+    ),
+    // Tiled bidirectional build for the Canvas mask at head dim > 256 (host:
+    // `kernels::attn_nc_fa_bidir_tiled`): the base `_hd512` tile's 16 rows doubled to 32 without
+    // `Q_ONCE`, so one staged K/V stream serves twice the canvas rows. Output bit-identical to the
+    // base bidirectional build on Canvas.
+    (
+        "attn_nc_fa",
+        "attn_nc_fa_bidir_hd512_r32",
+        &["-DHD_MAX=512", "-DBIDIR", "-DROWS32"],
     ),
     ("attn_nc_fa", "attn_nc_fa_hd128_sinks", &["-DSINKS"]),
     (

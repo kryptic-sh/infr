@@ -21,6 +21,16 @@ fn config(fuse_add: bool, tune: &[(&str, &str)]) -> Config {
     cfg
 }
 
+/// Whether a Q4_K Linear takes the 8x8x16 `_cm8` GEMM on `be`: the device was given that tile, and
+/// `gemm.cm8` is on and was not switched off for want of its pin (its source then says so). The
+/// tile alone does not tell, since another parameter may have asked for it.
+fn takes_cm8_gemm(be: &VulkanBackend) -> bool {
+    let params = &be.tuning_report().params;
+    let gemm = params.iter().find(|p| p.key == "gemm.cm8");
+    let gemm = gemm.expect("gemm.cm8 in the tuning report");
+    be.capabilities().f16_coopmat_8x8() && gemm.value == "true" && !gemm.source.contains("; off: ")
+}
+
 fn synth_bytes(n: usize, seed: usize) -> Vec<u8> {
     (0..n)
         .map(|i| {
@@ -184,9 +194,9 @@ fn coopmat_fused_add_i8cm_kq_matches_unfused() {
         infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
-    if be_fused.capabilities().f16_coopmat_8x8() {
+    if takes_cm8_gemm(&be_fused) {
         infr_testkit::note_skip(
-            &"NOT RUN coopmat_fused_add_i8cm_kq_matches_unfused: the 8x8x16 coopmat tile takes \
+            &"NOT RUN coopmat_fused_add_i8cm_kq_matches_unfused: gemm.cm8's 8x8x16 GEMM takes \
               Q4_K ahead of the int8 coopmat K-quant GEMM on this device",
         );
         return;
@@ -237,10 +247,10 @@ fn coopmat_fused_add_cm8_matches_unfused() {
         infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
-    if !be_fused.capabilities().f16_coopmat_8x8() {
+    if !takes_cm8_gemm(&be_fused) {
         infr_testkit::note_skip(
-            &"NOT RUN coopmat_fused_add_cm8_matches_unfused: no 8x8x16 f16 cooperative matrix on \
-              this device",
+            &"NOT RUN coopmat_fused_add_cm8_matches_unfused: needs the 8x8x16 f16 cooperative \
+              matrix and gemm.cm8 on",
         );
         return;
     }
@@ -543,14 +553,15 @@ impl FusedTier {
         }
     }
 
-    /// Why a device with `caps` cannot run the tier, if it cannot.
-    fn refusal(self, caps: &infr_core::backend::Capabilities) -> Option<&'static str> {
+    /// Why the device of `probe` cannot run the tier, if it cannot.
+    fn refusal(self, probe: &VulkanBackend) -> Option<&'static str> {
+        let caps = probe.capabilities();
         match self {
             Self::Warptile if !caps.f16_coopmat() => Some("no 16x16x16 f16 coopmat"),
             Self::I8cmKq if !caps.f16_coopmat() => Some("no 16x16x16 f16 coopmat"),
             Self::NcMmq if !caps.i8_dot => Some("no int8 dot"),
-            Self::NcMmq if caps.f16_coopmat_8x8() => {
-                Some("the 8x8x16 coopmat tile takes Q4_K ahead of the non-coopmat tier")
+            Self::NcMmq if takes_cm8_gemm(probe) => {
+                Some("the 8x8x16 coopmat GEMM takes Q4_K ahead of the non-coopmat tier")
             }
             _ => None,
         }
@@ -572,19 +583,20 @@ fn coopmat_fused_add_layers_share_one_padded_destination() {
         infr_testkit::note_skip(&"no Vulkan device");
         return;
     };
-    let caps = probe.capabilities();
-    drop(probe);
-    for (label, tier) in [
+    let tiers = [
         ("warptile", FusedTier::Warptile),
         ("i8cm_kq", FusedTier::I8cmKq),
         ("nc_mmq", FusedTier::NcMmq),
-    ] {
+    ]
+    .map(|(label, tier)| (label, tier, tier.refusal(&probe)));
+    drop(probe);
+    for (label, tier, refusal) in tiers {
         let skip = |why: &str| {
             infr_testkit::note_skip(&format!(
                 "NOT RUN coopmat_fused_add_layers_share_one_padded_destination ({label}): {why}"
             ));
         };
-        if let Some(why) = tier.refusal(&caps) {
+        if let Some(why) = refusal {
             skip(why);
             continue;
         }

@@ -38,10 +38,7 @@ fn an_moe_model_holds_back_its_own_activation_reserve() {
         budget >= experts,
         "budget {budget} < the experts' {experts}"
     );
-    assert_eq!(
-        super::moe_expert_budget(&mx550, dense, 0, kv, FIXED),
-        Some(0)
-    );
+    assert_eq!(super::moe_expert_budget(&mx550, dense, 0, kv, FIXED), None);
 
     // Llama 4 Scout 17B-16E: hidden 5120, FFN 16384, expert FFN 8192, 40 heads of 128, one
     // expert used. Its pager placement is known to need more than 512 MiB.
@@ -439,10 +436,10 @@ fn the_paged_fit_and_the_pager_grant_price_one_chunk() {
          ({ladder} vs {fit})"
     );
     let (kv_l, act_l) = super::moe_kv_and_act_at(&cfg, &ec, ladder, ub, align);
-    let grant_l = super::moe_expert_budget(&vram, resident, staging, kv_l, act_l)
-        .expect("the ladder window's cache still fits beside the resident half");
+    let grant_l = super::moe_expert_budget(&vram, resident, staging, kv_l, act_l);
     // What the ladder window costs beyond the minimum's: its extra cache and activation. More
-    // than the floors the fit left, so the grant at the session's chunk is overdrawn whole.
+    // than the floors the fit left, so the grant at the session's chunk is overdrawn whole (and
+    // past the ceiling altogether once the activation reserve exceeds what the pager held).
     let extra = kv_l.saturating_sub(kv) + act_l.saturating_sub(act);
     assert!(
         extra > floor + ring,
@@ -450,9 +447,9 @@ fn the_paged_fit_and_the_pager_grant_price_one_chunk() {
          {ub}-row chunk, not more than the {floor}-byte floor + {ring}-byte ring"
     );
     assert_eq!(
-        grant_l, 0,
-        "the ladder fit of {ladder} tokens grants {grant_l} at the {ub}-row chunk: the \
-         {floor}-byte floor + {ring}-byte ring are not covered"
+        grant_l, None,
+        "the ladder fit of {ladder} tokens overflows at the {ub}-row chunk: the {floor}-byte \
+         floor + {ring}-byte ring + activation reserve are not covered"
     );
     // The rungs disagree by more than the floors allow: the activation reserve alone, between
     // the shortest rung and the session's chunk, exceeds them at the admitted window.
@@ -1313,5 +1310,163 @@ fn qwen4_ple_table_is_excluded_from_moe_resident_vram_fit() {
     assert!(
         fit >= super::MIN_SESSION_CTX,
         "paged fit {fit} < MIN_SESSION_CTX"
+    );
+}
+
+/// When resident weights, upload staging, post-KV reserve and KV cache fit in `alloc_room`
+/// on their own, but adding the activation reserve pushes the total past `alloc_room`,
+/// `moe_expert_budget` must return `None` (the hard-error refusal) instead of `Some(0)`.
+#[test]
+fn moe_expert_budget_refuses_when_activation_reserve_exceeds_room() {
+    const MIB: u64 = 1 << 20;
+    const GIB: u64 = 1 << 30;
+    let vram = infr_vulkan::VramInfo {
+        total: 8 * GIB,
+        available: 8 * GIB,
+        live: true,
+        uma: false,
+        limited_from: None,
+        ..Default::default()
+    };
+    let room = vram.alloc_room();
+    let resident = 4 * GIB;
+    let staging = 128 * MIB;
+    let kv = 2 * GIB;
+    let base = resident + staging + vram.post_kv_reserve + kv;
+    assert!(
+        base < room,
+        "base without activation reserve must fit in alloc_room"
+    );
+
+    let exact_act = room - base;
+    assert_eq!(
+        super::moe_expert_budget(&vram, resident, staging, kv, exact_act),
+        Some(0),
+        "exact fit including activation reserve leaves a 0-byte expert budget"
+    );
+    assert_eq!(
+        super::moe_expert_budget(&vram, resident, staging, kv, exact_act + 1),
+        None,
+        "exceeding alloc_room only via the activation reserve must return None, not Some(0)"
+    );
+}
+
+/// Qwen3.6-35B-A3B UD-Q4_K_M on a 24 GiB RX 7900 XTX (`hd == 256`, DeltaNet hybrid, 40 MoE
+/// layers) at 32k context stays 100% resident at the full 1024-row chunk once `flash_hd256` and
+/// 1-layer arena op scratch are priced accurately, and still keeps all 40 layers resident when
+/// desktop VRAM usage trims ~1 GiB from the driver budget.
+#[test]
+fn qwen36_35b_at_32k_on_24gb_stays_resident_at_full_ubatch() {
+    const MIB: u64 = 1 << 20;
+    let cfg = Config {
+        n_layer: 40,
+        n_head: 16,
+        n_kv: 2,
+        n_kv_swa: 2,
+        head_dim: 256,
+        head_dim_swa: 256,
+        n_embd: 2048,
+        n_ff: 6144,
+        vocab: 248_320,
+        qwen35: true,
+        full_attn_interval: 4,
+        ssm_d_conv: 4,
+        ssm_d_inner: 4096,
+        ssm_d_state: 128,
+        ssm_n_group: 16,
+        ssm_dt_rank: 32,
+        moe: Some(test_moe(256, 8, 512)),
+        ..Default::default()
+    };
+    let ec = EngineConfig::default();
+    let align = super::KvAlign::NONE;
+    // Measured UD-Q4_K_M footprint on RX 7900 XTX (`device_used = 21111.2 MiB` resident,
+    // `2449.2 MiB` non-expert resident weights + `18662.0 MiB` pageable expert banks).
+    let resident_floor = 2450 * MIB;
+    let resident_held = super::with_preload_weight_overhead(
+        resident_floor,
+        infr_vulkan::GENERIC_WEIGHT_OVERHEAD_BP,
+    );
+    let experts = 18_662 * MIB;
+    let want_ctx = 33_536usize;
+
+    let clean_xtx = infr_vulkan::VramInfo {
+        total: 24_560 * MIB,
+        available: 24_042 * MIB,
+        live: true,
+        uma: false,
+        ..Default::default()
+    };
+    let desktop_xtx = infr_vulkan::VramInfo {
+        available: 23_042 * MIB,
+        ..clean_xtx
+    };
+
+    // Without `flash_hd256`, the 2+ GiB score tile forces step-down below 1024 at clean budget
+    // and full 40/40 paging when ~1 GiB of desktop VRAM is in use.
+    {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(
+            PlacementPins::default().with_act_arena(true),
+        ));
+        assert!(
+            super::moe_resident_rung(
+                &cfg,
+                &ec,
+                resident_held,
+                0,
+                experts,
+                &clean_xtx,
+                want_ctx,
+                align,
+            )
+            .is_some_and(|ub| ub < 1024)
+        );
+        assert_eq!(
+            super::moe_resident_rung(
+                &cfg,
+                &ec,
+                resident_held,
+                0,
+                experts,
+                &desktop_xtx,
+                want_ctx,
+                align,
+            ),
+            None
+        );
+    }
+
+    // With `flash_hd256` and 1-layer arena op scratch, clean 24 GiB stays resident at ubatch 1024
+    // and desktop ~1 GiB usage still stays 40/40 resident.
+    let _scope = PlacementScope::enter(std::sync::Arc::new(
+        PlacementPins::default()
+            .with_act_arena(true)
+            .with_flash_hd256(true),
+    ));
+    assert_eq!(
+        super::moe_resident_rung(
+            &cfg,
+            &ec,
+            resident_held,
+            0,
+            experts,
+            &clean_xtx,
+            want_ctx,
+            align,
+        ),
+        Some(1024)
+    );
+    assert!(
+        super::moe_resident_rung(
+            &cfg,
+            &ec,
+            resident_held,
+            0,
+            experts,
+            &desktop_xtx,
+            want_ctx,
+            align,
+        )
+        .is_some()
     );
 }

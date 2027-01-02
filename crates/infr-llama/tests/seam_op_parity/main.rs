@@ -79,12 +79,12 @@ fn run_and_read(
     (o, read)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn gpu() -> Option<infr_vulkan::VulkanBackend> {
     infr_testkit::gpu_or_skip(infr_vulkan::VulkanBackend::new())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(vulkan_backend))]
 fn gpu() -> Option<infr_cpu::CpuBackend> {
     None
 }
@@ -356,9 +356,12 @@ fn swiglu_clamp_post_ref(gate: f64, up: f64, limit: Option<f64>) -> f64 {
 }
 
 mod attention;
+#[cfg(vulkan_backend)]
+mod attention_canvas;
 mod compress_pool;
 mod eb_sample;
 mod elementwise;
+mod exp_sparse_sc;
 mod hadamard;
 mod hyper_connect;
 mod index_pool;
@@ -367,10 +370,10 @@ mod linear;
 mod mla;
 mod moe;
 mod moe_large_acts;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 mod moe_swiglu_oai;
 mod norm_rope;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 mod paged_moe;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 mod recurrent;

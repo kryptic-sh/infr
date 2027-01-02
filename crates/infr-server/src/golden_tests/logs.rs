@@ -363,7 +363,7 @@ async fn a_request_whose_client_left_logs_its_cancellation_and_only_a_real_failu
             client.abort();
             assert!(client.await.unwrap_err().is_cancelled());
         }
-        let slots = &state.models[0].slots;
+        let slots = &state.manager.models()[0].slots;
         until("never cancelled", || slots.available_permits() == 1).await;
 
         let case = format!("{path}, stream {stream}, {held:?}");
@@ -436,7 +436,7 @@ async fn a_cancellation_before_the_arrival_line_names_its_route_and_model() {
         let script = Arc::new(Script::default());
         let config = Arc::new(Config::default());
         let state = AppState::new(script, model.as_str(), 1, config);
-        let prepares = state.models[0].prepares.clone();
+        let prepares = state.manager.models()[0].prepares.clone();
         let held = prepares.clone().acquire_owned().await.unwrap();
         // As in the outcome table: a waiting request holds two handles on its queue.
         let handles = Arc::strong_count(&prepares) + 2;

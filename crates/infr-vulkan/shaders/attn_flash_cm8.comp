@@ -1,0 +1,270 @@
+#version 460
+// Prefill flash attention on 8x8x16 f16 cooperative matrices (Intel DG2/Alchemist XMX,
+// `attn_flash.cm8`): QK^T, an online softmax over blocks of keys, and PV, fused, one workgroup per
+// (query tile, group of GQA_G heads). Same bindings, push constants, masks, ring mapping and grid
+// convention as attn_nc_fa.comp, which every other shape on such a device keeps.
+//
+// requiredSubgroupSize = 8 (DG2's dpas is 8 lanes wide). 32 subgroups; BM/8 groups of 8 query rows,
+// each held by PARTS subgroups. In QK^T a part owns 8 keys of the block, and the lane is the query
+// row; in PV it owns HD/PARTS output dims, and the lane is the dim. Both use the accumulator layout
+// `coopmat_f32_layout_8x8.comp` verifies at init: component e of a lane is (row e, column lane).
+//
+// Operand sides follow what a load costs on ANV: a B operand from column-major shared memory is one
+// contiguous 32-byte read per lane, an A operand from row-major memory is 8 separate dwords. So V
+// is staged transposed ([dim][key]) and P, reused by every dim fragment, is the A operand.
+//
+// The blocks lie on a fixed grid of key positions (multiples of BN), not on the tile's window base,
+// so a row folds its softmax at the same keys whatever tile it sits in: every GQA build folds
+// alike, and the CPU emulation needs only the row and BN. Keys outside the tile's own
+// [lo_tile, kvend) are staged as zeros and never read, so ring rows recycled below the window and
+// stale rows past kv_len stay out. A key masked for part of a tile multiplies V by P = 0, as in the
+// other coopmat flash kernels (docs/backlog/masked-v-nan-left.md).
+//
+// P is rounded to f16 as p * 2^15: p <= 1 against the running max, so it cannot overflow, and the
+// smallest normal value moves from 6.1e-5 to 1.9e-9. A long flat tail then survives whatever the
+// matrix unit does with f16 subnormals.
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_EXT_control_flow_attributes : require
+#include "attn_flash_softmax.glsl"
+
+#ifndef GQA_G
+#define GQA_G 1u
+#endif
+#if HD_DIM == 128
+const uint HD = 128u;
+const uint BM = 64u; // query rows (over all heads of the tile)
+const uint BN = 32u; // keys per block
+const uint C = 128u; // dims of K or V staged at a time
+#elif HD_DIM == 256
+const uint HD = 256u;
+const uint BM = 32u;
+const uint BN = 64u;
+const uint C = 64u;
+#else
+#error "attn_flash_cm8: define HD_DIM as 128 or 256"
+#endif
+
+// The staging loops' hint. At hd=256 they stay rolled: unrolled, their shared-memory indices, the
+// same in every block of keys, are held in registers across the whole key loop, which then spills
+// under the 128 registers ANV gives a DG2 thread (27:65; rolling either loop alone still spills).
+#if HD_DIM == 256
+#define STAGE_LOOP [[dont_unroll]]
+#else
+#define STAGE_LOOP [[unroll]]
+#endif
+
+const uint SG = 8u;
+const uint NSG = 32u;
+const uint THREADS = SG * NSG;
+const uint PARTS = NSG / (BM / 8u);  // subgroups per group of 8 rows
+const uint BMG = BM / GQA_G;         // rows per head
+const uint HD8 = HD / 8u;            // uvec4 (8 f16) per head row
+const uint C8 = C / 8u;
+const uint BN8 = BN / 8u;
+const uint DF = C / (8u * PARTS);    // dim fragments a part owns per V chunk
+const uint SLOTS = (HD / C) * DF;    // and over the whole head
+const float P_SCALE = 32768.0;       // 2^15
+const float P_INV = 0.000030517578125; // 2^-15
+// One 8-key fragment of a block per part, whole 8-row groups per head, and one stage unit per lane.
+uint parts_guard[(BN / 8u == PARTS && BMG % 8u == 0u && DF >= 1u) ? 1 : -1];
+uint stage_guard[(BN * C / 16u == THREADS) ? 1 : -1];
+
+layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC { // attn_nc_fa.comp's
+    uint q_len;
+    uint kv_len;
+    uint nh;
+    uint nkv;
+    uint hd; // == HD
+    uint pos;
+    uint window;
+    float scale;
+    uint cap;
+} pc;
+layout(binding = 0) readonly buffer QB { uvec4 q8[]; }; // [q_len, nh, hd] f16
+layout(binding = 1) readonly buffer KB { uvec4 k8[]; }; // [rcap, nkv, hd] f16
+layout(binding = 2) readonly buffer VB { uvec4 v8[]; }; // [rcap, nkv, hd] f16
+layout(binding = 3) writeonly buffer OB { float o[]; }; // [q_len, nh, hd]
+
+shared uvec4 Qs[BM * HD8];   // [row][dim]
+shared uvec4 KVs[BN * C8];   // K chunk [key][dim], then V chunk [dim][key]
+shared uvec4 Ps[BM * BN8];   // [row][key], p * 2^15
+shared float redm[BM * PARTS];
+shared float reds[BM * PARTS];
+shared float rowv[BM];       // the block's correction per row; after the loop, the row's sum
+
+#include "attn_ring.glsl"
+
+void main() {
+    uint sg = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    uint li = sg * SG + lane;
+    uint rg0 = (sg / PARTS) * 8u; // first tile row of this subgroup
+    uint part = sg % PARTS;
+    uint r = rg0 + lane;          // the lane's row in QK^T and the softmax
+
+    uint ngrp = pc.nh / GQA_G;
+    uint qr0 = (gl_WorkGroupID.x / ngrp) * BMG;
+    uint h0 = (gl_WorkGroupID.x % ngrp) * GQA_G;
+    uint kvh = h0 / (pc.nh / pc.nkv);
+    uint rcap = ATTN_RING_CAPACITY(HD);
+    float scale = pc.scale > 0.0 ? pc.scale : 1.0 / sqrt(float(HD));
+
+    uint qpos = pc.pos + qr0 + r % BMG;
+    uint lo_r = (pc.window > 0u && qpos + 1u > pc.window) ? qpos + 1u - pc.window : 0u;
+    uint qpos0 = pc.pos + qr0;
+    uint lo_tile = (pc.window > 0u && qpos0 + 1u > pc.window) ? qpos0 + 1u - pc.window : 0u;
+    uint kvend = min(pc.kv_len, qpos0 + BMG);
+
+    [[unroll]] for (uint idx = li; idx < BM * HD8; idx += THREADS) {
+        uint tr = idx / HD8;
+        uint gr = qr0 + tr % BMG;
+        uint h = h0 + tr / BMG;
+        Qs[idx] = (gr < pc.q_len) ? q8[(gr * pc.nh + h) * HD8 + idx % HD8] : uvec4(0u);
+    }
+
+    float m = -1e30; // the lane's row: running max and sum (every part holds the same values)
+    float l = 0.0;
+    float acc[SLOTS][8]; // O of rows rg0 + e, dim = the slot's fragment + lane
+    [[unroll]] for (uint s = 0u; s < SLOTS; s++) {
+        [[unroll]] for (uint e = 0u; e < 8u; e++) {
+            acc[s][e] = 0.0;
+        }
+    }
+
+    for (uint b0 = lo_tile - lo_tile % BN; b0 < kvend; b0 += BN) {
+        // ── S^T = K·Q^T: 8 keys x 8 rows per subgroup ──
+        coopmat<float, gl_ScopeSubgroup, 8, 8, gl_MatrixUseAccumulator> sa =
+            coopmat<float, gl_ScopeSubgroup, 8, 8, gl_MatrixUseAccumulator>(0.0);
+        [[unroll]] for (uint d0 = 0u; d0 < HD; d0 += C) {
+            if (d0 > 0u) {
+                barrier(); // the previous chunk's loads are done
+            }
+            STAGE_LOOP for (uint idx = li; idx < BN * C8; idx += THREADS) {
+                uint kpos = b0 + idx / C8;
+                KVs[idx] = (kpos >= lo_tile && kpos < kvend)
+                               ? k8[(RROW(kpos) * pc.nkv + kvh) * HD8 + d0 / 8u + idx % C8]
+                               : uvec4(0u);
+            }
+            barrier();
+            [[unroll]] for (uint kd = 0u; kd < C; kd += 16u) {
+                coopmat<float16_t, gl_ScopeSubgroup, 8, 16, gl_MatrixUseA> ka;
+                coopmat<float16_t, gl_ScopeSubgroup, 16, 8, gl_MatrixUseB> qb;
+                coopMatLoad(ka, KVs, part * 8u * C8 + kd / 8u, C8,
+                            gl_CooperativeMatrixLayoutRowMajor);
+                coopMatLoad(qb, Qs, rg0 * HD8 + (d0 + kd) / 8u, HD8,
+                            gl_CooperativeMatrixLayoutColumnMajor);
+                sa = coopMatMulAdd(ka, qb, sa);
+            }
+        }
+        // Mask, scale, and this part's share of the row max.
+        float s[8];
+        float pmax = -1e30;
+        [[unroll]] for (uint e = 0u; e < 8u; e++) {
+            uint kpos = b0 + part * 8u + e;
+            bool dead = kpos >= pc.kv_len || kpos > qpos || kpos < lo_r;
+            // `precise` (SPIR-V NoContraction), as in attn_flash_softmax.glsl: the product must not
+            // fuse with the `- mnew` below in one GQA_G build and not in another.
+            precise float ss = sa[e] * scale;
+            s[e] = dead ? -1e30 : ss;
+            pmax = max(pmax, s[e]);
+        }
+        redm[r * PARTS + part] = pmax;
+        barrier(); // redm written, K and Q loads done
+
+        float mnew = m;
+        [[unroll]] for (uint t = 0u; t < PARTS; t++) {
+            mnew = max(mnew, redm[r * PARTS + t]);
+        }
+        float cf = FLASH_CORR(m, mnew);
+        m = mnew;
+        if (part == 0u) {
+            rowv[r] = cf;
+        }
+        float psum = 0.0;
+        float p[8];
+        [[unroll]] for (uint e = 0u; e < 8u; e++) {
+            // A dead key stays exactly 0 in a block with no live key, where mnew is still -1e30.
+            float pe = (s[e] > -1e29) ? FLASH_P(s[e], mnew) : 0.0;
+            psum += pe;
+            p[e] = pe * P_SCALE;
+        }
+        reds[r * PARTS + part] = psum;
+        Ps[r * BN8 + part] = uvec4(packFloat2x16(f16vec2(p[0], p[1])),
+                                   packFloat2x16(f16vec2(p[2], p[3])),
+                                   packFloat2x16(f16vec2(p[4], p[5])),
+                                   packFloat2x16(f16vec2(p[6], p[7])));
+
+        // ── O = O·corr + P·V ──
+        [[unroll]] for (uint d0 = 0u; d0 < HD; d0 += C) {
+            if (d0 > 0u) {
+                barrier(); // the previous chunk's loads are done
+            }
+            { // each lane transposes 2 keys x 8 dims of V
+                uint kp = li / C8;
+                uint c = li % C8;
+                uint k0 = b0 + 2u * kp;
+                uvec4 a = (k0 >= lo_tile && k0 < kvend)
+                              ? v8[(RROW(k0) * pc.nkv + kvh) * HD8 + d0 / 8u + c]
+                              : uvec4(0u);
+                uvec4 b = (k0 + 1u >= lo_tile && k0 + 1u < kvend)
+                              ? v8[(RROW(k0 + 1u) * pc.nkv + kvh) * HD8 + d0 / 8u + c]
+                              : uvec4(0u);
+                STAGE_LOOP for (uint i = 0u; i < 4u; i++) {
+                    uint at = (c * 8u + 2u * i) * BN8 + kp / 4u;
+                    KVs[at][kp % 4u] = (a[i] & 0xffffu) | (b[i] << 16u);
+                    KVs[at + BN8][kp % 4u] = (a[i] >> 16u) | (b[i] & 0xffff0000u);
+                }
+            }
+            barrier(); // V, and in the first chunk P, reds and rowv
+            if (d0 == 0u) {
+                float rsum = 0.0;
+                [[unroll]] for (uint t = 0u; t < PARTS; t++) {
+                    rsum += reds[r * PARTS + t];
+                }
+                precise float lnew = FLASH_SUM(l, cf, rsum); // the same in every GQA_G build
+                l = lnew;
+            }
+            [[unroll]] for (uint f = 0u; f < DF; f++) {
+                uint dim = (part * DF + f) * 8u;
+                coopmat<float, gl_ScopeSubgroup, 8, 8, gl_MatrixUseAccumulator> pv =
+                    coopmat<float, gl_ScopeSubgroup, 8, 8, gl_MatrixUseAccumulator>(0.0);
+                [[unroll]] for (uint kf = 0u; kf < BN; kf += 16u) {
+                    coopmat<float16_t, gl_ScopeSubgroup, 8, 16, gl_MatrixUseA> pa;
+                    coopmat<float16_t, gl_ScopeSubgroup, 16, 8, gl_MatrixUseB> vb;
+                    coopMatLoad(pa, Ps, rg0 * BN8 + kf / 8u, BN8,
+                                gl_CooperativeMatrixLayoutRowMajor);
+                    coopMatLoad(vb, KVs, dim * BN8 + kf / 8u, BN8,
+                                gl_CooperativeMatrixLayoutColumnMajor);
+                    pv = coopMatMulAdd(pa, vb, pv);
+                }
+                uint slot = (d0 / C) * DF + f;
+                [[unroll]] for (uint e = 0u; e < 8u; e++) {
+                    acc[slot][e] = fma(acc[slot][e], rowv[rg0 + e], pv[e] * P_INV);
+                }
+            }
+        }
+        barrier(); // every read of KVs, Ps, reds and rowv is done
+    }
+
+    if (part == 0u) {
+        rowv[r] = l;
+    }
+    barrier();
+    [[unroll]] for (uint e = 0u; e < 8u; e++) {
+        uint tr = rg0 + e;
+        uint gr = qr0 + tr % BMG;
+        uint h = h0 + tr / BMG;
+        if (gr < pc.q_len) {
+            float ln = rowv[tr];
+            [[unroll]] for (uint s = 0u; s < SLOTS; s++) {
+                uint d = (s / DF) * C + (part * DF + s % DF) * 8u + lane;
+                o[(gr * pc.nh + h) * HD + d] = (ln > 0.0) ? acc[s][e] / ln : 0.0;
+            }
+        }
+    }
+}

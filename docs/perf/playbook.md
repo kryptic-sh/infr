@@ -163,7 +163,8 @@ Rules that exist because we got burned:
   pp512/tg128/tg64@d/mtp128. Only `dg-step` (in-step-parallel throughput) feeds
   the ranked "BIGGEST GAPS" summary — `dg-e2e` is informational because the two
   implementations' entropy-bound samplers run different step counts for the same
-  `-n`, so raw end-to-end tok/s isn't a fair ratio.
+  `-n`, so raw end-to-end tok/s isn't a fair ratio. infr's `dg-e2e` figure also
+  shows its one-time `setup` time, which is excluded from both rates.
 
 ## Archiving sweeps
 
@@ -231,8 +232,14 @@ Every backend prints the same table, tagged with its name, sorted by total time:
 [prof:vulkan]     1.14    6.4%       28      40.8  Attention rows=128 kv=128 h=16/8 d=128 causal
 ```
 
-and every backend also folds its rows into ONE process-exit aggregate over the
-whole run (`== per-op device report: …`), which is the same report the
+Vulkan's table prints ONCE, at process exit, with every submit folded into it
+(expert parallelism splits one forward at each all-reduce boundary, so a table
+per submit is a flood of stderr and a cost of its own). Each segment's timestamp
+readback is still paid — the query pool belongs to the segment's recorder — so
+the table is cheap to print but not free to collect.
+
+Every backend also folds its rows into ONE process-exit aggregate over the whole
+run (`== per-op device report: …`), which is the same report the
 `--features profile` host function table prints into and the same one
 `INFR_PROF_OUT` writes as JSON. So the host section tells you _that_ the GPU
 path waits in `replay_n`; the device section tells you which ops it waited on —
@@ -281,13 +288,15 @@ accident.
   missing (`== per-op device report: empty. …` when nothing else was timed).
 - **Metal** needs a second knob for DEVICE time, because batching means it is
   never free there: `--set prof.metal_device_time=counters` samples
-  stage-boundary timestamps — **the only honest per-op device mode** — and
-  disables the replay tape for the run. `=flush` flushes after each op instead,
-  which costs the batching and, because the tape re-executes decode tokens
-  without walking ops, attributes a sample of one token (the run logs a replay
-  notice, written blind, not yet checked on a Mac). Left `off` (the default),
-  `INFR_PROF_OPS` still gives you host encode time. Sweep with `--dev MTL0`
-  (llama-bench rejects `Vulkan0` on a Metal box).
+  stage-boundary timestamps, one sampled encoder per dispatch — **the only
+  honest per-dispatch device mode** — and disables the replay tape for the run.
+  A row is named for the kernel that ran, so a row's calls are its dispatches.
+  `=flush` flushes after each op instead, whose rows are named for the op, and
+  because the tape re-executes decode tokens without walking ops, attributes a
+  sample of one token (the run logs a replay notice, written blind, not yet
+  checked on a Mac). Left `off` (the default), `INFR_PROF_OPS` still gives you
+  host encode time. Sweep with `--dev MTL0` (llama-bench rejects `Vulkan0` on a
+  Metal box).
 - **CPU** measures host wall per op, which for a host backend _is_ execution
   time, so its rows are `Unit::Device` and compare directly against a GPU's.
 
@@ -553,7 +562,7 @@ Perf work is only real if the output stays within its accuracy bounds.
   touched rather than running `cargo fmt --all` repo-wide).
 - `infr-metal` is macOS-gated: Linux native builds pass silently when you change
   a shared type (`Op` fields, trait signatures). Patch its sources _and tests_,
-  and cross-clippy the pure-Rust crates (including `infr-metal`) from Linux via
+  and cross-clippy the workspace (including `infr-metal`) from Linux via
   `--target aarch64-apple-darwin` (matching `.github/workflows/ci.yml`'s
   `metal-check` job) before pushing rather than relying solely on macOS CI.
 - Deleting a shader: delete its build/shaders/ entry, its build/accessors.rs

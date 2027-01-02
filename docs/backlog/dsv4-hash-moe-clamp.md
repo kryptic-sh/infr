@@ -11,16 +11,15 @@ Hash routing now EMITS and generates on CPU + Vulkan: `Op::GatherI32`
 refuses a hash-routed layer. See `docs/models/deepseek-v4.md` § "Hash routing
 and the SwiGLU clamp". What is left:
 
-- **On Metal**, `Op::GatherI32` (`gather_i32` in `exec/data_movement.rs` and
-  `shaders/elementwise_norms.metal`) and `MoeGating::SqrtSoftplus`
-  (`moe_gating_code` + `moe_topk` in `shaders/moe.metal`) are implemented; only
-  macOS CI verification on a real `deepseek4` model remains.
+- **On Metal**, `Op::GatherI32` (`gather_i32` in `exec/data_movement.rs`) has no
+  test. The hash-routed MoE itself passes in the macOS CI job
+  (`moe_ffn_hash_routing_parity`). No `deepseek4` model has run on Metal.
 - **The gather has NO `_dyn` twin and was not considered for the replay tape.**
   It falls through `decode_eligible`'s `_ => {}`, i.e. it is treated as
   replay-safe (it is: pos-independent, and its `ids` input is the same buffer
   `Op::EmbedGather` reads under the chained decode). Nothing exercises that,
-  because V4 is excluded from the tape outright for four other reasons (§
-  [`dsv4-attention-primitives`](dsv4-attention-primitives.md)). Re-examine when
+  because V4 is excluded from the tape for other reasons
+  ([`dsv4-attention-primitives`](dsv4-attention-primitives.md)). Re-examine when
   V4 gets its tape.
 - **The gather runs once per hash layer per step, un-fused and unmeasured.** All
   `hash_layer_count` layers gather the SAME token's ids at the same `n_used`

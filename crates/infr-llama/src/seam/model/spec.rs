@@ -17,9 +17,9 @@ pub use specialized::{
     DflashDrafter, Eagle3Drafter, Gemma4AssistantDrafter, SpecializedDrafter,
     validate_specialized_draft,
 };
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 pub use target::MetalSpecTarget;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub use target::VulkanSpecTarget;
 pub use target::{CpuSpecTarget, SpecTarget};
 
@@ -347,7 +347,7 @@ impl SeamModel {
     }
 
     /// Speculative decoding on the Vulkan seam with any [`SpecDrafter`].
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     #[expect(
         clippy::too_many_arguments,
         reason = "each argument is a separate input of the run"
@@ -379,7 +379,7 @@ impl SeamModel {
     }
 
     /// Speculative decoding on the Vulkan seam (`self` = target, `draft` = small same-vocab draft).
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     #[expect(
         clippy::too_many_arguments,
         reason = "each argument is a separate input of the run"
@@ -409,7 +409,7 @@ impl SeamModel {
     }
 
     /// Speculative decoding on the Metal seam with any [`SpecDrafter`].
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     #[expect(
         clippy::too_many_arguments,
         reason = "each argument is a separate input of the run"
@@ -441,7 +441,7 @@ impl SeamModel {
     }
 
     /// Speculative decoding on the Metal seam (`self` = target, `draft` = small same-vocab draft).
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     #[expect(
         clippy::too_many_arguments,
         reason = "each argument is a separate input of the run"
@@ -472,7 +472,7 @@ impl SeamModel {
 
     /// Speculative decoding on the Metal seam (`self` = target, `draft` = small same-tokenizer
     /// model), delegating to the unified backend-generic driver.
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     #[expect(
         clippy::too_many_arguments,
         reason = "each argument is a separate input of the run"
@@ -502,7 +502,7 @@ impl SeamModel {
     }
 
     /// Token-id twin of [`generate_metal_spec`](Self::generate_metal_spec).
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     #[expect(
         clippy::too_many_arguments,
         reason = "each argument is a separate input of the run"

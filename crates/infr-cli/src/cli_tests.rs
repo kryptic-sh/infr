@@ -159,6 +159,15 @@ fn bench_pins_ignore_eos_through_the_cli_layer() {
     assert!(!layer.is_path_set("sampling.ignore_eos"));
 }
 
+/// `infr bench`'s MTP arm is opt-in: `--mtp` is off at its clap default, and turns on when asked.
+#[test]
+fn bench_mtp_flag_is_off_by_default_and_parses_on() {
+    let default = Cli::try_parse_from(["infr", "bench", "m"]).expect("parses `infr bench`");
+    assert!(matches!(default.cmd, Some(Cmd::Bench { mtp: false, .. })));
+    let on = Cli::try_parse_from(["infr", "bench", "m", "--mtp"]).expect("parses `--mtp`");
+    assert!(matches!(on.cmd, Some(Cmd::Bench { mtp: true, .. })));
+}
+
 #[test]
 fn set_reaches_a_knob_with_no_flag_and_loses_to_the_flag_that_has_one() {
     // `--set` is the escape hatch for the knobs with no dedicated flag…
@@ -227,6 +236,7 @@ fn bench_cmd() -> Cmd {
         json: false,
         workload: None,
         rep_pause_ms: 0.0,
+        mtp: false,
         device: device_opts(None),
         rope: no_rope_opts(),
     }
@@ -484,7 +494,7 @@ fn compare_format_replaces_json_and_accepts_new_metadata_flags() {
     assert_eq!(llama_build_type.as_deref(), Some("Release"));
 }
 
-/// `infr launch <harness> <model>` parses all four harnesses like `serve`, with `--slots` (and
+/// `infr launch <harness> <model>` parses every launch harness like `serve`, with `--slots` (and
 /// `serve`'s `--parallel` / `--np` / `-n`), the loopback port, `--bin`, and the harness's own
 /// arguments after `--`. Legacy `infr claude` is no longer accepted.
 #[test]
@@ -494,6 +504,16 @@ fn launch_subcommand_parses_harnesses_flags_and_trailing_args() {
         ("codex", LaunchHarness::Codex),
         ("hrdr", LaunchHarness::Hrdr),
         ("opencode", LaunchHarness::Opencode),
+        ("aider", LaunchHarness::Aider),
+        ("goose", LaunchHarness::Goose),
+        ("qwen", LaunchHarness::Qwen),
+        ("openhands", LaunchHarness::Openhands),
+        ("hermes", LaunchHarness::Hermes),
+        ("pi", LaunchHarness::Pi),
+        ("omp", LaunchHarness::Omp),
+        ("crush", LaunchHarness::Crush),
+        ("vibe", LaunchHarness::Vibe),
+        ("exec", LaunchHarness::Exec),
     ] {
         let cli = Cli::try_parse_from(["infr", "launch", arg, "unsloth/Qwen3-8B-GGUF:Q4_K_M"])
             .expect("parses");
@@ -599,6 +619,27 @@ fn launch_subcommand_parses_harnesses_flags_and_trailing_args() {
             std::ffi::OsString::from("override"),
             std::ffi::OsString::from("exec"),
             std::ffi::OsString::from("hi"),
+        ]
+    );
+    let cli = Cli::try_parse_from([
+        "infr", "launch", "exec", "m", "--", "python3", "agent.py", "--flag",
+    ])
+    .expect("exec launch parses");
+    let Some(Cmd::Launch {
+        harness,
+        harness_args,
+        ..
+    }) = cli.cmd
+    else {
+        panic!("the launch subcommand");
+    };
+    assert_eq!(harness, LaunchHarness::Exec);
+    assert_eq!(
+        harness_args,
+        [
+            std::ffi::OsString::from("python3"),
+            std::ffi::OsString::from("agent.py"),
+            std::ffi::OsString::from("--flag"),
         ]
     );
 }
@@ -796,4 +837,14 @@ fn rope_flags_refuse_invalid_values_cleanly() {
         let cfg = Config::resolve(&[cli_layer]).unwrap();
         assert!(cfg.rope.yarn_opt_in().is_err(), "{argv:?}");
     }
+}
+
+#[test]
+fn doctor_subcommand_parses_default_and_json_flag() {
+    let plain = Cli::try_parse_from(["infr", "doctor"]).expect("parses `infr doctor`");
+    assert!(matches!(plain.cmd, Some(Cmd::Doctor { json: false })));
+
+    let json =
+        Cli::try_parse_from(["infr", "doctor", "--json"]).expect("parses `infr doctor --json`");
+    assert!(matches!(json.cmd, Some(Cmd::Doctor { json: true })));
 }

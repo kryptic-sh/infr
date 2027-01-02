@@ -8,6 +8,7 @@ fn narrow(r: Round, x: f64) -> f64 {
         Round::None => x,
         Round::F16 => f16::from_f64(x).to_f64(),
         Round::Bf16 => bf16::from_f64(x).to_f64(),
+        Round::F16Exp15 => f16::from_f64(x * 32768.0).to_f64() / 32768.0,
     }
 }
 
@@ -108,28 +109,50 @@ impl RowRef {
 
 /// The f64 softmax of `q` over the attended `keys` and `vals`, and its bound (the attention
 /// module doc).
-/// `extra_ds[j]` is any score error besides the dot's own (latent attention's absorbed query).
+/// `extra_ds[j]` is any score error besides the dot's own (latent attention's absorbed/roped
+/// query). `key_bias`, when present, adds `key_bias[j]` to key `j`'s scaled score.
 pub(super) fn reference_row(
     spec: &RowSpec,
     q: &[f64],
     keys: &[&[f64]],
     vals: &[&[f64]],
     extra_ds: &[f64],
+    key_bias: Option<&[f32]>,
 ) -> RowRef {
     let n = keys.len();
     assert!(n > 0 && vals.len() == n && extra_ds.len() == n);
+    if let Some(kb) = key_bias {
+        assert!(kb.len() >= n);
+    }
     let width = vals[0].len();
     let gamma_dot = bound::BOUND_FACTOR * bound::gamma(spec.dot_len);
     let (mut s, mut ds) = (Vec::with_capacity(n), Vec::with_capacity(n));
-    for (k, &extra) in keys.iter().zip(extra_ds) {
+    for (j, (k, &extra)) in keys.iter().zip(extra_ds).enumerate() {
         let (mut dot, mut abs) = (0.0f64, 0.0f64);
         for (a, b) in q.iter().zip(k.iter()) {
             dot += a * b;
             abs += (a * b).abs();
         }
-        let sj = spec.scale * dot;
+        let sj_raw = spec.scale * dot;
+        let (sj, dsj) = match key_bias.map(|kb| f64::from(kb[j])) {
+            Some(b) if b == f64::NEG_INFINITY => (f64::NEG_INFINITY, 0.0),
+            Some(b) => {
+                let sj = sj_raw + b;
+                (
+                    sj,
+                    gamma_dot * spec.scale * abs
+                        + SCALE_ULPS * ULP * sj_raw.abs()
+                        + ULP * sj.abs()
+                        + extra,
+                )
+            }
+            None => (
+                sj_raw,
+                gamma_dot * spec.scale * abs + SCALE_ULPS * ULP * sj_raw.abs() + extra,
+            ),
+        };
         s.push(sj);
-        ds.push(gamma_dot * spec.scale * abs + SCALE_ULPS * ULP * sj.abs() + extra);
+        ds.push(dsj);
     }
     let delta = ds.iter().copied().fold(0.0, f64::max);
     let row_max = s.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -157,6 +180,9 @@ pub(super) fn reference_row(
     let exp_rel = |x: f64, count: f64| (EXP_ULPS_BASE * count + EXP_ULPS_PER_ARG * x) * ULP;
     let (mut rho, mut kappa, mut flip) = (vec![0.0; n], vec![0.0; n], vec![0.0; n]);
     for j in 0..n {
+        if s[j] == f64::NEG_INFINITY {
+            continue;
+        }
         if rounds {
             let x = m[j] - s[j];
             rho[j] = (ds[j] + delta + ULP * x).exp() * (1.0 + exp_rel(x, 1.0)) - 1.0;
@@ -307,15 +333,16 @@ fn reference_rows(
             }
             let n = keys.len();
             let spec = row_spec(order, &r, scale, hd_k, n);
-            out.extend(reference_row(&spec, qh, &keys, &vals, &vec![0.0; n]));
+            out.extend(reference_row(&spec, qh, &keys, &vals, &vec![0.0; n], None));
         }
     }
     Ok(out)
 }
 
-/// The reference of a latent attention case: the absorbed query `wk_bᵀ·q_nope` exact, its error
-/// bound carried into each score, the softmax over the latent cache, and the `wv_b` projection
-/// with the latent output's bound carried through it.
+/// The reference of a latent attention case: the absorbed query `wk_bᵀ·q_nope` and rotated `q_pe`
+/// exact, their error bounds carried into each score, the softmax over the latent cache (with
+/// optional `key_bias`), and the `wv_b` projection with the latent output's bound carried through
+/// it.
 pub(super) fn mla_reference(
     case: &AttnCase,
     inp: &MlaInputs,
@@ -329,15 +356,21 @@ pub(super) fn mla_reference(
     let q = rounded(r.q, &inp.q);
     let cache = rounded(r.k, &inp.cache);
     let scale = mla_scale();
+    let freqs = infr_core::math::rope_freqs(10_000.0, MLA_ROPE);
     let gamma_absorb = bound::BOUND_FACTOR * bound::gamma(MLA_NOPE);
+    let gamma_rot = bound::BOUND_FACTOR * bound::gamma(2);
     let gamma_proj = bound::BOUND_FACTOR * bound::gamma(MLA_LORA + 2);
     let mut out = RowRef::default();
     for &row in rows {
-        let n = case.pos() + row + 1;
+        let abs_pos = case.pos() + row;
+        let n = abs_pos + 1;
         let keys: Vec<&[f64]> = (0..n).map(|j| &cache[j * key_len..][..key_len]).collect();
         let vals: Vec<&[f64]> = (0..n).map(|j| &cache[j * key_len..][..MLA_LORA]).collect();
+        let row_bias = inp.key_bias.as_deref().map(|kb| &kb[row * case.kv..][..n]);
         for h in 0..case.nh {
-            let qn = &q[(row * case.nh + h) * qd..][..MLA_NOPE];
+            let qhead = &q[(row * case.nh + h) * qd..][..qd];
+            let qn = &qhead[..MLA_NOPE];
+            let q_pe = &qhead[MLA_NOPE..];
             let mut qf = vec![0.0f64; key_len];
             let mut dq = vec![0.0f64; key_len];
             for (lat, (qf, dq)) in qf.iter_mut().zip(&mut dq).take(MLA_LORA).enumerate() {
@@ -350,6 +383,20 @@ pub(super) fn mla_reference(
                 *qf = sum;
                 *dq = gamma_absorb * abs;
             }
+            for p in 0..MLA_ROPE / 2 {
+                let mut ang = abs_pos as f32 * freqs[p];
+                if let Some(ff) = &inp.freq_factors {
+                    ang /= ff[p];
+                }
+                let (s, c) = f64::from(ang).sin_cos();
+                let (i0, i1) = (2 * p, 2 * p + 1);
+                let (a, b) = (q_pe[i0], q_pe[i1]);
+                qf[MLA_LORA + i0] = a * c - b * s;
+                qf[MLA_LORA + i1] = a * s + b * c;
+                let rot_err = (a.abs() + b.abs()) * (crate::ops::ROPE_SINCOS_ABS + gamma_rot);
+                dq[MLA_LORA + i0] = rot_err;
+                dq[MLA_LORA + i1] = rot_err;
+            }
             let extra: Vec<f64> = keys
                 .iter()
                 .map(|k| {
@@ -361,7 +408,7 @@ pub(super) fn mla_reference(
                 })
                 .collect();
             let spec = row_spec(order, &r, scale, key_len, n);
-            let lat = reference_row(&spec, &qf, &keys, &vals, &extra);
+            let lat = reference_row(&spec, &qf, &keys, &vals, &extra, row_bias);
             for d in 0..MLA_VHD {
                 let w = |i: usize| f64::from(inp.wv[h * MLA_LORA * MLA_VHD + i + d * MLA_LORA]);
                 let (mut want, mut mag, mut bnd, mut terms) = (0.0, 0.0, 0.0, 0.0);

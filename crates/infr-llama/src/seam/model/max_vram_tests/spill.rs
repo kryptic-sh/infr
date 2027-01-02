@@ -947,11 +947,12 @@ fn room_for_need(
         crate::seam::PlacementPins::for_model(
             &vk.capabilities(),
             &model.cfg,
-            crate::seam::moe_experts_run_int8(&vk),
+            crate::seam::moe_expert_arm(&model.cfg, model.gguf(), &vk),
         )
         .with_decode_logits_of(&vk)
         .with_act_arena(vk.act_arena())
-        .with_score_tile(vk.attn_score_tile()),
+        .with_score_tile(vk.attn_score_tile())
+        .with_flash_hd256(vk.attn_flash_hd256()),
     );
     let _scope = crate::seam::PlacementScope::enter(pins);
     let (held, staging) =

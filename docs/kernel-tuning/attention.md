@@ -99,14 +99,52 @@ without subgroup shuffle and vote keep it off.
 
 - **Type / default:** `bool`, default `false`.
 
-Opt-in `VK_NV_cooperative_matrix2` build (`attn_flash_cm2`, `hd=128`, bound f16
-KV cache), keeping `S`/`P`/`O` as workgroup-scope matrices with in-fragment
-online softmax (`coopMatPerElementNV`, `coopMatReduceNV`). Requires `cm2:y`,
-16x16x16 f16 coopmat, and `attn_flash.warp`; takes precedence over `gqa_fold`,
-`sg_rows`, and `row_own`, always taking the 64-row tile. Output bits move
-against warp builds within CPU bounds. Unvalidated on hardware (compile-checked
-and `spirv-val`-validated; `attention_prefill_flash_coopmat2_matches_cpu` is the
-parity test).
+Opt-in `VK_NV_cooperative_matrix2` builds (`attn_flash_cm2` at `hd` 64, 128, 256
+and 512 with a bound f16 KV cache, and the 576/512 MLA flash), keeping
+`S`/`P`/`O` as workgroup-scope matrices with in-fragment online softmax
+(`coopMatPerElementNV`, `coopMatReduceNV`). Requires `cm2:y`, 16x16x16 f16
+coopmat, and `attn_flash.warp`; takes precedence over `gqa_fold`, `sg_rows`, and
+`row_own`, always taking the 64-row tile (32 rows at `hd=512` and for MLA).
+Output bits move against warp builds within CPU bounds. Unvalidated on hardware
+(compile-checked and `spirv-val`-validated;
+`attention_prefill_flash_coopmat2_matches_cpu` is the parity test, at `hd=128`
+only).
+
+### `attn_flash.cm8`
+
+- **Type / default:** `bool`, default `false`; on for discrete Intel Xe1 under
+  Mesa ANV (`intel-xe1-discrete-attn-flash-cm8`).
+
+Runs the prefill attention of head dims 128 and 256 on 8x8x16 f16 cooperative
+matrices (`attn_flash_cm8`), written for the XMX of Intel's DG2 cards, which has
+that tile and no 16x16x16 one. It takes what `attn_nc_fa` would take, sliding
+windows and wrapped ring caches included, and shares its `attn_nc_fa.gqa_heads`,
+which changes no value. It needs a pinnable subgroup of 8, and a probe at
+startup checks how the driver lays an 8x8 accumulator out; where either is
+missing, where the shared memory is too small or the driver refuses the kernel's
+pipeline, at any other head dim, under a bidirectional mask, on a layer with
+attention sinks, and with `INFR_COOPMAT=0`, `attn_nc_fa` runs. With
+`attn_nc_fa.enabled=false` the parameter is accepted and never reached. Unlike
+`attn_nc_fa` it rounds probabilities to f16, scaled by 2^15 first so that a long
+tail of small ones is kept, which moves an output by at most about 5e-4 of the
+largest value; and a non-finite V masked for only part of a tile makes those
+rows NaN, as in the other coopmat flash kernels. Its loops fold on multiples of
+32 keys (64 at head dim 256). On an Arc A750 (Mesa 26.3.3, `INTEL_DEBUG=cs`,
+2026-12-25) all six builds compile without register spills.
+
+On an Arc A770 (Mesa 26.2.4 ANV, Qwen3-1.7B `Q4_K_M`) `pp512` gains `+2.3%` at
+`d0`, `+17.9%` at `pp8192@d0`, `+63.4%` at `d16384` (`738.2 -> 1206.3 t/s`) and
+`+79.0%` at `d32768` (`421.9 -> 755.2 t/s`) in an ABBA, the same on
+`gemma-4-E4B-it` (`+1.1%` to `+2.1%`), and `pp16`–`pp64` at `d16384` gain
+`+21.7%` to `+26.4%` in a single A/B; an Arc A750 (Mesa 26.3.3 ANV, Qwen3-0.6B)
+gains `1.27x` at `d16384` and `1.46x` at `d32768`. Its output is not
+`attn_nc_fa`'s bit for bit: greedy text changes on gemma-3-1b (not on
+Qwen3-0.6B), and on the Arc A750 `gpu_deep_tolerance_gemma3` failed with it on
+at `c5cc15aec` and fails both ways at `49f3b1020`, the known miss at position
+8275 ([`backlog/a750-deep-context.md`](../backlog/a750-deep-context.md)).
+`gpu_seam_tolerance_gemma3` passed on both arms at `c5cc15aec` only through the
+test's order floor (one int8 decode row at KL `2.81e-2` over the `2.68e-2`
+limit), at `0.84` and `0.70` of its limits at `49f3b1020`.
 
 ### `attn_flash.gqa_fold`, `fold_max_splits`, `fold_kv_per_split`
 
@@ -240,6 +278,36 @@ _(On `attn_nc_fa.comp` staging: `e3157fa9` staged `Qs`/`K`/`V` in `f16vec4` to
 fit ~27.5 KB shared memory; remaining `BN=32`/register-blocking ideas are
 tracked in [`xe1-mx550-beat-llama`](../backlog/xe1-mx550-beat-llama.md).)_
 
+### `attn_nc_fa.canvas_tile`
+
+- **Type / default:** `bool`, default `false` on every device;
+  `radv-rdna3-canvas-attn-tile` sets `true` on discrete AMD RDNA3 under Mesa
+  RADV.
+
+A Canvas-mask (DiffusionGemma) bidirectional `attn_nc_fa` launch over head dim
+257..=512 takes the wider row tile (`attn_nc_fa_bidir_hd512_r32`,
+`-DBIDIR -DROWS32`, 32 rows instead of the base hd=512 tile's 16, no `Q_ONCE`),
+so one staged K/V stream serves twice the canvas rows. The Canvas mask gives
+every row the same `[lo, kv_len)` range, so the tile's rows fold at the same
+blocks and the output is bit-identical to the base tile (verified over partial
+tiles, `lo` offsets and kv 264..4096). Needs a whole tiled tile's rows (32) and
+`maxComputeSharedMemorySize >= 23680` (`NC_FA_BIDIR_R32_SHARED_BYTES`, within
+the 32 KB every device guarantees); other bidirectional masks and hd <= 256 keep
+the base tile, and hd > 512 never enters the bidir tier (`nc_fa_bidir_ok` gates
+it at hd <= 512, and `attn_nc_fa_bidir_spv` has no build above it). Measured on
+the RX 7900 XTX (RADV 26.3.3, 2026-12-31): DiffusionGemma's 5 hd=512
+global-layer calls a step (256 canvas rows) went 325.2/325.5 -> 300.3/302.6 µs a
+call at kv 257 (1.63 -> 1.51 ms/step) and 1091 -> 971.5/972.3 µs at kv 1025
+(5.45 -> 4.86 ms/step); the isolated kernel bench
+(`attention_prefill_nc_fa_bidir_bench`) has bimodal clocks on an idle run and
+only resolves the kv 264 cell there (0.591 vs 0.598/0.629 ms one dispatch, GPU
+segment time). The hd=256 layers keep their 32-row tile: a 64-row `_r64` build
+was measured and declined (DG profile 25 calls a step 155.6 -> 185.8 µs, +0.75
+ms/step; the isolated bench had it 15–30% slower at every kv) because its grid
+drops to 64 workgroups on the 96-CU card. No kv-length gate was added: unlike
+Metal's S4b `q4` tile the doubled-row f16 tile does not regress at short
+context.
+
 ### `attn_nc_fa.min_head_rows`
 
 - **Type / default:** `0..=usize::MAX`, default `24`; lowered to `16` on
@@ -331,8 +399,8 @@ times its value. Forcing `16` on RX 7900 XTX RADV (`Vulkan0`, 2026-11-23) passed
 
 ### `attn_split.decode_gqa_heads`
 
-- **Type / default:** `auto`, `1`, `2`, `4`, or a ladder (`1@0;2@1;4@4`; see
-  [`../kernel-tuning.md`](../kernel-tuning.md#ladder-values)). Default `"2"`
+- **Type / default:** `auto`, `1`, `2`, `4`, `8`, or a ladder (`1@0;2@1;4@4`;
+  see [`../kernel-tuning.md`](../kernel-tuning.md#ladder-values)). Default `"2"`
   (promoted cross-tier win across discrete AMD RDNA3, integrated AMD RDNA2,
   integrated Intel Xe1, and NVIDIA MX550). Built-in ladder rows: `auto`
   (`1@0;2@1;4@4`) on RX 7900 XTX RADV (`radv-rx7900xtx-decode-gqa-ladder`),
@@ -342,9 +410,17 @@ times its value. Forcing `16` on RX 7900 XTX RADV (`Vulkan0`, 2026-11-23) passed
   (`nvidia-mx550-decode-gqa-ladder`).
 
 Query heads of one KV group a decode split-K workgroup (`attn_decode`) takes at
-`hd=128` without a sliding window (`attn_decode_g2`, `attn_decode_g4`; layers
-where the step does not divide `nh / nkv` take the largest of `2` and `1` that
-does). `auto` evaluates `1@0;2@1;4@4` over
+`hd=64` (up to `8`) and `hd=128` (up to `4`) without a sliding window
+(`attn_decode_hd64_g2`/`_g4`/`_g8`, `attn_decode_g2`/`_g4`, or
+`attn_decode_g4_rowsplit` when `attn_decode.g4_rowsplit` is enabled at `hd=128`,
+which raises any grouped `>= 2` step to `4` on 4:1+ `hd=128` layers while
+leaving `hd=64` untouched, so forcing 2 heads on a 4:1+ `hd=128` layer requires
+`attn_decode.g4_rowsplit=false`; layers where the step does not divide
+`nh / nkv` take the largest built count that does). Without
+`attn_decode.g4_rowsplit`, each head's arithmetic is that of 1; the row-split
+4-head build sums its `P·V` pass in another order, and all builds are held to
+the CPU reference within their computed bound. `auto` evaluates `1@0;2@1;4@4`
+(`2@0;4@4` at `hd=64`) over
 `(kv_len * nkv * hd * element_size * 2) / device.llc_bytes` (settling
 `device.llc_bytes` before recording if needed;
 [`perf/vulkan-decode.md`](../perf/vulkan-decode.md)). Pays once K/V exceeds LLC
@@ -368,9 +444,10 @@ laid out by the most chunks a token can count (`attn_chunk::replay_stride`)
 instead of by the recorded capacity. The output is bit-identical on the Arc A750
 under ANV (Mesa 26.3.3); another driver may fuse a multiply-add in one build and
 not in the other, so the test (`attn_combine_live_builds_match_their_emulation`)
-holds both to a computed bound instead. Static decode and prefill keep their
-combine, and so does a layer with attention sinks, whose term the packed builds
-do not have.
+holds both to a computed bound instead;
+`attn_decode_builds_match_their_emulation` replays every `attn_decode` build
+with the parameter off and on. Static decode and prefill keep their combine, and
+so does a layer with attention sinks, whose term the packed builds do not have.
 
 On an Arc A750 (Mesa 26.3.3, decode 2026-12-30, prefill 2026-12-28), `Q4_K_M`
 files, t/s before and after, default tuning in both, beside llama.cpp `5090ef2`.
@@ -392,6 +469,32 @@ and `tg64` at depth 16,384 by under 1%
 ([the restore pause on an Arc A750](../perf/benchmarking.md#the-restore-pause-on-an-arc-a750));
 depth 4,096, depth 32,768 and gemma-3 were not measured that way, so don't read
 a lead at depth from these cells. Prefill does not run this combine.
+
+On an Arc A770 16 GB (DG2, Linux `6.18.64-Unraid`, Mesa 26.2.4 ANV, `xe` KMD;
+`3abe5c0`, a commit on the contributor's fork, not in this repo, branch
+`measured/combine-fast-6` there), the same binary with
+`intel-xe1-discrete-decode-combine-fast` off and on
+(`--set kernels.vulkan.tuning.disable=intel-xe1-discrete-decode-combine-fast`),
+mean of the A1/A2 rounds of ABBA for the on arm (<0.1% variance there, none
+given for the off arm), `Q4_K_M` files, `tg64` t/s:
+
+| Model          | Shape         | off    | on     | on/off |
+| -------------- | ------------- | ------ | ------ | ------ |
+| Qwen3-1.7B     | `tg64@d4096`  | 122.35 | 127.37 | 1.041  |
+| Qwen3-1.7B     | `tg64@d16384` | 71.42  | 71.66  | 1.003  |
+| gemma-4-E2B-it | `tg64@d4096`  | 75.91  | 78.49  | 1.034  |
+| gemma-4-E2B-it | `tg64@d16384` | 52.35  | 53.57  | 1.023  |
+| gemma-3-1b-it  | `tg64@d4096`  | 136.29 | 135.24 | 0.992  |
+| gemma-3-1b-it  | `tg64@d16384` | 118.08 | 117.13 | 0.992  |
+
+gemma-3-1b-it loses 0.8% at both depths on the A770 (its two rounds agreed at
+117.13), while it gained 1.9% at depth 16,384 on the A750: that model goes
+different ways on the two cards.
+
+An earlier A770 run ([#208](https://github.com/kryptic-sh/infr/issues/208),
+`3c909d1`, a commit on the contributor's fork, not in this repo), off and on,
+agrees in direction: Qwen3-1.7B gained 2.4% at depth 16,384 and gemma-3-1b-it
+lost 1.4% there. No accuracy gate was reported for the A770.
 
 Earlier runs of the two decode cells, before `attn_combine.comp` was ported to
 native subgroup widths: `49270596e` against `5af77aff` (branch
@@ -426,12 +529,12 @@ on, off after one discarded run of each. A run has six repetitions (four from
 depth 16384), the first of them dropped for both tools; the two runs of an arm
 agree within 3%. What the restore does to llama.cpp's figures at depth holds
 here too, and on Qwen3-0.6B at depth 32768 it also has slow repetitions (39.1
-and 40.7 beside 45.7 to 46.2). Not measured: other cards. Accuracy, on
-`5af77aff` with the parameter on and off: `gpu_seam_tolerance_qwen3` and
-`gpu_seam_tolerance_gemma3` pass (18 and 24 cases of 32 decoded tokens, each
-also within its emulated bound), and so does `gpu_deep_tolerance_qwen3` at 8,192
-tokens (4 cases, against the f32 reference only). Every printed figure is the
-same on and off.
+and 40.7 beside 45.7 to 46.2). These older cells have no other card. Accuracy,
+on the A750 at `5af77aff` with the parameter on and off:
+`gpu_seam_tolerance_qwen3` and `gpu_seam_tolerance_gemma3` pass (18 and 24 cases
+of 32 decoded tokens, each also within its emulated bound), and so does
+`gpu_deep_tolerance_qwen3` at 8,192 tokens (4 cases, against the f32 reference
+only). Every printed figure is the same on and off.
 
 ### `attn_split.rows_x`
 
@@ -482,8 +585,9 @@ ties or slightly loses: on an RX 7900 XTX with `Qwen3-8B`, `Q4_0` ran at
   (`attn_decode_builds_match_their_emulation`).
 - **`attn_decode.dsw`:** fixed at `32` (`attn_decode.comp`). Lanes sharing one
   key's dot product in decode split-K pass 1.
-- **`attn_decode.wg`:** fixed at `64` (`attn_decode.comp`). Threads per
-  workgroup (`local_size_x`) of decode split-K pass 1.
+- **`attn_decode.wg`:** fixed at `64` on the standard builds
+  (`attn_decode.comp`; the `g4_rowsplit` builds use `128`). Threads per
+  workgroup (`P_WG_X`) of decode split-K pass 1.
 
 ### `attn_decode.short_pipeline`
 
@@ -527,7 +631,110 @@ slower at depth (`0.986` / `1.000` / `0.936` / `0.773` on Qwen3-0.6B at d0 / d4k
 [`xe-anv-register-spills`](../backlog/xe-anv-register-spills.md)), so the row
 stays discrete-only.
 
+### `attn_decode.g4_rowsplit`
+
+- **Type / default:** `bool`, default `false`; `true` on discrete Intel Xe1
+  under Mesa ANV via `intel-xe1-discrete-decode-g4-rowsplit` (leaving
+  `attn_split.decode_gqa_heads` at its default `"2"`).
+
+At head dim 128 without a sliding window, raises any grouped
+`attn_split.decode_gqa_heads` step (`>= 2`) to 4 query heads per workgroup on
+layers whose `nh / nkv` is a multiple of 4, and selects the row-split 4-head
+builds (`attn_decode_g4_rowsplit` and `attn_decode_g4_rowsplit_dynac`, compiled
+from `attn_decode.comp -DG4_ROWSPLIT`) instead of `attn_decode_g4{,_dynac}`.
+Instead of every lane holding all 4 heads' Q·K and P·V registers, the row-split
+build runs 128 invocations arranged as 4 pinned 32-lane subgroups, one subgroup
+per query head, with each subgroup holding one head's Q·K and P·V registers
+across two phases separated by a workgroup barrier that aligns the start of the
+P·V phase across the 4 subgroups for L1D V reuse. Compiled by Mesa 26.3.3 ANV
+(`INTEL_DEBUG=cs` on an Arc A750, pinned SIMD32), `attn_decode_g4` compiles to
+6,113 instructions with 151:545 spills:fills (`attn_decode_g4_dynac`: 6,179
+instructions, 147:568 spills:fills), whereas `attn_decode_g4_rowsplit` compiles
+to 1,043 instructions with 0:0 spills:fills (`attn_decode_g4_rowsplit_dynac`:
+1,072 instructions, 0:0 spills:fills). Shapes outside head dim 128 (including
+head dim 64), sliding-window layers, explicit 1-head steps, and 2-head GQA
+models (such as Qwen3-0.6B and Qwen3-1.7B, which stay on
+`attn_decode_g2_dynac_short`) are unchanged. Setting
+`attn_decode.g4_rowsplit=false` alone on discrete Xe1 reverts cleanly to the
+2-head short-pipeline build (`attn_decode.short_pipeline = "hd128"` with default
+`attn_split.decode_gqa_heads = "2"`). On a device that cannot pin subgroup size
+32 or that runs the wave64 path, the parameter resolves back to `false` with the
+reason in `infr tune show`.
+
+Decode on an Arc A750 under Mesa 26.3.3 ANV (`tg64`, 2026-12-28, under
+`gatr perf`; parent release build at `f627af3be` default tuning running
+`attn_decode_g2_dynac_short` against row-split release build at `811c221e7` with
+`attn_decode.g4_rowsplit=true,attn_split.decode_gqa_heads=4` running
+`attn_decode_g4_rowsplit_dynac`; order `llama.cpp`, before, after, after,
+before, `llama.cpp`; discarded warm-up at `d0`; `-r 6` at `d0`, `-r 5` at
+`d4096`, `-r 4` from `d16384`, first repetition dropped for both tools; all
+halves within 0.00% to 0.76%). `llama.cpp` is `5090ef2882aa` for Qwen3-8B and
+ERNIE-4.5-0.3B-PT, and `llama.cpp-bonsai` `30256a29ac56` for Ternary-Bonsai-8B:
+
+| Model                       | GQA | Depth | llama.cpp t/s | Before t/s | After t/s | after/before |
+| --------------------------- | --- | ----- | ------------- | ---------- | --------- | ------------ |
+| Qwen3-8B Q4_K_M             | 4   | 0     | 49.67         | 50.45      | 51.12     | 1.013        |
+| Qwen3-8B Q4_K_M             | 4   | 4096  | 41.04         | 39.06      | 41.57     | 1.064        |
+| Qwen3-8B Q4_K_M             | 4   | 16384 | 26.87         | 24.03      | 27.33     | 1.137        |
+| ERNIE-4.5-0.3B-PT Q4_K_M    | 8   | 0     | 243.74        | 433.82     | 445.53    | 1.027        |
+| ERNIE-4.5-0.3B-PT Q4_K_M    | 8   | 4096  | 190.18        | 272.78     | 288.48    | 1.058        |
+| ERNIE-4.5-0.3B-PT Q4_K_M    | 8   | 16384 | 113.49        | 128.36     | 139.50    | 1.087        |
+| ERNIE-4.5-0.3B-PT Q4_K_M\*  | 8   | 32768 | 74.85         | 73.96      | 97.77     | 1.322        |
+| Ternary-Bonsai-8B Q2_0_g64  | 4   | 0     | 80.79         | 70.22      | 72.04     | 1.026        |
+| Ternary-Bonsai-8B Q2_0_g64  | 4   | 4096  | 57.64         | 50.05      | 54.38     | 1.087        |
+| Ternary-Bonsai-8B Q2_0_g64  | 4   | 16384 | 32.70         | 27.79      | 32.21     | 1.159        |
+| Ternary-Bonsai-8B Q2_0_g64† | 4   | 32768 | 20.77         | 17.79      | 21.66     | 1.218        |
+
+\*Measured on `49270596e` default against `a7b684f38`
+(`measured/attn-g4-rowsplit-4`, no `INFR_TUNE`, same protocol); re-confirmed on
+`ac4acce21` default against `4529d60fa` (`measured/attn-g4-rowsplit-6`, no
+`INFR_TUNE`, `attn_decode.g4_rowsplit = true` alone: `Qwen3-8B` `d16384`
+`24.24 -> 27.54`, `1.136x`, halves `0.01%/0.01%`, `llama.cpp` `26.76`; `ERNIE`
+`d32768` `73.79 -> 97.44`, `1.320x`, halves `0.11%/0.02%`, `llama.cpp` `75.02`)
+and on `4f3889917` default against `48efb3414` (`measured/attn-g4-rowsplit-5`,
+no `INFR_TUNE`: `Qwen3-8B` `d16384` `24.14 -> 27.38`, `1.134x`, halves
+`0.01%/0.02%`; `ERNIE` `d32768` `74.12 -> 97.77`, `1.319x`, halves
+`0.12%/0.09%`). †Measured on `8ffc31cb8` default against `844822807`
+(`measured/attn-g4-rowsplit-3`, no `INFR_TUNE`, where `Qwen3-8B` `d16384` was
+`1.134x` and `ERNIE` `d32768` was `1.320x`; earlier on `5aa099387` against
+`8987eadd4`, `Qwen3-8B` `d0` was `1.015x`, `d16384` `1.136x`, and `ERNIE`
+`d32768` `1.315x`). ERNIE's jump from `+8.7%` at `d16384` to `+31.5%/+32.2%` at
+`d32768` is not profiled (`submit_cap` is 57 in both arms at 32k vs 0 at 16k).
+`tg64@d32768` was not run for `Qwen3-8B` (exceeds 8 GB VRAM). At depth
+llama-bench restores its cache before every repetition and infr did not pause
+here (#199). On this card removing the restore raised llama.cpp's `pp512` and
+`tg64` at depth 16,384 by under 1% (`docs/perf/benchmarking.md`); other depths
+and models were not measured that way.
+
+Prefill check (`Qwen3-1.7B` `Q4_K_M`, `pp512`, `-r 4`, drop-1, on `5aa099387`
+against `8987eadd4` with `llama.cpp` `5090ef2882aa` beside each cell; same #199
+note): `d16384` `679.71 -> 683.45 t/s` (`1.006x`, before halves `685.75/673.67`
+`1.78%`, after `685.65/681.26` `0.64%`, `llama.cpp` `805.07` including one slow
+rep `719.92`, `after/llama.cpp 0.849x`) and `d32768` `359.06 -> 358.15 t/s`
+(`0.997x`, before `360.21/357.91` `0.64%`, after `357.67/358.63` `0.27%`,
+`llama.cpp` `461.58`, `after/llama.cpp 0.776x`). Only the Arc A750 has been
+timed among discrete Xe1 cards
+([`xe1-discrete-rows-untimed`](../backlog/xe1-discrete-rows-untimed.md)).
+
 ## Multi-head latent attention (`mla.*`)
+
+- **`mla.route`:** `{"single", "three_step", "flash"}`, default `single`
+  everywhere. How `Op::Mla` is lowered:
+  - `single`: `mla.comp`, one workgroup a (row, head).
+  - `three_step`: absorb and project as batched multi-head `Q8_0` GEMMs
+    (`native_gemm_warp -DBATCHED_HEADS`, or `native_gemm_fma_q8_0_bh` without
+    16x16x16 matrices), with `mla.comp -DABSORBED` as the core. Needs `Q8_0`
+    matrices, otherwise `single`.
+  - `flash`: the same, with a flash core at key width 576 and value width 512
+    (`attn_flash_own_bm16_hd576_512`, or `attn_nc_fa_hd576_512*` without
+    matrices; `_hfold` packs the heads of one token for decode). No key bias;
+    causal and without sinks on a card with matrices, causal or sliding-window
+    without them. Anything else takes the `three_step` core.
+
+  The loader keeps the two matrices in `Q8_0` when the route reads them so, and
+  widens them to f32 otherwise. Parity:
+  `crates/infr-vulkan/tests/mla_three_step_parity.rs`. Why it is off, and what
+  is left: [latent-attention-prefill](../plan/latent-attention-prefill.md).
 
 - **`mla.sg_width`:** `{4, 8, 16, 32, 64}`, default `64` on wave64-only (GCN)
   devices, `subgroup_max` on narrower-only devices, else `32` (never follows
@@ -553,3 +760,10 @@ stays discrete-only.
   - `serial`: one-token recurrence per row (as in decode).
 - **`deltanet_seq.ncol`:** fixed at `2` (`deltanet_seq.comp`'s `NCOL`). State
   columns one `deltanet_seq` workgroup owns.
+
+**Discrete Intel Xe1 (Arc A770, Mesa 26.2.4 ANV, `#246`, `8990958`,
+`@netkid4ever`):** `seq` is the only mode that holds up there. On
+`Qwen3.5-0.8B-Q4_K_M` `pp2048` (`6433.0 t/s`) `deltanet_seq` is `303.8 ms`
+(`35.2%`); `chunked_split` drops `pp2048` `-39.4%` (`deltanet_scan` `899.3 ms` +
+`deltanet_prep_nc` `41.9 ms`) and `chunked` `-50.1%` (`deltanet_chunked`
+`1287.5 ms`).

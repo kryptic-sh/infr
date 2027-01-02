@@ -21,10 +21,15 @@ struct QLinParams { uint m; uint in_f; uint out_f; uint dshift; };
 
 // Native f16 weights for the cooperative multi-row tile. `codes` is the raw half buffer;
 // scm/dd/dshift are unused so this decoder can share the quantized CMM template unchanged.
+// Vectorized `half4` loads (4 x 64-bit = 32 B per 16-element block); every tiled shape aligns
+// `in_f` (and any `w_off` row offset) to >= 16 elements (32 B).
 #define DEC16_F16(wk)                                                                             \
-    device const half* hp = (device const half*)codes + (ulong)bi * 16ul;                         \
-    _Pragma("clang loop unroll(full)")                                                            \
-    for (uint i = 0; i < 16u; i++) wk[i] = (float)hp[i];
+    device const half4* hp = (device const half4*)codes + (ulong)bi * 4ul;                        \
+    half4 hv0 = hp[0], hv1 = hp[1], hv2 = hp[2], hv3 = hp[3];                                     \
+    wk[0]  = (float)hv0.x; wk[1]  = (float)hv0.y; wk[2]  = (float)hv0.z; wk[3]  = (float)hv0.w;   \
+    wk[4]  = (float)hv1.x; wk[5]  = (float)hv1.y; wk[6]  = (float)hv1.z; wk[7]  = (float)hv1.w;   \
+    wk[8]  = (float)hv2.x; wk[9]  = (float)hv2.y; wk[10] = (float)hv2.z; wk[11] = (float)hv2.w;   \
+    wk[12] = (float)hv3.x; wk[13] = (float)hv3.y; wk[14] = (float)hv3.z; wk[15] = (float)hv3.w;
 
 #define DEC16_BF16(wk)                                                                            \
     device const ushort* bp = (device const ushort*)codes + (ulong)bi * 16ul;                     \
@@ -320,25 +325,29 @@ inline void decode16_q3k(device const uchar* codes, uint bi, thread float* wk) {
 
 // NATIVE Q4_0 block (18 B / 32 elems): [f16 d][16 B nibbles] — 4.5 bpw streamed vs the
 // factored form's ~6.1. Element e < 16 is the low nibble of qs[e], e >= 16 the high nibble of
-// qs[e-16]; value = d * (q - 8), exact per element.
+// qs[e-16]. Branch-free `shr_n = (bi & 1u) * 4u` avoids 50/50 simdgroup divergence under
+// `CMM_KERNEL`'s `il0 = tid & 1u` pairing; `d * (float)q + dm` (`dm = -8.0f * d`) is exact for
+// every finite `f16` scale (11-bit significand times a 4-bit integer fits in f32's 24 bits); only
+// the sign of zero can differ for negative scales at `q == 8` (`-0.0` vs `+0.0`).
 #define DEC16_Q4_0(wk)                                                                            \
     device const uchar* blk = codes + (ulong)(bi >> 1) * 18ul;                                    \
     device const ushort* b16 = (device const ushort*)blk;                                         \
-    float d = (float)as_type<half>(b16[0]);                                                      \
+    float d = (float)as_type<half>(b16[0]);                                                       \
+    float dm = -8.0f * d;                                                                         \
     device const ushort* q16 = (device const ushort*)(blk + 2u);                                  \
-    uint hi4 = bi & 1u;                                                                           \
+    uint shr_n = (bi & 1u) * 4u;                                                                  \
+    _Pragma("clang loop unroll(full)")                                                            \
     for (uint k = 0; k < 8u; k++) {                                                               \
-        ushort u = q16[k];                                                                        \
-        uint b0 = hi4 ? ((u >> 4) & 0x0Fu) : (u & 0x0Fu);                                         \
-        uint b1 = hi4 ? ((u >> 12) & 0x0Fu) : ((u >> 8) & 0x0Fu);                                 \
-        wk[2u * k]      = d * ((float)b0 - 8.0f);                                                 \
-        wk[2u * k + 1u] = d * ((float)b1 - 8.0f);                                                 \
+        uint u = (uint)q16[k] >> shr_n;                                                           \
+        wk[2u * k]      = d * (float)(u & 0x0Fu) + dm;                                            \
+        wk[2u * k + 1u] = d * (float)((u >> 8) & 0x0Fu) + dm;                                     \
     }
 
 // NATIVE Q4_1 block (20 B / 32 elems): [f16 d][f16 m][16 B nibbles] — the AFFINE sibling of Q4_0.
 // value = d * q + m (q in 0..15, NO -8 offset; a per-block f16 `m` min replaces it). Element e < 16
 // is the low nibble of qs[e], e >= 16 the high nibble of qs[e-16]; block stride 20, qs at byte 4.
-// Bit-for-bit dequantize_row_q4_1 / vec_dot_q4_1_32_batch_scalar
+// Branch-free `shr_n = (bi & 1u) * 4u` avoids 50/50 simdgroup divergence under `CMM_KERNEL`'s
+// `il0 = tid & 1u` pairing. Bit-for-bit dequantize_row_q4_1 / vec_dot_q4_1_32_batch_scalar
 // (crates/infr-cpu/src/kernels/block32/q4_1.rs).
 #define DEC16_Q4_1(wk)                                                                            \
     device const uchar* blk = codes + (ulong)(bi >> 1) * 20ul;                                    \
@@ -346,13 +355,12 @@ inline void decode16_q3k(device const uchar* codes, uint bi, thread float* wk) {
     float d = (float)as_type<half>(b16[0]);                                                       \
     float mn = (float)as_type<half>(b16[1]);                                                      \
     device const ushort* q16 = (device const ushort*)(blk + 4u);                                  \
-    uint hi4 = bi & 1u;                                                                           \
+    uint shr_n = (bi & 1u) * 4u;                                                                  \
+    _Pragma("clang loop unroll(full)")                                                            \
     for (uint k = 0; k < 8u; k++) {                                                               \
-        ushort u = q16[k];                                                                        \
-        uint b0 = hi4 ? ((u >> 4) & 0x0Fu) : (u & 0x0Fu);                                         \
-        uint b1 = hi4 ? ((u >> 12) & 0x0Fu) : ((u >> 8) & 0x0Fu);                                 \
-        wk[2u * k]      = d * (float)b0 + mn;                                                     \
-        wk[2u * k + 1u] = d * (float)b1 + mn;                                                     \
+        uint u = (uint)q16[k] >> shr_n;                                                           \
+        wk[2u * k]      = d * (float)(u & 0x0Fu) + mn;                                            \
+        wk[2u * k + 1u] = d * (float)((u >> 8) & 0x0Fu) + mn;                                     \
     }
 
 // IQ4_NL / IQ4_XS shared 16-entry signed codebook (llama.cpp kvalues_iq4nl).
@@ -746,57 +754,69 @@ constant uint kpow3_tq1[6] = {1u, 3u, 9u, 27u, 81u, 243u};
     }
 
 // NATIVE Q8_0 block (34 B / 32 elems): [f16 d][32 x i8]. 8.5 bpw streamed vs the factored
-// form's ~10.2 (codes + scm + dd) — the decode GEMV is bound on exactly this stream. 34 % 4 != 0,
-// so d assembles from bytes and the quants are char loads (same convention as Q6_K's byte loads).
+// form's ~10.2 (codes + scm + dd) — the decode GEMV is bound on exactly this stream. 34 % 4 != 0
+// but 34 % 2 == 0 (and buffer/row offsets are block-aligned), so d and the quants use 2-byte
+// aligned ushort loads unpacked via char2.
 // wk = d * q, the exact dequantize_q8_0 product.
 #define DEC16_Q8_0(wk)                                                                            \
-    device const uchar* blk = codes + (ulong)(bi >> 1) * 34ul;                                    \
-    float d = (float)as_type<half>((ushort)(blk[0] | ((ushort)blk[1] << 8)));                     \
-    device const char* qs = (device const char*)(blk + 2u + (bi & 1u) * 16u);                     \
-    for (uint k = 0; k < 16u; k++) wk[k] = d * (float)qs[k];
+    device const ushort* b16 = (device const ushort*)(codes + (ulong)(bi >> 1) * 34ul);           \
+    float d = (float)as_type<half>(b16[0]);                                                       \
+    device const ushort* qs16 = b16 + 1u + (bi & 1u) * 8u;                                        \
+    for (uint k = 0; k < 8u; k++) {                                                               \
+        char2 q = as_type<char2>(qs16[k]);                                                        \
+        wk[2u * k] = d * (float)q.x;                                                              \
+        wk[2u * k + 1u] = d * (float)q.y;                                                         \
+    }
 
 // NATIVE Q5_0 block (22 B / 32 elems): [f16 d][4 B qh][16 B nibbles]. 5.5 bpw streamed vs the
 // factored form's ~8.6 (5-bit codes land in the 6-bit packing + scm + dd) — gemma Q4_K_M ships
 // its q/k/v/gate/up projections as Q5_0, so this is that model family's dominant weight stream.
 // Element e < 16: low nibble of qs[e] plus bit e of qh as bit 4; element e >= 16: high nibble of
-// qs[e-16] plus bit e of qh. Value = d * (q - 16) — every intermediate is exact in f32, so it
-// matches the dequant reference bit-for-bit.
+// qs[e-16] plus bit e of qh. Branch-free `shr_n = hi * 4u` and `hb = qh >> (hi * 16u)` avoid
+// 50/50 simdgroup divergence under `CMM_KERNEL`'s `il0 = tid & 1u` pairing; `d * (float)q + dm`
+// (`dm = -16.0f * d`) is exact for every finite `f16` scale (11-bit significand times a 5-bit
+// integer fits in f32's 24 bits); only the sign of zero can differ for negative scales at
+// `q == 16` (`-0.0` vs `+0.0`).
 #define DEC16_Q5_0(wk)                                                                            \
-    device const uchar* blk = codes + (ulong)(bi >> 1) * 22ul;                                    \
-    float d = (float)as_type<half>((ushort)(blk[0] | ((ushort)blk[1] << 8)));                     \
-    uint qh = (uint)blk[2] | ((uint)blk[3] << 8) | ((uint)blk[4] << 16) | ((uint)blk[5] << 24);   \
-    device const uchar* qs = blk + 6u;                                                            \
-    if ((bi & 1u) == 0u) {                                                                        \
-        for (uint k = 0; k < 16u; k++) {                                                          \
-            uint q = (uint)(qs[k] & 0x0Fu) | (((qh >> k) << 4) & 0x10u);                          \
-            wk[k] = d * ((float)q - 16.0f);                                                       \
-        }                                                                                         \
-    } else {                                                                                      \
-        for (uint k = 0; k < 16u; k++) {                                                          \
-            uint q = (uint)(qs[k] >> 4) | ((qh >> (k + 12u)) & 0x10u);                            \
-            wk[k] = d * ((float)q - 16.0f);                                                       \
-        }                                                                                         \
+    device const ushort* b16 = (device const ushort*)(codes + (ulong)(bi >> 1) * 22ul);           \
+    float d = (float)as_type<half>(b16[0]);                                                       \
+    float dm = -16.0f * d;                                                                        \
+    uint qh = (uint)b16[1] | ((uint)b16[2] << 16);                                                \
+    uint hi = bi & 1u;                                                                            \
+    uint shr_n = hi * 4u;                                                                         \
+    uint hb = qh >> (hi * 16u);                                                                   \
+    device const ushort* qs16 = b16 + 3u;                                                         \
+    _Pragma("clang loop unroll(full)")                                                            \
+    for (uint k = 0; k < 8u; k++) {                                                               \
+        uint u = (uint)qs16[k] >> shr_n;                                                          \
+        uint h2 = hb >> (2u * k);                                                                 \
+        uint q0 = (u & 0x0Fu) | ((h2 << 4) & 0x10u);                                              \
+        uint q1 = ((u >> 8) & 0x0Fu) | ((h2 << 3) & 0x10u);                                       \
+        wk[2u * k] = d * (float)q0 + dm;                                                          \
+        wk[2u * k + 1u] = d * (float)q1 + dm;                                                     \
     }
 
 // NATIVE Q5_1 block (24 B / 32 elems): [f16 d][f16 m][4 B qh][16 B nibbles] — the AFFINE sibling
 // of Q5_0. value = d * q + m (q in 0..31, NO -16 offset; a per-block f16 `m` min replaces it). The
-// 5th bit is assembled from qh EXACTLY as Q5_0 (block stride 24, qh at byte 4, qs at byte 8).
-// Bit-for-bit dequantize_row_q5_1 / vec_dot_q5_1_32_batch_scalar
+// 5th bit is assembled from qh EXACTLY as Q5_0 (block stride 24, qh at byte 4, qs at byte 8),
+// using the same branch-free `shr_n`/`hb` shifts to avoid `il0 = tid & 1u` divergence in
+// `CMM_KERNEL`. Bit-for-bit dequantize_row_q5_1 / vec_dot_q5_1_32_batch_scalar
 // (crates/infr-cpu/src/kernels/block32/q5_1.rs).
 #define DEC16_Q5_1(wk)                                                                            \
-    device const uchar* blk = codes + (ulong)(bi >> 1) * 24ul;                                    \
-    float d = (float)as_type<half>((ushort)(blk[0] | ((ushort)blk[1] << 8)));                     \
-    float mn = (float)as_type<half>((ushort)(blk[2] | ((ushort)blk[3] << 8)));                    \
-    uint qh = (uint)blk[4] | ((uint)blk[5] << 8) | ((uint)blk[6] << 16) | ((uint)blk[7] << 24);   \
-    device const uchar* qs = blk + 8u;                                                            \
-    if ((bi & 1u) == 0u) {                                                                        \
-        for (uint k = 0; k < 16u; k++) {                                                          \
-            uint q = (uint)(qs[k] & 0x0Fu) | (((qh >> k) << 4) & 0x10u);                          \
-            wk[k] = d * (float)q + mn;                                                            \
-        }                                                                                         \
-    } else {                                                                                      \
-        for (uint k = 0; k < 16u; k++) {                                                          \
-            uint q = (uint)(qs[k] >> 4) | ((qh >> (k + 12u)) & 0x10u);                            \
-            wk[k] = d * (float)q + mn;                                                            \
-        }                                                                                         \
+    device const ushort* b16 = (device const ushort*)(codes + (ulong)(bi >> 1) * 24ul);           \
+    float d = (float)as_type<half>(b16[0]);                                                       \
+    float mn = (float)as_type<half>(b16[1]);                                                      \
+    uint qh = (uint)b16[2] | ((uint)b16[3] << 16);                                                \
+    uint hi = bi & 1u;                                                                            \
+    uint shr_n = hi * 4u;                                                                         \
+    uint hb = qh >> (hi * 16u);                                                                   \
+    device const ushort* qs16 = b16 + 4u;                                                         \
+    _Pragma("clang loop unroll(full)")                                                            \
+    for (uint k = 0; k < 8u; k++) {                                                               \
+        uint u = (uint)qs16[k] >> shr_n;                                                          \
+        uint h2 = hb >> (2u * k);                                                                 \
+        uint q0 = (u & 0x0Fu) | ((h2 << 4) & 0x10u);                                              \
+        uint q1 = ((u >> 8) & 0x0Fu) | ((h2 << 3) & 0x10u);                                       \
+        wk[2u * k] = d * (float)q0 + mn;                                                          \
+        wk[2u * k + 1u] = d * (float)q1 + mn;                                                     \
     }

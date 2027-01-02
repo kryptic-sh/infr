@@ -17,6 +17,29 @@ pub(super) const PROJ: &[Entry] = &[
         &["-DUSE_CM2", "-DFMT_BF16"],
     ),
     ("native_gemm_warp_f16", "native_gemm_warp_f16", &[]),
+    // The 8x8x16 float tiles (Intel DG2/Alchemist XMX, `gemm.float_cm8`): the same source's -DCM8
+    // body, an f16 or a bf16 weight, pinned at subgroup 8 by `Recorder::matmul_float_cm8_at`.
+    (
+        "native_gemm_warp_f16",
+        "native_gemm_warp_f16_cm8_sg8",
+        &["-DCM8", "-DFMT_F16"],
+    ),
+    (
+        "native_gemm_warp_f16",
+        "native_gemm_warp_bf16_cm8_sg8",
+        &["-DCM8", "-DFMT_BF16"],
+    ),
+    // The same tile with wide, grouped staging reads, for k % 8 == 0 and an even weight offset.
+    (
+        "native_gemm_warp_f16",
+        "native_gemm_warp_f16_cm8_sg8_wr",
+        &["-DCM8", "-DFMT_F16", "-DWIDE_READS"],
+    ),
+    (
+        "native_gemm_warp_f16",
+        "native_gemm_warp_bf16_cm8_sg8_wr",
+        &["-DCM8", "-DFMT_BF16", "-DWIDE_READS"],
+    ),
 ];
 
 pub(super) const KQ_FMA: &[Entry] = &[
@@ -450,6 +473,19 @@ pub(super) const MMQ: &[Entry] = &[
         "native_gemm_fma",
         "native_gemm_fma_wide_f32_t128",
         &["-DWIDE", "-DFMT_F32", "-DBN=128"],
+    ),
+    // Op::SoftmaxLinear (DiffusionGemma's fused self-conditioning softmax and `sc_embT` GEMM):
+    // the wide float FMA tile on an f16 weight with the row softmax applied to the activation as
+    // it is loaded (`-DSC_SOFT`), its row `max`/`Z` and temperature divisor bound.
+    (
+        "native_gemm_fma",
+        "native_gemm_fma_wide_f16_t64_sc",
+        &["-DWIDE", "-DFMT_F16", "-DBN=64", "-DSC_SOFT"],
+    ),
+    (
+        "native_gemm_fma",
+        "native_gemm_fma_wide_f16_t128_sc",
+        &["-DWIDE", "-DFMT_F16", "-DBN=128", "-DSC_SOFT"],
     ),
     (
         "native_gemm_fma",
@@ -961,8 +997,10 @@ pub(super) const INT8: &[Entry] = &[
         ],
     ),
     // Wide, low-register, barrier-amortized non-coopmat dp4a prefill MMQ GEMM
-    // (`native_gemm_mmq_wide.comp`; `gemm.mmq_wide`): 7 formats x 2 widths (128x64, 128x128)
-    // x 2 modes (plain, -DACT_LO). Resident BDA only.
+    // (`native_gemm_mmq_wide.comp`; `gemm.mmq_wide`): the formats it covers are the arm list in
+    // that shader, each at both widths (128x64, 128x128) and both modes (plain, -DACT_LO), plus
+    // `gemm.mmq_lo_joint`'s -DACT_LO_JOINT builds of the 128x64 two-code tile for the formats its
+    // ACT_LO_JOINT gate admits. Resident BDA only.
     (
         "native_gemm_mmq_wide",
         "native_gemm_mmq_wide_q4k_128x64",
@@ -972,6 +1010,11 @@ pub(super) const INT8: &[Entry] = &[
         "native_gemm_mmq_wide",
         "native_gemm_mmq_wide_q4k_128x64_lo",
         &["-DFMT_Q4K", "-DBN_TILE=64", "-DACT_LO"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_q4k_128x64_lo_joint",
+        &["-DFMT_Q4K", "-DBN_TILE=64", "-DACT_LO", "-DACT_LO_JOINT"],
     ),
     (
         "native_gemm_mmq_wide",
@@ -995,6 +1038,11 @@ pub(super) const INT8: &[Entry] = &[
     ),
     (
         "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_q6k_128x64_lo_joint",
+        &["-DFMT_Q6K", "-DBN_TILE=64", "-DACT_LO", "-DACT_LO_JOINT"],
+    ),
+    (
+        "native_gemm_mmq_wide",
         "native_gemm_mmq_wide_q6k_128x128",
         &["-DFMT_Q6K", "-DBN_TILE=128"],
     ),
@@ -1005,6 +1053,31 @@ pub(super) const INT8: &[Entry] = &[
     ),
     (
         "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_q5k_128x64",
+        &["-DFMT_Q5K", "-DBN_TILE=64"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_q5k_128x64_lo",
+        &["-DFMT_Q5K", "-DBN_TILE=64", "-DACT_LO"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_q5k_128x64_lo_joint",
+        &["-DFMT_Q5K", "-DBN_TILE=64", "-DACT_LO", "-DACT_LO_JOINT"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_q5k_128x128",
+        &["-DFMT_Q5K", "-DBN_TILE=128"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_q5k_128x128_lo",
+        &["-DFMT_Q5K", "-DBN_TILE=128", "-DACT_LO"],
+    ),
+    (
+        "native_gemm_mmq_wide",
         "native_gemm_mmq_wide_q5_0_128x64",
         &["-DFMT_Q5_0", "-DBN_TILE=64"],
     ),
@@ -1012,6 +1085,11 @@ pub(super) const INT8: &[Entry] = &[
         "native_gemm_mmq_wide",
         "native_gemm_mmq_wide_q5_0_128x64_lo",
         &["-DFMT_Q5_0", "-DBN_TILE=64", "-DACT_LO"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_q5_0_128x64_lo_joint",
+        &["-DFMT_Q5_0", "-DBN_TILE=64", "-DACT_LO", "-DACT_LO_JOINT"],
     ),
     (
         "native_gemm_mmq_wide",
@@ -1032,6 +1110,11 @@ pub(super) const INT8: &[Entry] = &[
         "native_gemm_mmq_wide",
         "native_gemm_mmq_wide_q5_1_128x64_lo",
         &["-DFMT_Q5_1", "-DBN_TILE=64", "-DACT_LO"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_q5_1_128x64_lo_joint",
+        &["-DFMT_Q5_1", "-DBN_TILE=64", "-DACT_LO", "-DACT_LO_JOINT"],
     ),
     (
         "native_gemm_mmq_wide",
@@ -1072,6 +1155,11 @@ pub(super) const INT8: &[Entry] = &[
         "native_gemm_mmq_wide",
         "native_gemm_mmq_wide_q8_0_128x64_lo",
         &["-DFMT_Q8_0", "-DBN_TILE=64", "-DACT_LO"],
+    ),
+    (
+        "native_gemm_mmq_wide",
+        "native_gemm_mmq_wide_q8_0_128x64_lo_joint",
+        &["-DFMT_Q8_0", "-DBN_TILE=64", "-DACT_LO", "-DACT_LO_JOINT"],
     ),
     (
         "native_gemm_mmq_wide",
@@ -1412,11 +1500,17 @@ pub(super) const MMQ_CODES: &[Entry] = &[
     // The non-coopmat tier's two-code activations (tuning parameter `gemm.mmq_lo`): quant_q8.comp's
     // `-DLO` doc.
     ("quant_q8", "quant_q8_lo", &["-DLO"]),
-    // The dense mmq tiles that read both codes against one staged weight tile (`-DACT_LO`).
+    // The dense mmq tiles that read both codes against one staged weight tile (`-DACT_LO`), and the
+    // same tiles with both codes in one integer sum (`-DACT_LO_JOINT`, `gemm.mmq_lo_joint`).
     (
         "native_gemm_mmq_q4_k",
         "native_gemm_mmq_q4k_lo",
         &["-DACT_LO"],
+    ),
+    (
+        "native_gemm_mmq_q4_k",
+        "native_gemm_mmq_q4k_lo_joint",
+        &["-DACT_LO", "-DACT_LO_JOINT"],
     ),
     (
         "native_gemm_mmq_q6_k",
@@ -1424,14 +1518,29 @@ pub(super) const MMQ_CODES: &[Entry] = &[
         &["-DACT_LO"],
     ),
     (
+        "native_gemm_mmq_q6_k",
+        "native_gemm_mmq_q6k_lo_joint",
+        &["-DACT_LO", "-DACT_LO_JOINT"],
+    ),
+    (
         "native_gemm_mmq_q5_0",
         "native_gemm_mmq_q5_0_lo",
         &["-DACT_LO"],
     ),
     (
+        "native_gemm_mmq_q5_0",
+        "native_gemm_mmq_q5_0_lo_joint",
+        &["-DACT_LO", "-DACT_LO_JOINT"],
+    ),
+    (
         "native_gemm_mmq_q8_0",
         "native_gemm_mmq_q8_0_lo",
         &["-DACT_LO"],
+    ),
+    (
+        "native_gemm_mmq_q8_0",
+        "native_gemm_mmq_q8_0_lo_joint",
+        &["-DACT_LO", "-DACT_LO_JOINT"],
     ),
     (
         "native_gemm_mmq_q4_0",
@@ -1449,14 +1558,29 @@ pub(super) const MMQ_CODES: &[Entry] = &[
         &["-DACT_LO"],
     ),
     (
+        "native_gemm_mmq_q4_1",
+        "native_gemm_mmq_q4_1_lo_joint",
+        &["-DACT_LO", "-DACT_LO_JOINT"],
+    ),
+    (
         "native_gemm_mmq_q5_1",
         "native_gemm_mmq_q5_1_lo",
         &["-DACT_LO"],
     ),
     (
+        "native_gemm_mmq_q5_1",
+        "native_gemm_mmq_q5_1_lo_joint",
+        &["-DACT_LO", "-DACT_LO_JOINT"],
+    ),
+    (
         "native_gemm_mmq_q5_k",
         "native_gemm_mmq_q5k_lo",
         &["-DACT_LO"],
+    ),
+    (
+        "native_gemm_mmq_q5_k",
+        "native_gemm_mmq_q5k_lo_joint",
+        &["-DACT_LO", "-DACT_LO_JOINT"],
     ),
     ("quant_q8", "quant_q8_gather_hi", &["-DGATHER", "-DHI"]),
     (
@@ -1794,6 +1918,29 @@ pub(super) const WARP: &[Entry] = &[
         "native_gemm_warp",
         "native_gemm_warp_q5_0_n128",
         &["-DFMT_Q5_0", "-DNARROW_N"],
+    ),
+    // Q5_0 A_GLOBAL family (wide, narrow, split-K). DiffusionGemma's Q4_K_M weights keep 16 of
+    // its 30 dense FFN down projections as Q5_0; at m=256 the staged narrow tile above (f32 A
+    // staged in LDS) measured 202 us on the RX 7900 XTX (RADV) against 56 us for the identical
+    // Q8_0 A_GLOBAL shape, so the staged A stage and its occupancy cost, not the Q5_0 decode,
+    // is what holds Q5_0 back. The narrow and split-K A_GLOBAL tiles are bit-identical to the
+    // staged narrow tile (same BK=64, same MMA order, same f16 A rounding — only where A is
+    // read from; the wide `_ag`, BN=256 / BK=32, is not compared). Opt-in behind
+    // `gemm_warp.q5_0_ag` / the `radv-rdna3-dense-q5-0-ag` row.
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_q5_0_ag",
+        &["-DFMT_Q5_0", "-DA_GLOBAL"],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_q5_0_n128_ag",
+        &["-DFMT_Q5_0", "-DNARROW_N", "-DA_GLOBAL"],
+    ),
+    (
+        "native_gemm_warp",
+        "native_gemm_warp_q5_0_sk_ag",
+        &["-DFMT_Q5_0", "-DNARROW_N", "-DSPLIT_K", "-DA_GLOBAL"],
     ),
     ("native_gemm_warp", "native_gemm_warp_q5_1", &["-DFMT_Q5_1"]),
     (
@@ -2274,8 +2421,8 @@ pub(super) const WARP: &[Entry] = &[
     // and the adapter's `cm8_gemm_ok`. Tile: NARROW_N+BM32 (BM=32, BN=128, BK=64) — the 8x8
     // fragments double CMS_M/CMS_N (2x4 = 8 frags/warp), so the wide 64x256 tile's 4x8 = 32
     // acc frags would blow the per-lane register budget; the small tile keeps 8 frags = the
-    // default build's register footprint. -DWG_THREADS=128: pinned subgroup 16 (XMX/DPAS is
-    // SIMD16-native) x the warp math's required 8 subgroups.
+    // default build's register footprint. -DWG_THREADS=128: pinned subgroup 16 x the warp
+    // math's required 8 subgroups (DG2's `dpas` is SIMD8-native; the `_cm8_sg8` float builds pin 8).
     (
         "native_gemm_warp",
         "native_gemm_warp_f16_cm8",

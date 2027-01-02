@@ -2,6 +2,9 @@
 //! the copies.
 
 use super::*;
+use crate::MetalBuffer;
+use embed_kernels::{embed_transpose_supported, metal_embed_transpose_kern};
+use infr_core::graph::check_embed_transpose;
 
 impl MetalBackend {
     // GPU embed gather: `dst[r, :] = dequant(table[ids[r], :]) * scale` — the table's
@@ -55,6 +58,41 @@ impl MetalBackend {
         );
         r.loc[dst.0 as usize] = Loc::Device;
         Ok(())
+    }
+
+    /// Whether [`Self::transpose_embedding`] takes this table: see `embed_transpose_supported`,
+    /// and its kernel's pipeline builds on this device.
+    pub(crate) fn embed_transpose_ready(&self, dt: DType, ne: usize, vocab: usize) -> bool {
+        embed_transpose_supported(dt, ne, vocab)
+            && metal_embed_transpose_kern(dt).is_some_and(|kern| self.pipelines.get(kern).is_ok())
+    }
+
+    /// `dst[e, v] = f16(table[v, e])` for the `[vocab, ne]` table of `dt`, in one dispatch that is
+    /// waited for. The caller holds `MetalBackend::access`.
+    pub(crate) fn transpose_embedding(
+        &self,
+        table: &MetalBuffer,
+        dt: DType,
+        dst: &MetalBuffer,
+        ne: usize,
+        vocab: usize,
+    ) -> Result<()> {
+        let refuse = |m: String| Error::Backend(format!("metal backend: {m}"));
+        let (block_elems, block_bytes) = infr_gguf::block_layout(dt);
+        let table_numel = (table.len / block_bytes.max(1)) * block_elems;
+        check_embed_transpose(dt, table_numel, DType::F16, dst.len / 2, ne, vocab)
+            .map_err(refuse)?;
+        let kern = metal_embed_transpose_kern(dt)
+            .filter(|_| embed_transpose_supported(dt, ne, vocab))
+            .ok_or_else(|| {
+                refuse(format!(
+                    "embed_transpose: no kernel for {vocab}×{ne} {dt:?}"
+                ))
+            })?;
+        let pso = self.pipelines.get(kern)?;
+        let mut p = (vocab as u32).to_ne_bytes().to_vec();
+        p.extend_from_slice(&(ne as u32).to_ne_bytes());
+        self.dispatch(&pso, &[&table.raw, &dst.raw], &p, vocab * (ne / 16))
     }
 
     // Pure data movement, ON-DEVICE (the rows=1 case of `copy_strided_f32`): the prefill

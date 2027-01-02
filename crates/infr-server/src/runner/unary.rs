@@ -1,6 +1,6 @@
 //! The non-streamed generation: one job awaited under the deadline.
 
-use super::admission::acquire_slot;
+use super::admission::acquire_slot_and_engine;
 use super::deadline::{DEADLINE_FINISHED, DEADLINE_HIT, DEADLINE_RUNNING};
 use super::*;
 
@@ -15,8 +15,7 @@ pub async fn run_unary<T: Send + 'static>(
     job: impl FnOnce(&dyn ChatGenerator, &Arc<AtomicBool>) -> anyhow::Result<T> + Send + 'static,
 ) -> Result<(T, bool), Failure> {
     let req_id = ctx.id;
-    let slot = acquire_slot(entry, ctx).await?;
-    let engine_arc = entry.engine.clone();
+    let (slot, engine_arc) = acquire_slot_and_engine(entry, ctx).await?;
 
     // Per-request abort latch. It lives OUT here, not inside the closure, so the deadline below can
     // reach it: the generator polls it in its decode loop, and that poll is the only way to stop a

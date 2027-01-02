@@ -13,9 +13,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::Serialize;
-use std::sync::atomic::Ordering;
+use std::{collections::BTreeMap, sync::atomic::Ordering};
 
-use crate::{AppState, ServeStats, auth_gate, openai_response};
+use crate::{AppState, DeviceStatusSnapshot, ServeStats, auth_gate, openai_response};
 
 /// Where a generator runs and how much room it has there, as [`crate::ChatGenerator::status`]
 /// reports it.
@@ -62,6 +62,7 @@ struct StatusResponse {
     version: &'static str,
     uptime_seconds: f64,
     requests: Requests,
+    devices: BTreeMap<String, DeviceStatusSnapshot>,
     models: Vec<ModelStatus>,
 }
 
@@ -74,12 +75,20 @@ struct Requests {
 #[derive(Serialize)]
 struct ModelStatus {
     id: String,
+    state: &'static str,
+    pinned: bool,
+    share_bytes: Option<u64>,
+    charged_bytes: u64,
+    last_used_secs_ago: Option<f64>,
+    loads: u64,
+    last_load_seconds: Option<f64>,
+    last_error: Option<String>,
     slots: Slots,
     /// Per-model request and token counters; omitted for a single-model server where the
     /// top-level figures already cover that model.
     #[serde(skip_serializing_if = "Option::is_none")]
     stats: Option<ModelStats>,
-    /// Absent only for a state built without a generator (tests).
+    /// Absent only for a state built without a generator (tests) or when not resident.
     #[serde(flatten)]
     generator: Option<GeneratorStatus>,
 }
@@ -141,7 +150,9 @@ pub async fn status_handler(State(state): State<AppState>, headers: HeaderMap) -
     if let Some(denied) = auth_gate(&state.cfg, &headers) {
         return openai_response(&denied);
     }
-    let multi = state.models.len() > 1;
+    let devices = state.manager.device_status();
+    let models = state.manager.models();
+    let multi = models.len() > 1;
     Json(StatusResponse {
         version: env!("CARGO_PKG_VERSION"),
         uptime_seconds: state.started.elapsed().as_secs_f64(),
@@ -149,17 +160,28 @@ pub async fn status_handler(State(state): State<AppState>, headers: HeaderMap) -
             running: state.stats.active.load(Ordering::Relaxed),
             waiting: state.stats.queued.load(Ordering::Relaxed),
         },
-        models: state
-            .models
+        devices,
+        models: models
             .iter()
-            .map(|m| ModelStatus {
-                id: m.id.to_string(),
-                slots: Slots {
-                    total: m.capacity,
-                    busy: m.busy(),
-                },
-                stats: multi.then(|| ModelStats::from_serve_stats(&m.stats)),
-                generator: m.engine.as_ref().map(|e| e.status()),
+            .map(|m| {
+                let res = m.residency_snapshot();
+                ModelStatus {
+                    id: m.id.to_string(),
+                    state: res.state.as_str(),
+                    pinned: res.pinned,
+                    share_bytes: res.share_bytes,
+                    charged_bytes: res.charged_bytes,
+                    last_used_secs_ago: res.last_used_secs_ago,
+                    loads: res.loads,
+                    last_load_seconds: res.last_load_seconds,
+                    last_error: res.last_error,
+                    slots: Slots {
+                        total: m.slot_capacity(),
+                        busy: m.busy(),
+                    },
+                    stats: multi.then(|| ModelStats::from_serve_stats(&m.stats)),
+                    generator: m.resident_engine().map(|e| e.status()),
+                }
             })
             .collect(),
     })
@@ -230,7 +252,12 @@ mod tests {
             vec![("alpha".into(), a, 2), ("beta".into(), b, 1)],
             Arc::new(Config::default()),
         );
-        let _held = state.models[1].slots.clone().acquire_owned().await.unwrap();
+        let _held = state.manager.models()[1]
+            .slots
+            .clone()
+            .acquire_owned()
+            .await
+            .unwrap();
 
         let (code, v) = get_status(state, None).await;
         assert_eq!(code, StatusCode::OK);
@@ -373,14 +400,14 @@ mod tests {
             "/v1/chat/completions",
             "alpha".into(),
             state.stats.clone(),
-            state.models[0].stats.clone(),
+            state.manager.models()[0].stats.clone(),
         );
         let count_b = crate::RequestCount::with_model(
             2,
             "/v1/completions",
             "beta".into(),
             state.stats.clone(),
-            state.models[1].stats.clone(),
+            state.manager.models()[1].stats.clone(),
         );
         let mut rec_a = crate::ReqTally::new().finish(
             crate::ChatOutcome {
@@ -402,7 +429,7 @@ mod tests {
             "/v1/chat/completions",
             "alpha".into(),
             state.stats.clone(),
-            state.models[0].stats.clone(),
+            state.manager.models()[0].stats.clone(),
         );
         assert!(count_a_fail.failed());
 

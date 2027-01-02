@@ -7,16 +7,24 @@ S5f's attention cases (`kernel_precision/attention/cases.rs`) cover `attn_kv`,
 `attn_partial_mrows_c256_sg16` with `attn_combine` (`attn_mrows`),
 `attn_flash_own` and `attn_flash_warp` (their `_bm32` builds where shared memory
 does not hold the 64-row tile) and `attn_flash_own_bm16_hd256` with
-`attn_flash_combine` (prefill on a coopmat device), `attn_nc_fa_hd128_g2` and
-`attn_nc_fa_hd256_g2`, `mla_sg` and `mla`, and `attention` (`attn.comp`, reached
-only through `Recorder::attention`), all over f16 K and V caches with no sinks,
-bias, soft cap or compressed segment. `attention/decode.rs` covers every
-`attn_decode` build, static and replayed, and the `attn_partial_bda` and
-`_dynac_bda` builds (run on the RX 9060 XT and the Raphael under AMD's Windows
-driver and under RADV, the RX 7900 XTX under RADV, the Xe1 and the MX550; not on
-other cards). The rows in `precision_table/table.rs` that name this item have no
-case:
+`attn_flash_combine` (prefill on a coopmat device), every `attn_flash_cm8` build
+(on a device with the 8x8x16 tile), `attn_nc_fa_hd128_g2` and
+`attn_nc_fa_hd256_g2`, `mla_sg` (with `mla_sg_ff`, `mla_sg_bias` and
+`mla_sg_ff_bias`) and `mla`, and `attention` (`attn.comp`, reached only through
+`Recorder::attention`), all over f16 K and V caches with no sinks, soft cap or
+compressed segment (`mla_sg_ff`, `mla_sg_bias` and `mla_sg_ff_bias` exercise
+YaRN frequency factors, key bias and nonzero `q_pe` rotation).
+`attention/decode.rs` covers every `attn_decode` build, static and replayed, and
+the `attn_partial_bda` and `_dynac_bda` builds (run on the RX 9060 XT and the
+Raphael under AMD's Windows driver and under RADV, the RX 7900 XTX under RADV,
+the Xe1 and the MX550; not on other cards). The rows in
+`precision_table/table.rs` that name this item have no case:
 
+- Sliding windows: every case is causal, `attn_flash_cm8`'s included, although
+  its blocks lie on a fixed grid so that a windowed row can be emulated. Windows
+  are held to an f64 reference in `recorder_tests/attention_cm8.rs` and to known
+  answers in `attn_emu_tests.rs`; a case needs a window in `AttnCase`, the
+  reference's block grid and the floor.
 - The three-pass attention (`attn_qk*`, `attn_softmax`, `attn_pv*`,
   `attn_pv_reduce`), which serves a head-dim-256 prefill only where the flash
   build is refused: its scores are f32 and its probabilities f16, and its Q is
@@ -42,9 +50,11 @@ case:
 - Formats: dequant-in-flash and the inline-decode builds over Q4 and Q5 block
   caches, the KV dequantize prepasses, the KV quantizers (`quant_kv_*`,
   `quant_turbo_*`, `store_q8*`) and the f16, bf16 and f32 KV stores.
-- MLA: the YaRN frequency-factor (`mla_ff*`) and key-bias (`mla_bias*`) builds.
-  Every MLA case zeroes `q_pe`, so the rope half of the scores is not exercised;
-  `mla.comp`'s `precise float ang`
+- MLA: scalar `mla_ff*` and `mla_bias*`, plus the `_sinks`, `_norope` and `_abs`
+  builds (`mla_sg_ff`, `mla_sg_bias` and `mla_sg_ff_bias` now run in `cases.rs`
+  with YaRN frequency factors, key bias and nonzero `q_pe` rotation). The
+  non-`ff` MLA cases (`mla`, `mla_sg`, `mla_sg_bias`) still zero `q_pe`, so the
+  rope half of their scores is not exercised; `mla.comp`'s `precise float ang`
   ([`accuracy-workarounds`](accuracy-workarounds.md)) is S5g's to judge, not
   this slice's. `mla_ref` in `infr-llama`'s `seam_op_parity/mla.rs` stays: it
   checks the CPU backend's mask and ring addressing, not GPU precision.

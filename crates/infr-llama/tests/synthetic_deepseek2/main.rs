@@ -182,7 +182,7 @@ fn no_bias_model() -> SyntheticModel {
 /// Serialize the Vulkan tests against each other: each `prefill_logits_vulkan` opens its own
 /// device session, and cargo runs a binary's tests in parallel. Mirrors `cpu_backend/main.rs`'s
 /// `test_serial_lock`, and poison-tolerant for the same reason.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn gpu_serial_lock() -> std::sync::MutexGuard<'static, ()> {
     static GPU_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
     GPU_SERIAL.lock().unwrap_or_else(|e| e.into_inner())
@@ -235,7 +235,7 @@ fn cpu_logits(tag: &str, model: &SyntheticModel) -> Vec<f32> {
 }
 
 /// [`cpu_logits`]'s Vulkan twin.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn vulkan_logits(tag: &str, model: &SyntheticModel) -> Vec<f32> {
     let tmp = TempGguf::write(tag, model);
     load(&tmp)
@@ -247,6 +247,7 @@ fn rms(v: &[f32]) -> f32 {
     (v.iter().map(|x| f64::from(*x) * f64::from(*x)).sum::<f64>() / v.len() as f64).sqrt() as f32
 }
 
+#[cfg(vulkan_backend)]
 fn cosine(a: &[f32], b: &[f32]) -> f64 {
     let dot: f64 = a
         .iter()
@@ -501,6 +502,7 @@ fn synthetic_deepseek2_env_cfg_path_set_matches_left_out_filter() {
         "kernels.vulkan.tuning.rows" => "0",
         "kernels.vulkan.tuning.file" => "env-tune.toml",
         "kernels.vulkan.tuning.disable" => "row-a",
+        "kernels.exp_sparse_sc" => "1",
         other => panic!("{other} is taken: give it a value here"),
     };
 
@@ -612,5 +614,5 @@ mod mistral4;
 mod mistral4_llama_cpp;
 mod mistral_large3;
 mod mla_magnitude;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 mod vulkan;

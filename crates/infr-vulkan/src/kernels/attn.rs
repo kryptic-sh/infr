@@ -89,7 +89,7 @@ pub fn attn_nc_fa_hd576_512_spv(
 
 /// Shared memory, in bytes, of the 576/512 `attn_nc_fa` builds (`BM=16`, `Q_ONCE` off, `QS_PITCH =
 /// QP4 = 9`, `SM_T = 16`): `15,936` B, fitting every 32 KiB Vulkan device.
-pub const MLA_NC_FA_SHARED_BYTES: u32 = nc_fa_shared_bytes(16, 576) as u32;
+pub const MLA_NC_FA_SHARED_BYTES: u32 = nc_fa_shared_bytes(16, 576, false) as u32;
 
 /// SPIR-V for the `-DSINKS` build of `attn_nc_fa` (one-head tile, `pv_unroll8 = true`).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -110,9 +110,15 @@ pub fn attn_nc_fa_sinks_spv(hd: usize) -> Option<(&'static str, &'static [u32], 
 }
 
 /// SPIR-V for the `-DBIDIR` build of `attn_nc_fa` (bidirectional Canvas / SWA / ALiBi,
-/// one-head tile, `pv_unroll8 = true`).
+/// one-head tile, `pv_unroll8 = true`). `tiled` (from [`attn_nc_fa_bidir_tiled`]) takes the
+/// wider Canvas tile where one is built: `_r32` (32 rows) over hd 257..=512; `hd` up to 256 has
+/// no tiled build (a 64-row hd=256 tile loses, see `attn_nc_fa.canvas_tile`) and always takes its
+/// base tile. Returns `(kernel_cache_name, spv, BM row tile)`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn attn_nc_fa_bidir_spv(hd: usize) -> Option<(&'static str, &'static [u32], usize)> {
+pub fn attn_nc_fa_bidir_spv(
+    hd: usize,
+    tiled: bool,
+) -> Option<(&'static str, &'static [u32], usize)> {
     macro_rules! spv {
         ($name:literal, $bm:literal) => {{
             const BYTES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/", $name, ".spv"));
@@ -120,20 +126,89 @@ pub fn attn_nc_fa_bidir_spv(hd: usize) -> Option<(&'static str, &'static [u32], 
             ($name, S.get_or_init(|| spv_words(BYTES)).as_slice(), $bm)
         }};
     }
-    Some(match hd {
-        ..=128 => spv!("attn_nc_fa_bidir_hd128", 32),
-        129..=256 => spv!("attn_nc_fa_bidir_hd256", 32),
-        257..=512 => spv!("attn_nc_fa_bidir_hd512", 16),
+    Some(match (hd, tiled) {
+        (257..=512, true) => spv!("attn_nc_fa_bidir_hd512_r32", 32),
+        (..=128, _) => spv!("attn_nc_fa_bidir_hd128", 32),
+        (129..=256, _) => spv!("attn_nc_fa_bidir_hd256", 32),
+        (257..=512, false) => spv!("attn_nc_fa_bidir_hd512", 16),
         _ => return None,
     })
 }
 
-/// Shared memory, in bytes, of the `attn_nc_fa` build with a `bm`-row tile and head-dim ceiling
-/// `hd_max`: the query tile (`Qs`: the whole tile where the shader defines `Q_ONCE`, else a chunk
-/// of it), the f16 K/V block (`KVs`), the score tile (`Ss`), the softmax partials (`redm`, `reds`)
-/// and the per-row state (`mrow`, `lrow`, `corr`).
+/// The 8x8x16 cooperative-matrix flash prefill (`attn_flash_cm8.comp`) for head dim `hd` with
+/// `gqa_heads` heads of one kv group a workgroup, as `(kernel_cache_name, spv, query rows a
+/// workgroup holds over all its heads)`; `None` for any head dim but 128 and 256, or a
+/// `gqa_heads` other than 1, 2 or 4.
+pub fn attn_flash_cm8_spv(
+    hd: usize,
+    gqa_heads: usize,
+) -> Option<(&'static str, &'static [u32], usize)> {
+    Some(match (hd, gqa_heads) {
+        (128, 1) => ("attn_flash_cm8_hd128", attn_flash_cm8_hd128_spv(), 64),
+        (128, 2) => ("attn_flash_cm8_hd128_g2", attn_flash_cm8_hd128_g2_spv(), 64),
+        (128, 4) => ("attn_flash_cm8_hd128_g4", attn_flash_cm8_hd128_g4_spv(), 64),
+        (256, 1) => ("attn_flash_cm8_hd256", attn_flash_cm8_hd256_spv(), 32),
+        (256, 2) => ("attn_flash_cm8_hd256_g2", attn_flash_cm8_hd256_g2_spv(), 32),
+        (256, 4) => ("attn_flash_cm8_hd256_g4", attn_flash_cm8_hd256_g4_spv(), 32),
+        _ => return None,
+    })
+}
+
+/// Shared memory, in bytes, of the `attn_flash_cm8` builds of head dim `hd`: the query tile (`Qs`),
+/// the f16 K/V block (`KVs`), the probabilities (`Ps`), the softmax partials (`redm`, `reds`) and
+/// the per-row state (`rowv`). `None` for a head dim [`attn_flash_cm8_spv`] has no build for, whose
+/// own test reads the sizes back out of the SPIR-V.
+pub const fn flash_cm8_shared_bytes(hd: usize) -> Option<u32> {
+    const UVEC4: usize = 4 * std::mem::size_of::<u32>(); // 8 f16 values
+    const F32: usize = std::mem::size_of::<f32>();
+    // Tile rows, keys a block, dims a staged chunk (the shader's `BM`, `BN` and `C`).
+    let (bm, bn, c) = match hd {
+        128 => (64, 32, 128),
+        256 => (32, 64, 64),
+        _ => return None,
+    };
+    // The shader derives its `PARTS` from the subgroups; its `parts_guard` holds the two equal.
+    let parts = bn / 8;
+    let tiles = (bm * hd / 8 + bn * c / 8 + bm * bn / 8) * UVEC4;
+    Some((tiles + (2 * bm * parts + bm) * F32) as u32)
+}
+
+/// Whether `attn_flash_cm8` has a build for head dim `hd` and a device with `max_shared` bytes of
+/// shared memory can run it. Where it cannot, `attn_nc_fa` takes the prefill.
+pub fn flash_cm8_admits(hd: usize, max_shared: u32) -> bool {
+    flash_cm8_shared_bytes(hd).is_some_and(|need| max_shared >= need)
+}
+
+/// Shared memory, in bytes, of the tiled bidirectional `attn_nc_fa_bidir_hd512_r32` build
+/// (`BM=32`, no `Q_ONCE`): within the 32 KiB every Vulkan device guarantees.
+pub const NC_FA_BIDIR_R32_SHARED_BYTES: u32 = nc_fa_shared_bytes(32, 512, false) as u32;
+
+/// Whether a bidirectional `attn_nc_fa` launch takes the wider Canvas tile build
+/// ([`attn_nc_fa_bidir_spv`]'s `tiled`): the host asks for it (`want`, the tuning's
+/// `attn_nc_fa.canvas_tile`), the mask is Canvas (`canvas`), a tiled build exists for `hd`
+/// (257..=512), the launch has a whole tiled tile's rows (`rows`), and the device's shared
+/// memory (`max_shared`) holds the build. The Canvas mask gives every row the same key range, so
+/// the tile's rows share one staged K/V stream and fold at the same blocks as the base tile;
+/// other bidirectional masks keep the base tile.
+pub fn attn_nc_fa_bidir_tiled(
+    want: bool,
+    canvas: bool,
+    hd: usize,
+    rows: usize,
+    max_shared: u32,
+) -> bool {
+    if !(257..=512).contains(&hd) {
+        return false;
+    }
+    want && canvas && rows >= 32 && max_shared >= NC_FA_BIDIR_R32_SHARED_BYTES
+}
+
+/// Shared memory, in bytes, of the `attn_nc_fa` build with a `bm`-row tile, head-dim ceiling
+/// `hd_max` and `q_once` (the shader's `Q_ONCE`, which stages the whole query tile instead of
+/// a `KC`-dim chunk per block): the query tile, the f16 K/V block (`KVs`), the score tile
+/// (`Ss`), the softmax partials (`redm`, `reds`) and the per-row state (`mrow`, `lrow`, `corr`).
 /// `nc_fa_rows64_shared_matches_shader` reads the declarations back out of the shader.
-pub(super) const fn nc_fa_shared_bytes(bm: usize, hd_max: usize) -> usize {
+pub(super) const fn nc_fa_shared_bytes(bm: usize, hd_max: usize, q_once: bool) -> usize {
     const BN: usize = 64;
     const UVEC2: usize = 2 * std::mem::size_of::<u32>(); // 4 f16 values
     const QP4: usize = 32 / 4 + 1; // `QP4` of attn_nc_fa.comp: KC / 4 + 1
@@ -141,11 +216,7 @@ pub(super) const fn nc_fa_shared_bytes(bm: usize, hd_max: usize) -> usize {
     const SP: usize = BN + 4; // `SP`
 
     // `Q_ONCE`, and so `QS_PITCH`, of attn_nc_fa.comp.
-    let qs = if hd_max == 128 || hd_max == 512 {
-        hd_max / 4
-    } else {
-        QP4
-    };
+    let qs = if q_once { hd_max / 4 } else { QP4 };
     // `BM_ONE`, and `SM_T`: THREADS / BM_ONE.
     let sm_t = 256 / if hd_max > 256 { 16 } else { 32 };
     (bm * qs + BN * VP4) * UVEC2 + (bm * SP + 2 * bm * sm_t + 3 * bm) * std::mem::size_of::<f32>()
@@ -155,7 +226,10 @@ pub(super) const fn nc_fa_shared_bytes(bm: usize, hd_max: usize) -> usize {
 /// only head dims it is built for). A device whose `maxComputeSharedMemorySize` is below it cannot
 /// build them.
 pub const NC_FA_ROWS64_SHARED_BYTES: u32 = {
-    let (a, b) = (nc_fa_shared_bytes(64, 128), nc_fa_shared_bytes(64, 256));
+    let (a, b) = (
+        nc_fa_shared_bytes(64, 128, true),
+        nc_fa_shared_bytes(64, 256, false),
+    );
     (if a > b { a } else { b }) as u32
 };
 
@@ -1090,8 +1164,27 @@ pub fn attn_mrows_gqa_heads(
     g
 }
 
-/// Threads per workgroup of every `attn_decode.comp` build (its `local_size_x`).
+/// Threads per workgroup of the standard `attn_decode.comp` builds (its default `local_size_x`;
+/// the `-DG4_ROWSPLIT` builds use 128).
 pub const ATTN_DECODE_WG: u32 = 64;
+
+/// Specialization parameters for a split-K pass-1 kernel (`attn_decode*` or `attn_partial*`).
+/// The `-DG4_ROWSPLIT` builds run 4 pinned 32-lane subgroups (`P_WG_X = 128`); every other
+/// pass-1 build uses the caller's subgroup width and workgroup-capped warp count.
+pub fn attn_decode_kernel_params(
+    kernel: &str,
+    default_sg: u32,
+    default_warps: u32,
+) -> crate::spec::KernelParams {
+    if matches!(
+        kernel,
+        "attn_decode_g4_rowsplit" | "attn_decode_g4_rowsplit_dynac"
+    ) {
+        crate::spec::KernelParams::multi(32, 4)
+    } else {
+        crate::spec::KernelParams::multi(default_sg, default_warps)
+    }
+}
 
 /// Lanes that share one key's dot product in every `attn_decode.comp` build: the whole subgroup
 /// the pass is pinned to (`requiredSubgroupSize`, which the split-K pass 1 also pins its
@@ -1107,14 +1200,27 @@ pub const ATTN_DECODE_DSW: u32 = 32;
 /// 512 — every other head dim keeps `attn_partial`'s runtime `hd4` loops. `gqa_heads` 2 and 4
 /// (the `-DGQA_G` builds, see [`attn_decode_gqa_heads`]) exist for hd 128 without a window only.
 /// `short` (`attn_decode.short_pipeline`, asked for this head dim) takes the `-DQK_SHORT` twin
-/// where there is one: hd 256, and hd 128 with two heads.
+/// where there is one: hd 256, and hd 128 with two heads. `g4_rowsplit`
+/// (`attn_decode.g4_rowsplit`) takes the 4×SIMD32 two-phase row-split builds
+/// (`attn_decode_g4_rowsplit{,_dynac}`) for `(128, false, _, 4)`.
 pub fn attn_decode_kernel(
     hd: usize,
     swa: bool,
     dynac: bool,
     gqa_heads: usize,
     short: bool,
+    g4_rowsplit: bool,
 ) -> Option<(&'static str, &'static [u32])> {
+    if g4_rowsplit && hd == 128 && !swa && gqa_heads == 4 {
+        return Some(if dynac {
+            (
+                "attn_decode_g4_rowsplit_dynac",
+                attn_decode_g4_rowsplit_dynac_spv(),
+            )
+        } else {
+            ("attn_decode_g4_rowsplit", attn_decode_g4_rowsplit_spv())
+        });
+    }
     if short && let Some(build) = attn_decode_short_kernel(hd, swa, dynac, gqa_heads) {
         return Some(build);
     }
@@ -1190,11 +1296,18 @@ fn attn_decode_short_kernel(
 }
 
 /// The query heads one `attn_decode` workgroup takes for a layer of `nh` heads over `nkv` kv heads
-/// when `attn_split.decode_gqa_heads` is `want`: its step for the layer's K/V size, [`attn_gqa_heads`]
-/// narrowing it to a count that divides the heads per kv head. Only hd 128 without a window has
-/// the `-DGQA_G` builds, so every other shape takes 1. `kv_bytes` is the layer's K and V together
-/// ([`decode_kv_bytes`]); `llc_bytes` is `device.llc_bytes`, 0 when it is not known — a fixed
-/// value still forces, but a ladder does not group against a figure that is not there.
+/// when `attn_split.decode_gqa_heads` is `want`: its step for the layer's K/V size, narrowed to a
+/// count that divides the heads per kv head. Only hd 64 (up to 8) and hd 128 (up to 4) without a
+/// window have the `-DGQA_G` builds, so every other shape takes 1. When `g4_rowsplit`
+/// (`attn_decode.g4_rowsplit`) is set at hd 128 without a window, any grouped step (`>= 2`) is
+/// raised to 4 before narrowing by [`attn_gqa_heads`], leaving 1-head steps, 2:1 layers, windowed
+/// layers, and hd 64 untouched. `kv_bytes` is the layer's K and V together ([`decode_kv_bytes`]);
+/// `llc_bytes` is `device.llc_bytes`, 0 when it is not known — a fixed value still forces, but a
+/// ladder does not group against a figure that is not there.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one input of the decode-group decision"
+)]
 pub fn attn_decode_gqa_heads(
     want: &Schedule,
     nh: usize,
@@ -1203,6 +1316,7 @@ pub fn attn_decode_gqa_heads(
     window: usize,
     kv_bytes: u64,
     llc_bytes: u64,
+    g4_rowsplit: bool,
 ) -> usize {
     if (hd != 64 && hd != 128) || window != 0 {
         return 1;
@@ -1225,6 +1339,11 @@ pub fn attn_decode_gqa_heads(
             .find(|&g| g <= cap && hpk.is_multiple_of(g))
             .unwrap_or(1)
     } else {
+        let cap = if g4_rowsplit && cap >= 2 {
+            cap.max(4)
+        } else {
+            cap
+        };
         attn_gqa_heads(cap, nh, nkv)
     }
 }

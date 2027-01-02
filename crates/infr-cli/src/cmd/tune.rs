@@ -7,12 +7,12 @@ use crate::*;
 /// creating the backend; `check` is [`tune_check::run`]; `audit` runs the offline built-in
 /// tuning-table audit (`infr_vulkan::tuning::audit_builtin_table`).
 pub fn cmd_tune(action: &TuneCmd, cfg: &Arc<Config>) -> anyhow::Result<()> {
-    #[cfg(target_os = "macos")]
+    #[cfg(not(vulkan_backend))]
     {
         let _ = (action, cfg);
         Err(vulkan_unavailable())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     match action {
         TuneCmd::Show { json, .. } => {
             let be = tune_backend(cfg)?;
@@ -56,7 +56,7 @@ pub fn cmd_tune(action: &TuneCmd, cfg: &Arc<Config>) -> anyhow::Result<()> {
         }
         TuneCmd::Check {
             model,
-            against: Against::CpuReference,
+            against: crate::cli::Against::CpuReference,
             json,
             ..
         } => tune_check::run(model, *json, cfg),
@@ -72,7 +72,7 @@ pub fn cmd_tune(action: &TuneCmd, cfg: &Arc<Config>) -> anyhow::Result<()> {
 /// Require `cfg` to select a Vulkan device (the default off macOS, or an explicit `VulkanN`),
 /// refusing `cpu`, `metal`, an unavailable Vulkan backend on macOS, or an invalid `device.dev`
 /// (`--dev` / `INFR_DEV` / `[device] dev`) before opening a Vulkan backend.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub fn ensure_vulkan_backend(cfg: &Config) -> anyhow::Result<()> {
     match selected_backend(cfg)? {
         Backend::Vulkan(_) => Ok(()),
@@ -89,7 +89,7 @@ pub fn ensure_vulkan_backend(cfg: &Config) -> anyhow::Result<()> {
 
 /// The Vulkan backend `infr tune` reads a device's tuning from: the one a run under `cfg` would
 /// create.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub fn tune_backend(cfg: &Arc<Config>) -> anyhow::Result<infr_vulkan::VulkanBackend> {
     ensure_vulkan_backend(cfg)?;
     infr_vulkan::VulkanBackend::new_with(Arc::clone(cfg)).context("opening the Vulkan device")
@@ -97,7 +97,7 @@ pub fn tune_backend(cfg: &Arc<Config>) -> anyhow::Result<infr_vulkan::VulkanBack
 
 /// Human-readable byte size for `infr tune show`'s memory line (matches `infr-vulkan`'s
 /// `fmt_bytes`).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn fmt_mem_bytes(b: u64) -> String {
     const KIB: u64 = 1 << 10;
     const MIB: u64 = 1 << 20;
@@ -112,7 +112,7 @@ fn fmt_mem_bytes(b: u64) -> String {
 
 /// The `memory:` header line of `infr tune show`, aligned to the 9-column header (`device:  `,
 /// `memory:  `, `match:   `, `hash:    `, `rows:`).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn format_tune_memory(vram: &infr_vulkan::VramInfo) -> String {
     let mut tags: Vec<&'static str> = Vec::new();
     if !vram.live {
@@ -152,7 +152,7 @@ fn format_tune_memory(vram: &infr_vulkan::VramInfo) -> String {
 
 /// `infr tune show`'s text output: inserts the live `memory:` line right after `device:` so the
 /// offline `TuningReport::show()` fixture snapshots stay untouched.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn format_tune_show(
     report: &infr_vulkan::tuning::TuningReport,
     vram: &infr_vulkan::VramInfo,
@@ -166,7 +166,7 @@ fn format_tune_show(
 }
 
 /// `infr tune show --json`'s document.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn tune_json(
     r: &infr_vulkan::tuning::TuningReport,
     vram: &infr_vulkan::VramInfo,

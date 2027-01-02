@@ -26,9 +26,11 @@
 //! evaluates the same operations in the same order, using `mul_add` exactly where the scalar
 //! kernel does. A NEON kernel (and a future SVE or RISC-V V one) is one more tier behind one more
 //! check here and is held to the same rule by `kernels/tier_tests.rs`, which runs every family at
-//! every tier the host has against the scalar one. The exception is the f16/bf16 dots outside
-//! reference mode, which from AVX-512 up sum 16 lanes wide, held to a summation bound instead
-//! (`kernels::Dots`).
+//! every tier the host has against the scalar one. The exceptions (outside `reference = true`,
+//! which stays bit-identical across every tier and architecture) are the f16/bf16 dots from
+//! AVX-512 up (16 lanes wide, `kernels::Dots`) and the five x86-64 cross-block vector-accumulated
+//! Bonsai `Q8x32` kernels (`Q2_0`, `PQ2_0`, `PTQ1_0`, `Q1_0`, `PQ1_0`, `kernels::ternary`), which
+//! are held to analytical `f32` summation bounds instead.
 //!
 //! In test builds a thread can run at a tier of its own ([`with_tier`]), without touching the
 //! process-wide ceiling other tests run under ([`capped`] is then true on that thread), and each

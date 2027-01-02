@@ -2,16 +2,6 @@
 
 use super::*;
 
-/// The layer index of a `blk.{l}.…_exps…` tensor name.
-pub(super) fn exps_layer(name: &str) -> Option<usize> {
-    if !name.contains("_exps") {
-        return None;
-    }
-    name.strip_prefix("blk.")
-        .and_then(|r| r.split('.').next())
-        .and_then(|l| l.parse::<usize>().ok())
-}
-
 /// The model's layers whose expert banks all stay resident: one of them is rewritten on the host
 /// at load ([`crate::weights::rewritten_at_load`]), so it has no mapped bytes to page, and a
 /// layer's banks are paged all together or not at all.
@@ -59,9 +49,9 @@ pub(super) fn unpaged_expert_bytes(g: &Gguf, cfg: &Config, mode: infr_core::Exl3
 /// driver-memory overhead. The pager's upload ring is not charged here: a paged placement takes
 /// it out of this budget before splitting the arenas (at the price the guard charges for it,
 /// [`staging_ring_vram_charge`]), and the fit holds it ([`paged_load_held`]), so a grant spent
-/// whole leaves exactly what the fit held back. `None` when those bytes and the cache do not fit,
-/// which is not a paging decision but a hard error (dense layer streaming does not cover an MoE
-/// model's dense part).
+/// whole leaves exactly what the fit held back. `None` when those bytes, the cache and the
+/// activation reserve do not fit, which is not a paging decision but a hard error (dense layer
+/// streaming does not cover an MoE model's dense part).
 pub fn moe_expert_budget(
     vram: &infr_vulkan::VramInfo,
     resident: u64,
@@ -70,16 +60,12 @@ pub fn moe_expert_budget(
     act: u64,
 ) -> Option<u64> {
     let room = vram.alloc_room();
-    let base = resident
+    let needed = resident
         .saturating_add(staging)
         .saturating_add(vram.post_kv_reserve)
-        .saturating_add(kv);
-    (base <= room).then(|| {
-        net_of_preload_weight_overhead(
-            room.saturating_sub(base.saturating_add(act)),
-            vram.weight_overhead_bp,
-        )
-    })
+        .saturating_add(kv)
+        .saturating_add(act);
+    (needed <= room).then(|| net_of_preload_weight_overhead(room - needed, vram.weight_overhead_bp))
 }
 
 /// An MoE session's KV cache and activation reserve at a prefill chunk of `ubatch` rows, the two
@@ -288,9 +274,8 @@ pub(super) fn moe_pool_slots(
 }
 
 /// The resident weights a paged MoE load keeps and its upload staging: every tensor the binder
-/// does not page ([`moe_bank_pages`]) as the arena commits them at the least
-/// ([`weight_arena_floor`]) plus the pre-load arena-tail and driver-memory allowance
-/// ([`with_preload_weight_overhead`]), and the part of the staging ring the uploads copy through
+/// does not page ([`moe_bank_pages`]) as the arena commits them ([`weight_arena_price`]), and the
+/// part of the staging ring the uploads copy through
 /// ([`infr_vulkan::VulkanBackend::weight_load_cost`]) that the post-load reserve does not cover
 /// ([`staging_past_reserve`]). Shared by the paged fit ([`paged_load_held`]) and placement's pager
 /// budget ([`moe_expert_budget`]), so the two hold back one set of bytes.
@@ -345,7 +330,7 @@ pub(super) fn moe_resident_load_held_for(
         |name| !moe_bank_pages(name, cfg, &unpaged),
     );
     (
-        with_preload_weight_overhead(weight_arena_floor(&units, cost), weight_overhead_bp),
+        weight_arena_price(&units, cost, weight_overhead_bp),
         staging_past_reserve(cost.staging, post_kv_reserve),
     )
 }
@@ -462,8 +447,8 @@ pub fn pager_ring_vram_over(
 }
 
 /// [`resident_load_held`] for a model whose expert banks page instead of staying resident: the
-/// weights that DO stay in device memory (every tensor the binder does not page, at the arena
-/// floor plus pre-load overhead, plus the pager's arena floor [`moe_page_floor`] and counted VRAM
+/// weights that DO stay in device memory (every tensor the binder does not page, at
+/// [`weight_arena_price`], plus the pager's arena floor [`moe_page_floor`] and counted VRAM
 /// upload ring [`pager_ring_vram_over`] at the price the guard charges for it, with pre-load
 /// overhead) and the upload staging past the reserve ([`staging_past_reserve`]). `None` when no
 /// expert bank can page. The fit that uses this prices the experts as streamed through their host
@@ -492,13 +477,4 @@ pub fn paged_load_held(
         )),
         staging,
     ))
-}
-
-/// Whether `name` is a stacked expert-bank weight (`ffn_{gate,up,down}_exps` or fused
-/// `ffn_gate_up_exps`) — the ONLY tensors Expert Parallelism shards; everything else is replicated.
-pub(super) fn is_expert_bank(name: &str) -> bool {
-    name.ends_with("ffn_gate_exps.weight")
-        || name.ends_with("ffn_up_exps.weight")
-        || name.ends_with("ffn_down_exps.weight")
-        || name.ends_with("ffn_gate_up_exps.weight")
 }

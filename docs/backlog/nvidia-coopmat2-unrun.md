@@ -31,13 +31,14 @@ feature bits plus `bufferDeviceAddress`, then fp16 A/B with fp16 AND fp32
 accumulators at BOTH 128- and 256-invocation workgroup sizes, then
 `maxDimension >= 512` — and it fails closed on anything it cannot establish.
 
-What has actually been exercised here: the refusal path on lavapipe, which
-**does** advertise `VK_NV_cooperative_matrix2` on this box (device `Vulkan2`)
-and is refused because `cooperativeMatrixWorkgroupScope` is clear — i.e. the
-case that proves an extension-string check would have been wrong. No device here
-has ever reached `Ok`, so the ACCEPT side of the gate rests on unit tests alone.
-The optional bf16 half of upstream's gate was deliberately not copied: it only
-feeds bf16 coopmat2 shaders, and there is no bf16 coopmat2 shader.
+What was exercised here: the refusal path on lavapipe, which advertised
+`VK_NV_cooperative_matrix2` and was refused because
+`cooperativeMatrixWorkgroupScope` is clear — the case that proves an
+extension-string check would have been wrong. CPU devices are no longer listed,
+so no run reaches that path now. No device here has ever reached `Ok`, so the
+ACCEPT side of the gate rests on unit tests alone. The optional bf16 half of
+upstream's gate was deliberately not copied: it only feeds bf16 coopmat2
+shaders, and there is no bf16 coopmat2 shader.
 
 `examples/coopmat2_test.rs` deliberately does NOT go through this gate. It uses
 only `coopMatPerElementNV`, not flexible dimensions / tensor addressing / block

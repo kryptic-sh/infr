@@ -240,6 +240,8 @@ struct Uploader<'a> {
     weight_scales: HashMap<usize, f32>,
     layer_has_in_scale: Vec<bool>,
     layer_has_down_scale: Vec<bool>,
+    /// The `wspecs` slot `token_embd.weight` was uploaded to (`WeightLayout::token_embd`).
+    token_embd: Option<usize>,
 }
 
 impl<'a> Uploader<'a> {
@@ -259,6 +261,7 @@ impl<'a> Uploader<'a> {
             weight_scales: HashMap::new(),
             layer_has_in_scale: vec![false; cx.c.n_layer],
             layer_has_down_scale: vec![false; cx.c.n_layer],
+            token_embd: None,
         })
     }
 
@@ -285,6 +288,9 @@ impl<'a> Uploader<'a> {
         let slot = self.wspecs.len();
         self.wbufs.push(buf);
         self.wspecs.push((eff_dt, numel));
+        if names == ["token_embd.weight"] {
+            self.token_embd = Some(slot);
+        }
         if eff_dt == DType::Exl3 {
             self.exl3_weights.push(slot);
         }
@@ -433,6 +439,7 @@ pub(super) fn load_weights(cx: &LoadCtx<'_>) -> AResult<Loaded> {
             weight_scales: up.weight_scales,
             layer_has_in_scale: up.layer_has_in_scale,
             layer_has_down_scale: up.layer_has_down_scale,
+            token_embd: up.token_embd,
         },
         layer_has_epb: up.layer_has_epb,
     })

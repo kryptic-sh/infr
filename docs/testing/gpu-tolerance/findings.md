@@ -462,7 +462,34 @@ keys, RMS over u·Σ|t| against a floor of 0.4381:
 | RX 9060 XT | 1.287e-5, 8192 of 8192 outputs over, fails | 5.960e-8, none over |
 | Raphael    | 1.192e-7, none over                        | 1.192e-7, none over |
 
-Not run: RADV, and any speed measurement.
+**Under RADV on the RX 7900 XTX** (2026-12-30, Mesa 26.3.3, release build,
+`INFR_DEV=Vulkan0`):
+
+- `attn_mla_matches_its_emulation` (14 cases, 0 skipped; worst ratio to the
+  bound `0.0008`, worst RMS over its floor `1.198`; RMS error in units of
+  `u·Σ|t|` against each case's floor):
+
+  | Build            | `1 × 64` (RMS / floor)  | `1 × 4096` (RMS / floor) | `4 × 512` (RMS / floor) |
+  | ---------------- | ----------------------- | ------------------------ | ----------------------- |
+  | `mla_sg`         | 0.3489 / 0.3074 (1.13x) | 0.4158 / 0.4390 (0.95x)  | 0.3384 / 0.3144 (1.08x) |
+  | `mla_sg_ff`      | 0.2667 / 0.2770 (0.96x) | 0.3253 / 0.3354 (0.97x)  | 0.3008 / 0.2898 (1.04x) |
+  | `mla_sg_bias`    | 0.3182 / 0.2827 (1.13x) | 0.4588 / 0.4548 (1.01x)  | 0.3313 / 0.3344 (0.99x) |
+  | `mla_sg_ff_bias` | 0.2975 / 0.2812 (1.06x) | 0.3914 / 0.4233 (0.92x)  | 0.3511 / 0.2931 (1.20x) |
+  | `mla` (scalar)   | 0.3541 / 0.3363 (1.05x) | 2.0955 / 2.0896 (1.00x)  | —                       |
+
+- `mla_sg_adds_sv_and_l_in_one_order`: all four `mla_sg`, `mla_sg_ff`,
+  `mla_sg_bias` and `mla_sg_ff_bias` builds read `5.960e-8` worst `|sv/l - 1|`
+  against the `3.576e-7` limit (`0 of 8192 over`).
+- **Timing at depth** (ABBA order through `bench::run` GPU timestamps after
+  32-rep warmups, `rows = 1`, `nh = 16`, comparing current `mla_sg` with
+  `precise` on `running_sum` against `mla_sg` with `precise` removed from
+  `running_sum`):
+  - `kv = 4096` (200 reps/leg): unpinned `(3303.69, 3303.49) -> 3303.59 us`,
+    fixed `(3307.75, 3308.06) -> 3307.90 us` (`+0.13%`).
+  - `kv = 16384` (100 reps/leg): unpinned `(12261.43, 12265.57) -> 12263.50 us`,
+    fixed `(12276.19, 12280.73) -> 12278.46 us` (`+0.12%`).
+
+Not run: RADV on RDNA4 (RX 9060 XT), and timing on AMD's Windows driver.
 
 ### What holds the `attn_decode` builds (2026-12-27)
 
@@ -521,6 +548,20 @@ wrong row left the bound on each:
 | NVIDIA MX550 | 620.85.02         | 1.40, the `_g2` builds at 67 keys, hd128            |
 
 Not run: other cards.
+
+**With `attn_decode.g4_rowsplit`** (2026-12-30), release build on `4529d60fa`
+(over `ac4acce21`, repeating `a7b684f38` over `49270596e` and `48efb3414` over
+`4f3889917`): adding `attn_decode_g4_rowsplit` and
+`attn_decode_g4_rowsplit_dynac` brings the test to 398 runs of 36 kernels (34
+`attn_decode` builds and the two `attn_partial` ones). Those two builds sum
+their `P·V` pass sequentially in one 32-lane subgroup and reduce softmax across
+32 lanes, while `score_build` still scores them against `attn_partial`'s floor
+order (`BlockSubgroups(2)` `P·V` and `Halving64` softmax). On the Intel Arc A750
+(Mesa 26.3.3 ANV), all 398 runs of 36 builds passed in 33.15 s with none skipped
+and none out of bounds (highest RMS over floor 1.45× overall on `attn_decode_g2`
+at 71 keys, hd128; 1.34× on `attn_decode_g4_rowsplit` at 71 keys, worst 0.0021
+of the bound), and the planted wrong ring row left the bound on both call paths
+at 6.623× the bound (13,635.7× floor). Not run: other cards.
 
 Bit identity between the builds is not required, and nothing pins it. On the
 Raphael under AMD's Windows driver, the builds compared at one chunk print the
@@ -629,12 +670,13 @@ The floor makes the error one-signed, so it grows with K faster than a
 sequential sum's: on f16 operands over four decades the RMS error of 8,192
 outputs is 1.03 times that of a sequential sum at K 512 and 2.58 times at 4,096.
 A case with a long sum would therefore fail `RMS_MULTIPLE` against a sequential
-floor though the unit is as it should be. No case in the tree runs an 8x8x16
-tile yet, so no floor uses this order: only the test named at the end does. The
-16x16x16 tiles were not measured and stay unmodelled on `IntelXe1`.
+floor though the unit is as it should be. The floor of the float 8x8x16 GEMMs
+(`gemm.float_cm8`, the case family `float_gemm_cm8`) is this order on an Xe1
+(`CoopmatUnit::Xe1`). No other floor uses it: the 16x16x16 tiles and the
+attention tiles were not measured and stay unmodelled on `IntelXe1`.
 
-The f16 and bf16 GEMMs named below are 8x8x16 builds of `native_gemm_warp_f16`
-that are not in the tree yet; the test at the end needs only what is.
+The f16 and bf16 GEMMs named below are the 8x8x16 builds of
+`native_gemm_warp_f16`.
 
 **What it was fitted on**: two probes with one term of 2^24 and small ones
 beside it, and 4,096 outputs of an f16 and a bf16 GEMM on seeded operands over
@@ -647,24 +689,77 @@ same two GEMMs, K 500 to 4,096, on another seed, over half a decade and seven,
 on sums that cancel, on sums that start large or small, with zeros of either
 sign and with f16 subnormals; all 22,528 are equal bit for bit. A sequential f32
 sum equals between 2 and 530 of 1,024 in 21 of the sets; the last one, bf16 over
-half a decade, does not tell the two apart. In the tree,
+half a decade, does not tell the two apart.
+`the_float_8x8x16_gemm_adds_in_the_xe1_order` runs these sets.
 `the_xe1_matrix_unit_adds_in_the_modelled_order` holds the rule to the card
 through a kernel it was not fitted on, the Q8_0 8x8x16 GEMM (`gemm.cm8`): twelve
-sets, 12,288 outputs, all equal, where a sequential f32 sum equals 3,934: 862 of
+sets, 12,288 outputs, all equal, where a sequential f32 sum equals 3,885: 813 of
 the first nine sets', and every one of the last three's, whose sums are exact.
 
 **How a subnormal and a zero count toward `E`** shows only where no other term
 sets it, which none of the 22 sets was built for. The last three sets of the
-test in the tree are: beside a small running sum they put a subnormal or a zero
-whose partner is large. The card follows the rule there too. With the subnormal
+Q8_0 test are: beside a small running sum they put a subnormal or a zero whose
+partner is large. The card follows the rule there too. With the subnormal
 counted at f16's least normal exponent, as the RDNA3 and RDNA4 models count it,
-472 of the 1,024 outputs of the first of them differ; with zeros counted, read
-at an exponent of -15, 224 do. The other nine sets cannot see either.
+472 of the 1,024 outputs of the first of them differ. With zeros counted
+instead, read at an exponent of -15, 232 outputs of the first set differ, 264 of
+the second and 992 of the third. The other nine sets cannot see either.
 
 **Not covered**: other Xe1 devices, other drivers, the 16x16x16 tiles, and
-infinities, NaN and running sums or bf16 operands under f32's least normal
-value, on which the model panics. Attention tiles are unmodelled on this unit
+values that are infinite, NaN or nonzero under f32's least normal value. The
+model panics on such an operand (only bf16 has nonzero ones so small),
+accumulator, result, or sum of the two a step ends with; it does not check the
+sums between two pairs. Attention tiles are unmodelled on this unit
 ([backlog](../../backlog/xe1-coopmat-accumulate.md)).
+
+## F16 prefill on the 8x8x16 tile (`gemm.float_cm8`)
+
+`gpu_seam_tolerance_ernie_f16` on an Arc A750 (Mesa ANV 26.3.3) on 2026-12-26 at
+`cc5d5c24`, `INFR_TOL_REFCACHE=on`, with the parameter off, on with its default
+floor of 64 tiles (`gemm.float_cm8_min_grid`), and on with the floor at 0. All
+three pass the ERNIE-4.5-0.3B F16 `Float` rows. The worst value over the three
+configurations and three prompts:
+
+| Metric                     | off     | on, floor 64 | on, floor 0 | bound  |
+| -------------------------- | ------- | ------------ | ----------- | ------ |
+| steady `kl_max`            | 2.36e-5 | 3.36e-5      | 3.15e-5     | 1.2e-4 |
+| steady `kl_mean`           | 2.29e-6 | 2.69e-6      | 3.50e-6     | 7.5e-6 |
+| steady logit deviation     | 7.46e-4 | 1.10e-3      | 9.47e-4     | 1.4e-3 |
+| first rows `kl_max`        | 1.20e-6 | 2.31e-6      | 9.21e-5     | 1.9e-4 |
+| first rows `kl_mean`       | 6.02e-7 | 1.65e-6      | 4.77e-5     | 9.5e-5 |
+| first rows logit deviation | 3.92e-4 | 5.73e-4      | 2.46e-3     | 3.7e-3 |
+
+The top-k cosine is at least 0.99997 (bound 0.9999), the reference's top-1 keeps
+rank 0, and 91 of 91 greedy tokens agree, in every arm. So the kernel moves away
+from the reference in each of the table's metrics, within the bounds. With the
+default floor the closest figure is the steady logit deviation, 1.10e-3 of
+1.4e-3 (`gpu-float-static`, 12-token prompt, decode).
+
+Those runs had `attn_flash.cm8` off. With it on, its default on this card since,
+the test passes as well at `168025441` with this parameter off and on; the worst
+steady logit deviation is 8.39e-4 and 1.17e-3, the worst steady `kl_max` 2.20e-5
+and 3.30e-5.
+
+**What each arm covers.** The prompts have 12, 36 and 185 tokens.
+
+- On 185 tokens the default floor sends the 1024x6144 and 1024x2048 Linears to
+  the kernel, and a floor of 0 sends every Linear, 2048x1024 and 3072x1024
+  included. On 36 tokens, and in `gpu-ub32`'s 32-row chunks, the default floor
+  leaves it the 1024x6144 one.
+- On 12 tokens `gpu` and `gpu-ub32` take the multi-row GEMVs in every arm and
+  say nothing about the kernel; `gpu-float-static` runs it in both.
+- Above 185 rows the evidence is a kernel test,
+  `float_cm8_matches_host_reference_across_dividing_and_tail_shapes`: against a
+  host reference, up to 512 rows, but at 512 with one weight shape only (1024
+  in, 3072 out). `float_cm8_split_grid_matches_unsplit` shows equal bits from a
+  split and a flat grid, on 133 and 197 rows.
+
+**The emulated check reports the prefill as mixed.** With the default floor
+large Linears run with f16 operands and small ones with f32 operands, which is a
+failure of its own there ("Mixed Linear data types"), in seven of the nine runs;
+with the floor at 0 in one. No emulated bound was exceeded. On this card the
+check is only logged, and the parameter is off everywhere:
+[`float-cm8-mixed-prefill`](../../backlog/float-cm8-mixed-prefill.md).
 
 ## The int8 minimum term's form on each driver
 
@@ -717,14 +812,16 @@ device the float runs with the new kernel on the same Linears pass their rows
 (next section): the distance comes from mixing f32 and int8 Linears in one
 prefill, not from either kernel. Why the mix is further from the reference than
 all-int8 is not established. That is why `gemm.kq_fma` is off by default
-wherever int8 arms can run — and since 2026-12-03 the choice enforces it: the
-tile is selected only into a prefill that is f32 throughout (the adapter's
-`prefill_is_f32_only`), so the mix this table measures can no longer be built.
-On this device, when the gate landed, `gemm.kq_fma=true` built no
-`native_gemm_kq_fma` kernel for gemma-3 and reproduced the default's numbers to
-the digit. The tile has since taken Q5_0 and Q8_0, which hold gemma-3's
-1152-wide weights, so with the parameter on its prefill is now f32 throughout
-and takes the tile.
+wherever the int8 dot is accelerated (without it, the default has been on with
+an all-float lineup since `924ea8822`,
+[`gemm.kq_fma`](../../kernel-tuning/gemm.md#gemmkq_fma)) — and since 2026-12-03
+the choice enforces it: the tile is selected only into a prefill that is f32
+throughout (the adapter's `prefill_is_f32_only`), so the mix this table measures
+can no longer be built. On this device, when the gate landed, `gemm.kq_fma=true`
+built no `native_gemm_kq_fma` kernel for gemma-3 and reproduced the default's
+numbers to the digit. The tile has since taken Q5_0 and Q8_0, which hold
+gemma-3's 1152-wide weights, so with the parameter on its prefill is now f32
+throughout and takes the tile.
 
 Measured 2026-12-22 under RADV (Raphael iGPU), gemma-3-1b Q4_K_M, the harness's
 `gpu-float-nocoopmat` configuration, against the CPU f32 reference, KL worst /
@@ -798,8 +895,9 @@ it), which is a separate finding — the row's worst-KL bound alone (0.5175 <
 multiple of 256): prefill worst KL 3.0e-6, 2.7e-6 and 1.9e-5 on prompts 0-2, its
 kernels the `native_gemm_kq_fma_*` tiles. Qwen3-30B-A3B with the parameter on
 builds no tile either (its expert GEMMs are int8), prefill worst KL 7.3e-4 on
-prompt 0. **The default stays off:** no device class that takes this tier has a
-measured row.
+prompt 0. **The default stayed off** then: no device class that takes this tier
+had a measured row. Since `924ea8822` it is on without an accelerated int8 dot
+([`gemm.kq_fma`](../../kernel-tuning/gemm.md#gemmkq_fma)).
 
 Recorded 2026-11-30 on the NVIDIA MX550:
 
@@ -1040,7 +1138,7 @@ device time on the iGPU (`INFR_PROF_OPS=1`, one pp512 run of each build, not a
 speed figure): `native_gemm_kq_fma_q6k_t128` 453.0 to 339.8 ms (−25%),
 `native_gemm_kq_fma_q4k_t128` 440.1 to 392.4 ms (−11%), the split-K reduce 3.5
 ms in both. The tiles are a small share of that iGPU run
-([`igpu-float-prefill-slow`](../../backlog/igpu-float-prefill-slow.md)), so the
+([`kq-fma-gemm-default`](../../backlog/kq-fma-gemm-default.md)), so the
 per-kernel gain shows as under 1% of pp512.
 
 One behaviour had changed outside the finite range while Kahan was present: once
@@ -1168,7 +1266,7 @@ worst is one first-token position (prompt 1) that the GEMV puts at the same
 2.4e-6. With the parameter on, gemma-3's Int8 row still fails as described in
 "Mixing f32 and int8 prefill Linears", and further out than before (0.74 to 1.19
 on the RX 7900 XTX, 0.67 to 1.22 on the integrated GPU), so the parameter stays
-off by default.
+off by default where the int8 dot is accelerated.
 
 **The same figures under the AMD Windows driver, 2026-11-27** (Windows 11,
 reference cache on; `Vulkan0` the RX 7900 XTX, `Vulkan1` the Ryzen integrated
@@ -1239,17 +1337,17 @@ tests:
 
 With the parameter on and no cooperative-matrix tier, gemma-3's Int8 rows fail
 on both devices as on RADV (worst prefill KL 1.30 at position 13 of prompt 1 on
-each, over 0.52), which is why the default stays off; with the tier present on
-the RX 7900 XTX the Int8 runs do not take the tile and the test passes. On the
-integrated GPU gemma-3 also fails the greedy check of its `gpu-float` run in
-every run, the default one included, and `main` fails that identically without
-this change (since fixed: on 2026-12-08 the default float greedy check passes
-there, 105 of 105, on 5d61ac4a and on f9e1a0d3; the commit that fixed it was not
-identified); with the parameter on the `gpu` run's greedy check fails too (not
-re-run since). The routed-expert test
-(`gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only`) fails on the RX
-7900 XTX at the defaults, on `main` the same way, and with the parameter on the
-same way again
+each, over 0.52), which is why the default stays off where the int8 dot is
+accelerated; with the tier present on the RX 7900 XTX the Int8 runs do not take
+the tile and the test passes. On the integrated GPU gemma-3 also fails the
+greedy check of its `gpu-float` run in every run, the default one included, and
+`main` fails that identically without this change (since fixed: on 2026-12-08
+the default float greedy check passes there, 105 of 105, on 5d61ac4a and on
+f9e1a0d3; the commit that fixed it was not identified); with the parameter on
+the `gpu` run's greedy check fails too (not re-run since). The routed-expert
+test (`gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only`) fails on
+the RX 7900 XTX at the defaults, on `main` the same way, and with the parameter
+on the same way again
 ([`ernie-moe-float-bits`](../../backlog/ernie-moe-float-bits.md)); it passes on
 the integrated GPU, with the parameter on too. No teacher-forced float row fails
 in any run with the fixed tile, on either device.

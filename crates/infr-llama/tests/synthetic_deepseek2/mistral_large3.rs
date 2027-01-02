@@ -158,16 +158,13 @@ fn ml3_attn_temps(
     (logits.expect("cpu prefill"), temps)
 }
 
-/// **A chunk that straddles the temperature length computes what one row at a time does, to the
-/// bit.** The runner gives `Op::AttnTemp` a chunk's first position and the kernel steps it per row,
-/// so a chunk whose rows sit on both sides of the length must give each row its own factor. The
-/// llama.cpp oracle cannot see that mapping: its f32 expert banks have no batched MoE kernel, so
-/// every token there is a one-row graph, and with quantized banks llama.cpp and infr round the
-/// expert activations differently, too far apart to judge it. So the quantized model's default
-/// prefill (one multi-row chunk across the length, checked through the op tap) is held to the same
-/// model prefilled one row per graph (`device.ubatch` 1), the path the oracle does check. The CPU
-/// computes every row the same way whatever the chunk, so the two agree exactly unless the rows
-/// got the wrong positions.
+/// **A chunk that straddles the temperature length matches one row at a time within float
+/// rounding.** The runner gives `Op::AttnTemp` a chunk's first position and the kernel steps it per
+/// row, so a chunk whose rows sit on both sides of the length must give each row its own factor.
+/// Single-row MLA steps (`batch == 1`) fold that scalar factor into `Op::Mla::scale` instead of
+/// emitting `Op::AttnTemp`, so the one-row path runs zero `Op::AttnTemp` ops and differs from the
+/// multi-row `Op::AttnTemp` path only by float rounding (`(f * q) · k * scale` vs
+/// `q · k * (scale * f)`).
 #[test]
 fn synthetic_mistral_large3_straddling_chunk_matches_one_row_at_a_time() {
     let tmp = TempGguf::write("ml3-straddle", &mistral_large3_quantized_model());
@@ -185,25 +182,136 @@ fn synthetic_mistral_large3_straddling_chunk_matches_one_row_at_a_time() {
     );
     let (rows, temps) = ml3_attn_temps(&tmp, &prompt, Some(1));
     assert!(
-        temps.iter().all(|&(rows, _)| rows == 1),
-        "the one-row prefill ran a multi-row AttnTemp: {temps:?}"
+        temps.is_empty(),
+        "one-row MLA steps should fold temperature into Op::Mla::scale instead of emitting \
+         Op::AttnTemp: {temps:?}"
     );
     let dv = max_abs_diff(&chunked, &rows);
     println!("mistral-large-3 straddling chunk vs one row at a time: max|Δ| = {dv:e}");
-    assert_eq!(dv, 0.0, "a straddling chunk moved the logits");
+    assert!(
+        dv < ORACLE_MAX_ABS,
+        "a straddling chunk moved the logits by {dv} beyond float rounding ({ORACLE_MAX_ABS})"
+    );
+}
+
+/// **Single-row MLA decode past the temperature length emits zero `Op::AttnTemp` ops and matches
+/// the multi-row straddling-chunk CPU prefill and llama.cpp reference within float rounding.**
+#[test]
+fn synthetic_mistral_large3_single_row_decode_folds_temperature_and_matches_prefill() {
+    use infr_cpu::op_tap::{self, TappedOp};
+    use infr_llama::seam::{ForcedOn, PrefillHead};
+
+    let prompt = oracle_prompt(*ML3_PROMPT_LENS.last().expect("lengths"));
+    let split = ML3_TEMP_LENGTH as usize - 2;
+
+    // Quantized model: multi-row straddling-chunk prefill vs prefill-below-floor + single-row
+    // decode steps crossing and passing `ML3_TEMP_LENGTH`.
+    let qtmp = TempGguf::write("ml3-decode-fold-q8", &mistral_large3_quantized_model());
+    let qmodel = load(&qtmp);
+    let prefill_ref = qmodel.prefill_logits_cpu(&prompt).expect("cpu prefill");
+
+    op_tap::start();
+    let decoded = qmodel
+        .forced_logits(
+            ForcedOn::Cpu,
+            |_| {},
+            &prompt[..split],
+            prompt.len() - split + 1,
+            PrefillHead::Off,
+            None,
+            |step, _| *prompt.get(split + step).unwrap_or(&0),
+        )
+        .expect("cpu forced decode");
+    assert_eq!(decoded.positions.last().copied(), Some(prompt.len() - 1));
+    let ops = op_tap::take();
+    let attn_temps: Vec<(u32, u32)> = ops
+        .iter()
+        .filter_map(|o| match *o {
+            TappedOp::AttnTemp { rows, pos } => Some((rows, pos)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        attn_temps.is_empty(),
+        "single-row MLA decode past the temperature length emitted Op::AttnTemp: {attn_temps:?}"
+    );
+    assert!(
+        ops.iter().any(|o| matches!(o, TappedOp::Mla { rows: 1 })),
+        "decode path did not execute single-row Op::Mla"
+    );
+    let last_decode = decoded
+        .logits
+        .chunks(decoded.vocab)
+        .last()
+        .expect("final decode logits");
+    let dv = max_abs_diff(last_decode, &prefill_ref);
+    println!("mistral-large-3 single-row decode vs straddling-chunk prefill: max|Δ| = {dv:e}");
+    assert!(
+        dv < ORACLE_MAX_ABS,
+        "single-row MLA decode diverged from straddling-chunk prefill by {dv}"
+    );
+
+    // Oracle model at `ORACLE_KV`: single-row decode past `ML3_TEMP_LENGTH` matches llama.cpp's
+    // reference logits within `ORACLE_MAX_ABS`.
+    let otmp = TempGguf::write("ml3-decode-fold-oracle", &mistral_large3_model());
+    let omodel = load_kv(&otmp, ORACLE_KV);
+    let want = ML3_ORACLE
+        .runs()
+        .into_iter()
+        .last()
+        .expect("final oracle run");
+    assert_eq!(want.tokens, prompt);
+    op_tap::start();
+    let oracle_decoded = omodel
+        .forced_logits(
+            ForcedOn::CpuReference,
+            |_| {},
+            &prompt[..split],
+            prompt.len() - split + 1,
+            PrefillHead::Off,
+            None,
+            |step, _| *prompt.get(split + step).unwrap_or(&0),
+        )
+        .expect("cpu reference forced decode");
+    assert_eq!(
+        oracle_decoded.positions.last().copied(),
+        Some(prompt.len() - 1)
+    );
+    let oracle_temps: Vec<(u32, u32)> = op_tap::take()
+        .into_iter()
+        .filter_map(|o| match o {
+            TappedOp::AttnTemp { rows, pos } => Some((rows, pos)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        oracle_temps.is_empty(),
+        "one-row oracle decode emitted Op::AttnTemp: {oracle_temps:?}"
+    );
+    let oracle_last = oracle_decoded
+        .logits
+        .chunks(oracle_decoded.vocab)
+        .last()
+        .expect("final decode logits");
+    let err = max_abs_diff(oracle_last, &want.logits);
+    println!("mistral-large-3 single-row decode vs llama.cpp oracle: max|Δ| = {err:e}");
+    assert!(
+        err < ORACLE_MAX_ABS,
+        "single-row MLA decode missed llama.cpp by {err}"
+    );
 }
 
 /// [`synthetic_mistral_large3_straddling_chunk_matches_one_row_at_a_time`] on Vulkan, where
 /// `attn_temp.comp` steps the position per row: the quantized model's default prefill, one
 /// multi-row chunk across the length (checked on the CPU through the op tap; the tap is CPU-only),
-/// against the same model one row per graph, at
-/// [`ML3_VULKAN_MAX_ABS`]: the two agree exactly on the discrete GPU and to reassociation on the
-/// integrated one (measured). The bound holds because this file's expert width is narrower than
-/// the batched expert GEMMs' column tile, which sends the chunked run's MoE to the same small-m
-/// path the one-row run takes (and caps its chunk); if those kernels gain partial-tile support, the
-/// chunked run moves to int8 activations and this bound will need revisiting. Against the CPU they
-/// are int8-activation rounding apart, too far to judge the mapping.
-#[cfg(not(target_os = "macos"))]
+/// against the same model one row per graph, at [`ML3_VULKAN_MAX_ABS`]: the two agree within float
+/// rounding (`(f * q) · k * scale` on the chunked `Op::AttnTemp` path vs `q · k * (scale * f)` on
+/// the one-row folded `Op::Mla::scale` path). The bound holds because this file's expert width is
+/// narrower than the batched expert GEMMs' column tile, which sends the chunked run's MoE to the
+/// same small-m path the one-row run takes (and caps its chunk); if those kernels gain partial-tile
+/// support, the chunked run moves to int8 activations and this bound will need revisiting. Against
+/// the CPU they are int8-activation rounding apart, too far to judge the mapping.
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_mistral_large3_straddling_chunk_matches_one_row_at_a_time() {
@@ -237,17 +345,19 @@ fn gpu_synthetic_mistral_large3_straddling_chunk_matches_one_row_at_a_time() {
 /// The bound on Vulkan's logits against the CPU's at the f16 KV cache Vulkan's MLA kernel reads,
 /// and against its own at another chunk height: the same arithmetic and the same cache roundings,
 /// so only reassociation separates them.
+#[cfg(vulkan_backend)]
 const ML3_VULKAN_MAX_ABS: f32 = 2e-4;
 
 /// The bound on Vulkan's logits against llama.cpp's: Vulkan's MLA cache is f16 and the oracle's
 /// f32, so this is the f16 cache's rounding, recorded in the fixture header by the CPU at f16.
+#[cfg(vulkan_backend)]
 const ML3_VULKAN_ORACLE_MAX_ABS: f32 = 1e-2;
 
 /// [`synthetic_mistral_large3_cpu_matches_llama_cpp`] on Vulkan, where `Op::AttnTemp` runs
 /// `attn_temp.comp` on the prefill chunk and on every decode step. Vulkan's MLA reads an f16 cache
 /// only, so it is held tightly to the CPU at that cache, and to llama.cpp at the f16 cache's own
 /// distance from it.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_mistral_large3_matches_llama_cpp() {
@@ -317,7 +427,7 @@ fn synthetic_mistral_large3_temperature_is_inert_before_its_length() {
     temperature_is_inert_before_its_length(cpu_logits_of);
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_mistral_large3_temperature_is_inert_before_its_length() {

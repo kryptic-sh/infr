@@ -35,6 +35,7 @@ const QUANT_ATTN_GAIN: f32 = 0.03;
 const QUANT_TEMP_SCALE: f32 = 4.0;
 
 /// The session context of the rewind check, past every prompt and reply there.
+#[cfg(vulkan_backend)]
 const SESSION_CTX: usize = 256;
 
 /// How far a run may be from its reference.
@@ -482,7 +483,7 @@ fn synthetic_mistral3_cpu_chat_rewinds_across_the_floor() {
 // ─── on Vulkan ───────────────────────────────────────────────────────────────────
 
 /// Vulkan against llama.cpp's stored logits at every length of every file, and against the CPU.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_mistral3_matches_llama_cpp() {
@@ -494,7 +495,7 @@ fn gpu_synthetic_mistral3_matches_llama_cpp() {
 
 /// Every row of prefill chunks that straddle the floor, against the CPU, and `attn_temp` run for
 /// exactly the chunks that reach it.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_mistral3_straddling_chunk_matches_the_cpu() {
@@ -508,7 +509,7 @@ fn gpu_synthetic_mistral3_straddling_chunk_matches_the_cpu() {
     );
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_mistral3_straddling_chunk_matches_one_row_at_a_time() {
@@ -518,7 +519,7 @@ fn gpu_synthetic_mistral3_straddling_chunk_matches_one_row_at_a_time() {
 
 /// Decode steps from below the floor to past it against the CPU, and `attn_temp` run for exactly
 /// the steps at or past it.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_mistral3_decode_steps_cross_the_floor_like_the_cpu() {
@@ -532,7 +533,7 @@ fn gpu_synthetic_mistral3_decode_steps_cross_the_floor_like_the_cpu() {
     );
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_mistral3_rewound_session_crosses_the_floor() {
@@ -556,7 +557,7 @@ fn gpu_synthetic_mistral3_rewound_session_crosses_the_floor() {
 
 /// A model with an attention temperature replays a single recording across its decode steps via
 /// `attn_temp_dyn`, both below and across the floor scale.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_mistral3_decode_replays_with_temperature() {

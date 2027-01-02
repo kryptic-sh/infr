@@ -217,30 +217,24 @@ fn tp_shards_projection_weights_and_refuses_qkv_biases() {
     .expect("a bias-free model is not refused");
 }
 
-/// A dense model with an attention temperature (Ministral 3) is refused under tensor parallelism
-/// before a device opens: the lowering would fail only once a position passes the floor scale.
-/// Pipeline mode passes the op through, so the shared dense guard lets it in.
+/// A dense model with an attention temperature (Ministral 3) is allowed under tensor parallelism
+/// and pipeline mode once `Op::AttnTemp` lowers over sharded queries.
 #[test]
-fn tensor_parallel_refuses_an_attention_temperature_by_name() {
+fn tensor_parallel_allows_an_attention_temperature() {
     let cfg = Config {
         attn_temp_scale: 0.1,
         attn_temp_floor_scale: 16_384,
         ..Default::default()
     };
     dense_multi_gpu_guard(&cfg, "INFR_PIPELINE").expect("pipeline mode is not refused");
-    let err = tp_guard(&cfg)
-        .expect_err("a temperature must be refused under TP")
-        .to_string();
-    assert!(
-        err.starts_with("INFR_TENSOR_PARALLEL does not support an attention temperature"),
-        "{err}"
-    );
+    dense_multi_gpu_guard(&cfg, "INFR_TENSOR_PARALLEL").expect("TP dense guard lets it in");
+    tp_guard(&cfg).expect("a temperature is supported under TP");
 }
 
-/// gpt-oss's biases are not split with the experts or banded with the projections, so expert,
-/// tensor and pipeline parallelism each refuse it by name before any device is opened.
+/// gpt-oss is a routed MoE model accepted by expert parallelism; the dense multi-GPU paths
+/// (tensor parallelism and pipeline) direct it to `INFR_EXPERT_PARALLEL` via the MoE guard.
 #[test]
-fn multi_gpu_refuses_gpt_oss_by_name() {
+fn expert_parallel_accepts_gpt_oss_and_dense_multi_gpu_directs_it_to_ep() {
     let cfg = Config {
         gpt_oss: true,
         moe: Some(crate::MoeConfig {
@@ -256,18 +250,12 @@ fn multi_gpu_refuses_gpt_oss_by_name() {
         }),
         ..Default::default()
     };
-    let ep = expert_parallel_guard(&cfg)
-        .expect_err("expert parallelism must refuse gpt-oss")
-        .to_string();
-    assert!(ep.contains("does not support gpt-oss"), "{ep}");
+    expert_parallel_guard(&cfg).expect("expert parallelism accepts gpt-oss");
     for label in ["INFR_TENSOR_PARALLEL", "INFR_PIPELINE"] {
         let err = dense_multi_gpu_guard(&cfg, label)
-            .expect_err("the dense multi-GPU paths must refuse gpt-oss")
+            .expect_err("the dense multi-GPU paths must refuse MoE models")
             .to_string();
-        assert!(
-            err.starts_with(&format!("{label} does not support gpt-oss")),
-            "{err}"
-        );
+        assert!(err.contains("use INFR_EXPERT_PARALLEL"), "{label}: {err}");
     }
 }
 

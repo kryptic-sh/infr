@@ -114,7 +114,7 @@ impl<'a> Recorder<'a> {
         // (after the segment queued ahead of it), not while that one is still running — the
         // per-segment intervals then tile the queue instead of overlapping.
         let seg_query_pool = if persistent {
-            vk::QueryPool::null()
+            crate::shared::StampQueryPool::NULL
         } else {
             // SAFETY: `cmd` was begun above and is this constructor's alone.
             unsafe { Self::open_segment_stamps(backend, cmd) }
@@ -169,9 +169,10 @@ impl<'a> Recorder<'a> {
         })
     }
 
-    /// A segment's two-stamp pool with its opening stamp written into `cmd`, or null when the queue
-    /// writes no timestamps or the pool cannot be created (untimed is a supported state: the
-    /// forward falls back to wall time, so a failed create degrades instead of failing).
+    /// A segment's two-stamp pool (acquired from [`VulkanShared::stamp_query_pools`] or created)
+    /// with its opening stamp written into `cmd`, or null when the queue writes no timestamps or
+    /// the pool cannot be created (untimed is a supported state: the forward falls back to wall
+    /// time, so a failed create degrades instead of failing).
     ///
     /// # Safety
     /// `cmd` is a command buffer of `backend`'s device in the recording state, which no other
@@ -179,37 +180,32 @@ impl<'a> Recorder<'a> {
     pub(super) unsafe fn open_segment_stamps(
         backend: &VulkanBackend,
         cmd: vk::CommandBuffer,
-    ) -> vk::QueryPool {
+    ) -> crate::shared::StampQueryPool {
         if backend.shared.segment_ts_period.is_none() {
-            return vk::QueryPool::null();
+            return crate::shared::StampQueryPool::NULL;
         }
-        let device = &backend.shared.device;
-        // SAFETY: the device is `backend`'s, which the recorder borrows for its lifetime; the
-        // create info is a temporary.
-        match unsafe {
-            device.create_query_pool(
-                &vk::QueryPoolCreateInfo::default()
-                    .query_type(vk::QueryType::TIMESTAMP)
-                    .query_count(2),
-                None,
-            )
-        } {
-            Ok(qp) => {
-                // SAFETY: the caller's `cmd`; the pool was just made, of two queries.
-                unsafe {
-                    Self::reset_queries(backend, cmd, qp, 2);
-                    device.cmd_write_timestamp(cmd, vk::PipelineStageFlags::BOTTOM_OF_PIPE, qp, 0);
-                }
-                qp
-            }
-            Err(_) => vk::QueryPool::null(),
+        let Some(sqp) = backend.shared.acquire_stamp_query_pool(2) else {
+            return crate::shared::StampQueryPool::NULL;
+        };
+        // SAFETY: the caller's `cmd`; `sqp` was acquired with at least 2 queries and no pending
+        // submission names it.
+        unsafe {
+            Self::reset_queries(backend, cmd, sqp.pool, 2);
+            backend.shared.device.cmd_write_timestamp(
+                cmd,
+                vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                sqp.pool,
+                0,
+            );
         }
+        sqp
     }
 
-    /// Reset a new query pool's first `n` queries: from the host when `hostQueryReset` is enabled,
-    /// so a timestamp the GPU never writes (its command buffer discarded by a watchdog reset)
-    /// reads as reliably unavailable — a query never reset is in an undefined state, and the
-    /// in-command-buffer reset would be discarded with the rest. In the command buffer otherwise.
+    /// Reset a query pool's first `n` queries: from the host when `hostQueryReset` is enabled, so
+    /// a timestamp the GPU never writes (its command buffer discarded by a watchdog reset) reads
+    /// as reliably unavailable — a query never reset (or holding a prior run's timestamp on reuse)
+    /// would read stale/undefined data, and the in-command-buffer reset would be discarded with
+    /// the rest. In the command buffer (`vkCmdResetQueryPool`) otherwise.
     ///
     /// # Safety
     /// - `cmd` is as [`Self::open_segment_stamps`] takes it.

@@ -4,19 +4,19 @@ OpenAI's gpt-oss-20b and gpt-oss-120b (`gpt-oss`, llama.cpp's `openai-moe.cpp`):
 a routed MoE with grouped-query attention, one attention sink per head,
 sliding-window layers alternating with full ones, biases on the q/k/v and output
 projections and on the router and experts, `swiglu_oai`, YaRN and MXFP4 experts.
-Refused paths (EP/TP/PP and Metal) and remaining real-file checks are in
-[`gpt-oss-refused-paths`](../backlog/gpt-oss-refused-paths.md) and
+Remaining real-file checks are in
 [`hot-models-real-file-checks`](../backlog/hot-models-real-file-checks.md).
 
 ## What runs
 
-| Where                                      | State                         |
-| ------------------------------------------ | ----------------------------- |
-| CPU                                        | runs                          |
-| Vulkan, experts resident on one device     | runs; needs an f16 KV cache   |
-| Vulkan, paged or streamed experts          | refuses when a graph compiles |
-| Expert-parallel, tensor-parallel, pipeline | refuses at load               |
-| Metal                                      | refuses when a graph compiles |
+| Where                                  | State                                                                |
+| -------------------------------------- | -------------------------------------------------------------------- |
+| CPU                                    | runs                                                                 |
+| Vulkan, experts resident on one device | runs; needs an f16 KV cache                                          |
+| Vulkan, paged or streamed experts      | runs (paged); needs an f16 KV cache                                  |
+| Vulkan, expert-parallel                | runs; per-expert biases band-sharded, router bias & sinks replicated |
+| Vulkan, tensor-parallel / pipeline     | dense-only at load (directs MoE to EP); sinks & gated biases lowered |
+| Metal                                  | loads; GPU parity and real-file checks open                          |
 
 With sinks, Vulkan attention takes the scalar `attn_kv` builds and decode is
 never replayed (S2f). Replies and history are read and written in OpenAI's

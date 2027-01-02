@@ -23,7 +23,7 @@
 //! INFR_DEV=Vulkan0 cargo test -p infr-llama --release --test synthetic_float_stream -- --ignored
 //! ```
 
-#![cfg(not(target_os = "macos"))]
+#![cfg(vulkan_backend)]
 
 #[path = "support/llama_fixture.rs"]
 mod llama_fixture;

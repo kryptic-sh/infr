@@ -407,8 +407,9 @@ impl<'a> Recorder<'a> {
 
     /// 8x8x16-fragment coopmat warptile GEMM (`_cm8` builds — Intel Arc/ANV XMX). One fixed tile:
     /// NARROW_N+BM32 (BM=32, BN=128, BK=64) with CM_M=CM_N=8 fragments, 128 threads pinned at
-    /// subgroup size 16 (XMX/DPAS is SIMD16-native; 8 subgroups keep the kernel's 8-warp index
-    /// math). Caller (the adapter's `cm8_ok` gate) guarantees: the device's selected f16 coopmat
+    /// subgroup size 16 (8 subgroups keep the kernel's 8-warp index math; DG2's `dpas` itself is
+    /// SIMD8-native, the width [`Self::matmul_float_cm8_at`] pins). Caller (the adapter's `cm8_ok`
+    /// gate) guarantees: `gemm.cm8` is on, the device's selected f16 coopmat
     /// shape is 8x8x16 (`caps.f16_coopmat_8x8()` — never true on RADV), n%128==0, k%64==0, and
     /// the `_cm8` SPIR-V exists for `dtype`. No wide/split-K/A_GLOBAL variants yet — this is the
     /// minimal plumbing-proof tier; widen after the first A770/B580 A/B reports.
@@ -493,6 +494,57 @@ impl<'a> Recorder<'a> {
         self.dispatch(kern, &bufs, 1, &push, groups);
     }
 
+    /// The 8x8x16 float prefill GEMM (`native_gemm_warp_f16.comp`'s `-DCM8` builds, Intel
+    /// DG2/Alchemist XMX): `c[m,n] = a[m,k] · Wᵀ`, `a` f32 and `W` the F16 or BF16 weight starting
+    /// at element `w_base` of the address `w_addr`. One fixed 64x64 tile at a pinned subgroup of 8,
+    /// the width DG2's `dpas` runs at. Takes any `m`, `n` and `k`, and an odd `w_base`, and writes
+    /// nothing outside `[m, n]`. The caller (the adapter's `float_cm8_ok`) guarantees that the
+    /// device's tile for `dtype` is 8x8x16 and that it can pin 8.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub fn matmul_float_cm8_at(
+        &self,
+        dtype: infr_core::DType,
+        a: &dyn Buffer,
+        w_addr: u64,
+        w_base: usize,
+        c: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+    ) {
+        // The build with wide staging reads wherever its reads are aligned.
+        let wide_reads = k.is_multiple_of(8) && w_base.is_multiple_of(2);
+        let (name, spv) = crate::kernels::native_gemm_float_cm8_spv(dtype, wide_reads)
+            .expect("matmul_float_cm8_at: dtype gated by float_cm8_ok");
+        self.label_gemm(name, m, k, n);
+        let kern = self.be.kernel_sg(name, spv, 3, 24, 8);
+        let mut push = [0u8; 24];
+        push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(k as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&(w_addr as u32).to_ne_bytes());
+        push[20..24].copy_from_slice(&((w_addr >> 32) as u32).to_ne_bytes());
+        let groups = (m.div_ceil(64) * n.div_ceil(64)) as u32;
+        // The shader reads `gl_NumWorkGroups`, so the work bound must know the grid is a wide one.
+        self.tag_gemm_wide(crate::work::Family::Matrix, m, k, n);
+        self.math(if dtype == infr_core::DType::Bf16 {
+            om::bf16_operand(infr_core::DType::Bf16)
+        } else {
+            om::f16_operand(infr_core::DType::F16)
+        });
+        self.dispatch_wide(
+            kern,
+            &[Self::vkb(a), Self::vkb(a), Self::vkb(c)],
+            1,
+            &push,
+            groups,
+        );
+    }
+
     /// [`matmul_native_off`](Self::matmul_native_off) with A already converted to f16 (padded to
     /// ceil(m/64)·64 rows) — the A_GLOBAL warptiles coopMatLoad A straight from global, dropping
     /// the As stage/LDS (occupancy 2→3 wgs/WGP: ~1.5x on the 8B shapes). Same tile pick as the
@@ -516,7 +568,42 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        self.matmul_native_f16a_impl(dtype, a16, None, w_addr, w_base, c, None, m, k, n);
+        self.matmul_native_f16a_impl(dtype, a16, None, w_addr, w_base, c, None, None, m, k, n);
+    }
+
+    /// [`Self::matmul_native_f16a`] with the fused in-place final-logit softcap epilogue
+    /// (`-DSOFTCAP`): `c` is softcapped in place (`y = cap · tanh(y / cap)`) in the same dispatch,
+    /// absorbing the standalone `Op::Softcap` of a `Linear(dst) → Softcap(x = dst, dst = dst)`
+    /// pair. The `-DSOFTCAP` builds exist only for the plain BM=64 A_GLOBAL n128 warp tile.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub fn matmul_native_f16a_softcap(
+        &self,
+        dtype: infr_core::DType,
+        a16: &dyn Buffer,
+        w_addr: u64,
+        w_base: usize,
+        c: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+        cap: f32,
+    ) {
+        self.matmul_native_f16a_impl(
+            dtype,
+            a16,
+            None,
+            w_addr,
+            w_base,
+            c,
+            None,
+            Some(cap),
+            m,
+            k,
+            n,
+        );
     }
 
     /// [`Self::matmul_native_f16a`] with per-row power-of-two activation scaling (`-DACT_SCALE`,
@@ -538,7 +625,54 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        self.matmul_native_f16a_impl(dtype, a16, Some(srow), w_addr, w_base, c, None, m, k, n);
+        self.matmul_native_f16a_impl(
+            dtype,
+            a16,
+            Some(srow),
+            w_addr,
+            w_base,
+            c,
+            None,
+            None,
+            m,
+            k,
+            n,
+        );
+    }
+
+    /// [`Self::matmul_native_f16a_softcap`] with per-row power-of-two activation scaling
+    /// (`-DSOFTCAP -DACT_SCALE`, `gemm.act_scale = row`): the scaled row is softcapped after the
+    /// `srow` multiply and before the tanh, as the split pair does.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what picks the kernel"
+    )]
+    pub fn matmul_native_f16a_softcap_scaled(
+        &self,
+        dtype: infr_core::DType,
+        a16: &dyn Buffer,
+        srow: &dyn Buffer,
+        w_addr: u64,
+        w_base: usize,
+        c: &dyn Buffer,
+        m: usize,
+        k: usize,
+        n: usize,
+        cap: f32,
+    ) {
+        self.matmul_native_f16a_impl(
+            dtype,
+            a16,
+            Some(srow),
+            w_addr,
+            w_base,
+            c,
+            None,
+            Some(cap),
+            m,
+            k,
+            n,
+        );
     }
 
     /// [`Self::matmul_native_f16a`] with the fused `Linear+Add` residual epilogue (`-DUSE_RES`).
@@ -558,7 +692,19 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        self.matmul_native_f16a_impl(dtype, a16, None, w_addr, w_base, c, Some(residual), m, k, n);
+        self.matmul_native_f16a_impl(
+            dtype,
+            a16,
+            None,
+            w_addr,
+            w_base,
+            c,
+            Some(residual),
+            None,
+            m,
+            k,
+            n,
+        );
     }
 
     /// [`Self::matmul_native_f16a_res`] with per-row power-of-two activation scaling
@@ -588,6 +734,7 @@ impl<'a> Recorder<'a> {
             w_base,
             c,
             Some(residual),
+            None,
             m,
             k,
             n,
@@ -607,6 +754,7 @@ impl<'a> Recorder<'a> {
         w_base: usize,
         c: &dyn Buffer,
         residual: Option<&dyn Buffer>,
+        softcap: Option<f32>,
         m: usize,
         k: usize,
         n: usize,
@@ -673,7 +821,20 @@ impl<'a> Recorder<'a> {
         };
         let base_name =
             crate::kernels::native_gemm_routed_name(name, self.tuning().gemm_coopmat_fresh_acc);
-        let name = gemm_res_name(base_name, residual);
+        let is_softcap_tile = gemm_warp_softcap_tile(self.tuning(), dtype, m, n);
+        assert!(
+            softcap.is_none() || (residual.is_none() && is_softcap_tile),
+            "matmul_native_f16a: the softcap epilogue builds exist only for the BM=64 n128 A_GLOBAL tile \
+             (got wide={use_wide}, bm16={}, bm32={}, n128={n128}, residual={})",
+            bm16.is_some(),
+            bm32.is_some(),
+            residual.is_some(),
+        );
+        let name = match (residual, softcap) {
+            (Some(_), _) => std::borrow::Cow::Owned(format!("{base_name}_res")),
+            (None, Some(_)) => std::borrow::Cow::Owned(format!("{base_name}_softcap")),
+            (None, None) => std::borrow::Cow::Borrowed(base_name),
+        };
         let name = match srow {
             Some(_) => std::borrow::Cow::Owned(format!("{name}_srow")),
             None => name,
@@ -682,16 +843,20 @@ impl<'a> Recorder<'a> {
         // Weight read by its 64-bit address (`w_addr`): the picked A_GLOBAL tile, arena base
         // appended to the push, `a16` doubles as the binding-1 filler.
         let (kname, kspv) = crate::kernels::native_gemm_spv(&name);
-        let push_size: u32 = 24;
+        // `pc.cap` rides after the arena address, only on the `-DSOFTCAP` builds.
+        let push_size: u32 = if softcap.is_some() { 28 } else { 24 };
         let nbufs = 3 + usize::from(residual.is_some()) + usize::from(srow.is_some());
         let kern = self.be.kernel_sg(kname, kspv, nbufs, push_size, 32);
-        let mut push = [0u8; 24];
+        let mut push = [0u8; 28];
         push[0..4].copy_from_slice(&(m as u32).to_ne_bytes());
         push[4..8].copy_from_slice(&(n as u32).to_ne_bytes());
         push[8..12].copy_from_slice(&(k as u32).to_ne_bytes());
         push[12..16].copy_from_slice(&(w_base as u32).to_ne_bytes());
         push[16..20].copy_from_slice(&(w_addr as u32).to_ne_bytes());
         push[20..24].copy_from_slice(&((w_addr >> 32) as u32).to_ne_bytes());
+        if let Some(cap) = softcap {
+            push[24..28].copy_from_slice(&cap.to_ne_bytes());
+        }
         let groups = (m.div_ceil(bm) * (n / bn)) as u32;
         self.tag_gemm(crate::work::Family::Matrix, m, k, n);
         self.math(if srow.is_some() {

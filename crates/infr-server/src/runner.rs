@@ -35,6 +35,9 @@ pub struct ReqCtx {
     pub(super) model_id: String,
     pub(super) created: i64,
     pub(super) deadline: Option<RequestDeadline>,
+    /// Optional tighter deadline for waiting on model load or a generation slot
+    /// (`serve.queue_timeout_secs`). `None` falls back to `deadline`.
+    pub(super) queue_deadline: Option<RequestDeadline>,
     /// How long a stream may go quiet before a keep-alive, a comment or the route's ping;
     /// `None` sends none.
     pub(super) keep_alive: Option<Duration>,
@@ -46,6 +49,17 @@ pub struct ReqCtx {
 }
 
 impl ReqCtx {
+    /// Effective deadline while waiting to prepare, load a model, or acquire a slot: the earlier
+    /// of `queue_deadline` (`serve.queue_timeout_secs`) and `deadline` (`serve.request_timeout_secs`).
+    pub(super) fn effective_queue_deadline(&self) -> Option<RequestDeadline> {
+        match (self.deadline, self.queue_deadline) {
+            (Some(a), Some(b)) => Some(if b.at < a.at { b } else { a }),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
+    }
+
     /// Count a generation that ended with a reply, and log its completion line: the one place
     /// either happens. A stream goes through [`stream::StreamJob::settle`], which first asks whether
     /// its client is still there.

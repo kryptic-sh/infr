@@ -118,6 +118,7 @@ fn a_report_becomes_a_table_by_phase_graph_index_and_part() {
                 acc: Acc::F32,
                 q_scaled: false,
                 kv_tile: None,
+                kv_tile_aligned: false,
             }),
             None,
         ),
@@ -1002,6 +1003,37 @@ fn the_reversed_sum_order_has_its_own_fingerprint_and_forward_adds_none() {
     assert_eq!(plain.sum_order(), SumOrder::Forward);
 }
 
+/// An attention entry says that its blocks lie on a grid only where they do. Without one its text is
+/// what a stored offset report holds (`infr-llama`'s `tolerance/offsets.toml`), so a kernel that
+/// brought the field did not make every stored report stale.
+#[test]
+fn an_attention_fingerprint_names_the_key_grid_only_where_there_is_one() {
+    let of = |attention: AttnEmu| {
+        let table = Emulation::uniform(LinearEmu::F32, Round::None).with_attention(attention);
+        let print = table.fingerprint();
+        let line = print.lines().find(|l| l.starts_with("uniform attention "));
+        line.expect("an attention line").to_owned()
+    };
+    let tiled = AttnEmu {
+        kv_tile: Some(64),
+        ..AttnEmu::F32
+    };
+    assert_eq!(
+        of(tiled),
+        "uniform attention AttnEmu { q: None, k: None, v: None, s: None, p: None, \
+         q_scaled: false, kv_tile: Some(64) }"
+    );
+    let aligned = AttnEmu {
+        kv_tile_aligned: true,
+        ..tiled
+    };
+    assert_eq!(
+        of(aligned),
+        "uniform attention AttnEmu { q: None, k: None, v: None, s: None, p: None, \
+         q_scaled: false, kv_tile: Some(64), kv_tile_aligned: true }"
+    );
+}
+
 /// Every explicit order sums the same products: each is close to the f64 sum, and the orders
 /// differ from each other (a test that all were one order would pass the first check alone).
 #[test]
@@ -1151,6 +1183,7 @@ fn two_tables_have_two_fingerprints_and_one_table_has_one() {
         acc: Acc::F32,
         q_scaled: false,
         kv_tile: None,
+        kv_tile_aligned: false,
     };
     /// One op of each role: a Linear, a KV store (`src` rounded), an attention (`q` rounded)
     /// and, when `known_only` names an index, a KV store that rounds nothing, which the table
@@ -1637,6 +1670,7 @@ fn attn(k: KvRead, p: Round, kv_tile: Option<u32>) -> Precision {
         acc: Acc::F32,
         q_scaled: false,
         kv_tile,
+        kv_tile_aligned: false,
     }
 }
 
@@ -1706,6 +1740,7 @@ fn an_mla_op_declaring_a_rounding_is_refused() {
         acc: Acc::F32,
         q_scaled: false,
         kv_tile: None,
+        kv_tile_aligned: false,
     };
     let e = Emulation::from_report(&report(&[mla(f32s)])).unwrap();
     assert_eq!(e.attention(Phase::Prefill, 7, 0, 6), Some(AttnEmu::F32));

@@ -27,9 +27,10 @@ pub(super) const PARAMS: &[Param] = &[
               (matmul_mmq_experts and matmul_mmq_experts_paged) past moe.small_m, and the \
               resident small-batch int8 id-GEMV (native_mmv_id_multi) for rows > 1 on covered \
               formats (decode rows == 1 and the paged small-batch arm stay f32); off, every MoE \
-              prefill keeps the small-batch expert path at any row count, and the seam holds the \
-              model's prefill chunk at MOE_SMALL_M_CHUNK_MAX_ROWS (read through \
-              Backend::moe_experts_int8)",
+              prefill keeps the small-batch expert path at any row count unless the batched fp32 \
+              K-quant expert GEMM (gemm.kq_fma) covers the model, and the seam holds the model's \
+              prefill chunk at MOE_SMALL_M_CHUNK_MAX_ROWS where no batched expert GEMM serves its \
+              chunks (read through Backend::moe_experts_int8 and Backend::moe_experts_kq_fma)",
         rule: "true",
         default: |_, _| Value::Bool(true),
         get: |t, _| Value::Bool(t.moe_int8_experts),
@@ -42,13 +43,46 @@ pub(super) const PARAMS: &[Param] = &[
         ty: Ty::Bool,
         axis: Axis::None,
         doc: "opt-in int8 cooperative-matrix EXPERT_GRID batched MoE expert GEMM \
-              (native_gemm_i8cm_*_xp / _xp32) for Q4_K, Q6_K, and MXFP4 when the device \
-              enumerates int8 coopmat and passes the accumulator-layout probe; off by default \
-              until measured on target hardware",
+              (native_gemm_i8cm_*_xp / _xp32, and native_gemm_i8cm_cm2_*_xp / _xp32 when \
+              coopmat2 is active) for Q4_K and Q6_K when the device enumerates int8 coopmat and \
+              passes the accumulator-layout probe; off by default (on for discrete AMD RDNA3 \
+              under Mesa RADV via radv-rdna3-moe-coopmat-experts)",
         rule: "false",
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.moe_coopmat_experts),
         set: |t, _, v| t.moe_coopmat_experts = v.flag(),
+    },
+    Param {
+        family: "moe",
+        name: "coopmat_mxfp4",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "opt-in int8 cooperative-matrix EXPERT_GRID batched MoE expert GEMM \
+              (native_gemm_i8cm_mxfp4_xp / _xp32) for MXFP4 when the device enumerates int8 \
+              coopmat and passes the accumulator-layout probe; off by default (regresses \
+              gpt-oss-20b MXFP4 on RX 7900 XTX RADV against the scalar dp4a MMQ tile)",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.moe_coopmat_mxfp4),
+        set: |t, _, v| t.moe_coopmat_mxfp4 = v.flag(),
+    },
+    Param {
+        family: "moe",
+        name: "coopmat_q5_0_q8_0",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "opt-in int8 cooperative-matrix EXPERT_GRID batched MoE expert GEMM \
+              (native_gemm_i8cm_q5_0_xp / _xp32 and native_gemm_i8cm_q8_0_xp / _xp32) for Q5_0 \
+              and Q8_0 when the device enumerates int8 coopmat and passes the accumulator-layout \
+              probe; measured on the down stage (gate/up shares the tier, unmeasured); off by \
+              default (on for discrete AMD RDNA3 under Mesa RADV via \
+              radv-rdna3-moe-coopmat-legacy)",
+        rule: "false",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.moe_coopmat_q5_0_q8_0),
+        set: |t, _, v| t.moe_coopmat_q5_0_q8_0 = v.flag(),
     },
     Param {
         family: "moe",
@@ -94,6 +128,20 @@ pub(super) const PARAMS: &[Param] = &[
         default: |_, _| Value::Uint(24),
         get: |t, _| Value::Uint(t.moe_mmq_bm32_max_avg_rows as u64),
         set: |t, _, v| t.moe_mmq_bm32_max_avg_rows = v.usize(),
+    },
+    Param {
+        family: "moe_mmq",
+        name: "bm16_max_avg_rows",
+        kind: Kind::Host,
+        ty: uint(0, 256),
+        axis: Axis::None,
+        doc: "max average rows per active expert (rows * n_used / n_expert) selecting the 16-row \
+              tile (_xp16) over the BM=32/64 tiles on the batched MoE expert GEMMs that carry one \
+              (the int8 coopmat Q4_K/Q6_K expert_grid GEMM; 0 disables the 16-row tile)",
+        rule: "0",
+        default: |_, _| Value::Uint(0),
+        get: |t, _| Value::Uint(t.moe_mmq_bm16_max_avg_rows as u64),
+        set: |t, _, v| t.moe_mmq_bm16_max_avg_rows = v.usize(),
     },
     Param {
         family: "moe_mmq",

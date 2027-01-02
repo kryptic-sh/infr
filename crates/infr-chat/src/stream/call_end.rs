@@ -87,6 +87,7 @@ impl ChatStream {
         let calls = match &self.marked {
             Some(Marked::Mistral(mistral)) => mistral.calls,
             Some(Marked::Harmony(harmony)) => harmony.calls,
+            Some(Marked::Cohere(cohere)) => cohere.calls,
             None => self.calls,
         };
         if calls.made() || self.call_end.complete {

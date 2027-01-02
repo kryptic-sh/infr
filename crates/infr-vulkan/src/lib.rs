@@ -99,7 +99,7 @@ pub use adapter::{FixtureExtraScratch, builtin_fixture_ids, collect_fixture_extr
 pub use alloc::{GENERIC_WEIGHT_OVERHEAD_BP, VRAM_GUARD_MIN_ALLOC};
 pub use buffer::{decode_logits_direct, decode_logits_direct_for, mapped_device_local};
 pub use device_select::{DeviceInfo, resolve_infr_dev_index};
-pub use ep::{EpBuffer, ExpertParallelBackend};
+pub use ep::{EpBuffer, ExpertParallelBackend, equal_ep_bands, validate_ep_bands};
 pub use gpu_wait::{DEFAULT_GPU_WAIT_TIMEOUT_MS, any_backend_poisoned};
 pub use kernels::Q2WarpMode;
 pub use kv_spill::{
@@ -111,7 +111,7 @@ pub use memory_plan::{
     BufferClass, ClassPlacement, HeapInfo, MemoryPlan, PlacementMode, PlacementSetting, UploadMode,
     UploadSetting,
 };
-pub use p2p::{P2pExport, P2pHandleType};
+pub use p2p::{P2pExport, P2pHandleType, P2pPairOutcome, P2pPlacement, p2p_export_and_import_pair};
 pub use pacing::SegmentCuts;
 pub use pipeline::{PipelineBackend, PipelineBuffer};
 pub use recorder::{
@@ -264,8 +264,9 @@ pub struct VulkanBackend {
     unused_binding: OnceLock<Box<dyn Buffer>>,
     /// RoPE frequency tables on the device — see [`Self::rope_freq_table`].
     rope_freq_tables: Mutex<RopeFreqTables>,
-    /// The engine configuration this backend reads its knobs from — one value, held for the
-    /// backend's whole life, borrowed (never cloned) at every read site.
+    /// The engine configuration this backend reads its knobs from — borrowed (never cloned) at
+    /// every read site. Construction-time settings stay fixed for the backend's life; per-run
+    /// dispatch knobs may be swapped on a reused backend via [`Self::set_run_cfg`].
     ///
     /// Handed in by [`VulkanBackend::new_with`]: `infr-cli` resolves the config layers once in
     /// `main()` and the `Arc` reaches here through the seam, so nothing on the production path
@@ -454,6 +455,19 @@ impl VulkanBackend {
     pub fn cfg(&self) -> &Config {
         &self.cfg
     }
+
+    /// Swap the [`Config`] read by per-run / dispatch-time knobs ([`Self::cfg`]), returning the
+    /// previous one.
+    ///
+    /// Used by a resident lease so a reused backend observes the current run's dispatch switches
+    /// (`kv.*`, `kernels.vulkan.{replay,mmv,mrow,f8_prepack,i8_row_scale,moe_sm_pool,gpu_pos,
+    /// fuse_add,delta_strided,vram_guard}`, etc.) without rebuilding the device or re-uploading
+    /// weights. Construction-time settings (capabilities, tuning, `max_vram`, `push_desc`,
+    /// subgroup width, `gpu_wait_timeout_ms`, `prof.vram`) were resolved once at init and are
+    /// unaffected.
+    pub fn set_run_cfg(&mut self, cfg: Arc<Config>) -> Arc<Config> {
+        std::mem::replace(&mut self.cfg, cfg)
+    }
 }
 
 /// Whether some attention route of a device reporting `caps` under `cfg` holds scratch that grows
@@ -471,6 +485,14 @@ fn attn_scratch_grows_with_depth(
         .flatten()
         .any(|dt| dt != infr_core::DType::F16);
     caps.f16_coopmat() || !tuning.attn_nc_fa_enabled || kv_prepass
+}
+
+/// Whether a device reporting `caps` under `tuning` routes causal non-SWA `head_dim == 256`
+/// prefill through the coopmat FlashAttention-2 tile instead of `nonfa_s`.
+fn attn_flash_hd256_active(caps: &Capabilities, tuning: &tuning::Tuning) -> bool {
+    caps.f16_coopmat()
+        && tuning.flash_hd256
+        && caps.max_shared_memory_bytes >= flash_hd256_tile_shared_bytes()
 }
 
 // ── Backend impl ──────────────────────────────────────────────────────────────
@@ -504,12 +526,82 @@ impl Backend for VulkanBackend {
         Some(self.tuning().moe_int8_experts && !self.tuning().float_lineup(&self.shared.caps))
     }
 
+    /// The batched fp32 K-quant expert GEMM (`gemm.kq_fma`): the seam's prefill chunk cap asks for
+    /// it beside [`Self::moe_experts_int8`], since a device without an accelerated int8 dot serves
+    /// its MoE chunks from this arm instead of the small-m path the cap bounds.
+    fn moe_experts_kq_fma(&self, gemm: &infr_core::backend::MoeExpertGemm) -> Option<bool> {
+        Some(adapter::moe_experts_kq_fma_ok(
+            self.tuning(),
+            self.shared.caps.max_shared_memory_bytes,
+            gemm,
+        ))
+    }
+
+    fn sc_softmax_linear(&self, rows: usize, vocab: usize, ne: usize) -> bool {
+        adapter::sc_softmax_linear_plan(self, rows, vocab, ne).is_some()
+    }
+
+    /// DiffusionGemma's `sc_embT` build (`embed_transpose.comp`): a table dtype with a build, a
+    /// geometry `check_embed_transpose` accepts, and a `[ne, vocab]` element count the kernel's
+    /// u32 `dst` indexing holds.
+    fn embed_transpose(&self, dtype: infr_core::DType, ne: usize, vocab: usize) -> bool {
+        let elems = (ne as u64).saturating_mul(vocab as u64);
+        elems <= u64::from(u32::MAX)
+            && kernels::embed_transpose_spv(dtype).is_some()
+            && infr_core::graph::check_embed_transpose(
+                dtype,
+                vocab.saturating_mul(ne),
+                infr_core::DType::F16,
+                vocab.saturating_mul(ne),
+                ne,
+                vocab,
+            )
+            .is_ok()
+    }
+
+    /// [`Self::embed_transpose`]'s build: one `embed_transpose_*` dispatch from the resident
+    /// table's arena address, submitted and waited on.
+    fn build_sc_embt(
+        &self,
+        table: &dyn Buffer,
+        dtype: infr_core::DType,
+        dst: &dyn Buffer,
+        ne: usize,
+        vocab: usize,
+    ) -> infr_core::Result<()> {
+        let rec = self.recorder()?;
+        rec.embed_transpose(dtype, table, dst, ne, vocab)?;
+        rec.finish()
+    }
+
+    /// DiffusionGemma's canvas step (`dg_canvas_step.comp`): a device with `shaderFloat64` (the
+    /// kernel's f64 entropy bound) and a canvas within the kernel's workgroup.
+    fn device_canvas_step(&self, rows: usize) -> bool {
+        self.shared.has_float64 && (1..=infr_core::eb_step::MAX_ROWS).contains(&rows)
+    }
+
+    /// [`Self::device_canvas_step`]'s step: one `dg_canvas_step` dispatch, submitted and waited
+    /// on.
+    fn canvas_step(
+        &self,
+        bufs: &infr_core::eb_step::CanvasStepBufs<'_>,
+        params: &infr_core::eb_step::StepParams,
+    ) -> infr_core::Result<()> {
+        let rec = self.recorder()?;
+        rec.canvas_step(bufs, params)?;
+        rec.finish()
+    }
+
     fn act_arena(&self) -> bool {
         self.tuning().memory_act_arena
     }
 
     fn attn_score_tile(&self) -> bool {
         attn_scratch_grows_with_depth(&self.shared.caps, &self.cfg, self.tuning())
+    }
+
+    fn attn_flash_hd256(&self) -> bool {
+        attn_flash_hd256_active(&self.shared.caps, self.tuning())
     }
 
     fn mla_native_q8_weights(
@@ -836,8 +928,9 @@ impl Backend for VulkanBackend {
     /// submits (`submit_dispatch_cap` — every integrated part measured so far) cannot also afford
     /// to pack several decode steps into one: a decode graph is hundreds of dispatches, i.e.
     /// already at or past that cap on its own, so the honest bound there is a chain of ONE. A
-    /// device that never splits (every discrete GPU) keeps the unbounded default, and the tuned
-    /// chained-decode fast path is untouched.
+    /// device that never splits (every healthy discrete GPU) answers no bound, and `execute_chain`
+    /// then cuts each chain to the time its cache's last step took (`pacing::chain_steps`), which
+    /// depends on the cache and the depth this is not told.
     fn max_decode_chain(&self) -> usize {
         if self.decode_submit_cap() == 0 {
             usize::MAX

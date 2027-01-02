@@ -141,11 +141,22 @@ quants that bump a subset of layers' banks to a wider K-quant, one arena pool
 per (role, byte size)).
 
 **Dense layer streaming.** A dense model bigger than VRAM streams its per-layer
-projection weights (attn q/k/v/o and FFN gate/up/down, as the same fused
-qkv/gate_up groups the loader uploads) through the same paged VRAM machinery,
-but schedule-driven instead of LRU: a dense forward visits layers in one fixed
-order, so residency follows the cyclic-sweep policy of `Pager::schedule` (§1)
-and nothing is read back. Every miss is known in advance and rides a recorded
+`Op::Linear` projection weights whose bytes upload unmodified from the mmap —
+classic attention (`attn_q/k/v`, `attn_qkv`, `attn_output`, `attn_gate`, QSA/MSA
+`indexer.{q,k}_proj`, as the same fused qkv/gate_up groups the loader uploads),
+MLA (`attn_q_a`, `attn_q_b` / `attn_q`, `attn_kv_a_mqa`, `attn_output`,
+`attn_gate`, indexer projections), Qwen3.5 DeltaNet (`attn_qkv`, `attn_gate`,
+`ssm_beta`, `ssm_alpha`, `ssm_out`), KDA, Mamba-2, LFM short-conv
+(`shortconv.in_proj`, `shortconv.out_proj`), dense FFN (`ffn_gate`, `ffn_up`,
+`ffn_down`), and Gemma 4 per-layer input projections (`inp_gate`, `proj`) —
+through the same paged VRAM machinery, but schedule-driven instead of LRU: a
+dense forward visits layers in one fixed order, so residency follows the
+cyclic-sweep policy of `Pager::schedule` (§1) and nothing is read back. Weights
+rewritten at load (NEOX-permuted `attn_q`/`attn_k`/`attn_qkv`, `bailingmoe3` VL
+M-RoPE MLA projections, `qwen3next` split `ssm_in`/`ssm_ba`) or consumed by
+non-`Op::Linear` ops (`attn_k_b`/`attn_v_b` via `Op::Mla`, `shortconv.conv`,
+`ssm_conv1d`, `indexer_compressor_ape`), along with embeddings, `lm_head`, norms
+and biases, stay resident. Every miss is known in advance and rides a recorded
 ring-to-arena copy on the pipelined, fenced-half staging ring the MoE path uses,
 so the host's memcpys for later layers overlap the GPU's execution of earlier
 ones. Streamed dispatches are the ordinary dense kernels reading the pool arena
@@ -1057,9 +1068,10 @@ KV cache on disk is not a non-goal: the owner decided on it on 2026-11-25
 Recorded 2026-11-15, when the streamed-at-resident-speed plan (last present at
 `90540239`) landed its steps 0 to 4 and 6 on Vulkan. Its goal and the
 measurements follow as the plan wrote them; "step N" names that plan's steps.
-Step 5 (Linear+Add fused for streamed weights) and step 7 (early submit off for
-the static forwards of a session that holds every block, only if a gap remains)
-were not built: they are in
+Step 5 (Linear+Add fused for streamed weights) landed later, in `6fd58c542`, so
+what follows describes the unfused state. Step 7 (early submit off for the
+static forwards of a session that holds every block, only if a gap remains) was
+not built: it is in
 [`float-dense-streaming-left`](../backlog/float-dense-streaming-left.md).
 
 **Goal:** on Vulkan, a dense model that streams (disk → host tier → VRAM arena)
@@ -1272,15 +1284,17 @@ not chunked, used to take a breaching weight; past 16 rows the resident Linear
 still fails loudly, as before. With `gemm.cm8`, `gemm_f8cm.enabled`,
 `gemm.i8_coopmat_q8` or `gemm_bf16cm.enabled` set, a streamed Linear takes the
 next tier down from its resident twin, so the bit-identity below holds on the
-default configuration only. The quantised-activation memo is keyed by the
-activation only and its pooled scratch lives for the whole forward, so staging
-copies, early-submit cuts and ring rotations between two Linears that share `x`
-do not invalidate it; `streamed_quant_takes_the_resident_kernels` counts one
-quant pass per execution over three Linears on an evicting pool. The K-quant
-GEMVs (`gemv.kq_warp`, `gemv.kq_fma`) read the weight by address, so a streamed
-decode row or MTP verify batch takes the one its resident twin takes. No counter
-sees them, so `streamed_quant_takes_the_fp32_k_quant_gemvs` turns each on and
-asserts the dispatched kernel by name.
+default configuration only. The bf16 `_cm8` GEMM of `gemm.float_cm8` reads its
+weight by address and takes a streamed slot like a resident weight. The
+quantised-activation memo is keyed by the activation only and its pooled scratch
+lives for the whole forward, so staging copies, early-submit cuts and ring
+rotations between two Linears that share `x` do not invalidate it;
+`streamed_quant_takes_the_resident_kernels` counts one quant pass per execution
+over three Linears on an evicting pool. The K-quant GEMVs (`gemv.kq_warp`,
+`gemv.kq_fma`) read the weight by address, so a streamed decode row or MTP
+verify batch takes the one its resident twin takes. No counter sees them, so
+`streamed_quant_takes_the_fp32_k_quant_gemvs` turns each on and asserts the
+dispatched kernel by name.
 
 Observable: `VulkanBackend::i8cm_kq_counts` and the new `linear_tier_counts`
 (multi-row int8 and dequant GEMVs, dp4a K-quant GEMMs), asserted equal between a
@@ -1366,7 +1380,7 @@ What was built:
   nothing, and fails with an error if a streamed weight is not in that set.
 - **Fusion.** The recording drops the Linear+Add fusion of a streamed weight
   through the same helper the static path uses (`unfuse_streamed_adds`); keeping
-  the pairs fused is still step 5.
+  the pairs fused was step 5, done since (`6fd58c542`).
 - **Statistics.** A replayed step calls no `stage`, so it counts no hit and
   moves no recency; with a slot per block there is no victim to choose, so
   recency decides nothing. `paging.stats` and `dense_pager_totals` say so.

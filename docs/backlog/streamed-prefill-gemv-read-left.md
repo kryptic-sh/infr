@@ -1,46 +1,21 @@
-# Vulkan streamed prefill and the default decode GEMV, 2026-11-13 read
+# Left by a read of streamed prefill and the default decode GEMV
 
-2026-11-13.
+2026-11-13, updated 2027-01-02.
 
-A read-only pass over the Vulkan code the coverage list had as unread
-(`streamed_prefill_gemm`, since folded into `quant_linear`
-(`adapter/linear_route/quantized.rs`), `native_sg_choice`, `native_rm_choice`,
-the `native_gemm_fma.comp` body, the mmq shader headers). Nothing was built or
-run by it. The `native_gemv_rm_v2` finding was re-read at its site afterwards;
-the rest is the reviewer's account.
-
-- **Streamed quantised Linear routing: what is still unverified.** Since
-  2026-11-15 resident and streamed quantised Linears share `quant_linear` (plan
-  08 step 4), so the earlier divergences (`INFR_NO_GEMM_WARP`, the per-row GEMV
-  at small m) are gone; the opt-in tiers a streamed slot skips are in
-  [`float-dense-streaming-left`](float-dense-streaming-left.md). Verified on
-  `Vulkan0` and `Vulkan1` by `tests/streamed_nc_gemm.rs`. Not verified: Intel
-  Arc; a device without int8 dot (the fma arm only); a whole streamed model with
-  bf16 weights. A non-coopmat grid past the x limit no longer leaves the tiled
-  GEMM (the closed caps/refusals plan S9: it takes `dispatch_wide`'s split,
-  covered by `nc_gemm_split_grid_matches_unsplit` at a lowered split point); no
-  grid past the real limit has been dispatched on a GPU.
-- **`native_gemv_rm_v2.comp` ignores `caps.sg_pref`:**
-  `Recorder::linear_native_rm_v2_at` builds it with `VulkanBackend::kernel`,
-  which pins no subgroup size, so the driver picks the width of the default
-  single-row float Q4_K GEMV. Building it with `kernel_sg(..., self.sgp())`
-  changes the subgroup size that kernel runs at on AMD, so it needs a decode
-  measurement first.
-- **Suspected, not established:** `native_rm_choice`'s doc says large GEMVs stay
-  on RM=1, while `rm_maxout` defaults to `usize::MAX`; the RM kernel is
-  described as bit-identical, so this is a performance question at most.
-  `native_gemm_mmq_nvfp4.comp`'s `ue4m3` uses `exp2()`, which GLSL does not
-  require to be exact.
-- **Tests that cover no production code** (reviewer's account):
+- **Streamed quantized Linear routing** goes through `quant_linear` like the
+  resident one, and is verified on the RX 7900 XTX and the Raphael by
+  `tests/streamed_nc_gemm.rs`. Not verified: Intel Arc; a device without int8
+  dot (the fma arm only); a whole streamed model with bf16 weights; a
+  non-coopmat grid past a device's real x limit (only a lowered split point, in
+  `nc_gemm_split_grid_matches_unsplit`). The tiers a streamed slot skips are in
+  [`float-dense-streaming-left`](float-dense-streaming-left.md).
+- **`native_gemv_rm_v2.comp` ignores `caps.sg_pref`** in every variant but `reg`
+  and `sg`: `Recorder::linear_native_rm_v2_at` builds the others with
+  `VulkanBackend::kernel`, which pins no subgroup size. Pinning one changes the
+  size they run at on AMD, so it needs a decode measurement first.
+- **Tests that cover no production code:**
   `deltanet_shared_capacity_boundaries`, the `routing_rejects_*` tests and most
   of `integrated_routing_and_bank_layout` in `tests/gemm_bench.rs`;
   `selected_profile_invariants` and `required_timing_rejects_incomplete_samples`
   in `tests/moe_id_gemv_real_dims.rs`. Nothing unit-tests the decisions of
-  `native_sg_choice` or `native_rm_choice`, and the recorder's ignored GPU tests
-  that need f16 coopmat print `skip:` and pass on a device without it.
-- Read with nothing found: `streamed_prefill_gemm` (since removed),
-  `native_sg_choice`, `native_rm_choice`, the `native_gemm_fma.comp` body, and
-  the header blocks of the mmq shaders (not diffed against a llama.cpp
-  checkout). Not reached: `matmul_native_off`, `matmul_native_splitk`,
-  `matmul_native_f16a`, `matmul_native_f32a`, `dispatch_gemv_chunked`, and the
-  ignored GPU test bodies in `recorder/recorder_tests/`.
+  `native_sg_choice` or `native_rm_choice`.

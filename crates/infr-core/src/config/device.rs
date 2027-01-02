@@ -38,6 +38,124 @@ cfg_struct! {
     }
 }
 
+/// Wire dtype for multi-GPU tensor-parallel and expert-parallel all-reduce transport
+/// (`multi.allreduce_dtype`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum AllReduceDType {
+    /// Full-precision f32 wire transport (the default; exact bit-identity, zero cast overhead).
+    #[default]
+    F32,
+    /// IEEE 754 f16 wire transport (half PCIe/host-bounce bandwidth, reduced in f32).
+    F16,
+    /// bfloat16 wire transport (half PCIe/host-bounce bandwidth, full f32 exponent range, reduced
+    /// in f32).
+    Bf16,
+}
+
+impl AllReduceDType {
+    /// Wire element width in bytes (`4` for `F32`, `2` for `F16` and `Bf16`).
+    pub const fn bytes_per_elem(self) -> usize {
+        match self {
+            Self::F32 => 4,
+            Self::F16 | Self::Bf16 => 2,
+        }
+    }
+}
+
+impl std::str::FromStr for AllReduceDType {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, ()> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "f32" => Ok(Self::F32),
+            "f16" => Ok(Self::F16),
+            "bf16" => Ok(Self::Bf16),
+            _ => Err(()),
+        }
+    }
+}
+
+impl std::fmt::Display for AllReduceDType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::F32 => "f32",
+            Self::F16 => "f16",
+            Self::Bf16 => "bf16",
+        })
+    }
+}
+
+/// How routed experts are distributed across devices under expert parallelism
+/// (`multi.expert_parallel_split` / `INFR_MULTI_EP_SPLIT`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ExpertParallelSplit {
+    /// Equal `E / W` bands across all devices (the default; requires `W | E`).
+    #[default]
+    Equal,
+    /// Fill discrete GPU(s) first after reserving dense/KV headroom and spill remaining overflow
+    /// experts to secondary/iGPU ranks (or split proportionally when all GPUs share a class).
+    Auto,
+    /// Explicit per-rank expert counts, e.g. `[24, 8]` or `"24,8"`. Every count must be `>= 1`;
+    /// the rank count and sum are validated against the world size and model's `n_expert` when
+    /// opening the backend.
+    Counts(Vec<usize>),
+}
+
+impl std::str::FromStr for ExpertParallelSplit {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let trimmed = s.trim();
+        if trimmed.eq_ignore_ascii_case("equal") {
+            return Ok(Self::Equal);
+        }
+        if trimmed.eq_ignore_ascii_case("auto") {
+            return Ok(Self::Auto);
+        }
+        if trimmed.is_empty() {
+            return Err(
+                "expected 'equal', 'auto', or comma-separated positive expert counts (e.g. '24,8')"
+                    .to_string(),
+            );
+        }
+        let mut counts = Vec::new();
+        for part in trimmed.split(',') {
+            let p = part.trim();
+            let n: usize = p.parse().map_err(|_| {
+                format!(
+                    "expected 'equal', 'auto', or comma-separated positive expert counts (got {s:?})"
+                )
+            })?;
+            if n == 0 {
+                return Err(format!(
+                    "expert count must be >= 1 in '{s}' (every EP rank must own at least one \
+                     expert)"
+                ));
+            }
+            counts.push(n);
+        }
+        Ok(Self::Counts(counts))
+    }
+}
+
+impl std::fmt::Display for ExpertParallelSplit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Equal => f.write_str("equal"),
+            Self::Auto => f.write_str("auto"),
+            Self::Counts(counts) => {
+                for (i, n) in counts.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(",")?;
+                    }
+                    write!(f, "{n}")?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
 cfg_struct! {
     /// Multi-GPU splits and their host/P2P transport. There are no per-device configs: every
     /// backend in a multi-GPU process gets the SAME `Arc<Config>`.
@@ -48,12 +166,19 @@ cfg_struct! {
         tensor_parallel: Option<Vec<usize>> = None,
         /// `INFR_EXPERT_PARALLEL`: minimum **1** device, unlike the splits above.
         expert_parallel: Option<Vec<usize>> = None,
+        /// `INFR_MULTI_EP_SPLIT`: how routed experts are split across EP ranks (`equal`, `auto`,
+        /// or explicit per-rank counts such as `24,8` / `[24, 8]`).
+        expert_parallel_split: ExpertParallelSplit = ExpertParallelSplit::Equal,
         /// `INFR_PIPELINE_P2P`: move data GPU to GPU rather than through host RAM.
         pipeline_p2p: bool = true,
         /// `INFR_TP_P2P`.
         tp_p2p: bool = true,
         /// `INFR_EP_P2P`.
         ep_p2p: bool = true,
+        /// `INFR_MULTI_ALLREDUCE_DTYPE`: wire dtype for TP/EP all-reduce (`f32`, `f16`, or
+        /// `bf16`). `f32` (default) keeps the zero-cast f32 path; `f16`/`bf16` halve PCIe and
+        /// host-bounce bus traffic while reducing in f32.
+        allreduce_dtype: AllReduceDType = AllReduceDType::F32,
     }
 }
 

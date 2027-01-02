@@ -2,8 +2,9 @@
 
 2026-12-06.
 
-**Kind:** coverage gaps, recorded so
-[tolerance-by-data-type](../plan/tolerance-by-data-type.md) S5 picks them up.
+**Kind:** coverage gaps of the run-time checks. The kernel table and the
+per-kernel tests, built since (`precision_table.rs`, `kernel_precision/`), hold
+what a kernel rounds inside itself.
 
 - **The buffer check sees only the roundings a reader must name**
   (`Precision::accepts`, `Precision::needs`): int8 codes and their quantizer,
@@ -11,8 +12,8 @@
   dequantized KV scratch. Nothing checks a kernel's declared Q rounding (an
   attention dispatch binds Q, K and V, and the log cannot tell which binding is
   Q), its `Weight` staging, its accumulator, or what it rounds inside itself (S
-  and P in a flash kernel). S5's kernel → descriptor table and per-kernel
-  near-ulp tests are what can.
+  and P in a flash kernel). The kernel table and the per-kernel near-ulp tests
+  are what can.
 - **Buffers match by handle and bound offset.** A reader that binds a writer's
   buffer at another offset would read as having no producer; none did on the
   runs below. An entry is dropped when its buffer is freed, the host uploads or
@@ -33,9 +34,8 @@
   refused. It is a text scan: it catches an honest mistake in idiomatic code (a
   wrong constant, a wrong `KvRead`, a rebinding), not code written to get past
   it; a method that calls `kv_inline` with `None` for a dequant build, for one,
-  passes it. Cross-checking each dispatch's declared KV read against the kernel
-  actually bound, at run time, is
-  [tolerance-by-data-type](../plan/tolerance-by-data-type.md) S5's job.
+  passes it. Nothing cross-checks a dispatch's declared KV read against the
+  kernel actually bound, at run time.
 - **The per-forward emulation has run on the RX 7900 XTX (Mesa RADV), and on the
   Raphael iGPU and the RX 9060 XT (Mesa RADV and the AMD Windows driver) only.**
   How it works: `docs/testing/gpu-tolerance/precision-and-op-tap.md`, "The

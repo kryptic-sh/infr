@@ -10,15 +10,19 @@ and non-streaming, `reasoning_content` split on the
 generated tok/s, EB steps, in-step-parallel rate) and `infr compare` against the
 reference fork's `llama-diffusion-cli` (see "Comparing against the fork
 oracle"). The canvas-denoise graph is compiled once per shape and reused
-(`DenoiseCache` in `seam/sc.rs`), self-conditioning runs in-graph (`gpu_sc`),
-and `dg-step` beats the fork — the last recorded figure (1.15×, 1228 vs
-1059–1074 tok/s) is in `perf/devices/rx7900xtx-radv.md` at `881e8c5b^`; the
-current device page no longer carries one.
+(`DenoiseCache` in `seam/sc.rs`, keeping both in-graph SC shapes),
+self-conditioning runs in-graph (`gpu_sc`), and `dg-step` beats the fork — the
+last recorded figure (1.15×, 1228 vs 1059–1074 tok/s) is in
+`perf/devices/rx7900xtx-radv.md` at `881e8c5b^`; the current device page no
+longer carries one.
 
-Metal (Phase D) is built and its kernels are exercised by the macOS CI job's
-`infr-metal` parity suite, but no real DG model has run on an Apple GPU, and
-DG's fused MoE shape still takes Metal's host path. Both are open in
-[`metal-diffusion-gemma-unvalidated`](../backlog/metal-diffusion-gemma-unvalidated.md).
+Metal (Phase D) is built and has run the real 26B `Q4_K_M` file on an M3 Max (96
+GiB) since 2026-12-30, in the runs posted by @roehnan on
+[#224](https://github.com/kryptic-sh/infr/issues/224): `infr bench --dev metal`
+at `63cba91` gave `pp1` 53.5 t/s, `gen128` 5.5 t/s, 48 steps, in-step parallel
+528.3 t/s and a device total of 26.4 s over 60,803 dispatches. A Mac that only
+just holds the model is untested:
+[`metal-dg-small-mac-untested`](../backlog/metal-dg-small-mac-untested.md).
 
 Block text-diffusion MoE on a **Gemma-4 backbone**. Reference implementation:
 llama.cpp PR #24423 (the author's checkout of the fork,
@@ -81,7 +85,10 @@ the unified runner's phase 4.
   - **Pass 2 (per denoise step)**: forward ONLY the C canvas rows with decoder
     scalars; `WriteKv` overwrites cache rows `P..P+C` each step;
     `Attention { rows: C, kv_len: P+C, mask: Canvas{..} }` — the one new seam
-    piece.
+    piece. On Vulkan the canvas mask takes the bidirectional non-coopmat flash
+    kernel (`attn_nc_fa_bidir`); the hd=512 global layers take its 32-row tiled
+    build behind `radv-rdna3-canvas-attn-tile` (`attn_nc_fa.canvas_tile`), in
+    [`kernel-tuning/attention.md`](../kernel-tuning/attention.md).
   - **Self-conditioning is ON by default for canvas models**
     (`diffusion-cli.cpp:273 diff_params.self_conditioning = true`; the cli
     enables it before context creation). Step 0 gates it to zero (`sc_use=0`,
@@ -111,6 +118,139 @@ previous step's logits from the ping pair as Vulkan does. It emulates what the
 report files of the step, the projections and the attention; the softmax, the
 norms and the activation functions run in f32.
 
+On Vulkan the dense in-graph self-conditioning softmax is fused into its
+`sc_embT` GEMM as one `Op::SoftmaxLinear` (`Backend::sc_softmax_linear`,
+`native_gemm_fma_wide_f16_t64_sc`, `-DSC_SOFT`): `denoise_block` runs the
+sampler's `Op::EbSample` at the temperature the next step conditions on (step
+k's self-conditioning divisor is step k-1's sampler divisor), so the plan reads
+that step's row `max` and `Z` from `EbBufs` and applies `exp(x·t − m) / z` to
+the GEMM's activation as it is loaded — no `[rows, vocab]` probability matrix
+and no `softmax_dyn` pass. The runner asks
+`Backend::sc_softmax_linear(rows, vocab, ne)` and falls back to `Op::Softmax` +
+`Op::Linear` where the answer is no (another route for the shape, a coopmat
+device, Metal, or a plan without the reducer's statistics). The row statistics
+belong to the step whose logits the ping pair holds, so a step that writes none
+clears them and the next fused step is refused with a message naming the
+statistics: a previous step that did not reduce (no `u`), one that reduced at
+another sampler temperature, supplied logits, and seed logits (a full-length
+`Kept` slice after a reset or a failed step — the fused path has no host-side
+fallback for that, so such a block restarts from a self-conditioning-off step).
+The measurements are in
+[`plan/diffusion-gemma-beyond-vulkan.md`](../plan/diffusion-gemma-beyond-vulkan.md)'s
+S4 entry. The LM-head `softcap` (`cap · tanh(x / cap)`) folds into the warp
+GEMM's `-DSOFTCAP` epilogue (`crates/infr-core/src/fusion.rs`'s `softcap`
+pattern, `kernels.vulkan.fuse_softcap` / `INFR_FUSE_SOFTCAP`) on the plain BM=64
+n128 A_GLOBAL warp tile only; wide, `_direct`, split-K, BM=16/32, float weights
+and the opt-in ternary formats keep the split op
+([`kernel-tuning/gemm.md`](../kernel-tuning/gemm.md), "Dense projections at
+`m = 256`"). Metal keeps the split op for now
+([`backlog/metal-s4-fused-softmax-and-softcap.md`](../backlog/metal-s4-fused-softmax-and-softcap.md)).
+
+### Session start on the device
+
+`sc::device_session_start` runs the DiffusionGemma session start on the card
+where the backend can: the in-graph SC path, dense (not sparse) SC, the table
+resident on the device (`gpu_embed`) and
+`Backend::embed_transpose(dtype, n_embd, vocab)` answering yes. Vulkan answers
+yes for every `embed_gather` format: `embed_transpose.comp`
+(`Recorder::embed_transpose`, `Backend::build_sc_embt`) dequantizes the resident
+`token_embd` table and writes the transposed f16 `[n_embd, vocab]` `sc_embT` —
+one workgroup per (64-token tile, 32-element sub-block), `float16_t(x)` for the
+round-to-nearest-even cast (RADV's `packHalf2x16` truncates) — and the denoise
+graph builds with `use_ids`, an `Op::EmbedGather` in its prologue over the same
+table with scale √n_embd bound to a per-plan `[cc]` i32 ids buffer.
+`canvas_inputs` then gathers nothing and the host f32 table and the 1.48 GB host
+f16 build buffer are never allocated (26B `Q4_K_M`: `setup` 1.27/1.23 →
+0.35/0.35 s, the build line 1.01 s → 0.131 s wall with the dispatch itself 7.49
+ms). Every other path — the CPU's host SC, the sparse SC knob, the multi-GPU
+Vulkan wrappers — keeps the host gather and the host transpose, which give the
+same values; an emulated CPU reference pins the shape through
+`GraphShape::embed_transpose` and runs the transpose through
+`dequant::sc_embt_from_bytes`, so it builds the same canvas graph as the card.
+Measurements and the kernel details are in
+[`plan/diffusion-gemma-beyond-vulkan.md`](../plan/diffusion-gemma-beyond-vulkan.md)'s
+S1 entry and
+[`kernel-tuning/device-memory-submit.md`](../kernel-tuning/device-memory-submit.md#diffusiongemma-session-start-on-the-device-embed_transpose).
+Metal does the same with `embed_transpose.metal`
+([`plan/metal-diffusion-gemma-perf.md`](../plan/metal-diffusion-gemma-perf.md),
+S6). On an M3 Max at `e863cd63f`
+(`infr bench --dev metal unsloth/diffusiongemma-26B-A4B-it-GGUF -p 0 -n 128 -r 1`,
+2027-01-02, [#224](https://github.com/kryptic-sh/infr/issues/224); one run with
+`INFR_PROF_STAGES=1`, one with `INFR_PROF_OPS=1` and device counters) the weight
+is built in 0.107 s and 0.113 s, against 1.085 to 1.118 s on the host before.
+`setup` is 1.00 s with `INFR_PROF_STAGES=1`, against 2.16 to 2.57 s, and 0.95 s
+with `INFR_PROF_OPS=1`, against 1.97 to 2.04 s. The build is one command buffer
+over the whole table, and no command buffer timed out.
+
+### The step loop on the device (Vulkan, experimental, off by default)
+
+`diffusion.rs`'s `denoise_block` hands a block's whole entropy-bound loop to the
+session where the session has one on its device
+(`DiffusionSession::denoise_block_device`): `denoise_block_on_device` runs each
+step as the denoise forward with the folded `Op::EbSample` plus
+`Backend::canvas_step` (`dg_canvas_step.comp`), and the arithmetic the kernel
+reproduces is `infr_core::eb_step`'s reference — the loop the host path runs
+(`eb_step::canvas_step`) and the CPU backend's `canvas_step` is. The canvas
+therefore never crosses the bus: the kernel writes the next step's token ids
+into the slot the next step's `Op::EmbedGather` reads, and the host reads only
+the step's `[STATE_WORDS]` state words and its argmax canvas (the block's output
+and the renderer hook's view); the accepted mask is read only where a renderer
+hook wants it, and nothing of the step's logits is read on this path. Step
+`s + 1` is enqueued BEFORE the host reads step `s`'s stop flag; on a stop the
+speculative step is discarded, its draws taken back from the snapshotted
+generator (`Rng::restore`, so `DeviceBlockResult::rng_state` returns only the
+executed steps' draws) and the ping slot and sampler statistics its forward
+moved restored. The session gate is `runner::device_step_loop`: the experimental
+knob `kernels.exp_device_step_loop` (`INFR_EXP_DEVICE_STEP_LOOP`, off by
+default), the device session start above (canvas ids gathered in the graph from
+the resident table), dense SC, and `Backend::device_canvas_step(cc)` — Vulkan
+with `shaderFloat64` and a canvas within `infr_core::eb_step::MAX_ROWS` (256).
+**It is off by default because it measured no gain:** ~0 on the full-schedule
+bench (the host work it removes, ~0.1 ms/step, about equals the extra submit)
+and a wasted speculative step on every block that stops early, which the real
+model's ~7-step blocks do (−9.6% decode on the measured turn). Metal has no f64
+and keeps the host loop, like the default Vulkan path; the multi-GPU Vulkan
+wrappers do not forward the hook and keep it too. The kernel and the slot layout
+are in
+[`kernel-tuning/device-memory-submit.md`](../kernel-tuning/device-memory-submit.md#diffusiongemma-canvas-step-kernel-dg_canvas_step);
+the measurements are in
+[`plan/diffusion-gemma-beyond-vulkan.md`](../plan/diffusion-gemma-beyond-vulkan.md)'s
+S9 entry. Verified by `the_device_step_loop_matches_the_host_loop_step_for_step`
+and `the_vulkan_device_step_loop_matches_the_host_loop_step_for_step` (the same
+run at one seed, step for step, from both loops),
+`the_device_step_loop_returns_the_generator_state_of_the_executed_steps` and
+`restoring_a_snapshot_discards_the_speculative_steps_draws` (the generator a
+restored snapshot resumes) and by `dg_canvas_step_matches_the_reference`,
+`dg_canvas_step_compares_the_whole_previous_argmax` and
+`dg_canvas_step_holds_the_host_ordered_comparison_on_nan_and_inf` in
+`infr-vulkan` (the kernel against the reference over 1 to 256 rows, ties, a NaN
+or infinite row or bound, a negative fp-noise entropy and bounds on the sorted
+prefix sums).
+
+The 256-row LM head runs the Q6_K warp tile at `m = 256` and writes its f32
+logits straight into the ping-pong slot: `padded_dst_direct` takes the direct
+path for an Output whose rows are a whole 64-row pad, so the 268 MB copy out of
+the padded temp is gone, and the warp tile's grid walks the M tiles in groups of
+four so the canvas's four 64-row tiles share every weight block in L2.
+Measurements in [`kernel-tuning/gemm.md`](../kernel-tuning/gemm.md) ("Dense
+projections at `m = 256`").
+
+The self-conditioning soft-embed has an experimental sparse path behind
+`kernels.exp_sparse_sc` (`INFR_EXP_SPARSE_SC`, off by default): the in-graph
+`Op::ExpSparseSoft` keeps each canvas row's top-`EXP_SPARSE_SC_K` (64)
+probabilities under the full-row softmax, gathers those embedding rows from a
+row-major f16 copy of `token_embd` and sums `p_k · E_k`, replacing the dense
+full-vocab softmax and `sc_embT` GEMM; the host CPU path's `diffusion_self_cond`
+takes the same sparse branch. It is not what the reference computes: a row's
+dropped probability mass times the largest embedding-row L2 norm bounds its
+sparse soft-embed error, and the runner logs `dropped_max` and `bound` every
+step the knob is on. The knob applies on every backend: Vulkan runs the
+`exp_sparse_sc` shader, the CPU runs the reference arithmetic, and Metal runs
+the host fallback (which decodes the f16 table to a cached f32 copy, ~2.9 GB for
+the 26B model, so the working-set guard trips on a Mac). The measurements and
+the bound are in
+[`plan/diffusion-gemma-beyond-vulkan.md`](../plan/diffusion-gemma-beyond-vulkan.md).
+
 **One ulp can flip a rounding in that reference.** The emulated canvas step
 follows the card to f32 rounding until a difference of one ulp flips a coarser
 rounding, f16 or int8, and as each step conditions on its own logits the gap
@@ -135,8 +275,10 @@ The canvas step also takes the routing tap of the tolerance comparison
 (`RouteTap`, on CPU and Vulkan): its positions are the canvas rows from 0, so
 one step's selections force the same step of another run, and a selection of
 another shape is refused. Vulkan takes a forced selection only with resident
-experts: its paged MoE path refuses one. Metal has no `Op::MoeRoute` and refuses
-a tapped step.
+experts: its paged MoE path refuses one. Metal has `Op::MoeRoute` and handles a
+forced `expert_ids` selection on `Op::MoeFfn`, but a tapped canvas step has not
+been run on Metal yet; that check is recorded in
+[`metal-new-model-parity`](../backlog/metal-new-model-parity.md).
 
 ## FFN block wiring (exact, from `gemma4_build_ffn_moe`)
 
@@ -251,6 +393,28 @@ first and clap consumes the model as its value.)
    `llama-diffusion-cli` oracle — see "Comparing against the fork oracle" below
    — since mainline `llama-bench` has no diffusion mode at all).
 
+## Benchmarking
+
+`infr bench` builds the session's one-time DiffusionGemma state before it starts
+the clock: after an untimed prefill at the timed prompt length,
+`DiffusionGemmaSession::prepare` builds everything the first denoise step would
+otherwise build lazily — the host f32 `token_embd` table (on every path but the
+device session start of Vulkan and Metal, which never materializes it: see
+"Session start on the device" above), the self-conditioning weights (`sc_embT`
+on the in-graph path, the host self-cond MLP on CPU), both denoise plans where
+the graph varies with self-conditioning, the ping-pong logits pair on the
+in-graph SC backends, the entropy-bound sampler's buffers and the sampler op
+folded into the denoise plans where the backend reduces on device — then resets
+the session's KV slots (`reset`). The lazy builds inside the denoise step stay
+as the fallback for `infr run`/`serve`, so generated output does not depend on
+whether the session was prepared.
+
+The preparation is timed separately and printed as `setup <secs>` beside pp/gen
+(`"setup_secs"` in `--json`, and in `infr compare`'s `dg-e2e` JSON and markdown
+line). `pp_ts`, `gen_ts` (end-to-end) and `parallel_ts` (in-step parallel) all
+exclude it, so `-r 1` does not understate gen tok/s by the one-time session
+setup. `-n 0` (pp only) denoises nothing and reports `setup 0.00s`.
+
 ## Comparing against the fork oracle
 
 `arch=diffusion-gemma` isn't merged into mainline llama.cpp, so `llama-bench`
@@ -289,14 +453,19 @@ free). The compare/sweep rows split accordingly:
   feeds the sweep's ranked "BIGGEST GAPS" summary.
 - `dg-e2e` — informational only: each side's own end-to-end tok/s with its own
   step count folded into the row text (e.g. `14.0t/s@48st` vs `46.8t/s@23st`),
-  so the step-count mismatch is visible rather than hidden.
+  so the step-count mismatch is visible rather than hidden. infr's side also
+  carries its one-time setup time (`setup <secs>`, `setup_secs` in JSON),
+  excluded from every throughput figure — see "Benchmarking".
 
-Example (Vulkan, `unsloth/diffusiongemma-26B-A4B-it-GGUF:Q4_K_M`):
+Example (Vulkan, `unsloth/diffusiongemma-26B-A4B-it-GGUF:Q4_K_M`; illustrative):
 
 ```
 diffusiongemma-26B-A4B-it-Q4_K_M.gguf dg-step    |       674 |      1077 |      0.63x
-diffusiongemma-26B-A4B-it-Q4_K_M.gguf dg-e2e     |   14.0t/s@48st |   46.8t/s@23st | informational (steps differ)
+diffusiongemma-26B-A4B-it-Q4_K_M.gguf dg-e2e     |   14.0t/s@48st (setup <secs>) |   46.8t/s@23st | informational (steps differ)
 ```
+
+The `setup <secs>` fragment on infr's `dg-e2e` side is the one-time setup time,
+excluded from the rate (see "Benchmarking").
 
 ## Metal implementation notes (Phase D)
 
@@ -326,26 +495,32 @@ the `.metal` shaders; that takes a Metal device (CI's macOS job, or a Mac).
   variant). Q8_0 KV cache + canvas is explicitly rejected (`Error::Unsupported`)
   — Q8_0's attention family has no split-canvas sibling yet; every other KV
   dtype (native f16, or a block-quant that goes through the existing
-  dequant-to-f16-scratch prepass) is covered.
-- **Self-conditioning** (`gpu_sc`, Phase B): widened from Vulkan-only to
-  `matches!(be.name(), "vulkan" | "metal")` — verified by reading, not running:
-  `softmax_wide_f32` is a plain grid-stride loop over `(rows, dim)` with no
-  shape restriction (handles the `[256, vocab]` shape unmodified), and
-  `sc_embT`'s `DType::F16` weight already flows through Metal's existing
-  non-quant `Linear` path (`weight_buf` + `linear_f32`) — functionally correct,
-  though not a native f16 GEMV: `weight_buf` dequant-caches the whole
-  `[n_embd, n_vocab]` weight to f32 once per session (~2x the f16 footprint).
-- **Batched MoE**: NOT built — too large to write blind. Metal's device MoE path
-  requires separate gate/up banks and no down scale (`moe_ffn_on_device` in
-  `exec.rs`), so DG's fused `gate_up_exps` + `ffn_down_exps.scale` falls to the
-  host path
-  ([`metal-diffusion-gemma-unvalidated`](../backlog/metal-diffusion-gemma-unvalidated.md)).
+  dequant-to-f16-scratch prepass) is covered. Wide f16 `head_dim = 256` launches
+  (`policy::prefer_canvas_flash2`) take `attnflash2_canvas_f16kv_hd256` instead:
+  the cooperative flash kernel's body with the bidirectional per-row range,
+  ALiBi bias and sinks.
+- **Self-conditioning** (`gpu_sc`, Phase B): enabled on Metal as well as Vulkan
+  and run on the M3 Max (`#224`): `softmax_wide_f32` is a plain grid-stride loop
+  over `(rows, dim)` with no shape restriction (handles the `[256, vocab]` shape
+  unmodified), and `sc_embT`'s `DType::F16` weight runs Metal's native F16
+  cooperative GEMM (`linear_f16_cmm_ks` for the deep-K `[256, vocab]` shape,
+  `linear_f16_cmm` otherwise; `kernels.metal.f16_native` and `f16_cmm` are on by
+  default). `weight_buf`'s f32 cache is the fallback only when
+  `kernels.metal.f16_native` is switched off. The fused self-conditioning
+  softmax (`Op::SoftmaxLinear`) is not ported — Metal keeps the split
+  `Op::Softmax` + `Op::Linear`
+  ([`metal-s4-fused-softmax-and-softcap`](../backlog/metal-s4-fused-softmax-and-softcap.md)).
+- **Batched MoE**: on the device since S4a's grouped `cmm_id` MoE
+  (`exec/moe_grouped.rs`), which runs DG's fused `gate_up_exps` +
+  `ffn_down_exps.scale`
+  ([`metal-diffusion-gemma-perf`](../plan/metal-diffusion-gemma-perf.md)).
 
 The kernel-level checks (MSL compile, the `attention_canvas_split*` parity
 tests, `kernel_names`) run in the macOS CI job
-(`cargo test -p infr-metal -- --include-ignored`). The checks that need a real
-DG model on an Apple GPU are in
-[`metal-diffusion-gemma-unvalidated`](../backlog/metal-diffusion-gemma-unvalidated.md).
+(`cargo test -p infr-metal -- --include-ignored`). The real-model runs are the
+M3 Max benches posted on `#224`; what they leave open (a Mac that only just
+holds the model) is in
+[`metal-dg-small-mac-untested`](../backlog/metal-dg-small-mac-untested.md).
 
 ## Oracle reference outputs (CPU, greedy `-s 42 --temp 0`, captured 2026-07-05)
 

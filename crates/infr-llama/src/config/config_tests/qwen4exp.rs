@@ -1050,20 +1050,23 @@ fn qwen4exp_seam_model_checks_ple_shape_and_runner_refuses_execution() {
         "{width_err}"
     );
 
-    let vk_err = seam
-        .vulkan_session(32)
-        .err()
-        .expect("vulkan_session refuses mismatched PLE width")
-        .to_string();
-    assert!(
-        vk_err.contains("does not match embedding_length"),
-        "{vk_err}"
-    );
+    #[cfg(vulkan_backend)]
+    {
+        let vk_err = seam
+            .vulkan_session(32)
+            .err()
+            .expect("vulkan_session refuses mismatched PLE width")
+            .to_string();
+        assert!(
+            vk_err.contains("does not match embedding_length"),
+            "{vk_err}"
+        );
 
-    let ep_err = crate::seam::expert_parallel_guard(seam.config())
-        .unwrap_err()
-        .to_string();
-    assert!(ep_err.contains("not yet implemented"), "{ep_err}");
+        let ep_err = crate::seam::expert_parallel_guard(seam.config())
+            .unwrap_err()
+            .to_string();
+        assert!(ep_err.contains("not yet implemented"), "{ep_err}");
+    }
 
     // Matching PLE width (4 * 8 = 32 == NE) executes cleanly on CPU.
     let mut run_model = qwen4exp_full_shape_merged(DType::Q8_0);

@@ -28,6 +28,13 @@ pub fn eos_token_id(md: &infr_core::Metadata) -> Result<Option<u32>> {
 /// (`llama_vocab::impl::load`, the `special_eog_ids` loop), verbatim. A declared EOS that is not
 /// the turn terminator is common, and without the terminator in the stop set the model runs on
 /// into an invented next turn.
+///
+/// Cohere2MoE's `<|END_TEXT|>` and `<|END_OF_TURN_TOKEN|>` are not here, as they are not in
+/// llama.cpp's list. A constrained Cohere2MoE reply ends on its grammar's own terminal
+/// (`<|END_TEXT|>`, `<|END_ACTION|>`, or the answer's closing brace), where the grammar allows
+/// nothing more, and never writes `<|END_OF_TURN_TOKEN|>`: so `<|END_TEXT|>` is a grammar terminal
+/// named by token id, never a stop (see [`crate::grammar`]). A free reply ends on the GGUF's own
+/// `eos_token_id`.
 const EOG_TOKEN_TEXTS: &[&str] = &[
     "<|eot_id|>",
     "<|im_end|>",

@@ -351,8 +351,8 @@ fn spm_tokens_reach_the_grammar_engine_with_spaces() {
         }
         let tok = tokenizer_from_metadata(&vocab_md("llama", &tokens, extra)).unwrap();
         let env = crate::grammar::build_tok_env(&tok, tokens.len(), &[1]).expect("tok env");
-        assert_eq!(env.tok_trie().token(4), b" a", "prefix {prefix:?}");
-        assert_eq!(env.tok_trie().token(2), b" ", "prefix {prefix:?}");
+        assert_eq!(env.token_bytes(4), Some(&b" a"[..]), "prefix {prefix:?}");
+        assert_eq!(env.token_bytes(2), Some(&b" "[..]), "prefix {prefix:?}");
     }
 }
 
@@ -979,7 +979,7 @@ fn tekken_num3_splits_a_long_digit_run_in_linear_time() {
 }
 
 /// The grammar engine builds its trie directly from `tknz::Tokenizer` without re-parsing regexes;
-/// verify `tekken` and `tekken-num3` both build a valid `TokEnv` and split across case/digit
+/// verify `tekken` and `tekken-num3` both build a valid `TokenTrie` and split across case/digit
 /// boundaries as expected.
 #[test]
 fn tekken_patterns_split_the_same_for_the_grammar_engine() {
@@ -1003,7 +1003,7 @@ fn tekken_patterns_split_the_same_for_the_grammar_engine() {
         );
         let tok = tokenizer_from_metadata(&md).expect("synthetic BPE vocab");
         let env = crate::grammar::build_tok_env(&tok, tokens.len(), &[0]).expect("tok env");
-        assert_eq!(env.tok_trie().vocab_size(), tokens.len());
+        assert_eq!(env.vocab_size(), tokens.len());
         let id_of = |t: &str| tokens.iter().position(|x| *x == t).expect("a token") as u32;
         let ids = encode_u32(&tok, "HelloWorld éAb");
         assert!(!ids.contains(&id_of("oW")), "{pre}: {ids:?}");
@@ -1171,7 +1171,7 @@ fn kimi_k2_splits_as_llama_cpp_without_fallback_warning() {
 }
 
 /// The grammar engine builds its trie directly from `tknz::Tokenizer`; verify `kimi-k2` builds a
-/// valid `TokEnv` and splits across Han boundaries, contractions, 3-digit runs, and CamelCase.
+/// valid `TokenTrie` and splits across Han boundaries, contractions, 3-digit runs, and CamelCase.
 #[test]
 fn kimi_k2_patterns_split_the_same_for_the_grammar_engine() {
     let mut tokens: Vec<String> = (0u8..=255)
@@ -1216,7 +1216,7 @@ fn kimi_k2_patterns_split_the_same_for_the_grammar_engine() {
     );
     let tok = tokenizer_from_metadata(&md).expect("synthetic kimi-k2 vocab");
     let env = crate::grammar::build_tok_env(&tok, tokens.len(), &[0]).expect("tok env");
-    assert_eq!(env.tok_trie().vocab_size(), tokens.len());
+    assert_eq!(env.vocab_size(), tokens.len());
     let id_of = |t: &str| tokens.iter().position(|x| *x == t).expect("a token") as u32;
     let ids = encode_u32(&tok, "HelloWorld it's d中");
     assert!(ids.contains(&id_of("oW")), "{ids:?}");

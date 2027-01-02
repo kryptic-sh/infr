@@ -30,9 +30,52 @@ fn every_embed_gather_format_has_a_kernel_in_the_library() {
     }
 }
 
+/// The device session start asks for the dtype of the resident `token_embd` table, which is any
+/// format the gather takes: one without a transpose kernel would silently keep the host build.
+#[test]
+fn every_embed_gather_format_has_a_transpose_kernel_in_the_library() {
+    let library = include_str!("../shaders/embed_transpose.metal");
+    for &dt in EMBED_GATHER_DTYPES.iter().chain(&[DType::F32]) {
+        let name = embed_kernels::metal_embed_transpose_kern(dt)
+            .unwrap_or_else(|| panic!("no Metal embed transpose kernel for {dt:?}"));
+        let suffix = name
+            .strip_prefix("embed_transpose_")
+            .expect("its own family");
+        // The instantiation must decode the format its name says.
+        assert!(
+            library.contains(&format!(
+                "EMBED_TRANSPOSE_KERNEL({name}, DEC16_{})",
+                suffix.to_uppercase()
+            )) || library.contains(&format!("kernel void {name}(")),
+            "{name} is not in embed_transpose.metal"
+        );
+    }
+}
+
+/// A refusal keeps the host session start, so each bad table must be refused before any
+/// dispatch.
+#[test]
+fn a_table_the_transpose_kernel_cannot_take_is_refused() {
+    let supported = embed_kernels::embed_transpose_supported;
+    // The 26B's table, and a vocabulary that is no multiple of anything.
+    assert!(supported(DType::Q6K, 2816, 262_144));
+    assert!(supported(DType::F16, 96, 1031));
+    assert!(!supported(DType::I32, 64, 8), "no kernel");
+    assert!(!supported(DType::F16, 48, 8), "part of a 32-element block");
+    assert!(
+        !supported(DType::Q4K, 128, 8),
+        "part of a 256-element block"
+    );
+    assert!(!supported(DType::F16, 64, 0), "empty");
+    // One thread per token and 16-element chunk: 2^30 rows of 64 are 2^32 threads.
+    assert!(supported(DType::F16, 64, (1 << 30) - 1));
+    assert!(!supported(DType::F16, 64, 1 << 30), "past a u32 grid index");
+    assert!(!supported(DType::F16, 64, usize::MAX), "overflows usize");
+}
+
 /// Three different kernels, so that each of the route's dispatches has its own to fail on.
 fn mixed_cmm_id_kernels() -> [&'static str; 3] {
-    moe_grouped::cmm_id_kernels(DType::Q4K, DType::Q6K, DType::Q4K)
+    moe_grouped::cmm_id_kernels(DType::Q4K, DType::Q6K, DType::Q4K).expect("Q4K/Q6K supported")
 }
 
 #[test]
@@ -47,12 +90,193 @@ fn the_grouped_moe_route_names_each_bank_by_its_dtype_and_role() {
     );
     assert_eq!(
         moe_grouped::cmm_id_kernels(DType::Q6K, DType::Q4K, DType::Q6K),
-        [
+        Some([
             "linear_q6k_cmm_id",
             "linear_q4k_cmm_id",
             "linear_q6k_cmm_id_w"
+        ])
+    );
+    assert_eq!(
+        moe_grouped::cmm_id_kernels(DType::Q4K, DType::Q4K, DType::Q8_0),
+        Some([
+            "linear_q4k_cmm_id",
+            "linear_q4k_cmm_id",
+            "linear_q8_0_cmm_id_w"
+        ])
+    );
+    assert_eq!(
+        moe_grouped::cmm_id_kernels(DType::Q5K, DType::Q5_0, DType::Q4_0),
+        Some([
+            "linear_q5k_cmm_id",
+            "linear_q5_0_cmm_id",
+            "linear_q4_0_cmm_id_w"
+        ])
+    );
+
+    let library = include_str!("../shaders/moe.metal");
+    for (dt, plain, weighted) in [
+        (DType::Q4K, "linear_q4k_cmm_id", "linear_q4k_cmm_id_w"),
+        (DType::Q6K, "linear_q6k_cmm_id", "linear_q6k_cmm_id_w"),
+        (DType::Q8_0, "linear_q8_0_cmm_id", "linear_q8_0_cmm_id_w"),
+        (DType::Q5_0, "linear_q5_0_cmm_id", "linear_q5_0_cmm_id_w"),
+        (DType::Q5K, "linear_q5k_cmm_id", "linear_q5k_cmm_id_w"),
+        (DType::Q4_0, "linear_q4_0_cmm_id", "linear_q4_0_cmm_id_w"),
+    ] {
+        assert_eq!(
+            moe_grouped::cmm_id_kernels(dt, dt, dt),
+            Some([plain, plain, weighted]),
+            "{dt:?}"
+        );
+        assert!(
+            library.contains(&format!("MOE_CMM_KERNEL({plain},")),
+            "{plain} missing from moe.metal"
+        );
+        assert!(
+            library.contains(&format!("MOE_CMM_KERNEL({weighted},")),
+            "{weighted} missing from moe.metal"
+        );
+    }
+
+    for unsupported in [
+        DType::F32,
+        DType::F16,
+        DType::Bf16,
+        DType::Mxfp4,
+        DType::Q4_1,
+    ] {
+        assert_eq!(
+            moe_grouped::cmm_id_kernels(unsupported, DType::Q4K, DType::Q4K),
+            None,
+            "gate {unsupported:?}"
+        );
+        assert_eq!(
+            moe_grouped::cmm_id_kernels(DType::Q4K, unsupported, DType::Q4K),
+            None,
+            "up {unsupported:?}"
+        );
+        assert_eq!(
+            moe_grouped::cmm_id_kernels(DType::Q4K, DType::Q4K, unsupported),
+            None,
+            "down {unsupported:?}"
+        );
+    }
+}
+
+#[test]
+fn the_grouped_moe_route_accepts_fused_gate_up_and_down_scale() {
+    use infr_core::graph::{Activation, Graph, MoeGating, Op};
+    use infr_core::tensor::TensorDesc;
+
+    // DiffusionGemma / Gemma 4 26B-A4B shape: ne = 2816, nffx = 704 (64-aligned, not 256-aligned),
+    // fused_gate_up + down_scale, Q4_K gate/up + Q8_0 down.
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![16, 2816], DType::F32));
+    let router = g.weight(TensorDesc::new(vec![128, 2816], DType::F32));
+    let gate_up = g.weight(TensorDesc::new(vec![128, 1408, 2816], DType::Q4K));
+    let down = g.weight(TensorDesc::new(vec![128, 2816, 704], DType::Q8_0));
+    let down_scale = g.weight(TensorDesc::new(vec![128], DType::F32));
+    let bias = g.weight(TensorDesc::new(vec![128, 704], DType::F32));
+    let down_bias = g.weight(TensorDesc::new(vec![128, 2816], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![16, 2816], DType::F32));
+    let base = Op::MoeFfn {
+        x,
+        router_x: x,
+        router,
+        gate_exps: gate_up,
+        up_exps: gate_up,
+        down_exps: down,
+        in_scale: None,
+        down_scale: Some(down_scale),
+        fused_gate_up: true,
+        ungated: false,
+        router_ne: 0,
+        dst,
+        ne: 2816,
+        n_expert: 128,
+        n_used: 8,
+        n_ff_exp: 704,
+        scale: 1.0,
+        act: Activation::Gelu,
+        gating: MoeGating::Softmax,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        swiglu_clamp: None,
+        expert_ids: None,
+    };
+    assert!(moe_grouped::moe_ffn_on_device(
+        &base,
+        &g,
+        &MetalCfg::default()
+    ));
+    let kerns = moe_grouped::moe_grouped_kernels(&base, &g)
+        .expect("fused_gate_up + down_scale should be grouped-eligible");
+    assert_eq!(
+        kerns,
+        [
+            "linear_q4k_cmm_id",
+            "linear_q4k_cmm_id",
+            "linear_q8_0_cmm_id_w"
         ]
     );
+    assert!(moe_grouped::takes_grouped(
+        16,
+        2816,
+        704,
+        128,
+        kerns,
+        |_| Some(moe_grouped::CMM_ID_THREADS)
+    ));
+
+    // Exclusions stay on the chunked GEMV path: ungated, weight_before, and *_exps_b.
+    let mut ungated = base.clone();
+    if let Op::MoeFfn {
+        ungated: u,
+        fused_gate_up: f,
+        ..
+    } = &mut ungated
+    {
+        *u = true;
+        *f = false;
+    }
+    assert_eq!(moe_grouped::moe_grouped_kernels(&ungated, &g), None);
+
+    let mut wb = base.clone();
+    if let Op::MoeFfn { weight_before, .. } = &mut wb {
+        *weight_before = true;
+    }
+    assert_eq!(moe_grouped::moe_grouped_kernels(&wb, &g), None);
+
+    let mut gb = base.clone();
+    if let Op::MoeFfn { gate_exps_b, .. } = &mut gb {
+        *gate_exps_b = Some(bias);
+    }
+    assert_eq!(moe_grouped::moe_grouped_kernels(&gb, &g), None);
+
+    let mut ub = base.clone();
+    if let Op::MoeFfn { up_exps_b, .. } = &mut ub {
+        *up_exps_b = Some(bias);
+    }
+    assert_eq!(moe_grouped::moe_grouped_kernels(&ub, &g), None);
+
+    let mut db = base;
+    if let Op::MoeFfn {
+        down_exps_b,
+        down_scale: ds,
+        ..
+    } = &mut db
+    {
+        *down_exps_b = Some(down_bias);
+        *ds = None;
+    }
+    assert_eq!(moe_grouped::moe_grouped_kernels(&db, &g), None);
 }
 
 #[test]
@@ -74,7 +298,7 @@ fn the_grouped_moe_route_needs_every_kernel_it_dispatches() {
 
 #[test]
 fn the_grouped_moe_route_asks_for_a_shared_gate_and_up_kernel_once() {
-    let kernels = moe_grouped::cmm_id_kernels(DType::Q4K, DType::Q4K, DType::Q4K);
+    let kernels = moe_grouped::cmm_id_kernels(DType::Q4K, DType::Q4K, DType::Q4K).expect("Q4K");
     let mut asked = Vec::new();
     assert!(moe_grouped::takes_grouped(16, 256, 256, 8, kernels, |k| {
         asked.push(k);
@@ -216,6 +440,96 @@ fn a_float_linear_takes_no_tiled_kernel_its_switch_or_dtype_rules_out() {
         float_shapes::float_shapes(DType::Q4K, 8, 64, 64, &on()),
         float_shapes::FloatShapes::default()
     );
+}
+
+/// DiffusionGemma's `[M, vocab] x [vocab, n_embd]` F16 `sc_embT` projection (`in_f = 262144`)
+/// routes through Metal's native F16 kernels (`linear_f16_cmm` / `linear_f16_mrv` /
+/// `linear_f16_rt` / `linear_f16`) rather than falling back to the F32 dequant cache.
+#[test]
+fn sc_embt_f16_linear_routes_to_native_f16_kernels_not_f32_fallback() {
+    const VOCAB: usize = 262_144;
+    const NE: usize = 2816;
+    let mcfg = MetalCfg::default();
+    let select = |m: usize, out_f: usize, cfg: &MetalCfg, cmm_cap_ok: bool| {
+        let shapes = float_shapes::float_shapes(DType::F16, m, VOCAB, out_f, cfg);
+        float_shapes::select_float_linear(DType::F16, m, out_f, 0, &shapes, cfg, cmm_cap_ok)
+    };
+
+    for m in [8usize, 16, 64, 128] {
+        assert_eq!(
+            select(m, NE, &mcfg, true),
+            float_shapes::FloatLinearPath::Cmm,
+            "m={m}"
+        );
+    }
+    for m in [2usize, 4, 7] {
+        assert_eq!(
+            select(m, NE, &mcfg, true),
+            float_shapes::FloatLinearPath::Mrv("linear_f16_mrv"),
+            "m={m}"
+        );
+    }
+    assert_eq!(
+        select(12, 2800, &mcfg, true),
+        float_shapes::FloatLinearPath::Rt("linear_f16_rt")
+    );
+    assert_eq!(
+        select(1, NE, &mcfg, true),
+        float_shapes::FloatLinearPath::Native
+    );
+    assert_eq!(
+        select(
+            128,
+            NE,
+            &MetalCfg {
+                f16_native: false,
+                ..mcfg.clone()
+            },
+            true
+        ),
+        float_shapes::FloatLinearPath::FallbackF32
+    );
+}
+
+#[test]
+fn f16_cmm_ksplit_triggers_only_on_deep_k_shapes_within_scratch_budget() {
+    // DiffusionGemma sc_embT: [128, 262144] x [262144, 2816] -> ksplit=8, kchunk=32768 (11 MiB).
+    let (ksplit, kchunk) = float_shapes::f16_cmm_ksplit(128, 262_144, 2816)
+        .expect("sc_embT should engage split-K F16 CMM");
+    assert_eq!((ksplit, kchunk), (8, 32_768));
+    assert_eq!(kchunk % 32, 0);
+    assert!(ksplit * kchunk >= 262_144);
+    assert!(ksplit * 128 * 2816 * 4 <= 32 * 1024 * 1024);
+
+    // Threshold deep-K shapes (including non-multiple-of-ksplit k-blocks) keep kchunk % 32 == 0
+    // and cover all of in_f.
+    for (m, in_f, out_f) in [(16, 32_768, 128), (37, 32_768, 128), (32, 32_800, 128)] {
+        let (ks, kc) = float_shapes::f16_cmm_ksplit(m, in_f, out_f)
+            .unwrap_or_else(|| panic!("expected split-K for m={m} in_f={in_f} out_f={out_f}"));
+        assert!(ks >= 2, "m={m} in_f={in_f}");
+        assert_eq!(kc % 32, 0, "m={m} in_f={in_f}");
+        assert!(ks * kc >= in_f, "m={m} in_f={in_f}");
+        assert!(ks * m * out_f * 4 <= 32 * 1024 * 1024, "m={m} in_f={in_f}");
+    }
+
+    // LM head ([128, 2816] x [2816, 262144]) and small-K shapes never split.
+    assert_eq!(float_shapes::f16_cmm_ksplit(128, 2816, 262_144), None);
+    assert_eq!(float_shapes::f16_cmm_ksplit(128, 16_384, 2816), None);
+    assert_eq!(float_shapes::f16_cmm_ksplit(128, 32_736, 2816), None);
+
+    // Unaligned widths or zero dimensions are refused.
+    assert_eq!(float_shapes::f16_cmm_ksplit(16, 32_784, 128), None);
+    assert_eq!(float_shapes::f16_cmm_ksplit(16, 32_768, 96), None);
+    assert_eq!(float_shapes::f16_cmm_ksplit(0, 32_768, 128), None);
+    assert_eq!(float_shapes::f16_cmm_ksplit(16, 32_768, 0), None);
+
+    // Large partial planes are capped to <= 32 MiB, and refused once even ksplit=2 would exceed it.
+    let (ks_capped, kc_capped) = float_shapes::f16_cmm_ksplit(1024, 32_768, 2048)
+        .expect("8 MiB/plane fits ksplit=4 within 32 MiB");
+    assert_eq!(ks_capped, 4);
+    assert_eq!(kc_capped % 32, 0);
+    assert!(ks_capped * kc_capped >= 32_768);
+    assert_eq!(float_shapes::f16_cmm_ksplit(2048, 32_768, 2816), None);
 }
 
 /// A code with no arm in the shader's `gated_act` yields NaN there, and two activations on one
@@ -783,12 +1097,17 @@ fn every_dyn_replay_kernel_exists_in_the_msl_library() {
         "lightning_indexer_cand_src_f16kv_dyn",
         "lightning_indexer_cand_dst_f16kv_dyn",
         "index_pool_select_f32_dyn",
+        "attnvec_split_reduce_f32",
     ] {
         assert!(
             attn.contains(&format!("kernel void {kern}(")),
             "{kern} is missing from attention.metal"
         );
     }
+    assert!(
+        attn.contains("host_name(\"attnvec_dyn_split_f16kv_hd256\")"),
+        "attnvec_dyn_split_f16kv_hd256 is missing from attention.metal"
+    );
     for macro_call in [
         "MSA_INDEXER_DYN_KERNEL(msa_indexer_f32_dyn,",
         "MSA_INDEXER_DYN_KERNEL(msa_indexer_f16kv_dyn,",
@@ -970,5 +1289,57 @@ fn rope_sincos_max_matches_core_rope_angle_max_and_no_shader_uses_pow_on_theta()
     assert!(
         !attn.contains("pow(p.theta"),
         "attention.metal must read host rope_freqs instead of shader pow(p.theta, ...)"
+    );
+}
+
+/// Read a `constant [constexpr] uint <name> = <integer>[u];` back out of MSL source. Panics when
+/// the declaration is missing or malformed so shader drift fails the test instead of passing
+/// silently.
+fn msl_const_u32(src: &str, name: &str) -> u32 {
+    for line in src.lines() {
+        let code = line.split("//").next().unwrap_or("").trim();
+        let Some(rest) = code.strip_prefix("constant ") else {
+            continue;
+        };
+        let rest = rest.strip_prefix("constexpr ").unwrap_or(rest).trim_start();
+        let Some(rest) = rest.strip_prefix("uint ") else {
+            continue;
+        };
+        let Some((lhs, rhs)) = rest.split_once('=') else {
+            continue;
+        };
+        if lhs.trim() == name {
+            let val = rhs.trim().trim_end_matches(';').trim();
+            return val
+                .strip_suffix('u')
+                .unwrap_or(val)
+                .parse()
+                .unwrap_or_else(|e| panic!("`{name} = {val}` is not a u32: {e}"));
+        }
+    }
+    panic!("`constant [constexpr] uint {name}` not found in the shader source");
+}
+
+/// `elementwise_norms.metal` uses `HC_MAX` in two kernels guarded by `HYPER_CONNECT_MAX_MULT` on
+/// the host: `hyper_mix_one` has no bounds check on `m[HC_MAX*HC_MAX]` (wider admitted streams
+/// read/write past the private array), whereas `altup_predict_f32` guards `xv[HC_MAX]` with
+/// `if (p.n_altup <= HC_MAX)` so raising the host bound without `HC_MAX` silently sends
+/// `HC_MAX < n_altup <= HYPER_CONNECT_MAX_MULT` into the non-in-place-safe `else` branch and
+/// corrupts `dst == x`.
+#[test]
+fn hyper_mix_bound_matches_host() {
+    let src = include_str!("../shaders/elementwise_norms.metal");
+    assert_eq!(
+        msl_const_u32(src, "HC_MAX"),
+        infr_core::graph::HYPER_CONNECT_MAX_MULT,
+        "elementwise_norms.metal's HC_MAX drifted from HYPER_CONNECT_MAX_MULT"
+    );
+    assert!(
+        src.contains("float m[HC_MAX*HC_MAX];"),
+        "elementwise_norms.metal's hyper_mix matrix is no longer sized by HC_MAX"
+    );
+    assert!(
+        src.contains("float xv[HC_MAX];"),
+        "elementwise_norms.metal's altup_predict cache is no longer sized by HC_MAX"
     );
 }

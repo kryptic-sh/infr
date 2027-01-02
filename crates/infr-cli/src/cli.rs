@@ -364,16 +364,56 @@ pub enum LaunchHarness {
     Hrdr,
     /// OpenCode (`opencode`), via OpenAI's `/v1/chat/completions` endpoint.
     Opencode,
+    /// Aider (`aider`), via OpenAI's `/v1/chat/completions` endpoint.
+    Aider,
+    /// Goose (`goose`), via OpenAI's `/v1/chat/completions` endpoint.
+    Goose,
+    /// Qwen Code (`qwen`), via OpenAI's `/v1/chat/completions` endpoint.
+    Qwen,
+    /// OpenHands (`openhands`), via OpenAI's `/v1/chat/completions` endpoint.
+    Openhands,
+    /// Hermes Agent (`hermes`), via OpenAI's `/v1/chat/completions` endpoint.
+    Hermes,
+    /// Pi Coding Agent (`pi`), via OpenAI's `/v1/chat/completions` endpoint.
+    Pi,
+    /// Oh My Pi (`omp`), via OpenAI's `/v1/chat/completions` endpoint.
+    Omp,
+    /// Charm Crush (`crush`), via OpenAI's `/v1/chat/completions` endpoint.
+    Crush,
+    /// Mistral Vibe (`vibe`), via OpenAI's `/v1/chat/completions` endpoint.
+    Vibe,
+    /// Run any command (`-- <CMD> [ARGS...]` or `--bin <CMD>`) with OpenAI, Anthropic, and `INFR_*`
+    /// environment variables pointing at the embedded server.
+    Exec,
 }
 
 impl LaunchHarness {
     /// Default executable name searched on `PATH` when `--bin` / `INFR_LAUNCH_BIN` is unset.
+    /// Returns `""` for `Exec`, which takes its command from `-- <CMD>` or `--bin`.
     pub const fn default_bin(self) -> &'static str {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
             Self::Hrdr => "hrdr",
             Self::Opencode => "opencode",
+            Self::Aider => "aider",
+            Self::Goose => "goose",
+            Self::Qwen => "qwen",
+            Self::Openhands => "openhands",
+            Self::Hermes => "hermes",
+            Self::Pi => "pi",
+            Self::Omp => "omp",
+            Self::Crush => "crush",
+            Self::Vibe => "vibe",
+            Self::Exec => "",
+        }
+    }
+
+    /// CLI value name (`infr launch <cli_name>`).
+    pub const fn cli_name(self) -> &'static str {
+        match self {
+            Self::Exec => "exec",
+            _ => self.default_bin(),
         }
     }
 
@@ -384,6 +424,16 @@ impl LaunchHarness {
             Self::Codex => "Codex",
             Self::Hrdr => "hrdr",
             Self::Opencode => "opencode",
+            Self::Aider => "Aider",
+            Self::Goose => "Goose",
+            Self::Qwen => "Qwen Code",
+            Self::Openhands => "OpenHands",
+            Self::Hermes => "Hermes Agent",
+            Self::Pi => "Pi",
+            Self::Omp => "Oh My Pi",
+            Self::Crush => "Crush",
+            Self::Vibe => "Mistral Vibe",
+            Self::Exec => "exec",
         }
     }
 }
@@ -502,6 +552,12 @@ pub enum Cmd {
     /// figure (`device.llc_bytes`) where a setting, a table row or a kept measurement gives it,
     /// without opening the device; `infr tune show` measures a device that has none.
     Devices,
+    /// Print host, backend, GPU, and multi-GPU P2P diagnostics for support and testing.
+    Doctor {
+        /// Emit machine-readable JSON instead of human-readable text.
+        #[arg(long)]
+        json: bool,
+    },
     /// The per-device Vulkan kernel tuning parameters: which value each one has on a device and
     /// where it came from (`show`), every parameter with its range and default rule (`list`),
     /// whether the device is still within tolerance of the CPU reference with them (`check`), or
@@ -546,7 +602,10 @@ pub enum Cmd {
     },
     /// Start the HTTP API, OpenAI's and Anthropic's Messages (auto-pulls if missing).
     Serve {
-        model: String,
+        /// Model(s) to serve (path or Hugging Face `org/repo[:quant]`). One model runs pinned and
+        /// eagerly loaded; multiple models (or none when `[serve.models.<id>]` is configured in
+        /// `infr.toml`) run under the model manager.
+        models: Vec<String>,
         #[arg(long, default_value = "127.0.0.1:8080")]
         addr: String,
         /// Concurrent generation slots (llama-server's `-np`). N requests generate at once, each
@@ -573,9 +632,11 @@ pub enum Cmd {
         serve: ServeOpts,
     },
     /// Start `infr serve` on a loopback port and open a coding harness pointed at it, already set
-    /// up for the served model; the harness's own arguments follow `--`.
+    /// up for the served model; the harness's own arguments (or `<CMD> [ARGS...]` for `exec`)
+    /// follow `--`.
     Launch {
-        /// Coding harness to launch (`claude`, `codex`, `hrdr`, or `opencode`).
+        /// Coding harness to launch (`claude`, `codex`, `hrdr`, `opencode`, `aider`, `goose`,
+        /// `qwen`, `openhands`, `hermes`, `pi`, `omp`, `crush`, `vibe`, or `exec`).
         #[arg(value_enum)]
         harness: LaunchHarness,
         model: String,
@@ -594,8 +655,8 @@ pub enum Cmd {
             value_name = "N"
         )]
         parallel: Option<usize>,
-        /// Harness binary to run (`claude`, `codex`, `hrdr`, or `opencode` on PATH by default);
-        /// `INFR_LAUNCH_BIN` overrides it.
+        /// Harness binary to run (defaults to the selected harness on PATH, or the first argument
+        /// after `--` for `exec`); `INFR_LAUNCH_BIN` overrides it.
         #[arg(long = "bin", value_name = "PATH", env = "INFR_LAUNCH_BIN")]
         bin: Option<PathBuf>,
         #[command(flatten)]
@@ -604,13 +665,15 @@ pub enum Cmd {
         #[arg(last = true, allow_hyphen_values = true, value_name = "HARNESS_ARGS")]
         harness_args: Vec<std::ffi::OsString>,
     },
-    /// Host SEVERAL models at once, each pinned to a physical GPU, on ONE HTTP server
-    /// (routed by model name). Data-parallel multi-device serving: `infr multi qwen@Vulkan0
-    /// gemma@Vulkan1` runs the two models concurrently on the two GPUs — a request naming a model is
-    /// dispatched to the generator on that model's device. Each spec is `MODEL[@VulkanN]` (a `.gguf`
-    /// path or an `org/repo[:quant]` HF ref, optionally with a device suffix); omit `@VulkanN` to
-    /// round-robin the specs across the enumerated Vulkan devices. Vulkan seam only (the concurrent
-    /// engine) — `INFR_DEV=cpu`/`INFR_DEV=metal`/diffusion-gemma models aren't hosted here.
+    /// Host SEVERAL models (or multiple load-balanced replicas of the same model) at once, each
+    /// pinned to a physical GPU, on ONE HTTP server (routed by model name). Data-parallel
+    /// multi-device serving: `infr multi qwen@Vulkan0 gemma@Vulkan1` runs two models concurrently
+    /// on two GPUs, and `infr multi qwen@Vulkan0 qwen@Vulkan1` load-balances replicas of `qwen`
+    /// across both GPUs (least-loaded first, round-robin on ties). Each spec is `MODEL[@VulkanN]`
+    /// (a `.gguf` path or an `org/repo[:quant]` HF ref, optionally with a device suffix); omit
+    /// `@VulkanN` to round-robin the specs across the enumerated Vulkan devices. Vulkan seam only
+    /// (the concurrent engine) — `INFR_DEV=cpu`/`INFR_DEV=metal`/diffusion-gemma models aren't
+    /// hosted here.
     Multi {
         /// Model specs `MODEL[@VulkanN]`, one per hosted model. At least one; devices without a
         /// suffix are assigned round-robin over the enumerated GPUs.
@@ -677,6 +740,14 @@ pub enum Cmd {
         /// restore time at depth, so that both tools' reps start on a card equally idle.
         #[arg(long, value_name = "MS", default_value_t = 0.0)]
         rep_pause_ms: f64,
+        /// Also measure the MTP self-speculative decode arm alongside the baseline (`mtp<n>` line;
+        /// `mtp_ts`, `mtp_ratio`, `alpha`, ... in `--json`). Needs a dense qwen35 model whose MTP
+        /// head infr can load (`nextn_predict_layers == 1`, not `prism.hadamard`), `-n > 0`, no
+        /// `--pg`, and one Vulkan or Metal device. `llama-bench` has no MTP option at all —
+        /// llama.cpp's MTP is `llama-cli --spec-type draft-mtp` — so plain `infr bench` matches
+        /// `llama-bench`: it never loads an MTP head, and this flag is infr's own extra arm.
+        #[arg(long)]
+        mtp: bool,
         /// Shared device/config flags: `--dev` (Vulkan/metal/cpu), `-u`/`--ubatch`, `-t`/`--threads`
         /// (`--ctx` is accepted too; it just sets INFR_CTX).
         #[command(flatten)]

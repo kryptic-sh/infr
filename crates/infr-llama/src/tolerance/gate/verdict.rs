@@ -130,9 +130,28 @@ pub fn check_cached(
     cache: Option<&RefCache>,
     log: Log,
 ) -> Result<Verdict> {
+    check_with_residency(key, table, reference, test, runs, cache, None, log)
+}
+
+/// [`check_cached`] reusing a resident backend from `residency` across prompts and greedy runs.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "what [`check_cached`] is given, and the residency"
+)]
+pub fn check_with_residency(
+    key: &str,
+    table: &str,
+    reference: &Case,
+    test: &Case,
+    runs: &[(&str, PathClass)],
+    cache: Option<&RefCache>,
+    residency: Option<&crate::residency::Residency>,
+    log: Log,
+) -> Result<Verdict> {
     let live = Live {
         model: &test.model,
         on: ForcedOn::Vulkan,
+        residency,
     };
     check_on(&live, key, table, reference, test, runs, cache, log)
 }
@@ -246,14 +265,14 @@ pub fn ask_on(
     runs: &[(&str, PathClass)],
 ) -> Result<()> {
     refuse_left_out(gate_mode_of(test), key, reference.case)?;
-    for (pi, (ids, along)) in reference
-        .case
-        .prompts
-        .iter()
-        .zip(&reference.runs)
-        .enumerate()
-    {
-        for &(name, _) in runs {
+    for &(name, _) in runs {
+        for (pi, (ids, along)) in reference
+            .case
+            .prompts
+            .iter()
+            .zip(&reference.runs)
+            .enumerate()
+        {
             device
                 .forced(&ForcedCall {
                     config: gpu_config(name)?,

@@ -322,6 +322,7 @@ fn vulkan(get: Get, v: &mut PartialVulkanCfg) -> Result<(), ConfigError> {
     v.replay = switch(get, "INFR_SEAM_REPLAY")?;
     v.gpu_pos = switch(get, "INFR_GPU_POS")?;
     v.fuse_add = switch(get, "INFR_FUSE_ADD")?;
+    v.fuse_softcap = switch(get, "INFR_FUSE_SOFTCAP")?;
 
     // A cap below `MIN_BDA_CHUNK_SIZE` is refused like garbage.
     v.bda_chunk_elems = chunk_cap(get, "INFR_BDA_CHUNK_ELEMS")?;
@@ -356,6 +357,7 @@ fn metal(get: Get, m: &mut PartialMetalCfg) -> Result<(), ConfigError> {
     m.f32_rt = switch(get, "INFR_METAL_F32_RT")?;
     m.kquant_native = switch(get, "INFR_METAL_KQUANT_NATIVE")?;
     m.q5k_rt = switch(get, "INFR_METAL_Q5K_RT")?;
+    m.smm = switch(get, "INFR_METAL_SMM")?;
     m.rmsnorm_vec4 = switch(get, "INFR_METAL_RMSNORM_VEC4")?;
     m.conv1d_par = switch(get, "INFR_METAL_CONV1D_PAR")?;
     m.dn_gate_prep = switch(get, "INFR_METAL_DN_GATE_PREP")?;
@@ -391,6 +393,8 @@ fn cpu(get: Get, p: &mut PartialCpuCfg) -> Result<(), ConfigError> {
 fn graph_shape(get: Get, p: &mut PartialKernelCfg) -> Result<(), ConfigError> {
     p.qkv_fuse = switch(get, "INFR_QKV_FUSE")?;
     p.gated_rmsnorm = switch(get, "INFR_GATED_RMSNORM")?;
+    p.exp_sparse_sc = switch(get, "INFR_EXP_SPARSE_SC")?;
+    p.exp_device_step_loop = switch(get, "INFR_EXP_DEVICE_STEP_LOOP")?;
     Ok(())
 }
 
@@ -418,9 +422,23 @@ fn multi(get: Get, p: &mut PartialMultiCfg) -> Result<(), ConfigError> {
     p.pipeline = device_list(get, "INFR_PIPELINE", 2)?;
     p.tensor_parallel = device_list(get, "INFR_TENSOR_PARALLEL", 2)?;
     p.expert_parallel = device_list(get, "INFR_EXPERT_PARALLEL", 1)?;
+    if let Some(v) = get("INFR_MULTI_EP_SPLIT") {
+        p.expert_parallel_split = Some(v.parse::<super::ExpertParallelSplit>().map_err(
+            |message| ConfigError::Env {
+                key: "INFR_MULTI_EP_SPLIT",
+                message,
+            },
+        )?);
+    }
     p.pipeline_p2p = switch(get, "INFR_PIPELINE_P2P")?;
     p.tp_p2p = switch(get, "INFR_TP_P2P")?;
     p.ep_p2p = switch(get, "INFR_EP_P2P")?;
+    if let Some(v) = get("INFR_MULTI_ALLREDUCE_DTYPE") {
+        p.allreduce_dtype = Some(
+            v.parse::<super::AllReduceDType>()
+                .map_err(|()| bad_value("INFR_MULTI_ALLREDUCE_DTYPE", "f32, f16 or bf16", &v))?,
+        );
+    }
     Ok(())
 }
 

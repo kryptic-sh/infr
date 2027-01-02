@@ -96,6 +96,9 @@ layout(binding = 3) writeonly buffer CB { float c[]; };         // [m, n]
 #if defined(ACT_LO) && (defined(EXPERT_GRID) || defined(PAGED) || defined(ACT_HI))
 #error "ACT_LO is built for the dense GEMM only"
 #endif
+#if defined(ACT_LO_JOINT) && !defined(ACT_LO)
+#error "ACT_LO_JOINT is a form of ACT_LO"
+#endif
 shared uint As[BM * SP];
 #ifdef ACT_LO
 #include "quant_lo.glsl"
@@ -271,13 +274,23 @@ void main() {
             float dval[TM];
             [[unroll]] for (uint i = 0u; i < TM; i++)
                 dval[i] = float(dact[(wgRow + tr * TM + i) * nblk + (blk + kb)]);
+#ifdef ACT_LO_JOINT
+            // One integer for both codes, `code1 * QUANT_Q8_LO_DIV + code2`, in units of the second
+            // code's step: one conversion, one scale and one block sum, as native_gemm_mmq_wide.comp
+            // does it (the two tiles agree bit for bit).
+            [[unroll]] for (uint i = 0u; i < TM; i++) {
+                dval[i] = dval[i] * (1.0 / QUANT_Q8_LO_DIV);
+                [[unroll]] for (uint j = 0u; j < TN; j++)
+                    qsum[i][j] = qsum[i][j] * int(QUANT_Q8_LO_DIV) + qsum2[i][j];
+            }
+#endif
             [[unroll]] for (uint j = 0u; j < TN; j++) {
                 float dl = Bdl[(tc * TN + j) * BK_BLKS + kb];
                 [[unroll]] for (uint i = 0u; i < TM; i++) {
                     acc[i][j] += dval[i] * dl * float(qsum[i][j]);
                 }
             }
-#ifdef ACT_LO
+#if defined(ACT_LO) && !defined(ACT_LO_JOINT)
             // The second code's term on the first's scale, then scaled down to its own step.
             [[unroll]] for (uint i = 0u; i < TM; i++) {
                 [[unroll]] for (uint j = 0u; j < TN; j++) {

@@ -1,34 +1,26 @@
-# The full-softmax MoE weight has no regression test, and cannot have one here
+# The full-softmax MoE weight has no regression test
 
-2026-08-10.
+2026-08-10, updated 2027-01-02.
 
-**Tag:** CR-2026-08-09 deepseek · **Blocked on:** hardware — a Vulkan
-implementation that preserves f32 subnormals
+`moe_topk.comp`'s softmax without renormalization once took its maximum over the
+selected experts only, so a large raw logit left unselected (by a router bias or
+a group mask) overflowed the denominator and zeroed every weight. It takes the
+maximum over all experts now, as the CPU does. Nothing guards that.
 
-The defect this item opened with is FIXED: `moe_topk.comp`'s
-softmax-without-renormalization branch summed `exp(logit - mx)` over every
-expert while `mx` was the max over the SELECTED ones, so a router bias or group
-mask could leave the largest raw logit unselected, overflow the denominator to
-`+inf` and zero every weight. It now computes its own max over all experts,
-matching the CPU oracle's constant.
+A test needs a weight below 2.9e-39, in the subnormal range, since the broken
+denominator has to pass f32's maximum. On an RX 7900 XTX (RADV, no
+denorm-preserve mode) 1.8e-35 comes back exactly and 5.5e-42 as `0.0`, so the
+fixed and the broken kernel return the same bytes. A test was written, measured
+and deleted for that reason. The numbers are also in the shader, beside the fix.
 
-What stays open is that **nothing guards it**, and nothing can on this box. A
-selected expert's weight is `1 / D` where `D` is the denominator the wrong shift
-computes; the bug needs `D` past f32's max (3.4e38) to overflow, so the correct
-answer the fixed kernel must produce is always below 2.9e-39 — inside the
-subnormal range. Measured on an RX 7900 XTX (RADV, no denorm-preserve execution
-mode): a weight of 1.8e-35 comes back exactly, a weight of 5.5e-42 comes back as
-`0.0`. The fixed and the broken kernel return the same bytes there, so a test
-would be a green light wired to nothing; one was written, measured, and deleted
-rather than landed. lavapipe was tried as a denorm-preserving second
-implementation and the backend refuses it (it needs a subgroup size of 32 or 64;
-lavapipe's range is [8, 8]).
+To do, either:
 
-To close this, either run it under an implementation that preserves subnormals,
-or enable `VK_KHR_shader_float_controls`'s denorm-preserve on the pipeline and
-re-run the deleted case. The finding and these numbers are also recorded in the
-shader beside the fix.
+- **Run it on lavapipe**, a CPU implementation expected to preserve subnormals.
+  The first try was refused because its subgroups are 8 wide. Width 8 is
+  supported now, but CPU devices are no longer listed (`listed_devices`), so a
+  test needs its own way to open one.
+- **Or turn on denorm-preserve** (`VK_KHR_shader_float_controls`) for the
+  pipeline and run the case again.
 
-Unrelated residual in the same branch: the extra serial `mx_all` scan runs on
-thread 0 once per token per MoE layer, and V2-Lite does take this branch
-(softmax gating, `norm_topk_prob = false`). The cost was not measured.
+Not measured: the extra serial scan over all experts runs once per token and MoE
+layer on V2-Lite (softmax gating, `norm_topk_prob = false`).

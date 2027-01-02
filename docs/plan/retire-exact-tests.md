@@ -1,7 +1,10 @@
 # Retire bit-for-bit GPU tests
 
-**Status:** planned 2026-12-27; the case of S3 is written, and the rest starts
-after v0.11.0, with S1. Inventory read at `3e83831f2`; nothing was run.
+**Status:** planned 2026-12-27; the case of S3 is written, and S1 is next (it
+waited for v0.11.0, which is out). Inventory read at `3e83831f2`; nothing was
+run. Checked against the tree on 2027-01-02: every test listed here is still
+there, and `LinearRun` still has no residual field. Kernels added since then are
+not in the inventory.
 
 Since the inventory, the `attn_decode` bit-for-bit tests of
 `tests/attn_decode_parity.rs` have gone:
@@ -14,8 +17,8 @@ case scored against its emulation or an f64 reference with a computed bound, or
 a model case on the emulated gate. Until then the test stays. A test whose
 exactness does not depend on a driver's rounding stays for good.
 
-The rule, and what counts as covered, is in [`AGENTS.md`](../../AGENTS.md),
-"Tests".
+The rule, and what counts as covered, is in
+[`workflow-and-delivery.md`](../contributing/workflow-and-delivery.md).
 
 ## Counts
 
@@ -285,7 +288,7 @@ section lists. The slice column points to "Slices" below. Paths are under
   - `tests/mmv_mrow_legacy_formats.rs`: `mmv_q2_warp_and_mrow_parity`
   - `src/kq_gemm_tests.rs`: `i8cm_kq_matches_its_decomposition`,
     `i8cm_q8_0_matches_its_decomposition`,
-    `mmq_wide_matches_mmq_and_decomposition_across_all_20_builds`
+    `mmq_wide_matches_mmq_and_decomposition_across_all_builds`
   - `tests/weight_addr_parity.rs`: `i8cm_matches_resident`
 
 ### B8. Split attention: pointer, quantized and row-parameter builds

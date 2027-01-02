@@ -11,24 +11,19 @@ use super::*;
 /// not implement is a `400` rather than dropped.
 ///
 /// Also a `400`, for the schema and for each tool's `parameters` alike: a `$ref` that is not a
-/// plain local pointer (`#` or `#/…`, no percent-encoding — `#/$defs/…` relative to a tool's
-/// own `parameters` works), and any `$id`, `$anchor`, `$dynamicRef`/`$dynamicAnchor` or
-/// `$recursiveRef`/`$recursiveAnchor`; a schema nested too deep (counting references followed),
-/// with too many references or JSON values, or too many distinct `multipleOf` steps; a step too
-/// fine or too large for the engine to match quickly, or two steps anywhere in one schema whose
-/// combination would be (checked pairwise whether or not they meet, so a few schemas are refused
-/// that could have compiled); and an integer bound the engine's arithmetic cannot hold.
+/// plain local pointer (`#` or `#/…`, no percent-encoding — `#/$defs/…` relative to a tool's own
+/// `parameters` works), and any `$id`, `$anchor`, `$dynamicRef`/`$dynamicAnchor` or
+/// `$recursiveRef`/`$recursiveAnchor`; a draft-04 `$schema`; an unsatisfiable schema; or a schema
+/// exceeding `mskr::Limits` (`max_schema_depth`, `max_json_values`, `max_refs`,
+/// `max_compile_fuel`, or `max_multiple_of_divisor`, including combined LCMs where steps meet).
 ///
-/// The grammar is narrower than the schema in one respect, as llama.cpp's is: a number the schema
-/// leaves unbounded is limited in magnitude and in fraction digits (infr-llama's
-/// `NUMBER_MAX_MAGNITUDE` and `NUMBER_STEP`, in its grammar module), and is not written in exponent
-/// form, so a model cannot spin a digit string out to `max_tokens`. Where the schema's own shape
-/// prevents that the number stays as the schema bounds it: in subschemas the engine intersects
-/// (`allOf`, applicators beside sibling keywords, a property matching a pattern property,
-/// definitions referenced from such places), and without the fraction limit where the range is
-/// narrower than its step or the schema's own `multipleOf` cannot combine with it. Bounds,
-/// `multipleOf`, `const` and `enum` the schema sets itself are kept. Strings, array lengths and
-/// nesting are not bounded, as in llama.cpp.
+/// The grammar is narrower than the schema in one respect, as llama.cpp's is: unconstrained
+/// numbers are bounded via `mskr::NumberBounds` (`DEFAULT_MAX_NUMBER_DIGITS = 16` integral and 16
+/// fractional digits in `infr-llama/src/grammar.rs`), applied after all `allOf`, `$ref`, and
+/// sibling intersections complete without contradicting explicit user bounds, and without exponent
+/// form, so a model cannot spin a digit string out to `max_tokens`. Explicit numeric bounds,
+/// `multipleOf`, `const` and `enum` are enforced with exact decimal arithmetic. Strings, array
+/// lengths and nesting are not bounded, as in llama.cpp.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ResponseFormat {
     /// `{"type":"json_object"}`: one JSON object, of any shape.

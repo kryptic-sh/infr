@@ -13,13 +13,17 @@
 //! both; another architecture's tier ranks above every tier of this one, so as a ceiling it is a
 //! tier this CPU lacks and is clamped like one: it runs the CPU's widest.
 //!
-//! Every tier computes the same value for every input, with one exception: integer
+//! Every tier computes the same value for every input, with two non-reference exceptions: integer
 //! accumulations are exact in any order, and each floating-point expression is written once and
 //! evaluated in the same order at every tier (`infr-cpu`'s `kernels/tier_tests.rs` and
-//! `tests/math.rs` hold every kernel family and every slice function to that). The exception is
-//! the CPU backend's F16 and BF16 dots outside reference mode, which from the AVX-512 tier up sum
-//! 16 lanes wide, in another order than the narrower tiers. Elsewhere the ceiling changes only
-//! speed. It exists to run and test the narrow paths on a machine that has wide ones.
+//! `tests/math.rs` hold every kernel family and every slice function to that). The exceptions are
+//! the CPU backend's F16 and BF16 dots outside reference mode (which from the AVX-512 tier up sum
+//! 16 lanes wide, in another order than the narrower tiers) and the five x86-64 cross-block
+//! vector-accumulated Bonsai `Q8x32` kernels (`Q2_0`, `PQ2_0`, `PTQ1_0`, `Q1_0`, `PQ1_0`, which
+//! accumulate `f32` lanes across blocks instead of horizontal-adding each 32-element group;
+//! `reference = true` stays bit-identical across every tier and architecture). Elsewhere the
+//! ceiling changes only speed. It exists to run and test the narrow paths on a machine that has
+//! wide ones.
 //!
 //! The tiers are cumulative: each one's [`SimdTier::supported`] requires every narrower tier's
 //! features too, so a code path gated on "the active tier is at least X" may use the features of

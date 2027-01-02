@@ -27,6 +27,12 @@ shape that has only one build would change nothing.
   XTX), a host gate on `head_v % ncol`, and a bit-identity test against the
   `NCOL = 2` build (each column's math is independent of `NCOL`, so they should
   match bit for bit — not yet shown).
+- **Four more parameters are reported as `fixed`:** `attn_split.target_chunks`
+  (32, hardcoded in `attn_live.comp`), `attn_split.min_chunk` (64, the host's
+  prefill chunk floor), `attn_split.max_chunk` (1024, the bound of the
+  `attn_partial.comp` stage) and `quant_q8.blocks_per_wg` (8). No measurement of
+  another value is recorded on any device
+  ([tunable-kernels](../plan/tunable-kernels.md) lists them too).
 - **`rmsnorm_add.wide`** — not exposed (2026-12-06): `rmsnorm.comp` builds
   `-DADD` and `-DWIDE` as mutually exclusive variants, so there is no wide
   `rmsnorm_add` build to choose; the plain decode norm's wide build is already

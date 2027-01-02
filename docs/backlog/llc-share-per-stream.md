@@ -11,6 +11,4 @@ of one), each rate and the sum; every device uses its own figure.
 
 Every reader of `llc().bytes` uses the whole figure today. It matters only where
 a ladder reads it: `attn_split.decode_gqa_heads` as `auto` or a row's ladder
-(Xe1, MX550, RX 9060 XT RADV). The doc of `gqa_current` (`adapter/exec.rs`)
-speaks of a live count where the code follows the live KV depth: fix it with
-this.
+(Xe1, MX550, and under RADV the RX 7900 XTX and RX 9060 XT).

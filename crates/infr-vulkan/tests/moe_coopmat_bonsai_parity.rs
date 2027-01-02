@@ -1,7 +1,9 @@
 //! Live Vulkan GPU parity tests for:
-//! - Cooperative-matrix (`int8` WMMA) `EXPERT_GRID` batched MoE GEMMs (`Q4_K`, `Q6_K`, `MXFP4`,
-//!   gated behind `moe.coopmat_experts`), covering both `BM=64` (`_xp`) and `BM=32` (`_xp32`)
-//!   row tiles and `k % 128 == 64` shapes.
+//! - Cooperative-matrix (`int8` WMMA) `EXPERT_GRID` batched MoE GEMMs (`Q4_K`, `Q6_K` gated
+//!   behind `moe.coopmat_experts`, `MXFP4` gated behind `moe.coopmat_mxfp4`, `Q5_0`/`Q8_0` gated
+//!   behind `moe.coopmat_q5_0_q8_0`), covering the
+//!   `BM=64` (`_xp`), `BM=32` (`_xp32`) and 16-token (`_xp16`, `moe_mmq.bm16_max_avg_rows`) row
+//!   tiles and `k % 128 == 64` shapes.
 //! - `BN=64` (`-DNARROW_N64`) warp GEMM for `out_f % 128 != 0 && out_f % 64 == 0` dense `Q8_0`
 //!   projections (`native_gemm_warp_q8_0_n64_ag*`, fused `_res`, and `gemm.act_scale=row`
 //!   `_srow`), including the `2880`-wide `gpt-oss-20b` `o_proj` width.
@@ -211,16 +213,98 @@ fn run_moe_graph(
     (f32_from_bytes(&raw), want)
 }
 
+/// One cooperative-matrix `EXPERT_GRID` case: builds a backend with the device's coopmat gates
+/// pinned for `dt`, `moe.small_m` at `SMALL_M`, `moe_mmq.bm16_max_avg_rows` from the expected build,
+/// then `pins` (a later pin wins), runs the graph, and checks that `expected_prefix` dispatched —
+/// with no `_xp32` build when `pins` disables the BM=32 tile — against the CPU reference.
+fn run_coopmat_expert_case(
+    dt: DType,
+    tag: &str,
+    ne: usize,
+    nff: usize,
+    rows: usize,
+    expected_prefix: &str,
+    pins: &[(&str, &str)],
+) {
+    let mut cfg = infr_testkit::env_config();
+    cfg.kernels
+        .vulkan
+        .tune
+        .pin("moe.small_m", &SMALL_M.to_string());
+    for (key, on) in [
+        ("moe.coopmat_experts", matches!(dt, DType::Q4K | DType::Q6K)),
+        ("moe.coopmat_mxfp4", dt == DType::Mxfp4),
+        (
+            "moe.coopmat_q5_0_q8_0",
+            matches!(dt, DType::Q5_0 | DType::Q8_0),
+        ),
+    ] {
+        cfg.kernels
+            .vulkan
+            .tune
+            .pin(key, if on { "true" } else { "false" });
+    }
+    cfg.kernels.vulkan.tune.pin(
+        "moe_mmq.bm16_max_avg_rows",
+        if expected_prefix.ends_with("_xp16") {
+            "16"
+        } else {
+            "0"
+        },
+    );
+    for &(key, value) in pins {
+        cfg.kernels.vulkan.tune.pin(key, value);
+    }
+    let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg))) else {
+        return;
+    };
+    if !be.capabilities().i8_coopmat() {
+        infr_testkit::note_skip(&"no int8 coopmat on this device");
+        return;
+    }
+    // The kernel cache key names the build for the device's accumulator layout: RDNA4 takes
+    // the `-DI8CM_GFX12` twin (`kernels/gemm.rs`'s `i8cm_spv!`), whose name carries `_gfx12`.
+    let expected = if be.int8_coopmat_gfx12() {
+        format!("{expected_prefix}_gfx12")
+    } else {
+        expected_prefix.to_string()
+    };
+    let (got, want) = run_moe_graph(&be, dt, ne, nff, rows);
+    let built = be.built_kernel_names();
+    assert!(
+        built.contains(&expected.as_str()),
+        "{tag} rows={rows}: expected {expected} to dispatch, built={built:?}"
+    );
+    // A case that disables the BM=32 tile must land on the BM=64 build at any shape, including a
+    // mean rows per active expert that floors to 0.
+    if pins.contains(&("moe_mmq.bm32_max_avg_rows", "0")) {
+        assert!(
+            !built.iter().any(|n| n.contains("_xp32")),
+            "{tag} rows={rows}: `moe_mmq.bm32_max_avg_rows=0` disables BM=32, built={built:?}"
+        );
+    }
+    let err = rel_l2(&got, &want);
+    eprintln!("coopmat EXPERT_GRID {tag} {ne}x{nff} rows={rows}: rel_l2={err:.6e}");
+    assert!(
+        err < 2.5e-2,
+        "{tag} rows={rows}: rel_l2={err:.6e} exceeded 2.5e-2"
+    );
+}
+
 #[test]
 #[ignore = "requires a Vulkan GPU"]
-fn coopmat_expert_grid_matches_cpu_for_q4k_q6k_mxfp4() {
+fn coopmat_expert_grid_matches_cpu_for_the_supported_formats() {
     let cases: &[(DType, &str, usize, usize, usize, &str)] = &[
         // avg_rows = 64*2/4 = 32 > 24 -> BM=64 (_xp)
         (DType::Q4K, "q4k", 256, 256, 64, "native_gemm_i8cm_q4k_xp"),
-        // avg_rows = 16*2/4 = 8 <= 24 -> BM=32 (_xp32)
+        // avg_rows = 16*2/4 = 8 <= 24 -> BM=32 (_xp32), with the 16-row tile pinned off
         (DType::Q4K, "q4k", 256, 256, 16, "native_gemm_i8cm_q4k_xp32"),
+        // avg_rows = 32*2/4 = 16 -> the 16-token tile (_xp16) when `moe_mmq.bm16_max_avg_rows`
+        // admits it (pinned 16 below)
+        (DType::Q4K, "q4k", 256, 256, 32, "native_gemm_i8cm_q4k_xp16"),
         (DType::Q6K, "q6k", 256, 256, 64, "native_gemm_i8cm_q6k_xp"),
         (DType::Q6K, "q6k", 256, 256, 16, "native_gemm_i8cm_q6k_xp32"),
+        (DType::Q6K, "q6k", 256, 256, 32, "native_gemm_i8cm_q6k_xp16"),
         // MXFP4 with k % 128 == 64 (matching gpt-oss-20b 2880 alignment)
         (
             DType::Mxfp4,
@@ -238,34 +322,189 @@ fn coopmat_expert_grid_matches_cpu_for_q4k_q6k_mxfp4() {
             16,
             "native_gemm_i8cm_mxfp4_xp32",
         ),
+        // Q5_0 / Q8_0 at a square shape, then at DiffusionGemma's down geometry
+        // (`ne = 2816`, `nff = 704`: down reads k = 704 and writes n = 2816).
+        (
+            DType::Q5_0,
+            "q5_0",
+            256,
+            256,
+            64,
+            "native_gemm_i8cm_q5_0_xp",
+        ),
+        (
+            DType::Q5_0,
+            "q5_0",
+            256,
+            256,
+            16,
+            "native_gemm_i8cm_q5_0_xp32",
+        ),
+        (
+            DType::Q8_0,
+            "q8_0",
+            256,
+            256,
+            64,
+            "native_gemm_i8cm_q8_0_xp",
+        ),
+        (
+            DType::Q8_0,
+            "q8_0",
+            256,
+            256,
+            16,
+            "native_gemm_i8cm_q8_0_xp32",
+        ),
+        (
+            DType::Q5_0,
+            "q5_0",
+            2816,
+            704,
+            64,
+            "native_gemm_i8cm_q5_0_xp",
+        ),
+        (
+            DType::Q5_0,
+            "q5_0",
+            2816,
+            704,
+            16,
+            "native_gemm_i8cm_q5_0_xp32",
+        ),
+        (
+            DType::Q8_0,
+            "q8_0",
+            2816,
+            704,
+            64,
+            "native_gemm_i8cm_q8_0_xp",
+        ),
+        (
+            DType::Q8_0,
+            "q8_0",
+            2816,
+            704,
+            16,
+            "native_gemm_i8cm_q8_0_xp32",
+        ),
     ];
 
     for &(dt, tag, ne, nff, rows, expected_prefix) in cases {
+        run_coopmat_expert_case(dt, tag, ne, nff, rows, expected_prefix, &[]);
+    }
+
+    // `moe_mmq.bm32_max_avg_rows = 0` disables the BM=32 tile at every mean rows per active
+    // expert, including one decode row over the four experts with top-2 routing
+    // (`1 * N_USED / N_EXPERT == 0`), so the call site (`matmul_i8cm_kq_experts`) must stay on the
+    // BM=64 (`_xp`) build. `rows = 1` is under the small-m fast path's threshold
+    // (`moe.small_m`), so that threshold is pinned off to reach the batched expert GEMM at all.
+    run_coopmat_expert_case(
+        DType::Q4K,
+        "q4k",
+        256,
+        256,
+        1,
+        "native_gemm_i8cm_q4k_xp",
+        &[("moe.small_m", "0"), ("moe_mmq.bm32_max_avg_rows", "0")],
+    );
+
+    // Verify the split directly: each format's gate alone keeps every other format on its
+    // `native_gemm_mmq_*_xp*` build.
+    for &(dt, tag, ne, nff, kq_on, mxfp4_on, q58_on, want_mmq, forbid_i8cm) in &[
+        (
+            DType::Mxfp4,
+            "mxfp4",
+            192usize,
+            192usize,
+            true,
+            false,
+            false,
+            "native_gemm_mmq_mxfp4_xp",
+            "native_gemm_i8cm_mxfp4_xp",
+        ),
+        (
+            DType::Q4K,
+            "q4k",
+            256usize,
+            256usize,
+            false,
+            true,
+            false,
+            "native_gemm_mmq_q4k_xp",
+            "native_gemm_i8cm_q4k_xp",
+        ),
+        (
+            DType::Q4K,
+            "q4k",
+            256usize,
+            256usize,
+            false,
+            false,
+            true,
+            "native_gemm_mmq_q4k_xp",
+            "native_gemm_i8cm_q4k_xp",
+        ),
+        (
+            DType::Q5_0,
+            "q5_0",
+            256usize,
+            256usize,
+            true,
+            false,
+            false,
+            "native_gemm_mmq_q5_0_xp",
+            "native_gemm_i8cm_q5_0_xp",
+        ),
+        (
+            DType::Q8_0,
+            "q8_0",
+            256usize,
+            256usize,
+            true,
+            false,
+            false,
+            "native_gemm_mmq_q8_0_xp",
+            "native_gemm_i8cm_q8_0_xp",
+        ),
+    ] {
         let mut cfg = infr_testkit::env_config();
         cfg.kernels
             .vulkan
             .tune
             .pin("moe.small_m", &SMALL_M.to_string());
-        cfg.kernels.vulkan.tune.pin("moe.coopmat_experts", "true");
+        for (key, on) in [
+            ("moe.coopmat_experts", kq_on),
+            ("moe.coopmat_mxfp4", mxfp4_on),
+            ("moe.coopmat_q5_0_q8_0", q58_on),
+        ] {
+            cfg.kernels
+                .vulkan
+                .tune
+                .pin(key, if on { "true" } else { "false" });
+        }
         let Some(be) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg)))
         else {
             return;
         };
-        if !be.capabilities().i8_coopmat() {
-            infr_testkit::note_skip(&"no int8 coopmat on this device");
+        if !be.capabilities().i8_dot || !be.capabilities().i8_coopmat() {
+            infr_testkit::note_skip(&"requires i8_dot and i8_coopmat on this device");
             return;
         }
-        let (got, want) = run_moe_graph(&be, dt, ne, nff, rows);
+        let (got, want) = run_moe_graph(&be, dt, ne, nff, 64);
         let built = be.built_kernel_names();
         assert!(
-            built.iter().any(|k| k.starts_with(expected_prefix)),
-            "{tag} rows={rows}: expected {expected_prefix}* to dispatch, built={built:?}"
+            built.iter().any(|k| k.starts_with(want_mmq)),
+            "{tag} split check: expected {want_mmq}*, built={built:?}"
+        );
+        assert!(
+            !built.iter().any(|k| k.starts_with(forbid_i8cm)),
+            "{tag} split check: {forbid_i8cm}* must not dispatch when gated off, built={built:?}"
         );
         let err = rel_l2(&got, &want);
-        eprintln!("coopmat EXPERT_GRID {tag} {ne}x{nff} rows={rows}: rel_l2={err:.6e}");
         assert!(
             err < 2.5e-2,
-            "{tag} rows={rows}: rel_l2={err:.6e} exceeded 2.5e-2"
+            "{tag} split check: rel_l2={err:.6e} exceeded 2.5e-2"
         );
     }
 }

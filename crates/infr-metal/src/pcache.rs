@@ -884,6 +884,13 @@ mod tests {
 
     /// Without the lock in [`serialize`] this fails in most runs, with Metal's "cannot pack" error;
     /// the parity suite could then also die with SIGSEGV.
+    ///
+    /// Every archive the threads save is built (a kernel added) here on one thread BEFORE any
+    /// concurrent save starts: on the paravirtual macOS CI device, adding one shared `MTLFunction`
+    /// to several fresh archives from several threads at once dropped it from some of them, so
+    /// their `serializeToURL:` failed with "The binary archive contains no items eligible to be
+    /// serialized". Each archive is filled the way `ArchiveCache::pipeline` fills a production one
+    /// — the PSO created through the archive, then added — so each is one the backend could save.
     #[test]
     #[ignore = "requires a Metal GPU"]
     fn archives_serialized_from_several_threads_are_all_written() {
@@ -904,43 +911,98 @@ mod tests {
         let library = device
             .newLibraryWithSource_options_error(&src, Some(&options))
             .expect("the kernels compile");
-        let functions: Vec<_> = library
-            .functionNames()
-            .into_iter()
-            .filter_map(|name| library.newFunctionWithName(&name))
-            .take(SAVES)
+        const KERNELS: [&str; SAVES] = [
+            "add_f32",
+            "add_bias_f32",
+            "mul_vec_f32",
+            "hadamard_f32",
+            "scale_f32",
+            "softcap_f32",
+            "silu_f32",
+            "gelu_f32",
+            "gelu_erf_f32",
+            "relu_squared_f32",
+        ];
+        // Pick deterministic compute kernels rather than `library.functionNames()`, whose
+        // hash-table order can surface functions the paravirtual Metal device refuses to serialize
+        // into a binary archive.
+        let functions: Vec<_> = KERNELS
+            .iter()
+            .map(|name| {
+                library
+                    .newFunctionWithName(&NSString::from_str(name))
+                    .unwrap_or_else(|| panic!("missing test kernel `{name}`"))
+            })
             .collect();
         assert_eq!(functions.len(), SAVES);
-
-        struct SyncDevice(Retained<ProtocolObject<dyn MTLDevice>>);
-        // SAFETY: `MTLDevice` is thread-safe for concurrent archive creation.
-        unsafe impl Sync for SyncDevice {}
-        struct SyncFunctions(Vec<Retained<ProtocolObject<dyn MTLFunction>>>);
-        // SAFETY: `MTLFunction` is immutable and thread-safe for concurrent descriptor use.
-        unsafe impl Sync for SyncFunctions {}
-
-        let sync_device = SyncDevice(device);
-        let sync_functions = SyncFunctions(functions);
 
         let dir = infr_testkit::unique_path(&std::env::temp_dir(), "infr-metal-serialize", "");
         std::fs::create_dir_all(&dir).unwrap();
         let _cleanup = RemoveOnDrop(dir.clone());
+
+        // One archive holding one kernel, filled as `ArchiveCache::pipeline` fills a production
+        // archive: create the PSO through the archive, then add the pipeline to it.
+        let build_archive = |function: &Retained<ProtocolObject<dyn MTLFunction>>| {
+            let archive = empty_archive(&device).expect("an empty archive");
+            let build = MTLComputePipelineDescriptor::new();
+            build.setComputeFunction(Some(function));
+            let archives = NSArray::from_slice(&[&*archive]);
+            build.setBinaryArchives(Some(&archives));
+            pipeline_from_descriptor(&device, &build).expect("a pipeline through the archive");
+            let add = MTLComputePipelineDescriptor::new();
+            add.setComputeFunction(Some(function));
+            archive
+                .addComputePipelineFunctionsWithDescriptor_error(&add)
+                .expect("a kernel is added");
+            archive
+        };
+
+        // Serializing one archive alone tells whether this device can serialize an archive at all
+        // (the production path falls back to uncached where it cannot). A device that cannot has no
+        // concurrent-save behaviour here to exercise.
+        let probe_out = dir.join("probe.bin");
+        let probe_url = file_url(&probe_out).expect("a file URL");
+        let probe = build_archive(&functions[0]);
+        match serialize(&probe, &probe_url) {
+            Err(e) => {
+                infr_testkit::not_exercised(
+                    TEST,
+                    &format!("this device cannot serialize a binary archive: {e}"),
+                );
+                return;
+            }
+            Ok(written) => {
+                assert!(written, "serialize maps success to Ok(true)");
+                assert!(
+                    std::fs::metadata(&probe_out).is_ok_and(|m| m.len() > 0),
+                    "serializeToURL: reported success but wrote no archive at {}",
+                    probe_out.display()
+                );
+            }
+        }
+        let _ = std::fs::remove_file(&probe_out);
+
+        let mut thread_archives: Vec<Vec<Retained<ProtocolObject<dyn MTLBinaryArchive>>>> =
+            Vec::with_capacity(THREADS);
+        for _ in 0..THREADS {
+            thread_archives.push(functions.iter().map(&build_archive).collect());
+        }
+
+        // SAFETY: each thread touches only its OWN archives (`thread_archives.0[t]`), and the only
+        // call it makes on them — `serializeToURL:`, through [`serialize`] — is serialized across
+        // the process by [`SERIALIZE`], which is the rule this test exists to hold.
+        struct SyncArchives(Vec<Vec<Retained<ProtocolObject<dyn MTLBinaryArchive>>>>);
+        unsafe impl Sync for SyncArchives {}
+        let thread_archives = SyncArchives(thread_archives);
+
         std::thread::scope(|s| {
             for t in 0..THREADS {
-                let (device, functions, dir) = (&sync_device, &sync_functions, &dir);
+                let (dir, archives) = (&dir, &thread_archives);
                 s.spawn(move || {
-                    let archive = empty_archive(&device.0).expect("an empty archive");
-                    for (i, function) in functions.0.iter().enumerate() {
-                        // Metal writes no file for an archive that has not changed since its last
-                        // save, so each save adds a kernel, as a backend's do.
-                        let desc = MTLComputePipelineDescriptor::new();
-                        desc.setComputeFunction(Some(function));
-                        archive
-                            .addComputePipelineFunctionsWithDescriptor_error(&desc)
-                            .expect("a kernel is added");
+                    for (i, archive) in archives.0[t].iter().enumerate() {
                         let out = dir.join(format!("{t}-{i}.bin"));
                         let url = file_url(&out).expect("a file URL");
-                        assert_eq!(serialize(&archive, &url), Ok(true));
+                        assert_eq!(serialize(archive, &url), Ok(true), "{t}-{i}");
                         assert!(std::fs::metadata(&out).unwrap().len() > 0);
                     }
                 });

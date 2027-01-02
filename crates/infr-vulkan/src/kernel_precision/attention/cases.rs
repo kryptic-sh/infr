@@ -7,8 +7,9 @@ use super::*;
 pub(super) enum Kind {
     /// `Op::Attention` through the adapter.
     Attention,
-    /// `Op::Mla` through the adapter; `sg` pins the subgroup tier.
-    Mla { sg: bool },
+    /// `Op::Mla` through the adapter; `sg` pins the subgroup tier, `ff` passes YaRN frequency
+    /// divisors, and `bias` passes an additive `[rows, kv_len]` score bias.
+    Mla { sg: bool, ff: bool, bias: bool },
     /// `Recorder::attention` (`attn.comp`), which no graph op reaches.
     Online,
     /// `Recorder::mla_flash_576_512` (`attn_flash_own_bm16_hd576_512`): unequal K/V widths
@@ -42,9 +43,11 @@ pub(super) struct AttnCase {
 impl AttnCase {
     pub(super) fn label(&self) -> String {
         match self.kind {
-            Kind::Mla { sg } => format!(
-                "mla{} rows={} kv={} nh={}",
+            Kind::Mla { sg, ff, bias } => format!(
+                "mla{}{}{} rows={} kv={} nh={}",
                 if sg { "_sg" } else { "" },
+                if ff { "_ff" } else { "" },
+                if bias { "_bias" } else { "" },
                 self.rows,
                 self.kv,
                 self.nh
@@ -192,6 +195,13 @@ pub(super) const NC_FA_TUNE: &[(&str, &str)] = &[
     ("attn_nc_fa.pv_unroll8", "true"),
 ];
 
+/// The 8x8x16 cooperative-matrix flash tile with `$heads` query heads a workgroup.
+macro_rules! cm8_tune {
+    ($heads:literal) => {
+        &[("attn_flash.cm8", "true"), ("attn_nc_fa.gqa_heads", $heads)]
+    };
+}
+
 pub(super) const MLA_SG_TUNE: &[(&str, &str)] = &[("mla.sg_enabled", "true")];
 pub(super) const MLA_SCALAR_TUNE: &[(&str, &str)] = &[("mla.sg_enabled", "false")];
 
@@ -199,9 +209,9 @@ pub(super) const MLA_SCALAR_TUNE: &[(&str, &str)] = &[("mla.sg_enabled", "false"
 /// (Qwen3, Llama 3), 64 (Llama 3.2 1B), 256 with 8 (Gemma 3).
 pub(super) fn cases() -> Vec<AttnCase> {
     let a = AttnCase::attention;
-    let mla = |rows, kv, sg: bool, stem| AttnCase {
+    let mla = |rows, kv, (sg, ff, bias): (bool, bool, bool), stem| AttnCase {
         family: "attn_mla",
-        kind: Kind::Mla { sg },
+        kind: Kind::Mla { sg, ff, bias },
         rows,
         kv,
         nh: MLA_NH,
@@ -412,6 +422,57 @@ pub(super) fn cases() -> Vec<AttnCase> {
         AttnCase::mla_flash(16, DEEP, 20, flash_tune!("true", "4")),
         AttnCase::mla_flash(16, 512, 20, flash_tune!("true", "1")).on_ramp(),
         AttnCase::mla_flash(16, DEEP, 20, flash_tune!("true", "4")).on_ramp(),
+        // The flash tile on 8x8x16 cooperative matrices, where a device has them: both head dims,
+        // each with one, two and four query heads a workgroup, and each build on two KV heads, so
+        // that one which reads head 0 for every head shows.
+        a(
+            "attn_flash_cm8",
+            (64, SHALLOW, 8, 2, 128),
+            "attn_flash_cm8_hd128_g2",
+            cm8_tune!("2"),
+        ),
+        a(
+            "attn_flash_cm8",
+            (64, DEEP, 8, 2, 128),
+            "attn_flash_cm8_hd128_g2",
+            cm8_tune!("2"),
+        ),
+        a(
+            "attn_flash_cm8",
+            (64, 512, 8, 2, 128),
+            "attn_flash_cm8_hd128",
+            cm8_tune!("1"),
+        ),
+        a(
+            "attn_flash_cm8",
+            (64, 512, 8, 2, 128),
+            "attn_flash_cm8_hd128_g4",
+            cm8_tune!("4"),
+        ),
+        a(
+            "attn_flash_cm8",
+            (64, 512, 8, 2, 256),
+            "attn_flash_cm8_hd256_g2",
+            cm8_tune!("2"),
+        ),
+        a(
+            "attn_flash_cm8",
+            (64, DEEP, 8, 1, 256),
+            "attn_flash_cm8_hd256_g2",
+            cm8_tune!("2"),
+        ),
+        a(
+            "attn_flash_cm8",
+            (64, 512, 8, 2, 256),
+            "attn_flash_cm8_hd256",
+            cm8_tune!("1"),
+        ),
+        a(
+            "attn_flash_cm8",
+            (64, 512, 8, 2, 256),
+            "attn_flash_cm8_hd256_g4",
+            cm8_tune!("4"),
+        ),
         // The fma flash tile, cooperative matrices masked so every device takes it.
         a(
             "attn_nc_fa",
@@ -441,12 +502,21 @@ pub(super) fn cases() -> Vec<AttnCase> {
             NC_FA_TUNE,
         )
         .without_coopmat(),
-        // Latent attention, both tiers.
-        mla(1, SHALLOW, true, "mla_sg"),
-        mla(1, DEEP, true, "mla_sg"),
-        mla(4, 512, true, "mla_sg"),
-        mla(1, SHALLOW, false, "mla"),
-        mla(1, DEEP, false, "mla"),
+        // Latent attention, both tiers and the subgroup variants with frequency factors / key bias.
+        mla(1, SHALLOW, (true, false, false), "mla_sg"),
+        mla(1, DEEP, (true, false, false), "mla_sg"),
+        mla(4, 512, (true, false, false), "mla_sg"),
+        mla(1, SHALLOW, (true, true, false), "mla_sg_ff"),
+        mla(1, DEEP, (true, true, false), "mla_sg_ff"),
+        mla(4, 512, (true, true, false), "mla_sg_ff"),
+        mla(1, SHALLOW, (true, false, true), "mla_sg_bias"),
+        mla(1, DEEP, (true, false, true), "mla_sg_bias"),
+        mla(4, 512, (true, false, true), "mla_sg_bias"),
+        mla(1, SHALLOW, (true, true, true), "mla_sg_ff_bias"),
+        mla(1, DEEP, (true, true, true), "mla_sg_ff_bias"),
+        mla(4, 512, (true, true, true), "mla_sg_ff_bias"),
+        mla(1, SHALLOW, (false, false, false), "mla"),
+        mla(1, DEEP, (false, false, false), "mla"),
         // `attn.comp` attends its own rows: as many keys as rows.
         online(SHALLOW, 8, 2, 128),
         online(512, 8, 2, 64),

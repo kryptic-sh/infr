@@ -1,4 +1,5 @@
 //! One call's graph builder: what each build is asked for.
+use super::handles::EbSampleHandles;
 use super::layer::{LayerCtx, emit_layer};
 use super::prologue::{PrologueCtx, emit_prologue};
 use super::scratch::declare_scratch;
@@ -56,6 +57,24 @@ pub(super) struct BuildArgs {
     // Target attention layers whose post-RoPE/post-norm K and V rows are exported for
     // `gemma4-assistant` shared KV: empty for all ordinary callers (zero overhead).
     pub(super) shared_kv_tap: Vec<usize>,
+    // Append a folded `Op::EbSample` over the graph's `logits` (DiffusionGemma denoise): reads a
+    // new `draws` Input and writes the argmax/entropy/sampled outputs (`DecodeHandles::eb`), so
+    // the sampler reduction runs in the step's own submit.
+    pub(super) eb_sample: bool,
+    // Also write the sampler's per-row `max z` and `Z` (`DecodeHandles::eb.max/z`).
+    pub(super) eb_stats: bool,
+    // EXPERIMENTAL (`kernels.exp_sparse_sc`, off by default): build the in-graph
+    // self-conditioning with `Op::ExpSparseSoft` (row top-K probabilities + weighted embedding
+    // gather, writing the row dropped mass to `DecodeHandles::sc_dropped`) instead of the dense
+    // `Op::Softmax` + `sc_embT` GEMM. Only meaningful with `gpu_sc == Some(true)`.
+    pub(super) sparse_sc: bool,
+    // Build the dense in-graph self-conditioning as one `Op::SoftmaxLinear` — the softmax applied
+    // to the `sc_embT` GEMM's operand as it loads it, normalised by the previous step's sampler
+    // statistics (`DecodeHandles::sc_max`/`sc_z`, inputs the caller binds to the previous step's
+    // `Op::EbSample` outputs) — instead of `Op::Softmax` then `Op::Linear`. Set only where the
+    // backend answers `Backend::sc_softmax_linear` for this shape, with `eb_stats` on and
+    // `sparse_sc` off: the plan then declares the two extra inputs and reads the statistics.
+    pub(super) sc_fused: bool,
 }
 
 /// What every build of one call reads: the model, the session's formats and sizes, and the
@@ -155,14 +174,14 @@ pub(super) struct BuildCx<'a> {
 /// execute time. `h_tap` (MTP, issue #33): also expose the LM-head input as a second graph Output
 /// (`DecodeHandles::h_out`) — see that field's doc. `true` only from the decode loop and the
 /// speculative-VERIFY call, when their caller passed `h_out: Some(_)` to `generate_dense_backend`.
-/// `dyn_sc_scale` (Vulkan-only perf, which keeps the self-conditioning logits on the device between
-/// steps): only meaningful when `gpu_sc == Some(true)`. `true` declares an EXTRA 1-element Input
-/// (`DecodeHandles::temp_inv`) and wires it as the SC subgraph's `Op::Softmax::scale_buf` instead
-/// of baking `scale: 1.0` — the denoise call site uploads a 4-byte scalar there each step instead
-/// of premultiplying + reuploading the whole `[batch, vocab]` `sc_logits_in`. `false` for every
-/// other call site (Metal keeps the original host-premultiply path). What remains here is one-time
-/// wiring of handles into the prologue's, the layers' and the head's contexts, so it is not cut
-/// further.
+/// `dyn_sc_scale` (Vulkan & Metal perf, which keeps the self-conditioning logits on the device
+/// between steps via `ScMode::Ping`): only meaningful when `gpu_sc == Some(true)`. `true` declares
+/// an EXTRA 1-element Input (`DecodeHandles::temp_inv`) and wires it as the SC subgraph's
+/// `Op::Softmax::scale_buf` instead of baking `scale: 1.0` — the denoise call site uploads a
+/// 4-byte scalar there each step instead of premultiplying + reuploading the whole
+/// `[batch, vocab]` `sc_logits_in`. `false` for every other call site. What remains here is
+/// one-time wiring of handles into the prologue's, the layers' and the head's contexts, so it is
+/// not cut further.
 pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHandles) {
     let BuildCx {
         c,
@@ -233,6 +252,10 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         gpu_sample,
         gpu_penalties,
         copy_logits_to_host,
+        eb_sample,
+        eb_stats,
+        sparse_sc,
+        sc_fused,
         ref layer_taps,
         ref shared_kv_tap,
         ..
@@ -257,6 +280,8 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         dsv41_engram_in,
         hy_v4_flash_engram_valid_in,
         sc_logits_in,
+        sc_max_in,
+        sc_z_in,
         temp_inv_id,
     } = declare_inputs(&mut g, bx, &args, l_first..l_end);
     let (k_cache, v_cache, comp) = declare_kv(&mut g, bx, l_first..l_end);
@@ -428,6 +453,9 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         }),
     };
     let eps = c.rms_eps;
+    // The sparse SC plan's per-row dropped probability mass: an `Op::ExpSparseSoft` output the
+    // denoise call site reads back to report the error bound.
+    let sc_dropped = (gpu_sc == Some(true) && sparse_sc).then(|| g.output(f32d(batch)));
     let pro = PrologueCtx {
         c,
         batch,
@@ -456,7 +484,12 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
         mp_w,
         pn_w,
         gpu_sc,
+        sparse_sc,
+        sc_fused,
         sc_logits_in,
+        sc_max: sc_max_in,
+        sc_z: sc_z_in,
+        sc_dropped,
         self_cond: &self_cond,
         temp_inv_id,
         router_ones,
@@ -587,6 +620,45 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
     emit_hc_head(&mut g, &tail);
     let (h_out, logits_host, tok_id, u_in, pen_hist, pen_state) =
         emit_lm_head(&mut g, &tail, &mut step_f32);
+    // DiffusionGemma: fold the entropy-bound sampler reduction into the denoise graph so it runs
+    // in the same submit as the forward. Reads the final logits the LM head just wrote.
+    let eb = if eb_sample {
+        assert!(
+            logits_rows > 0,
+            "eb_sample requires a logits build (logits_rows > 0)"
+        );
+        let rows = logits_rows;
+        let draws = g.input(f32d(rows + 1));
+        let argmax = g.output(f32d(rows));
+        let entropy = g.output(f32d(rows));
+        let sampled = g.output(f32d(rows));
+        let (max, z) = if eb_stats {
+            (Some(g.output(f32d(rows))), Some(g.output(f32d(rows))))
+        } else {
+            (None, None)
+        };
+        g.push(Op::EbSample {
+            x: logits.expect("eb_sample requires a logits build"),
+            draws,
+            dst_argmax: argmax,
+            dst_entropy: entropy,
+            dst_sampled: sampled,
+            dst_max: max,
+            dst_z: z,
+            rows: rows as u32,
+            n: out_vocab as u32,
+        });
+        Some(EbSampleHandles {
+            draws,
+            argmax,
+            entropy,
+            sampled,
+            max,
+            z,
+        })
+    } else {
+        None
+    };
     #[cfg(feature = "mutations")]
     crate::mutation::drop_last_mla_key(c, &mut g, start_pos, &mut step_i32);
     apply_weight_scales(&mut g, &weight_scales);
@@ -605,6 +677,9 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
             hy_v4_flash_engram_valid_in,
             sc_logits: sc_logits_in,
             sc_embt: self_cond.embt,
+            sc_dropped,
+            sc_max: sc_max_in,
+            sc_z: sc_z_in,
             temp_inv: temp_inv_id,
             logits,
             logits_host,
@@ -623,6 +698,7 @@ pub(super) fn build_graph(bx: &BuildCx<'_>, args: BuildArgs) -> (Graph, DecodeHa
             step_i32,
             step_f32,
             route: route_h,
+            eb,
             weights,
             weight_bufs,
         },
@@ -763,6 +839,8 @@ struct GraphInputs {
     dsv41_engram_in: Option<TensorId>,
     hy_v4_flash_engram_valid_in: Option<TensorId>,
     sc_logits_in: Option<TensorId>,
+    sc_max_in: Option<TensorId>,
+    sc_z_in: Option<TensorId>,
     temp_inv_id: Option<TensorId>,
 }
 
@@ -859,6 +937,12 @@ fn declare_inputs(
     } else {
         None
     };
+    // The fused SC plan's per-row sampler statistics: the previous step's `Op::EbSample` row `max`
+    // and `Z` (`BuildArgs::sc_fused`), `[batch]` f32 Inputs the denoise call site binds to that
+    // step's `EbBufs::max`/`z`. `None` on every plan that keeps `Op::Softmax` + `Op::Linear`.
+    let sc_fused = gpu_sc == Some(true) && args.sc_fused;
+    let sc_max_in = sc_fused.then(|| g.input(f32d(batch)));
+    let sc_z_in = sc_fused.then(|| g.input(f32d(batch)));
     // Vulkan-only perf: the SC softmax's per-step temperature divisor, read from a 4-byte
     // device buffer instead of baked into the plan (see `dyn_sc_scale`'s doc on `build_graph`
     // and `Op::Softmax::scale_buf`). `None` keeps the SC subgraph's Softmax at the original
@@ -882,6 +966,8 @@ fn declare_inputs(
         dsv41_engram_in,
         hy_v4_flash_engram_valid_in,
         sc_logits_in,
+        sc_max_in,
+        sc_z_in,
         temp_inv_id,
     }
 }

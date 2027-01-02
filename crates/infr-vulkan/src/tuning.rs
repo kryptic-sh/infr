@@ -875,7 +875,7 @@ pub(crate) struct Tuning {
     /// `mmv_mrow.m1_decode`: a one-row int8 GEMV takes its `-DMRV=1` build.
     pub mmv_m1_decode: bool,
     /// `mmv_mrow.untiled_int8`: a `Linear` past the multi-row bands that the tiled tier cannot
-    /// take runs the int8 multi-row GEMV in row chunks (the adapter's `untiled_int8_chunk`).
+    /// take runs the int8 multi-row GEMV past them (the adapter's `untiled_int8_chunk`).
     pub mmv_mrow_untiled_int8: bool,
     /// `mmv_decode.enabled`: the legacy m=1 int8 decode GEMV (`native_mmv_*.comp`:
     /// `linear_mmv_at`, and `linear_add_mmv`), ANDed with `kernels.vulkan.mmv` at its call sites.
@@ -917,6 +917,10 @@ pub(crate) struct Tuning {
     /// `attn_flash.kv_bda`: the coopmat flash prefill reads the KV cache by device address
     /// (`_bda` builds).
     pub flash_kv_bda: bool,
+    /// `attn_flash.cm8`: the prefill attention of head dims 128 and 256 runs on the 8x8x16 f16
+    /// cooperative matrices (`crate::kernels::attn_flash_cm8_spv`) where the device has that tile
+    /// and its layout was verified (`VulkanBackend::attn_cm8_ready`).
+    pub flash_cm8: bool,
     /// `attn_flash.stage`: the coopmat flash prefill stages the f16 KV through shared memory.
     pub flash_stage: bool,
     /// `attn_flash.dequant`: the coopmat flash prefill decodes a low-bit KV cache in-kernel.
@@ -942,6 +946,10 @@ pub(crate) struct Tuning {
     /// `attn_nc_fa.rows`: the query rows of a non-coopmat flash prefill workgroup, 32 or 64 (the
     /// `_r64` GQA builds, `crate::kernels::attn_nc_fa_rows` says where they are taken).
     pub attn_nc_fa_rows: usize,
+    /// `attn_nc_fa.canvas_tile`: a Canvas-mask bidirectional non-coopmat flash prefill launch
+    /// over hd 257..=512 takes the wider row tile (`_r32`; `crate::kernels::attn_nc_fa_bidir_tiled`
+    /// says where).
+    pub attn_nc_fa_canvas_tile: bool,
     /// `attn_nc_fa.min_head_rows`: the fewest `rows * nkv` tiles below 64 rows that take the
     /// non-coopmat flash prefill (the adapter's `nc_fa_admits`).
     pub attn_nc_fa_min_head_rows: usize,
@@ -954,6 +962,12 @@ pub(crate) struct Tuning {
     /// `attn_decode.short_pipeline`: the head dims whose `attn_decode` builds take their
     /// `-DQK_SHORT` twin (`crate::kernels::attn_decode_kernel`).
     pub attn_decode_short_pipeline: ShortPipeline,
+    /// `attn_decode.g4_rowsplit`: at `hd == 128` without a sliding window, raises any grouped
+    /// `attn_split.decode_gqa_heads` step (`>= 2`) to 4 query heads per workgroup where
+    /// `nh / nkv` is a multiple of 4 and takes the 4×SIMD32 two-phase row-split builds
+    /// (`attn_decode_g4_rowsplit{,_dynac}`) instead of `attn_decode_g4{,_dynac}`. Resolves to
+    /// `false` on devices that cannot pin 32-lane subgroups (`families::in_use`).
+    pub attn_decode_g4_rowsplit: bool,
     /// `attn_split.decode_gqa_heads`: the query heads of one kv group a decode split-K workgroup
     /// takes (1, 2 or 4; `auto` is the built-in ladder `1@0;2@1;4@4` over the layer's K/V bytes
     /// against `device.llc_bytes`, narrowed per layer by `crate::kernels::attn_decode_gqa_heads`).
@@ -1002,8 +1016,16 @@ pub(crate) struct Tuning {
     /// to the seam through `Backend::moe_experts_int8` for its prefill chunk cap.
     pub moe_int8_experts: bool,
     /// `moe.coopmat_experts`: opt-in int8 cooperative-matrix `EXPERT_GRID` batched MoE expert
-    /// GEMM (`native_gemm_i8cm_*_xp` / `_xp32`) for `Q4_K`, `Q6_K`, and `MXFP4`.
+    /// GEMM (`native_gemm_i8cm_*_xp` / `_xp32`, and `native_gemm_i8cm_cm2_*_xp` / `_xp32` when
+    /// coopmat2 is active) for `Q4_K` and `Q6_K`.
     pub moe_coopmat_experts: bool,
+    /// `moe.coopmat_mxfp4`: opt-in int8 cooperative-matrix `EXPERT_GRID` batched MoE expert
+    /// GEMM (`native_gemm_i8cm_mxfp4_xp` / `_xp32`) for `MXFP4`.
+    pub moe_coopmat_mxfp4: bool,
+    /// `moe.coopmat_q5_0_q8_0`: opt-in int8 cooperative-matrix `EXPERT_GRID` batched MoE expert
+    /// GEMM (`native_gemm_i8cm_q5_0_xp` / `_xp32` and `native_gemm_i8cm_q8_0_xp` / `_xp32`) for
+    /// `Q5_0` and `Q8_0`.
+    pub moe_coopmat_q5_0_q8_0: bool,
     /// `moe.coopvec`: opt-in `VK_NV_cooperative_vector` MoE expert GEMV over an F16 expert bank
     /// (`native_idm_f16_coopvec`, requires `caps.f16 && caps.coopvec_f16_f32`,
     /// `in_f % 32 == 0 && out_f % 16 == 0`, and a 64-byte aligned arena base and per-expert
@@ -1017,6 +1039,9 @@ pub(crate) struct Tuning {
     pub moe_paged_decode_handoff: bool,
     /// `moe_mmq.*`: batched MoE expert MMQ tile selection (`recorder::matmul_mmq_experts*`).
     pub moe_mmq_bm32_max_avg_rows: usize,
+    /// `moe_mmq.bm16_max_avg_rows`: max mean rows per active expert selecting the 16-row tile
+    /// (`_xp16`) over BM=32/64 where the kernel family has one (0 disables BM=16).
+    pub moe_mmq_bm16_max_avg_rows: usize,
     pub moe_mmq_wide_bn_max_k: usize,
     pub moe_mmq_wide_bn_small_tile: bool,
     /// `split_k.*`: the coopmat prefill GEMM's narrow-grid split-K window and caps.
@@ -1025,6 +1050,9 @@ pub(crate) struct Tuning {
     pub split_k_scale_by_cu: bool,
     pub split_k_min_k: usize,
     pub split_k_max_splits: usize,
+    /// `split_k.min_k_per_split`: smallest per-split depth `k / splits` a coopmat prefill GEMM
+    /// whose plain tile grid is above half the split-K window may split to (0 accepts every split).
+    pub split_k_min_k_per_split: usize,
     /// `gemm_warp.*`: coopmat warp-tile prefill GEMM enablement and tile selection
     /// (`recorder::matmul_native_*` and the adapter's `native_warp_gemm`).
     pub gemm_warp_enabled: bool,
@@ -1033,6 +1061,8 @@ pub(crate) struct Tuning {
     pub gemm_warp_wide_min_grid: usize,
     pub gemm_warp_wide_tile: bool,
     pub gemm_warp_direct_a: bool,
+    /// `gemm_warp.q5_0_ag`: the Q5_0 A_GLOBAL warp-tile family (else the staged narrow tile).
+    pub gemm_warp_q5_0_ag: bool,
     /// `gemm_i8cm_kq.*`: the int8 cooperative-matrix K-quant prefill GEMM.
     pub i8cm_kq_enabled: bool,
     pub i8cm_kq_l_fill_per_cu: usize,
@@ -1077,9 +1107,17 @@ pub(crate) struct Tuning {
     pub gemm_q2_warp: [bool; Q2_DTYPES.len()],
     /// `gemm.cm8`: the 8x8x16 f16 cooperative-matrix tile, and with it the `native_gemm_warp`
     /// `_cm8` prefill GEMM, on a device whose only usable f16 tile it is (Intel Arc / ANV XMX).
-    /// The device probe reads it to pick the f16 tile, so the adapter sees it as
-    /// `caps.f16_coopmat_8x8()`; the probe turns it off where it cannot engage.
+    /// The device probe reads it to pick the f16 tile and turns it off where it cannot engage;
+    /// the adapter reads it beside `caps.f16_coopmat_8x8()`, a tile `gemm.float_cm8` selects too.
     pub gemm_cm8: bool,
+    /// `gemm.float_cm8`: the same 8x8x16 tile for F16 and BF16 weights alone, through the SIMD8
+    /// `native_gemm_warp_f16_cm8_sg8` and `native_gemm_warp_bf16_cm8_sg8` prefill GEMMs. Independent of
+    /// `gemm.cm8`, whose float builds run at a subgroup of 16: with both on, these come first for
+    /// the float Linears they cover. The probe turns it off where the device lacks the tile or
+    /// cannot pin a subgroup of 8.
+    pub gemm_float_cm8: bool,
+    /// `gemm.float_cm8_min_grid`: fewest 64x64 tiles for which a Linear takes those GEMMs.
+    pub gemm_float_cm8_min_grid: usize,
     /// `gemm.mmq`: the non-coopmat tier's dense dp4a tile (`NcGemm::Mmq`) and the coopmat tier's
     /// Q4_K `matmul_mmq_q4k` arm; off falls to `gemm.kq_fma`, the fma warptile or the scalar GEMV.
     pub gemm_mmq: bool,
@@ -1100,6 +1138,9 @@ pub(crate) struct Tuning {
     /// `gemm.act_scale`: per-row power-of-two activation scaling before f16 casts in the
     /// cooperative-matrix GEMMs (`off` or `row`).
     pub gemm_act_scale: crate::kernels::ActScale,
+    /// `gemm.mmq_lo_joint`: the mmq tiles that read two codes per activation sum both as one
+    /// integer (`-DACT_LO_JOINT`) where such a build exists.
+    pub gemm_mmq_lo_joint: bool,
     /// `gemm.mmq_wide`: tile width of the wide, low-register non-coopmat dp4a prefill MMQ GEMM
     /// (`native_gemm_mmq_wide.comp`): `off`, `128x64`, or `128x128`.
     pub gemm_mmq_wide: crate::kernels::MmqWideTile,
@@ -1117,6 +1158,7 @@ pub(crate) struct Tuning {
     pub rmsnorm_wide_min_dim: usize,
     pub rmsnorm_fuse_q8: bool,
     pub rmsnorm_fuse_q8_max_dim: usize,
+    pub rmsnorm_fuse_q8_max_rows: usize,
     pub rmsnorm_fuse_q8_wide_min_rows: usize,
     /// `quant_q8.experts_hi`: the routed experts' batched GEMMs on the outlier quantizer
     /// (`quant_q8.comp`'s `-DHI` build) where their weight format has a build that reads it.
@@ -1206,11 +1248,12 @@ pub(crate) struct Tuning {
 pub(crate) const DEFAULT_RMSNORM_FUSE_Q8_WIDE_MIN_ROWS: usize = 32;
 
 impl Tuning {
-    /// Whether a norm of `rows` rows of `dim` elements is narrow enough, or has rows enough, to
-    /// quantize its output in the same dispatch (`rmsnorm.fuse_q8_max_dim`,
-    /// `rmsnorm.fuse_q8_wide_min_rows`).
+    /// Whether a norm of `rows` rows of `dim` elements is within the row ceiling and narrow
+    /// enough, or has rows enough, to quantize its output in the same dispatch
+    /// (`rmsnorm.fuse_q8_max_rows`, `rmsnorm.fuse_q8_max_dim`, `rmsnorm.fuse_q8_wide_min_rows`).
     pub fn rmsnorm_q8_width_fuses(&self, rows: usize, dim: usize) -> bool {
-        dim <= self.rmsnorm_fuse_q8_max_dim || rows >= self.rmsnorm_fuse_q8_wide_min_rows
+        rows <= self.rmsnorm_fuse_q8_max_rows
+            && (dim <= self.rmsnorm_fuse_q8_max_dim || rows >= self.rmsnorm_fuse_q8_wide_min_rows)
     }
 
     /// `mmv_mw.decode_int8` for `dt`: whether its one-row `Linear` takes the int8 decode GEMVs,
@@ -1259,10 +1302,23 @@ impl Tuning {
         caps.i8_dot && !self.float_lineup(caps)
     }
 
-    /// Whether int8 cooperative-matrix kernels (`i8cm_q8`, `i8cm_kq`, `moe.coopmat_experts`) are
-    /// allowed by the lineup: disabled under `linear.lineup = float`.
+    /// Whether int8 cooperative-matrix kernels (`i8cm_q8`, `i8cm_kq`, `moe.coopmat_experts`,
+    /// `moe.coopmat_mxfp4`, `moe.coopmat_q5_0_q8_0`) are allowed by the lineup: disabled under
+    /// `linear.lineup = float`.
     pub fn int8_coopmat_allowed(&self) -> bool {
         self.linear_lineup != LinearLineup::Float
+    }
+
+    /// Whether the int8 cooperative-matrix `EXPERT_GRID` batched MoE expert GEMM is enabled for
+    /// `dtype`: `moe.coopmat_experts` covers `Q4_K` and `Q6_K`, `moe.coopmat_mxfp4` covers
+    /// `MXFP4`, and `moe.coopmat_q5_0_q8_0` covers `Q5_0` and `Q8_0`.
+    pub fn moe_coopmat_for(&self, dtype: infr_core::DType) -> bool {
+        match dtype {
+            infr_core::DType::Q4K | infr_core::DType::Q6K => self.moe_coopmat_experts,
+            infr_core::DType::Mxfp4 => self.moe_coopmat_mxfp4,
+            infr_core::DType::Q5_0 | infr_core::DType::Q8_0 => self.moe_coopmat_q5_0_q8_0,
+            _ => false,
+        }
     }
 
     /// `gemm.mmq_lo` for `dt`: whether the non-coopmat tier's int8 prefill GEMMs run on two int8

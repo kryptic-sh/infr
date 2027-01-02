@@ -16,17 +16,44 @@ pub fn gemm_warp_use_wide_off(t: &crate::tuning::Tuning, m: usize, n: usize) -> 
 /// Dense warp-GEMM (`matmul_native_f16a` / `matmul_native_f32a`) tile selection, governed by
 /// `gemm_warp.{wide_tile, wide_min_grid, bm32_max_m, bm16_max_m}` (a `max_m` of 0 turns its tier
 /// off). Returns `(use_wide, small_bm, bm16)`.
-pub(super) fn gemm_warp_tile_choice(
-    t: &crate::tuning::Tuning,
-    m: usize,
-    n: usize,
-) -> (bool, bool, bool) {
+pub fn gemm_warp_tile_choice(t: &crate::tuning::Tuning, m: usize, n: usize) -> (bool, bool, bool) {
     let wide_grid = m.div_ceil(64) * (n / 256).max(1);
     let use_wide =
         n.is_multiple_of(256) && wide_grid >= t.gemm_warp_wide_min_grid && t.gemm_warp_wide_tile;
     let small_bm = !use_wide && t.gemm_warp_bm32_max_m > 0 && m <= t.gemm_warp_bm32_max_m;
     let bm16 = small_bm && t.gemm_warp_bm16_max_m > 0 && m <= t.gemm_warp_bm16_max_m;
     (use_wide, small_bm, bm16)
+}
+
+/// Whether the A_GLOBAL warp tile [`gemm_warp_tile_choice`] picks for `(dtype, m, n)` is the plain
+/// BM=64 n128 tile — the one family with the `-DSOFTCAP` epilogue builds (no wide tile, no
+/// BM=16/32 row tile, and the n128 tile exists for `dtype`). A tier gate asks this before choosing
+/// the kernel and [`Recorder::matmul_native_f16a`] asserts it before recording a softcap, so
+/// neither can drift from the tile choice.
+pub fn gemm_warp_softcap_tile(
+    t: &crate::tuning::Tuning,
+    dtype: infr_core::DType,
+    m: usize,
+    n: usize,
+) -> bool {
+    let (use_wide, small_bm, bm16) = gemm_warp_tile_choice(t, m, n);
+    let n128 = n.is_multiple_of(128);
+    let bm16 = (bm16 && n128)
+        .then(|| crate::kernels::native_gemm_warp_n128_ag_bm16_kernel_name(dtype))
+        .flatten();
+    let bm32 = small_bm
+        .then(|| {
+            if n128 {
+                crate::kernels::native_gemm_warp_n128_ag_bm32_kernel_name(dtype)
+            } else {
+                crate::kernels::native_gemm_warp_n64_ag_bm32_kernel_name(dtype)
+            }
+        })
+        .flatten();
+    n128 && !use_wide
+        && bm16.is_none()
+        && bm32.is_none()
+        && crate::kernels::native_gemm_warp_n128_ag_kernel_name(dtype).is_some()
 }
 
 /// Rows-per-workgroup for the multi-output-row decode GEMV, or `None` to keep the RM=1 path.

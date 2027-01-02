@@ -4,6 +4,67 @@
 
 use super::*;
 
+impl DecodeReplay {
+    /// Replay the recording `n` times in one submit, or once in a submit a segment, and feed its
+    /// time to decode's cap and to the pace of the cache it decoded into.
+    pub(super) fn run(&self, be_: &VulkanBackend, bindings: &Bindings, n: usize) -> Result<()> {
+        let took = if n == 1 {
+            self.recorded.replay()?
+        } else {
+            self.recorded.replay_n(n)?
+        };
+        be_.observe_replay(took, n, self.recorded.dispatches());
+        if let Some(cell) = self.pace(be_, bindings) {
+            cell.set(crate::pacing::Pace {
+                step_ns: u64::try_from(took.as_nanos()).unwrap_or(u64::MAX) / n as u64,
+                depth: held_in_params(read_pos0(be_, self.params.as_ref())?)?,
+            });
+        }
+        Ok(())
+    }
+
+    /// The pace of the cache this decodes into, kept on a device whose decode has a cap of its own
+    /// and for a recording that can chain; `None` elsewhere, or where [`paced_cache`] found none.
+    fn pace<'a>(
+        &self,
+        be_: &VulkanBackend,
+        bindings: &'a Bindings,
+    ) -> Option<&'a crate::pacing::PaceCell> {
+        if !be_.shared.separate_decode_cap || self.ring.is_none() {
+            return None;
+        }
+        let cache = bindings.get(self.paced_cache?)?;
+        crate::buffer::as_vk_buf(cache).ok().map(|b| &b.pace)
+    }
+
+    /// How many of the `n` steps asked for may run in one submit over a cache holding `held` rows:
+    /// under two, none may ([`crate::pacing::chain_steps`]). All of them on a device with one cap
+    /// for every forward, which bounds them; on another, none without a pace, so that a decode
+    /// this finds no cache for runs unchained and not unbounded.
+    pub(super) fn chain_length(
+        &self,
+        be_: &VulkanBackend,
+        bindings: &Bindings,
+        held: usize,
+        n: usize,
+    ) -> usize {
+        if !be_.shared.separate_decode_cap {
+            return n;
+        }
+        let pace = self.pace(be_, bindings).and_then(|cell| cell.get());
+        n.min(crate::pacing::chain_steps(pace, held))
+    }
+}
+
+/// The KV cache a decode of `graph` keeps its pace with: the first one an attention that replays
+/// reads (`Op::Attention` or `Op::MsaAttention`, the two `decode_refusal` counts as one).
+pub(super) fn paced_cache(graph: &Graph) -> Option<TensorId> {
+    graph.ops.iter().find_map(|op| match op {
+        Op::Attention { k_cache, .. } | Op::MsaAttention { k_cache, .. } => Some(*k_cache),
+        _ => None,
+    })
+}
+
 /// The slot addresses a decode recording reads its streamed weights at
 /// ([`record_decode_replay`]'s `slots`), and the placement epoch they were taken at.
 struct StreamedSlots {
@@ -310,6 +371,7 @@ fn record_decode_replay(
     let fused_add = plan.linear_add;
     let fused_add_rms_norm = plan.add_rms_norm;
     let fused_rmsnorm_act_quant = plan.rmsnorm_act_quant;
+    let fused_softcap = plan.softcap;
     let fused_mla_kv = plan.mla_kv;
     let fused_indexer_kv = plan.indexer_kv;
     let fused_rope_gain = plan.rope_gain;
@@ -429,6 +491,7 @@ fn record_decode_replay(
                 add: &fused_add,
                 add_rms_norm: &fused_add_rms_norm,
                 rmsnorm_act_quant: &fused_rmsnorm_act_quant,
+                softcap: &fused_softcap,
                 moe_add: &fused_moe_add,
                 shared_expert_add: &fused_shared_expert_add,
                 mla_kv: &fused_mla_kv,
@@ -459,6 +522,7 @@ fn record_decode_replay(
                     fused_add: &fused_add,
                     fused_add_rms_norm: &fused_add_rms_norm,
                     fused_rmsnorm_act_quant: &fused_rmsnorm_act_quant,
+                    fused_softcap: &fused_softcap,
                     fused_moe_add: &fused_moe_add,
                     fused_shared_expert_add: &fused_shared_expert_add,
                     fused_mla_kv: &fused_mla_kv,
@@ -517,6 +581,7 @@ fn record_decode_replay(
         ring,
         positions,
         recorded,
+        paced_cache: paced_cache(graph),
         epoch,
         aliases_rev,
         gqa,

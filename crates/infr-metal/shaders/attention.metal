@@ -384,7 +384,7 @@ kernel void NAME(device const float* q   [[buffer(0)]],                         
     uint h = tg % p.n_head;                                                                       \
     uint group = p.n_head / p.n_kv;                                                               \
     uint kvh = h / group;                                                                         \
-    uint qb = tg * p.head_dim;                                                                    \
+    ulong qb = (ulong)tg * p.head_dim;                                                            \
     uint abs = p.pos + ti;                                                                        \
     uint lo = (p.window > 0u && abs + 1u > p.window) ? (abs + 1u - p.window) : 0u;                \
                                                                                                   \
@@ -436,6 +436,8 @@ kernel void NAME(device const float* q   [[buffer(0)]],                         
 
 ATTNSPLIT_KERNEL(attnsplit_f32, float, 8u, 256u)
 ATTNSPLIT_KERNEL(attnsplit_f16kv, half, 8u, 256u)
+ATTNSPLIT_KERNEL(attnsplit_hd512_f32, float, 8u, 512u)
+ATTNSPLIT_KERNEL(attnsplit_hd512_f16kv, half, 8u, 512u)
 ATTNSPLIT_KERNEL(attnsplit32_f32, float, 32u, 128u)
 ATTNSPLIT_KERNEL(attnsplit32_f16kv, half, 32u, 128u)
 
@@ -493,7 +495,7 @@ kernel void NAME(device const float* q     [[buffer(0)]],                       
     uint h = tg % p.n_head;                                                                        \
     uint group = p.n_head / p.n_kv;                                                                \
     uint kvh = h / group;                                                                          \
-    uint qb = tg * p.head_dim;                                                                     \
+    ulong qb = (ulong)tg * p.head_dim;                                                             \
     uint qpos = p.pos + ti;                                                                        \
     uint lo = 0u;                                                                                  \
     uint hi = p.kv_len;                                                                            \
@@ -513,11 +515,24 @@ kernel void NAME(device const float* q     [[buffer(0)]],                       
                                                                                                    \
     float acc[MAXHD / 32u];                                                                        \
     for (uint t = 0; t < MAXHD / 32u; t++) acc[t] = 0.0f;                                          \
+    /* this lane's q slice, read once instead of once per key */                                   \
+    float q_reg[MAXHD / 32u];                                                                      \
+    {                                                                                              \
+        uint t = 0;                                                                                \
+        for (uint d = lane; d < p.head_dim; d += 32u) {                                            \
+            q_reg[t] = q[qb + d];                                                                  \
+            t++;                                                                                   \
+        }                                                                                          \
+    }                                                                                              \
     float m = -INFINITY, l = 0.0f;                                                                 \
     for (uint j = lo + sgid; j < hi; j += NSG) {                                                   \
-        uint kb = (j * p.n_kv + kvh) * p.head_dim;                                                 \
+        ulong kb = ((ulong)j * p.n_kv + kvh) * p.head_dim;                                         \
         float part = 0.0f;                                                                         \
-        for (uint d = lane; d < p.head_dim; d += 32u) part += q[qb + d] * (float)k[kb + d];        \
+        uint tq = 0;                                                                               \
+        for (uint d = lane; d < p.head_dim; d += 32u) {                                            \
+            part += q_reg[tq] * (float)k[kb + d];                                                  \
+            tq++;                                                                                  \
+        }                                                                                          \
         float sc = simd_sum(part) * p.scale;                                                       \
         if (p.mask_type == 2u && alibi_slope != 0.0f) {                                            \
             uint dist = (j >= qpos) ? (j - qpos) : (qpos - j);                                     \
@@ -569,8 +584,175 @@ kernel void NAME(device const float* q     [[buffer(0)]],                       
 
 ATTNSPLIT_CANVAS_KERNEL(attention_canvas_f32, float, 8u, 256u)
 ATTNSPLIT_CANVAS_KERNEL(attention_canvas_f16kv, half, 8u, 256u)
+ATTNSPLIT_CANVAS_KERNEL(attention_canvas_hd512_f32, float, 8u, 512u)
+ATTNSPLIT_CANVAS_KERNEL(attention_canvas_hd512_f16kv, half, 8u, 512u)
 ATTNSPLIT_CANVAS_KERNEL(attention_canvas32_f32, float, 32u, 128u)
 ATTNSPLIT_CANVAS_KERNEL(attention_canvas32_f16kv, half, 32u, 128u)
+
+// Inclusive-start, exclusive-end KV range [lo, hi) for one bidirectional query at `qpos`, matching
+// `ATTNSPLIT_CANVAS_KERNEL` for all four `AttnBidirParams::mask_type` values.
+static inline uint2 bidir_kv_range(uint mask_type, uint window, uint kv_len, uint qpos) {
+    if (mask_type == 0u) {
+        return uint2(min(window, kv_len), kv_len);
+    } else if (mask_type == 1u) {
+        uint half_w = window / 2u;
+        uint hi = (kv_len > qpos && kv_len - qpos > half_w + 1u) ? (qpos + half_w + 1u) : kv_len;
+        uint lo = min((qpos > half_w) ? (qpos - half_w) : 0u, hi);
+        return uint2(lo, hi);
+    } else if (mask_type == 3u) {
+        uint raw_lo = (window > 0u && qpos + 1u > window) ? (qpos + 1u - window) : 0u;
+        return uint2(min(raw_lo, kv_len), kv_len);
+    }
+    return uint2(0u, kv_len);
+}
+
+// ---- Multi-query-row tiled bidirectional attention for head_dim in (256, 512] over f16 KV:
+// 4 query rows per threadgroup, 8 simdgroups (256 threads), 2 KV-splits per query row.
+// Every KV tile (4 positions) is loaded cooperatively once into threadgroup memory (simdgroups
+// 0..3 load K, 4..7 load V -> 8 KiB) and reused across all 4 query rows, cutting K/V DRAM
+// bandwidth 4x relative to `attention_canvas_hd512_f16kv` while keeping the same 16 KiB static
+// threadgroup budget (4 KiB K + 4 KiB V + 8 KiB merge accumulator) and low register pressure
+// (~32 floats/lane: one Q slice + one O accumulator). Supports all four bidirectional masks,
+// optional per-head sinks, arbitrary head_dim <= 512, and non-multiple-of-4 row counts.
+kernel void attention_canvas_hd512_q4_f16kv(device const float* q          [[buffer(0)]],
+                                            device const half*  k          [[buffer(1)]],
+                                            device const half*  v          [[buffer(2)]],
+                                            device const float* sinks      [[buffer(3)]],
+                                            device float*       dst        [[buffer(4)]],
+                                            constant AttnBidirParams& p    [[buffer(5)]],
+                                            uint3 tgpig [[threadgroup_position_in_grid]],
+                                            uint sgid   [[simdgroup_index_in_threadgroup]],
+                                            uint lane   [[thread_index_in_simdgroup]]) {
+    uint tg = tgpig.x;
+    uint row_tiles = (p.rows + 3u) / 4u;
+    if (tg >= row_tiles * p.n_head) return; /* uniform per threadgroup — safe with barriers */
+    uint tile = tg / p.n_head;
+    uint h = tg % p.n_head;
+    uint ti_base = tile * 4u;
+    uint group = p.n_head / p.n_kv;
+    uint kvh = h / group;
+
+    uint q_local = sgid & 3u;
+    uint kv_split = sgid >> 2u;
+    uint ti = ti_base + q_local;
+    bool row_active = (ti < p.rows);
+    ulong qb = ((ulong)ti * p.n_head + h) * p.head_dim;
+    uint qpos = p.pos + ti;
+    float alibi_slope = (p.mask_type == 2u) ? alibi_slope_for_head(h, p.n_head, p.window) : 0.0f;
+
+    uint ti_last = min(ti_base + 3u, p.rows - 1u);
+    uint lo_tile = bidir_kv_range(p.mask_type, p.window, p.kv_len, p.pos + ti_base).x;
+    uint hi_tile = bidir_kv_range(p.mask_type, p.window, p.kv_len, p.pos + ti_last).y;
+    uint2 r_row = row_active ? bidir_kv_range(p.mask_type, p.window, p.kv_len, qpos) : uint2(0u, 0u);
+    uint lo_r = r_row.x;
+    uint hi_r = r_row.y;
+
+    float q_reg[16];
+    float acc[16];
+    for (uint t = 0u; t < 16u; t++) {
+        q_reg[t] = 0.0f;
+        acc[t] = 0.0f;
+    }
+    if (row_active) {
+        uint t = 0u;
+        for (uint d = lane; d < p.head_dim; d += 32u) {
+            q_reg[t] = q[qb + d];
+            t++;
+        }
+    }
+
+    threadgroup half tg_k[4u * 512u];
+    threadgroup half tg_v[4u * 512u];
+    threadgroup float tg_m[4u];
+    threadgroup float tg_l[4u];
+    threadgroup float tg_acc[4u * 512u];
+
+    float m = -INFINITY;
+    float l = 0.0f;
+    for (uint j0 = lo_tile; j0 < hi_tile; j0 += 4u) {
+        uint tile_len = min(4u, hi_tile - j0);
+        uint load_row = sgid & 3u;
+        if (load_row < tile_len) {
+            ulong kb = ((ulong)(j0 + load_row) * p.n_kv + kvh) * p.head_dim;
+            if (sgid < 4u) {
+                for (uint d = lane; d < p.head_dim; d += 32u) {
+                    tg_k[load_row * 512u + d] = k[kb + d];
+                }
+            } else {
+                for (uint d = lane; d < p.head_dim; d += 32u) {
+                    tg_v[load_row * 512u + d] = v[kb + d];
+                }
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (row_active) {
+            for (uint k_idx = kv_split; k_idx < tile_len; k_idx += 2u) {
+                uint j = j0 + k_idx;
+                if (j < lo_r || j >= hi_r) continue;
+                float part = 0.0f;
+                uint t = 0u;
+                for (uint d = lane; d < p.head_dim; d += 32u) {
+                    part += q_reg[t] * (float)tg_k[k_idx * 512u + d];
+                    t++;
+                }
+                float sc = simd_sum(part) * p.scale;
+                if (p.mask_type == 2u && alibi_slope != 0.0f) {
+                    uint dist = (j >= qpos) ? (j - qpos) : (qpos - j);
+                    sc += alibi_slope * (-(float)dist);
+                }
+                float mnew = max(m, sc);
+                float corr = exp(m - mnew);
+                float pw = exp(sc - mnew);
+                l = l * corr + pw;
+                t = 0u;
+                for (uint d = lane; d < p.head_dim; d += 32u) {
+                    acc[t] = acc[t] * corr + pw * (float)tg_v[k_idx * 512u + d];
+                    t++;
+                }
+                m = mnew;
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    if (row_active && kv_split == 1u) {
+        if (lane == 0u) {
+            tg_m[q_local] = m;
+            tg_l[q_local] = l;
+        }
+        uint t = 0u;
+        for (uint d = lane; d < p.head_dim; d += 32u) {
+            tg_acc[q_local * 512u + d] = acc[t];
+            t++;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (row_active && kv_split == 0u) {
+        float m1 = tg_m[q_local];
+        float l1 = tg_l[q_local];
+        float gm = -INFINITY;
+        if (l > 0.0f) gm = max(gm, m);
+        if (l1 > 0.0f) gm = max(gm, m1);
+        if (p.has_sinks != 0u) {
+            gm = max(gm, sinks[h]);
+        }
+        float w0 = (l > 0.0f) ? exp(m - gm) : 0.0f;
+        float w1 = (l1 > 0.0f) ? exp(m1 - gm) : 0.0f;
+        float gl = l * w0 + l1 * w1;
+        if (p.has_sinks != 0u) {
+            gl += exp(sinks[h] - gm);
+        }
+        float inv_gl = (gl > 0.0f) ? (1.0f / gl) : 0.0f;
+        uint t = 0u;
+        for (uint d = lane; d < p.head_dim; d += 32u) {
+            float s = acc[t] * w0 + tg_acc[q_local * 512u + d] * w1;
+            dst[qb + d] = s * inv_gl;
+            t++;
+        }
+    }
+}
 
 // ---- Half-fragment flash attention for prefill (f16 KV cache, hd <= 128, hd % 8 == 0): one
 // simdgroup per (8-query tile, head). Unlike the earlier f32 simdgroup_matrix attempt (built,
@@ -590,12 +772,13 @@ ATTNSPLIT_CANVAS_KERNEL(attention_canvas32_f16kv, half, 32u, 128u)
 
 // The cooperative kernels' O += P*V over the `nblk` 8-key fragments of an interior KV block
 // (every key live for every row of the 8-row tile): paired fragments keep 2 P and 2 * NO V loads
-// in flight.
+// in flight. Softmax probabilities enter as half fragments against half V fragments, with f32 O
+// accumulation.
 template<uint NO, uint NSG>
-static inline void flash_pv(thread simdgroup_float8x8* o, threadgroup const float* ps, uint sh,
+static inline void flash_pv(thread simdgroup_float8x8* o, threadgroup const half* ps, uint sh,
                             device const half* pv, ulong stride, uint nblk) {
     for (uint cc = 0; cc + 1u < nblk; cc += 2u) {
-        simdgroup_float8x8 vs[2];
+        simdgroup_half8x8 vs[2];
         simdgroup_load(vs[0], ps + 8u * cc, sh);
         simdgroup_load(vs[1], ps + 8u * cc + 8u, sh);
         for (uint ii = 0; ii < NO; ii++) {
@@ -609,7 +792,7 @@ static inline void flash_pv(thread simdgroup_float8x8* o, threadgroup const floa
         pv += 16u * stride;
     }
     if (nblk & 1u) {
-        simdgroup_float8x8 vs;
+        simdgroup_half8x8 vs;
         simdgroup_load(vs, ps + 8u * (nblk - 1u), sh);
         for (uint ii = 0; ii < NO; ii++) {
             simdgroup_half8x8 mv;
@@ -796,30 +979,179 @@ kernel void attnflash_f16kv(device const half*  q   [[buffer(0)]],
 //             per lane, so all 32 lanes work; the online max/sum (M/S) stats live in that
 //             simdgroup's registers for the whole KV loop — no cross-simdgroup stat merges.
 //   P*V     — split by output COLUMNS (hd/32 8x8 O fragments per simdgroup) held in registers
-//             across the MMA, staged through threadgroup `so` only for the softmax rescale.
+//             across the MMA; `hd=64` keeps them in registers across the whole KV loop
+//             (`attnflash2_body_rego`), while wider shapes stage through threadgroup `so` for the
+//             softmax rescale.
 // Masking is analytic (causal + window per row) — no mask buffer, no -inf staging; masked lanes
 // force pw=0, and M is floored at -MAXFLOAT/2 so an all-masked block leaves S/O untouched.
 // A partial final query tile zero-pads Q rows in shared memory and skips their output store
 // (the fallback serial path in attnflash_f16kv is not needed here). Score/O accumulation is f32;
-// P rounds through f32 shared and enters the V MMA as an f32 fragment against half V fragments.
+// softmax runs in base-2 log space (`exp2`, with `scale`, ALiBi slope, and sinks multiplied by
+// log2(e)), scales stored `half` probabilities in disjoint `sp` by `2^15` (`FLASH2_P_EXP_BIAS =
+// 15.0f`: max `32768 < 65504`, full normal `half` precision down to `2^-29`, cutoff at `2^-40`),
+// cancels that factor via `1 / S`, uses two barriers per KV step, and feeds P to the V MMA as
+// half fragments against half V fragments. On edge/diagonal blocks, a live key whose scaled
+// weight underflows to `0` in `half` also skips its V load (`pw != 0.0f`); interior blocks still
+// carry `0 * V` through the MMA. In `attnflash2_body`, one barrier after the KV loop orders the
+// final column-split `so` stores before the row-split epilogue reads. `attnflash2_body_rego`
+// (`hd=64`) also keeps `q_reg[hd/8]` in registers across the KV loop.
 // Tail KV blocks read up to 7 rows past the causal limit (same host-checked contract as above);
 // 8-row blocks entirely past it are skipped, so reads never go further. Any KV block touching an
 // edge or the 8-row diagonal runs a per-row scalar P*V pass skipping `pw == 0`, so a non-finite V
 // under a masked key never contaminates a live row.
-template<uint hd, uint NSG, uint C> // compile-time shape: fully unrolled, exact shared sizing
-kernel void attnflash2_f16kv_t(device const half*  q   [[buffer(0)]],
-                               device const half*  k   [[buffer(1)]],
-                               device const half*  v   [[buffer(2)]],
-                               device float*       dst [[buffer(3)]],
-                               constant AttnParams& p  [[buffer(4)]],
-                               uint3  tgpig [[threadgroup_position_in_grid]],
-                               ushort sgitg [[simdgroup_index_in_threadgroup]],
-                               ushort tiisg [[thread_index_in_simdgroup]]) {
+// The bidirectional instantiation (`attnflash2_canvas_f16kv_hd256`) runs the same body with the
+// per-row range of `bidir_kv_range` (every `AttnBidirParams::mask_type`) in place of the causal
+// one, the ALiBi score bias of `mask_type == 2`, and the optional per-head sink folded into the
+// final softmax denominator — the semantics of `ATTNSPLIT_CANVAS_KERNEL`. Every mask's per-row
+// `[lo, hi)` grows with the query position, so the first row of a tile bounds it below and its
+// last live row above, exactly as in the causal case; reads end at the 8-row boundary past the
+// last key, `kv_len - 1` (host-checked like the causal contract).
+// On a wrapped causal sliding-window ring cache (`cap_rows > 0`, host-checked to satisfy
+// `cap_rows % C == 0` and `cap_rows >= live_span`), each `C`-row KV block starts at
+// `ic_row = ic % cap_rows` and stays contiguous within `[0, cap_rows)`, while bounds, masks, the
+// interior check, and `nkeys` keep logical positions `ic`.
+
+// Per-row KV range `[lo, hi)` of the cooperative flash kernels at query position `qpos`: causal
+// with an optional sliding window, or any bidirectional `mask_type` through `bidir_kv_range`.
+template<bool BIDIR>
+static inline uint2 flash2_kv_range(uint mask_type, uint window, uint kv_len, uint qpos) {
+    if (BIDIR) {
+        return bidir_kv_range(mask_type, window, kv_len, qpos);
+    }
+    uint lo = (window > 0u && qpos + 1u > window) ? (qpos + 1u - window) : 0u;
+    return uint2(lo, qpos + 1u);
+}
+
+// What one cooperative flash dispatch reads from `AttnParams` (causal) or `AttnBidirParams`
+// (bidirectional). The causal kernels leave `kv_len`, `mask_type` and `has_sinks` unread; the
+// bidirectional kernel leaves `cap_rows` unused (`0u`).
+struct Flash2Args {
+    uint rows;
+    uint kv_len;
+    uint n_head;
+    uint n_kv;
+    float scale;
+    uint window;
+    uint pos;
+    uint mask_type;
+    uint has_sinks;
+    uint cap_rows;
+};
+
+// Shared Q-row staging (zeroing rows past `rows`, and optionally zeroing `so`) for both
+// `attnflash2_body` and `attnflash2_body_rego`.
+template<uint hd, uint NSG, bool ZERO_SO>
+static inline void flash2_stage_q(device const half* q,
+                                  uint rows, uint r0, uint h, ulong qstride,
+                                  threadgroup half* sq,
+                                  threadgroup float* so,
+                                  ushort sgitg, ushort tiisg) {
+    constexpr uint QT = 8, NQ = QT / NSG, hd4 = hd / 4u;
+    for (uint jj = 0; jj < NQ; jj++) {
+        uint j = jj * NSG + sgitg;
+        bool live = r0 + j < rows;
+        // clamp the dead-row pointer (a select may still speculate the load)
+        device const half4* q4 =
+            (device const half4*)(q + (ulong)min(r0 + j, rows - 1u) * qstride + (ulong)h * hd);
+        threadgroup half4* sq4 = (threadgroup half4*)sq + j * hd4;
+        if (ZERO_SO) {
+            threadgroup float4* so4 = (threadgroup float4*)so + j * hd4;
+            for (uint i = tiisg; i < hd4; i += 32u) {
+                sq4[i] = live ? q4[i] : half4(0.0h);
+                so4[i] = float4(0.0f);
+            }
+        } else {
+            for (uint i = tiisg; i < hd4; i += 32u) {
+                sq4[i] = live ? q4[i] : half4(0.0h);
+            }
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+}
+
+// Shared online softmax — rows split across simdgroups, C / 32 scores (float2s) per lane.
+// Works in base-2 log space (`exp2`) with `scale` (and ALiBi slope / sinks) scaled by log2(e),
+// scales stored `half` weights by `2^15` (max `32768 < 65504`, normal down to `2^-29`, cutoff
+// `2^-40`; cancelled by `1 / S`) into a disjoint `sp_out` buffer so each KV loop step needs only
+// two threadgroup barriers.
+constant constexpr float FLASH2_LOG2E = 1.4426950408889634f;
+constant constexpr float FLASH2_P_EXP_BIAS = 15.0f;
+template<uint hd, uint NSG, uint C, bool BIDIR, bool WRITE_SMS, bool RESCALE_SO>
+static inline void flash2_softmax(Flash2Args p,
+                                  uint r0, uint abs0, uint ic, float alibi_slope,
+                                  threadgroup const float* ss_in,
+                                  threadgroup half* sp_out,
+                                  threadgroup float* so,
+                                  threadgroup float* sms,
+                                  thread float* S,
+                                  thread float* M,
+                                  ushort sgitg, ushort tiisg) {
+    constexpr uint QT = 8, NQ = QT / NSG, SH = C, hd4 = hd / 4u;
+    constexpr uint NP = C / 64u;
+    float scale2 = p.scale * FLASH2_LOG2E;
+    float alibi2 = alibi_slope * FLASH2_LOG2E;
+    for (uint jj = 0; jj < NQ; jj++) {
+        uint j = jj * NSG + sgitg;
+        // Rows past p.rows compute junk, never stored; the bidirectional ones take the last
+        // live row's range, so they stay inside the tile's reads too.
+        uint absr = BIDIR ? p.pos + min(r0 + j, p.rows - 1u) : abs0 + j;
+        uint2 range = flash2_kv_range<BIDIR>(p.mask_type, p.window, p.kv_len, absr);
+        float m = M[jj];
+        threadgroup const float2* ss2 = (threadgroup const float2*)(ss_in + j * SH);
+        threadgroup half2* sp2 = (threadgroup half2*)(sp_out + j * SH);
+        float2 scores[NP];
+        bool2 valid[NP];
+        float local_max = m;
+        for (uint kk = 0; kk < NP; kk++) {
+            scores[kk] = ss2[tiisg + 32u * kk] * scale2;
+            uint c0 = ic + 64u * kk + 2u * tiisg;
+            if (BIDIR && alibi_slope != 0.0f) {
+                uint dist0 = (c0 >= absr) ? (c0 - absr) : (absr - c0);
+                uint dist1 = (c0 + 1u >= absr) ? (c0 + 1u - absr) : (absr - c0 - 1u);
+                scores[kk].x += alibi2 * (-(float)dist0);
+                scores[kk].y += alibi2 * (-(float)dist1);
+            }
+            valid[kk] = bool2((c0 >= range.x) && (c0 < range.y),
+                              (c0 + 1u >= range.x) && (c0 + 1u < range.y));
+            local_max = max(local_max,
+                            max(valid[kk].x ? scores[kk].x : -MAXFLOAT / 2,
+                                valid[kk].y ? scores[kk].y : -MAXFLOAT / 2));
+        }
+        float mnew = simd_max(local_max);
+        float ms = exp2(m - mnew);
+        float local_sum = 0.0f;
+        for (uint kk = 0; kk < NP; kk++) {
+            float2 pw = float2(valid[kk].x ? exp2((scores[kk].x - mnew) + FLASH2_P_EXP_BIAS) : 0.0f,
+                               valid[kk].y ? exp2((scores[kk].y - mnew) + FLASH2_P_EXP_BIAS) : 0.0f);
+            half2 pwh = half2(pw);
+            sp2[tiisg + 32u * kk] = pwh;
+            local_sum += (float)pwh.x + (float)pwh.y;
+        }
+        S[jj] = S[jj] * ms + simd_sum(local_sum);
+        M[jj] = mnew;
+        if (WRITE_SMS && tiisg == 0u) sms[j] = ms;
+        if (RESCALE_SO) {
+            threadgroup float4* so4 = (threadgroup float4*)so + j * hd4;
+            for (uint i = tiisg; i < hd4; i += 32u) so4[i] *= ms;
+        }
+    }
+}
+
+template<uint hd, uint NSG, uint C, bool BIDIR>
+inline void attnflash2_body(device const half*  q,
+                            device const half*  k,
+                            device const half*  v,
+                            device const float* sinks,
+                            device float*       dst,
+                            Flash2Args          p,
+                            threadgroup half*   sq,    // Q tile (rows x hd, half)
+                            threadgroup float*  so,    // O accumulator (rows x hd, f32)
+                            threadgroup float*  ss,    // raw QK scores per KV block (rows x C)
+                            threadgroup half*   sp,    // softmax weights P (rows x C, half)
+                            uint3  tgpig,
+                            ushort sgitg,
+                            ushort tiisg) {
     constexpr uint QT = 8, NQ = QT / NSG, SH = C;
-    constexpr uint NP = C / 64u;                  // score pairs owned per lane
-    threadgroup half  sq[QT * hd];    // Q tile (rows x hd, half)
-    threadgroup float so[QT * hd];    // O accumulator (rows x hd, f32)
-    threadgroup float ss[QT * SH];    // scores, then P, per KV block (rows x C, f32)
 
     uint ntq = (p.rows + QT - 1u) / QT;
     uint qt = tgpig.x % ntq;          // same-head tiles adjacent (SLC — see attnflash_f16kv)
@@ -831,41 +1163,488 @@ kernel void attnflash2_f16kv_t(device const half*  q   [[buffer(0)]],
     uint r0 = qt * QT;
     uint abs0 = p.pos + r0;
     uint abs_max = p.pos + min(p.rows - 1u, r0 + QT - 1u);
-    uint lo_min = (p.window > 0u && abs0 + 1u > p.window) ? (abs0 + 1u - p.window) : 0u;
-    uint lo_max = (p.window > 0u && abs_max + 1u > p.window) ? (abs_max + 1u - p.window) : 0u;
+    // First row's range bounds the tile below, the last live row's above (both grow with qpos).
+    uint2 range_first = flash2_kv_range<BIDIR>(p.mask_type, p.window, p.kv_len, abs0);
+    uint2 range_last = flash2_kv_range<BIDIR>(p.mask_type, p.window, p.kv_len, abs_max);
+    uint lo_min = range_first.x;
+    uint hi_min = range_first.y;
+    uint lo_max = range_last.x;
+    uint hi_max = range_last.y;
+    float alibi_slope =
+        (BIDIR && p.mask_type == 2u) ? alibi_slope_for_head(h, p.n_head, p.window) : 0.0f;
     ulong qstride = (ulong)p.n_head * hd;
     ulong kvstride = (ulong)p.n_kv * hd;
 
-    // stage Q rows to shared (zero rows past p.rows), zero the O accumulator
-    for (uint jj = 0; jj < NQ; jj++) {
-        uint j = jj * NSG + sgitg;
-        bool live = r0 + j < p.rows;
-        // clamp the dead-row pointer (a select may still speculate the load)
-        device const half4* q4 =
-            (device const half4*)(q + (ulong)min(r0 + j, p.rows - 1u) * qstride + (ulong)h * hd);
-        threadgroup half4*  sq4 = (threadgroup half4*)sq + j * hd4;
-        threadgroup float4* so4 = (threadgroup float4*)so + j * hd4;
-        for (uint i = tiisg; i < hd4; i += 32u) {
-            sq4[i] = live ? q4[i] : half4(0.0h);
-            so4[i] = float4(0.0f);
-        }
-    }
-    threadgroup_barrier(mem_flags::mem_threadgroup);
+    flash2_stage_q<hd, NSG, true>(q, p.rows, r0, h, qstride, sq, so, sgitg, tiisg);
 
     float S[NQ];
     float M[NQ];
     for (uint jj = 0; jj < NQ; jj++) { S[jj] = 0.0f; M[jj] = -MAXFLOAT / 2; }
 
-    for (uint ic = lo_min & ~(C - 1u); ic <= abs_max; ic += C) {
-        // Q*K^T — C / 8 score fragments split across simdgroups (fragment f covers KV rows
-        // ic+8f, columns interleaved so each simdgroup's fragments are NSG apart)
+    uint ic_start = lo_min & ~(C - 1u);
+    // On a wrapped ring (`cap_rows % C == 0`), map only the buffer base address modulo
+    // `cap_rows` once before the loop and wrap by increment; every bound, mask, interior check,
+    // and `nkeys` stays on logical `ic`.
+    uint ic_row =
+        (!BIDIR && p.cap_rows > 0u && ic_start >= p.cap_rows) ? (ic_start % p.cap_rows) : ic_start;
+    for (uint ic = ic_start; ic < hi_max; ic += C) {
+        // Phase 1: Q*K^T — pair (cc, cc+1) when both are live so `sq` loads once per pair.
         {
-            device const half* pk = k + ((ulong)(ic + 8u * sgitg) * p.n_kv + kvh) * hd;
+            device const half* pk = k + ((ulong)(ic_row + 8u * sgitg) * p.n_kv + kvh) * hd;
             threadgroup float* ps = ss + 8u * sgitg;
-            for (uint cc = 0; cc < NC; cc++) {
-                simdgroup_float8x8 mqk = simdgroup_float8x8(0.0f);
-                if (ic + 8u * (sgitg + cc * NSG) <= abs_max) {
+            for (uint cc = 0; cc < NC; cc += 2u) {
+                bool live0 = ic + 8u * (sgitg + cc * NSG) < hi_max;
+                bool live1 = (cc + 1u < NC) && (ic + 8u * (sgitg + (cc + 1u) * NSG) < hi_max);
+                simdgroup_float8x8 mqk0 = simdgroup_float8x8(0.0f);
+                simdgroup_float8x8 mqk1 = simdgroup_float8x8(0.0f);
+                if (live0 && live1) {
+                    device const half* pk1 = pk + (ulong)(8u * NSG) * kvstride;
                     for (uint i = 0; i < hd; i += 16u) {
+                        simdgroup_half8x8 mq, mk0, mk1;
+                        simdgroup_load(mq, sq + i, hd);
+                        simdgroup_load(mk0, pk + i, kvstride, ulong2(0, 0), true);
+                        simdgroup_load(mk1, pk1 + i, kvstride, ulong2(0, 0), true);
+                        simdgroup_multiply_accumulate(mqk0, mq, mk0, mqk0);
+                        simdgroup_multiply_accumulate(mqk1, mq, mk1, mqk1);
+                        simdgroup_load(mq, sq + i + 8u, hd);
+                        simdgroup_load(mk0, pk + i + 8u, kvstride, ulong2(0, 0), true);
+                        simdgroup_load(mk1, pk1 + i + 8u, kvstride, ulong2(0, 0), true);
+                        simdgroup_multiply_accumulate(mqk0, mq, mk0, mqk0);
+                        simdgroup_multiply_accumulate(mqk1, mq, mk1, mqk1);
+                    }
+                } else if (live0) {
+                    for (uint i = 0; i < hd; i += 16u) {
+                        simdgroup_half8x8 mq, mk;
+                        simdgroup_load(mq, sq + i, hd);
+                        simdgroup_load(mk, pk + i, kvstride, ulong2(0, 0), true);
+                        simdgroup_multiply_accumulate(mqk0, mq, mk, mqk0);
+                        simdgroup_load(mq, sq + i + 8u, hd);
+                        simdgroup_load(mk, pk + i + 8u, kvstride, ulong2(0, 0), true);
+                        simdgroup_multiply_accumulate(mqk0, mq, mk, mqk0);
+                    }
+                }
+                simdgroup_store(mqk0, ps, SH);
+                if (cc + 1u < NC) {
+                    simdgroup_store(mqk1, ps + 8u * NSG, SH);
+                }
+                pk += (ulong)(16u * NSG) * kvstride;
+                ps += 16u * NSG;
+            }
+        }
+        // Barrier A: orders `ss` writes from Phase 1 and finishes the prior step's `sp`/`so`.
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        flash2_softmax<hd, NSG, C, BIDIR, false, true>(
+            p, r0, abs0, ic, alibi_slope, ss, sp, so, nullptr, S, M, sgitg, tiisg);
+        // Barrier B: orders `sp`/`so` writes from Phase 2 and finishes reads of `ss`.
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        // O += P*V — interior blocks (every key live for all 8 rows) run the cooperative
+        // simdgroup_matrix MMA; edge and 8-row diagonal blocks accumulate per-row directly into
+        // `so`, skipping `pw == 0` so a non-finite V under a masked key never contaminates a
+        // live row.
+        if (ic >= lo_max && ic + C <= hi_min) {
+            simdgroup_float8x8 lo[no];
+            threadgroup float* sot = so + 8u * sgitg;
+            for (uint ii = 0; ii < no; ii++) simdgroup_load(lo[ii], sot + 8u * NSG * ii, hd);
+            device const half* pv = v + ((ulong)ic_row * p.n_kv + kvh) * hd + 8u * sgitg;
+            flash_pv<no, NSG>(lo, sp, SH, pv, kvstride, C / 8u);
+            for (uint ii = 0; ii < no; ii++) simdgroup_store(lo[ii], sot + 8u * NSG * ii, hd);
+        } else {
+            uint nkeys = min(C, hi_max - ic);
+            for (uint jj = 0; jj < NQ; jj++) {
+                uint j = jj * NSG + sgitg;
+                if (r0 + j >= p.rows) continue;
+                threadgroup float4* so4 = (threadgroup float4*)so + j * hd4;
+                threadgroup const half* ps = sp + j * SH;
+                for (uint kk = 0; kk < nkeys; kk++) {
+                    float pw = (float)ps[kk];
+                    if (pw != 0.0f) {
+                        device const half4* pv4 =
+                            (device const half4*)(v + ((ulong)(ic_row + kk) * p.n_kv + kvh) * hd);
+                        for (uint i = tiisg; i < hd4; i += 32u) {
+                            so4[i] += float4(pv4[i]) * pw;
+                        }
+                    }
+                }
+            }
+        }
+        ic_row += C;
+        if (!BIDIR && p.cap_rows > 0u && ic_row == p.cap_rows) ic_row = 0u;
+    }
+
+    // Orders the last KV step's column-split `so` stores before the row-split O / S reads.
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    // O / S — same row split as the softmax (that simdgroup holds the row's S)
+    for (uint jj = 0; jj < NQ; jj++) {
+        uint j = jj * NSG + sgitg;
+        if (r0 + j >= p.rows) continue;
+        float sc = S[jj] == 0.0f ? 0.0f : 1.0f / S[jj];
+        if (BIDIR && p.has_sinks != 0u && S[jj] != 0.0f) {
+            // the sink joins the softmax max and denominator with no value row, as in
+            // ATTNSPLIT_CANVAS_KERNEL's merge (M[jj] is in base-2 log space)
+            float sink2 = sinks[h] * FLASH2_LOG2E;
+            float gm = max(M[jj], sink2);
+            float w = exp2(M[jj] - gm);
+            sc = w / (S[jj] * w + exp2((sink2 - gm) + FLASH2_P_EXP_BIAS));
+        }
+        device float4* out = (device float4*)(dst + ((ulong)(r0 + j)) * qstride + (ulong)h * hd);
+        threadgroup const float4* so4 = (threadgroup const float4*)so + j * hd4;
+        for (uint i = tiisg; i < hd4; i += 32u) out[i] = so4[i] * sc;
+    }
+}
+
+template<uint hd, uint NSG, uint C> // compile-time shape: fully unrolled, exact shared sizing
+kernel void attnflash2_f16kv_t(device const half*  q   [[buffer(0)]],
+                               device const half*  k   [[buffer(1)]],
+                               device const half*  v   [[buffer(2)]],
+                               device float*       dst [[buffer(3)]],
+                               constant AttnParams& p  [[buffer(4)]],
+                               uint3  tgpig [[threadgroup_position_in_grid]],
+                               ushort sgitg [[simdgroup_index_in_threadgroup]],
+                               ushort tiisg [[thread_index_in_simdgroup]]) {
+    threadgroup half  sq[8u * hd];
+    threadgroup float so[8u * hd];
+    threadgroup float ss[8u * C];
+    threadgroup half  sp[8u * C];
+    Flash2Args a = {p.rows, p.kv_len, p.n_head, p.n_kv, p.scale, p.window, p.pos, 0u, 0u, p.cap_rows};
+    attnflash2_body<hd, NSG, C, false>(q, k, v, nullptr, dst, a, sq, so, ss, sp, tgpig, sgitg, tiisg);
+}
+
+template<uint hd, uint NSG, uint C>
+kernel void attnflash2_canvas_f16kv_t(device const half*  q     [[buffer(0)]],
+                                      device const half*  k     [[buffer(1)]],
+                                      device const half*  v     [[buffer(2)]],
+                                      device const float* sinks [[buffer(3)]],
+                                      device float*       dst   [[buffer(4)]],
+                                      constant AttnBidirParams& p [[buffer(5)]],
+                                      uint3  tgpig [[threadgroup_position_in_grid]],
+                                      ushort sgitg [[simdgroup_index_in_threadgroup]],
+                                      ushort tiisg [[thread_index_in_simdgroup]]) {
+    threadgroup half  sq[8u * hd];
+    threadgroup float so[8u * hd];
+    threadgroup float ss[8u * C];
+    threadgroup half  sp[8u * C];
+    Flash2Args a = {p.rows, p.kv_len, p.n_head, p.n_kv, p.scale,
+                    p.window, p.pos, p.mask_type, p.has_sinks, 0u};
+    attnflash2_body<hd, NSG, C, true>(q, k, v, sinks, dst, a, sq, so, ss, sp, tgpig, sgitg, tiisg);
+}
+
+// Register-resident variant for hd=64 (`no = 2` O fragments per simdgroup, 4 floats/lane): keeps
+// both `lo[no]` and `q_reg[hd/8]` in registers across the entire KV loop (eliminating threadgroup
+// `so` rescale/load/store and repeated `sq` loads), pairs Q*K^T score fragments, and separates
+// `ss` (scores) from `sp` (half softmax weights) so each KV step needs only two barriers.
+// Larger widths (`hd=128`, `hd=256`, `C=128`) stay on `attnflash2_body`'s threadgroup `so` path
+// because keeping `lo[4..8]` live across Q*K^T and softmax triggers register-pressure and
+// occupancy cliffs on Apple9.
+template<uint hd, uint NSG, uint C>
+inline void attnflash2_body_rego(device const half*  q,
+                                 device const half*  k,
+                                 device const half*  v,
+                                 device float*       dst,
+                                 Flash2Args          p,
+                                 threadgroup half*   sq,      // Q tile (rows x hd, half)
+                                 threadgroup float*  ss,      // raw QK scores per KV block (rows x C)
+                                 threadgroup half*   sp,      // softmax weights P (rows x C, half)
+                                 threadgroup float*  sms,     // per-row rescale factors (rows)
+                                 threadgroup float*  sscale,  // per-row final norm factors (rows)
+                                 uint3  tgpig,
+                                 ushort sgitg,
+                                 ushort tiisg) {
+    constexpr uint QT = 8, NQ = QT / NSG, SH = C;
+    constexpr uint no = hd / (8u * NSG);          // O column fragments owned per simdgroup
+    constexpr uint NC = (C / 8u) / NSG;           // score fragments owned per simdgroup
+    constexpr uint qk_tiles = hd / 8u;
+
+    uint ntq = (p.rows + QT - 1u) / QT;
+    uint qt = tgpig.x % ntq;                      // same-head tiles adjacent (SLC locality)
+    uint h  = tgpig.x / ntq;
+    uint kvh = h / (p.n_head / p.n_kv);
+    uint r0 = qt * QT;
+    uint abs0 = p.pos + r0;
+    uint abs_max = p.pos + min(p.rows - 1u, r0 + QT - 1u);
+    uint2 range_first = flash2_kv_range<false>(0u, p.window, 0u, abs0);
+    uint2 range_last = flash2_kv_range<false>(0u, p.window, 0u, abs_max);
+    uint lo_min = range_first.x;
+    uint hi_min = range_first.y;
+    uint lo_max = range_last.x;
+    uint hi_max = range_last.y;
+    ulong qstride = (ulong)p.n_head * hd;
+    ulong kvstride = (ulong)p.n_kv * hd;
+    // Apple Silicon simdgroup_float8x8 thread_elements() (row, col) layout matches SMM_KERNEL in
+    // moe.metal. Apple does not document this mapping;
+    // attention_flash2_partial_tile_register_acc_parity guards it here.
+    uint r_lane = ((tiisg >> 2) & 4u) + ((tiisg >> 1) & 3u);
+    uint c_lane = ((tiisg >> 2) & 2u) * 2u + (tiisg & 1u) * 2u;
+
+    flash2_stage_q<hd, NSG, false>(q, p.rows, r0, h, qstride, sq, nullptr, sgitg, tiisg);
+
+    simdgroup_half8x8 q_reg[qk_tiles];
+    for (uint i = 0; i < qk_tiles; i++) {
+        simdgroup_load(q_reg[i], sq + i * 8u, hd);
+    }
+
+    simdgroup_float8x8 lo[no];
+    for (uint ii = 0; ii < no; ii++) lo[ii] = simdgroup_float8x8(0.0f);
+    float S[NQ];
+    float M[NQ];
+    for (uint jj = 0; jj < NQ; jj++) { S[jj] = 0.0f; M[jj] = -MAXFLOAT / 2; }
+
+    uint ic_start = lo_min & ~(C - 1u);
+    // On a wrapped ring (`cap_rows % C == 0`), map only the buffer base address modulo
+    // `cap_rows` once before the loop and wrap by increment; every bound, mask, interior check,
+    // and `nkeys` stays on logical `ic`.
+    uint ic_row =
+        (p.cap_rows > 0u && ic_start >= p.cap_rows) ? (ic_start % p.cap_rows) : ic_start;
+    for (uint ic = ic_start; ic < hi_max; ic += C) {
+        // Phase 1: Q*K^T — pair (cc, cc+1) when both are live using register-resident `q_reg`.
+        {
+            device const half* pk = k + ((ulong)(ic_row + 8u * sgitg) * p.n_kv + kvh) * hd;
+            threadgroup float* ps = ss + 8u * sgitg;
+            for (uint cc = 0; cc < NC; cc += 2u) {
+                bool live0 = ic + 8u * (sgitg + cc * NSG) < hi_max;
+                bool live1 = (cc + 1u < NC) && (ic + 8u * (sgitg + (cc + 1u) * NSG) < hi_max);
+                simdgroup_float8x8 mqk0 = simdgroup_float8x8(0.0f);
+                simdgroup_float8x8 mqk1 = simdgroup_float8x8(0.0f);
+                if (live0 && live1) {
+                    device const half* pk1 = pk + (ulong)(8u * NSG) * kvstride;
+                    for (uint i = 0; i < qk_tiles; i++) {
+                        simdgroup_half8x8 mk0, mk1;
+                        simdgroup_load(mk0, pk + i * 8u, kvstride, ulong2(0, 0), true);
+                        simdgroup_load(mk1, pk1 + i * 8u, kvstride, ulong2(0, 0), true);
+                        simdgroup_multiply_accumulate(mqk0, q_reg[i], mk0, mqk0);
+                        simdgroup_multiply_accumulate(mqk1, q_reg[i], mk1, mqk1);
+                    }
+                } else if (live0) {
+                    for (uint i = 0; i < qk_tiles; i++) {
+                        simdgroup_half8x8 mk;
+                        simdgroup_load(mk, pk + i * 8u, kvstride, ulong2(0, 0), true);
+                        simdgroup_multiply_accumulate(mqk0, q_reg[i], mk, mqk0);
+                    }
+                }
+                simdgroup_store(mqk0, ps, SH);
+                if (cc + 1u < NC) {
+                    simdgroup_store(mqk1, ps + 8u * NSG, SH);
+                }
+                pk += (ulong)(16u * NSG) * kvstride;
+                ps += 16u * NSG;
+            }
+        }
+        // Barrier A: orders `ss` writes from Phase 1 and the prior step's `sp`/`sms` reads.
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        // Phase 2: exp2 online softmax — scores stay f32, P writes half to `sp`, `ms` to `sms`.
+        flash2_softmax<hd, NSG, C, false, true, false>(
+            p, r0, abs0, ic, 0.0f, ss, sp, nullptr, sms, S, M, sgitg, tiisg);
+        // Barrier B: orders `sp`/`sms` writes from Phase 2 and finishes reads of `ss`.
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        // Phase 3: rescale register-resident `lo` in place, then O += P*V.
+        float ms_r = sms[r_lane];
+        for (uint ii = 0; ii < no; ii++) {
+            lo[ii].thread_elements()[0] *= ms_r;
+            lo[ii].thread_elements()[1] *= ms_r;
+        }
+        if (ic >= lo_max && ic + C <= hi_min) {
+            device const half* pv = v + ((ulong)ic_row * p.n_kv + kvh) * hd + 8u * sgitg;
+            flash_pv<no, NSG>(lo, sp, SH, pv, kvstride, C / 8u);
+        } else {
+            uint nkeys = min(C, hi_max - ic);
+            if (r0 + r_lane < p.rows) {
+                threadgroup const half* ps_row = sp + r_lane * SH;
+                for (uint kk = 0; kk < nkeys; kk++) {
+                    float pw = (float)ps_row[kk];
+                    if (pw != 0.0f) {
+                        device const half* vr =
+                            v + ((ulong)(ic_row + kk) * p.n_kv + kvh) * hd + 8u * sgitg + c_lane;
+                        for (uint ii = 0; ii < no; ii++) {
+                            lo[ii].thread_elements()[0] += (float)vr[8u * NSG * ii + 0u] * pw;
+                            lo[ii].thread_elements()[1] += (float)vr[8u * NSG * ii + 1u] * pw;
+                        }
+                    }
+                }
+            }
+        }
+        ic_row += C;
+        if (p.cap_rows > 0u && ic_row == p.cap_rows) ic_row = 0u;
+    }
+
+    // Publish per-row 1 / S into `sscale` (distinct from `sms`, so no pre-write barrier).
+    for (uint jj = 0; jj < NQ; jj++) {
+        uint j = jj * NSG + sgitg;
+        if (r0 + j >= p.rows) continue;
+        float sc = S[jj] == 0.0f ? 0.0f : 1.0f / S[jj];
+        if (tiisg == 0u) sscale[j] = sc;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (r0 + r_lane < p.rows) {
+        float sc_r = sscale[r_lane];
+        device float* out =
+            dst + ((ulong)(r0 + r_lane)) * qstride + (ulong)h * hd + 8u * sgitg + c_lane;
+        for (uint ii = 0; ii < no; ii++) {
+            out[8u * NSG * ii + 0u] = lo[ii].thread_elements()[0] * sc_r;
+            out[8u * NSG * ii + 1u] = lo[ii].thread_elements()[1] * sc_r;
+        }
+    }
+}
+
+template<uint hd, uint NSG, uint C>
+kernel void attnflash2_f16kv_rego_t(device const half*  q   [[buffer(0)]],
+                                    device const half*  k   [[buffer(1)]],
+                                    device const half*  v   [[buffer(2)]],
+                                    device float*       dst [[buffer(3)]],
+                                    constant AttnParams& p  [[buffer(4)]],
+                                    uint3  tgpig [[threadgroup_position_in_grid]],
+                                    ushort sgitg [[simdgroup_index_in_threadgroup]],
+                                    ushort tiisg [[thread_index_in_simdgroup]]) {
+    threadgroup half  sq[8u * hd];
+    threadgroup float ss[8u * C];
+    threadgroup half  sp[8u * C];
+    threadgroup float sms[8];
+    threadgroup float sscale[8];
+    Flash2Args a = {p.rows, p.kv_len, p.n_head, p.n_kv, p.scale, p.window, p.pos, 0u, 0u, p.cap_rows};
+    attnflash2_body_rego<hd, NSG, C>(
+        q, k, v, dst, a, sq, ss, sp, sms, sscale, tgpig, sgitg, tiisg);
+}
+
+// hd=64: sq 1KB + ss 2KB + sp 1KB + sms/sscale 64B = 4.1KB shared, 2 register-resident O frags + q_reg.
+typedef decltype(attnflash2_f16kv_rego_t<64, 4, 64>) attnflash2_rego_t;
+template [[host_name("attnflash2_f16kv_hd64")]]
+kernel attnflash2_rego_t attnflash2_f16kv_rego_t<64, 4, 64>;
+typedef decltype(attnflash2_f16kv_t<128, 4, 64>) attnflash2_t;
+template [[host_name("attnflash2_f16kv_hd128")]] kernel attnflash2_t attnflash2_f16kv_t<128, 4, 64>;
+// hd=256 (gemma): sq 4KB + so 8KB + ss 2KB + sp 1KB = 15KB shared, 8 O fragments per simdgroup.
+template [[host_name("attnflash2_f16kv_hd256")]] kernel attnflash2_t attnflash2_f16kv_t<256, 4, 64>;
+typedef decltype(attnflash2_f16kv_t<128, 4, 128>) attnflash2_c128_t;
+template [[host_name("attnflash2_c128_f16kv_hd128")]]
+kernel attnflash2_c128_t attnflash2_f16kv_t<128, 4, 128>;
+// DiffusionGemma's hd=256 sliding-window canvas layers: the same shared memory as hd=256 above.
+typedef decltype(attnflash2_canvas_f16kv_t<256, 4, 64>) attnflash2_canvas_t;
+template [[host_name("attnflash2_canvas_f16kv_hd256")]]
+kernel attnflash2_canvas_t attnflash2_canvas_f16kv_t<256, 4, 64>;
+
+// ---- GQA-packed, split-KV, register-resident-O cooperative flash attention for small-batch
+// causal prefill (f16 KV cache, hd 64/128/256): packs all `gqa = n_head / n_kv` query heads
+// sharing a KV head into the QT-row query tile so each KV row is read once per tile instead of
+// `gqa` times, splits the active KV block range across `n_splits` threadgroups so few-tile
+// launches occupy all GPU cores, and gives each simdgroup an independent KV slice with `O` held in
+// registers (zero `threadgroup_barrier` inside the KV loop). Reads f32 `q` directly and converts
+// to half during shared staging, eliminating the separate `cast_f32_f16` dispatch. Tail K
+// fragment loads stop at `(abs_max + 1).next_multiple_of(8)` (exact `FlashKernel::Coop` read-fit
+// contract). Diagonal blocks run a per-row scalar P*V pass skipping `pw == 0` so non-finite V
+// under masked keys never enters a row that masks it; if any row in a simdgroup gets a non-finite
+// score (e.g. a NaN query), subsequent rescales run per-row instead of via diagonal matrix multiply
+// so one row's NaN never bleeds across the tile. A `static_assert` enforces `KV_SG >= 2` and
+// `KV_SG * C > QT - 1` so no simdgroup can ever execute a partial-live V block followed by another
+// block (keeping the fast diagonal `simdgroup_multiply` safe from live non-finite V leaks).
+struct AttnGqaParams {
+    uint rows;
+    uint n_head;
+    uint n_kv;
+    float scale;
+    uint pos;
+    uint n_splits;
+};
+
+struct AttnReduceParams {
+    uint rows;
+    uint n_head;
+    uint head_dim;
+    uint n_splits;
+};
+
+template<uint hd, uint NSG, uint C, uint CSPLIT>
+kernel void attnflash2_gqa_f16kv_t(device const float* q          [[buffer(0)]],
+                                   device const half*  k          [[buffer(1)]],
+                                   device const half*  v          [[buffer(2)]],
+                                   device float*       dst        [[buffer(3)]],
+                                   device float*       partial_o  [[buffer(4)]],
+                                   device float*       partial_ml [[buffer(5)]],
+                                   constant AttnGqaParams& p      [[buffer(6)]],
+                                   uint3  tgpig [[threadgroup_position_in_grid]],
+                                   ushort sgitg [[simdgroup_index_in_threadgroup]],
+                                   ushort tiisg [[thread_index_in_simdgroup]]) {
+    constexpr uint QT = 8u;
+    constexpr uint NQ = QT / NSG;
+    constexpr uint hd4 = hd / 4u;
+    constexpr uint KV_SG = NSG / CSPLIT;
+    static_assert(KV_SG >= 2u && C > QT - 1u,
+                  "C > QT - 1 ensures at most two consecutive blocks are partial-live, and "
+                  "KV_SG >= 2 ensures no simdgroup runs a partial-live block followed by another "
+                  "block; relaxing this requires latching has_nonfinite_o from O");
+    constexpr uint NO = (hd / 8u) / CSPLIT;
+    constexpr uint NC = C / 8u;
+
+    threadgroup half  sq[QT * hd];
+    threadgroup float ss[NSG * QT * C];       // per-SG scores / float P; reused as merge_buf
+    threadgroup float tgD[NSG * 64u];         // per-SG diagonal rescale / edge tmp_o
+    threadgroup float tgM[NSG * QT];
+    threadgroup float tgS[NSG * QT];
+
+    uint kv_sg = sgitg / CSPLIT;
+    uint col_sg = sgitg % CSPLIT;
+    uint d_base = col_sg * (NO * 8u);
+
+    uint gqa = p.n_head / p.n_kv;
+    uint q_total = p.rows * gqa;
+    uint ntq = (q_total + QT - 1u) / QT;
+    uint split = tgpig.x % p.n_splits;
+    uint tile = tgpig.x / p.n_splits;
+    uint qt = tile % ntq;
+    uint kvh = tile / ntq;
+    uint q0 = qt * QT;
+
+    // Stage f32 Q directly as f16 into shared, packing `gqa` query heads per row block.
+    for (uint jj = 0u; jj < NQ; jj++) {
+        uint j = jj * NSG + sgitg;
+        uint q_idx = q0 + j;
+        bool live = q_idx < q_total;
+        uint q_clamped = live ? q_idx : (q_total - 1u);
+        uint ti = q_clamped / gqa;
+        uint h = kvh * gqa + (q_clamped % gqa);
+        device const float4* q4 = (device const float4*)(q + ((ulong)ti * p.n_head + h) * hd);
+        threadgroup half4* sq4 = (threadgroup half4*)sq + j * hd4;
+        for (uint i = tiisg; i < hd4; i += 32u) {
+            sq4[i] = live ? half4(q4[i]) : half4(0.0h);
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Active causal KV span over live rows in this tile, partitioned contiguously across `n_splits`.
+    uint q_last = min(q0 + QT, q_total) - 1u;
+    uint ti_min = q0 / gqa;
+    uint ti_max = q_last / gqa;
+    uint abs_min = p.pos + ti_min;
+    uint abs_max = p.pos + ti_max;
+    uint blk_end = (abs_max / C) + 1u;
+    uint split_blk_lo = (uint)(((ulong)split * blk_end) / p.n_splits);
+    uint split_blk_hi = (uint)(((ulong)(split + 1u) * blk_end) / p.n_splits);
+
+    ulong kvstride = (ulong)p.n_kv * hd;
+    uint row_j = tiisg >> 2;                  // 0..7 (4 lanes per query row)
+    uint col_g = tiisg & 3u;                  // 0..3 (8 consecutive KV cols per lane)
+    uint q_row_idx = q0 + row_j;
+    bool row_live = q_row_idx < q_total;
+    uint absr = p.pos + (q_row_idx / gqa);
+
+    threadgroup float* ss_sg = ss + sgitg * (QT * C);
+    threadgroup float* tgD_sg = tgD + sgitg * 64u;
+
+    simdgroup_float8x8 oa[NO];
+    for (uint ii = 0u; ii < NO; ii++) {
+        oa[ii] = simdgroup_float8x8(0.0f);
+    }
+    float m_sg = -MAXFLOAT / 2;
+    float s_sg = 0.0f;
+    bool has_nonfinite_o = false;
+
+    // Independent per-KV-simdgroup loop: zero threadgroup_barrier inside.
+    for (uint blk = split_blk_lo + kv_sg; blk < split_blk_hi; blk += KV_SG) {
+        uint ic = blk * C;
+        // 1. Q * K^T (8 x C): guard every 8-row K fragment load at abs_max.
+        {
+            device const half* pk = k + ((ulong)ic * p.n_kv + kvh) * hd;
+            threadgroup float* ps = ss_sg;
+            for (uint cc = 0u; cc < NC; cc++) {
+                simdgroup_float8x8 mqk = simdgroup_float8x8(0.0f);
+                if (ic + 8u * cc <= abs_max) {
+                    for (uint i = 0u; i < hd; i += 16u) {
                         simdgroup_half8x8 mq, mk;
                         simdgroup_load(mq, sq + i, hd);
                         simdgroup_load(mk, pk + i, kvstride, ulong2(0, 0), true);
@@ -875,99 +1654,367 @@ kernel void attnflash2_f16kv_t(device const half*  q   [[buffer(0)]],
                         simdgroup_multiply_accumulate(mqk, mq, mk, mqk);
                     }
                 }
-                simdgroup_store(mqk, ps, SH);
-                pk += (ulong)(8u * NSG) * kvstride;
-                ps += 8u * NSG;
+                simdgroup_store(mqk, ps, C);
+                pk += 8ul * kvstride;
+                ps += 8u;
             }
         }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        // online softmax — rows split across simdgroups, C / 32 scores (float2s) per lane
-        for (uint jj = 0; jj < NQ; jj++) {
-            uint j = jj * NSG + sgitg;
-            uint absr = abs0 + j;   // rows past p.rows compute junk, never stored
-            uint lor = (p.window > 0u && absr + 1u > p.window) ? (absr + 1u - p.window) : 0u;
-            float m = M[jj];
-            threadgroup float2* ss2 = (threadgroup float2*)(ss + j * SH);
-            float2 scores[NP];
-            bool2 valid[NP];
-            float local_max = m;
-            for (uint kk = 0; kk < NP; kk++) {
-                scores[kk] = ss2[tiisg + 32u * kk] * p.scale;
-                uint c0 = ic + 64u * kk + 2u * tiisg;
-                valid[kk] = bool2((c0 >= lor) && (c0 <= absr),
-                                  (c0 + 1u >= lor) && (c0 + 1u <= absr));
-                local_max = max(local_max,
-                                max(valid[kk].x ? scores[kk].x : -MAXFLOAT / 2,
-                                    valid[kk].y ? scores[kk].y : -MAXFLOAT / 2));
-            }
-            float mnew = simd_max(local_max);
-            float ms = exp(m - mnew);
-            float local_sum = 0.0f;
-            for (uint kk = 0; kk < NP; kk++) {
-                float2 pw = float2(valid[kk].x ? exp(scores[kk].x - mnew) : 0.0f,
-                                   valid[kk].y ? exp(scores[kk].y - mnew) : 0.0f);
-                ss2[tiisg + 32u * kk] = pw;
-                local_sum += pw.x + pw.y;
-            }
-            S[jj] = S[jj] * ms + simd_sum(local_sum);
-            M[jj] = mnew;
-            threadgroup float4* so4 = (threadgroup float4*)so + j * hd4;
-            for (uint i = tiisg; i < hd4; i += 32u) so4[i] *= ms;
-        }
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        // O += P*V — interior blocks (every key live for all 8 rows) run the cooperative
-        // simdgroup_matrix MMA; edge and 8-row diagonal blocks accumulate per-row directly into
-        // `so`, skipping `pw == 0` so a non-finite V under a masked key never contaminates a
-        // live row.
-        if (ic >= lo_max && ic + C - 1u <= abs0) {
-            simdgroup_float8x8 lo[no];
-            threadgroup float* sot = so + 8u * sgitg;
-            for (uint ii = 0; ii < no; ii++) simdgroup_load(lo[ii], sot + 8u * NSG * ii, hd);
-            device const half* pv = v + ((ulong)ic * p.n_kv + kvh) * hd + 8u * sgitg;
-            flash_pv<no, NSG>(lo, ss, SH, pv, kvstride, C / 8u);
-            for (uint ii = 0; ii < no; ii++) simdgroup_store(lo[ii], sot + 8u * NSG * ii, hd);
-        } else {
-            uint nkeys = min(C, abs_max - ic + 1u);
-            for (uint jj = 0; jj < NQ; jj++) {
-                uint j = jj * NSG + sgitg;
-                if (r0 + j >= p.rows) continue;
-                threadgroup float4* so4 = (threadgroup float4*)so + j * hd4;
-                threadgroup const float* ps = ss + j * SH;
-                for (uint kk = 0; kk < nkeys; kk++) {
-                    float pw = ps[kk];
-                    if (pw != 0.0f) {
-                        device const half4* pv4 =
-                            (device const half4*)(v + ((ulong)(ic + kk) * p.n_kv + kvh) * hd);
-                        for (uint i = tiisg; i < hd4; i += 32u) {
-                            so4[i] += float4(pv4[i]) * pw;
-                        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+
+        // 2. Online softmax: 4 lanes per row, 8 cols (two float4) per lane.
+        bool interior = (ic + C - 1u <= abs_min);
+        threadgroup float4* ss4 = (threadgroup float4*)(ss_sg + row_j * C) + col_g * 2u;
+        float4 r0 = ss4[0] * p.scale;
+        float4 r1 = ss4[1] * p.scale;
+        uint c_base = ic + col_g * 8u;
+        bool v0 = row_live && (c_base + 0u <= absr);
+        bool v1 = row_live && (c_base + 1u <= absr);
+        bool v2 = row_live && (c_base + 2u <= absr);
+        bool v3 = row_live && (c_base + 3u <= absr);
+        bool v4 = row_live && (c_base + 4u <= absr);
+        bool v5 = row_live && (c_base + 5u <= absr);
+        bool v6 = row_live && (c_base + 6u <= absr);
+        bool v7 = row_live && (c_base + 7u <= absr);
+
+        bool score_nan = (v0 && isnan(r0.x)) || (v1 && isnan(r0.y))
+                      || (v2 && isnan(r0.z)) || (v3 && isnan(r0.w))
+                      || (v4 && isnan(r1.x)) || (v5 && isnan(r1.y))
+                      || (v6 && isnan(r1.z)) || (v7 && isnan(r1.w));
+        uint nf = score_nan ? 1u : 0u;
+        nf |= simd_shuffle_xor(nf, 2u);
+        nf |= simd_shuffle_xor(nf, 1u);
+        score_nan = (nf != 0u);
+
+        float lmax = m_sg;
+        lmax = max(lmax, max(v0 ? r0.x : -MAXFLOAT / 2, v1 ? r0.y : -MAXFLOAT / 2));
+        lmax = max(lmax, max(v2 ? r0.z : -MAXFLOAT / 2, v3 ? r0.w : -MAXFLOAT / 2));
+        lmax = max(lmax, max(v4 ? r1.x : -MAXFLOAT / 2, v5 ? r1.y : -MAXFLOAT / 2));
+        lmax = max(lmax, max(v6 ? r1.z : -MAXFLOAT / 2, v7 ? r1.w : -MAXFLOAT / 2));
+        lmax = max(lmax, simd_shuffle_xor(lmax, 2u));
+        float mnew = score_nan ? NAN : max(lmax, simd_shuffle_xor(lmax, 1u));
+
+        float4 p0 = float4(v0 ? exp(r0.x - mnew) : 0.0f,
+                           v1 ? exp(r0.y - mnew) : 0.0f,
+                           v2 ? exp(r0.z - mnew) : 0.0f,
+                           v3 ? exp(r0.w - mnew) : 0.0f);
+        float4 p1 = float4(v4 ? exp(r1.x - mnew) : 0.0f,
+                           v5 ? exp(r1.y - mnew) : 0.0f,
+                           v6 ? exp(r1.z - mnew) : 0.0f,
+                           v7 ? exp(r1.w - mnew) : 0.0f);
+        ss4[0] = p0;
+        ss4[1] = p1;
+
+        float lsum = (p0.x + p0.y) + (p0.z + p0.w) + (p1.x + p1.y) + (p1.z + p1.w);
+        lsum += simd_shuffle_xor(lsum, 2u);
+        lsum += simd_shuffle_xor(lsum, 1u);
+
+        float corr = (s_sg == 0.0f || m_sg == mnew) ? 1.0f : exp(m_sg - mnew);
+        bool any_rescale = simd_any(corr != 1.0f);
+        bool any_nf = simd_any(!isfinite(mnew)) || has_nonfinite_o;
+        if (any_rescale) {
+            if (any_nf) {
+                if (col_g == 0u) {
+                    tgM[sgitg * QT + row_j] = corr;
+                }
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+                for (uint ii = 0u; ii < NO; ii++) {
+                    simdgroup_store(oa[ii], tgD_sg, 8u);
+                    simdgroup_barrier(mem_flags::mem_threadgroup);
+                    for (uint e = tiisg; e < 64u; e += 32u) {
+                        uint r = e >> 3;
+                        tgD_sg[e] *= tgM[sgitg * QT + r];
+                    }
+                    simdgroup_barrier(mem_flags::mem_threadgroup);
+                    simdgroup_load(oa[ii], tgD_sg, 8u);
+                    simdgroup_barrier(mem_flags::mem_threadgroup);
+                }
+            } else {
+                if (col_g == 0u) {
+                    threadgroup float* drow = tgD_sg + row_j * 8u;
+                    for (uint cc = 0u; cc < 8u; cc++) {
+                        drow[cc] = (cc == row_j) ? corr : 0.0f;
                     }
                 }
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+                simdgroup_float8x8 df;
+                simdgroup_load(df, tgD_sg, 8u);
+                for (uint ii = 0u; ii < NO; ii++) {
+                    simdgroup_float8x8 tmp;
+                    simdgroup_multiply(tmp, df, oa[ii]);
+                    oa[ii] = tmp;
+                }
+                simdgroup_barrier(mem_flags::mem_threadgroup);
             }
+        }
+        has_nonfinite_o = any_nf;
+        s_sg = s_sg * corr + lsum;
+        m_sg = mnew;
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+
+        // 3. O += P * V.
+        if (interior) {
+            device const half* pv = v + ((ulong)ic * p.n_kv + kvh) * hd + d_base;
+            for (uint cc = 0u; cc < NC; cc++) {
+                simdgroup_float8x8 mp;
+                simdgroup_load(mp, ss_sg + 8u * cc, C);
+                for (uint ii = 0u; ii < NO; ii++) {
+                    simdgroup_half8x8 mv;
+                    simdgroup_load(mv, pv + 8u * ii, kvstride);
+                    simdgroup_multiply_accumulate(oa[ii], mp, mv, oa[ii]);
+                }
+                pv += 8ul * kvstride;
+            }
+        } else {
+            uint nkeys = min(C, abs_max - ic + 1u);
+            for (uint ii = 0u; ii < NO; ii++) {
+                simdgroup_store(oa[ii], tgD_sg, 8u);
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+                for (uint e = tiisg; e < 64u; e += 32u) {
+                    uint r = e >> 3;
+                    uint d = e & 7u;
+                    float acc = tgD_sg[e];
+                    if (q0 + r < q_total) {
+                        threadgroup const float* ps_r = ss_sg + r * C;
+                        for (uint kk = 0u; kk < nkeys; kk++) {
+                            float pw = ps_r[kk];
+                            if (pw != 0.0f) {
+                                acc += pw * (float)v[((ulong)(ic + kk) * p.n_kv + kvh) * hd + d_base + ii * 8u + d];
+                            }
+                        }
+                    }
+                    tgD_sg[e] = acc;
+                }
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+                simdgroup_load(oa[ii], tgD_sg, 8u);
+                simdgroup_barrier(mem_flags::mem_threadgroup);
+            }
+        }
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+    }
+
+    // Final KV_SG merge per column slice (1 KB reused from `ss` for any head_dim).
+    if (col_g == 0u) {
+        tgM[sgitg * QT + row_j] = m_sg;
+        tgS[sgitg * QT + row_j] = s_sg;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    float gm = -INFINITY;
+    for (uint kv = 0u; kv < KV_SG; kv++) {
+        uint sg = kv * CSPLIT + col_sg;
+        float ls = tgS[sg * QT + row_j];
+        float ms = tgM[sg * QT + row_j];
+        if (ls != 0.0f) {
+            gm = max(gm, ms);
+        }
+    }
+    float gl = 0.0f;
+    float w[KV_SG];
+    for (uint kv = 0u; kv < KV_SG; kv++) {
+        uint sg = kv * CSPLIT + col_sg;
+        float ls = tgS[sg * QT + row_j];
+        float ms = tgM[sg * QT + row_j];
+        w[kv] = (ls != 0.0f) ? exp(ms - gm) : 0.0f;
+        gl += ls * w[kv];
+    }
+
+    threadgroup float* merge_buf = ss;
+    for (uint ii = 0u; ii < NO; ii++) {
+        simdgroup_store(oa[ii], merge_buf + sgitg * 64u, 8u);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (kv_sg == 0u && row_live) {
+            uint ti = q_row_idx / gqa;
+            uint h = kvh * gqa + (q_row_idx % gqa);
+            uint d0 = d_base + ii * 8u + col_g * 2u;
+            float inv_gl = (p.n_splits == 1u) ? ((gl == 0.0f) ? 0.0f : (1.0f / gl)) : 1.0f;
+            float v0 = 0.0f;
+            float v1 = 0.0f;
+            for (uint kv = 0u; kv < KV_SG; kv++) {
+                uint sg = kv * CSPLIT + col_sg;
+                float ws = w[kv];
+                if (ws != 0.0f) {
+                    v0 += merge_buf[sg * 64u + row_j * 8u + col_g * 2u + 0u] * ws;
+                    v1 += merge_buf[sg * 64u + row_j * 8u + col_g * 2u + 1u] * ws;
+                }
+            }
+            device float* out_ptr = (p.n_splits == 1u)
+                ? (dst + ((ulong)ti * p.n_head + h) * hd + d0)
+                : (partial_o + (((ulong)split * p.rows + ti) * p.n_head + h) * hd + d0);
+            out_ptr[0] = v0 * inv_gl;
+            out_ptr[1] = v1 * inv_gl;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
     }
 
-    // O / S — same row split as the softmax (that simdgroup holds the row's S)
-    for (uint jj = 0; jj < NQ; jj++) {
-        uint j = jj * NSG + sgitg;
-        if (r0 + j >= p.rows) continue;
-        float sc = S[jj] == 0.0f ? 0.0f : 1.0f / S[jj];
-        device float4* out = (device float4*)(dst + ((ulong)(r0 + j)) * qstride + (ulong)h * hd);
-        threadgroup const float4* so4 = (threadgroup const float4*)so + j * hd4;
-        for (uint i = tiisg; i < hd4; i += 32u) out[i] = so4[i] * sc;
+    if (p.n_splits > 1u && kv_sg == 0u && col_sg == 0u && col_g == 0u && row_live) {
+        uint ti = q_row_idx / gqa;
+        uint h = kvh * gqa + (q_row_idx % gqa);
+        ulong ml_idx = (((ulong)split * p.rows + ti) * p.n_head + h) * 2u;
+        partial_ml[ml_idx + 0u] = (gl == 0.0f) ? -INFINITY : gm;
+        partial_ml[ml_idx + 1u] = gl;
     }
 }
 
-typedef decltype(attnflash2_f16kv_t<64, 4, 64>) attnflash2_t;
-template [[host_name("attnflash2_f16kv_hd64")]]  kernel attnflash2_t attnflash2_f16kv_t<64, 4, 64>;
-template [[host_name("attnflash2_f16kv_hd128")]] kernel attnflash2_t attnflash2_f16kv_t<128, 4, 64>;
-// hd=256 (gemma): sq 4KB + so 8KB + ss 2KB + the 512B V-fragment scratch = 14.5KB shared,
-// 8 O fragments per simdgroup.
-template [[host_name("attnflash2_f16kv_hd256")]] kernel attnflash2_t attnflash2_f16kv_t<256, 4, 64>;
-typedef decltype(attnflash2_f16kv_t<128, 4, 128>) attnflash2_c128_t;
-template [[host_name("attnflash2_c128_f16kv_hd128")]]
-kernel attnflash2_c128_t attnflash2_f16kv_t<128, 4, 128>;
+typedef decltype(attnflash2_gqa_f16kv_t<64, 4, 32, 1>) attnflash2_gqa_hd64_t;
+template [[host_name("attnflash2_gqa_f16kv_hd64")]] kernel attnflash2_gqa_hd64_t attnflash2_gqa_f16kv_t<64, 4, 32, 1>;
+typedef decltype(attnflash2_gqa_f16kv_t<128, 4, 32, 2>) attnflash2_gqa_hd128_t;
+template [[host_name("attnflash2_gqa_f16kv_hd128")]] kernel attnflash2_gqa_hd128_t attnflash2_gqa_f16kv_t<128, 4, 32, 2>;
+typedef decltype(attnflash2_gqa_f16kv_t<256, 4, 32, 2>) attnflash2_gqa_hd256_t;
+template [[host_name("attnflash2_gqa_f16kv_hd256")]] kernel attnflash2_gqa_hd256_t attnflash2_gqa_f16kv_t<256, 4, 32, 2>;
+
+// Reduction kernel for split-KV `attnflash2_gqa_f16kv_*`: one simdgroup (32 lanes) per (row, head).
+// `tg_w` size matches `policy::ATTN_GQA_MAX_SPLITS` (32).
+constant constexpr uint ATTN_GQA_MAX_SPLITS = 32u;
+kernel void attnflash2_gqa_reduce_f32(device const float* partial_o  [[buffer(0)]],
+                                      device const float* partial_ml [[buffer(1)]],
+                                      device float*       dst        [[buffer(2)]],
+                                      constant AttnReduceParams& p   [[buffer(3)]],
+                                      uint3 tgpig [[threadgroup_position_in_grid]],
+                                      uint  lane  [[thread_index_in_simdgroup]]) {
+    uint pair = tgpig.x;
+    uint total_pairs = p.rows * p.n_head;
+    if (pair >= total_pairs) return;
+    ulong pair_stride = (ulong)total_pairs;
+    ulong out_base = (ulong)pair * p.head_dim;
+
+    float lm = -INFINITY;
+    if (lane < p.n_splits) {
+        ulong ml_idx = ((ulong)lane * pair_stride + pair) * 2u;
+        float ms = partial_ml[ml_idx + 0u];
+        float ls = partial_ml[ml_idx + 1u];
+        if (ls != 0.0f) {
+            lm = ms;
+        }
+    }
+    float gm = simd_max(lm);
+
+    threadgroup float tg_w[ATTN_GQA_MAX_SPLITS];
+    float ll = 0.0f;
+    if (lane < p.n_splits) {
+        ulong ml_idx = ((ulong)lane * pair_stride + pair) * 2u;
+        float ms = partial_ml[ml_idx + 0u];
+        float ls = partial_ml[ml_idx + 1u];
+        float ws = (ls != 0.0f) ? exp(ms - gm) : 0.0f;
+        tg_w[lane] = ws;
+        ll = ls * ws;
+    }
+    float gl = simd_sum(ll);
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (gl == 0.0f) {
+        for (uint d = lane; d < p.head_dim; d += 32u) {
+            dst[out_base + d] = 0.0f;
+        }
+        return;
+    }
+    float inv_gl = 1.0f / gl;
+    for (uint d = lane; d < p.head_dim; d += 32u) {
+        float acc = 0.0f;
+        for (uint s = 0u; s < p.n_splits; s++) {
+            float ws = tg_w[s];
+            if (ws != 0.0f) {
+                acc += partial_o[((ulong)s * pair_stride + pair) * p.head_dim + d] * ws;
+            }
+        }
+        dst[out_base + d] = acc * inv_gl;
+    }
+}
+
+// Shared single 32-key block step for `attnvec_body` (`O_REG = false`, accumulating into
+// threadgroup `so4`) and `attnvec_split_body` (`O_REG = true`, accumulating into register `o_reg`).
+// Callers seed `M = -MAXFLOAT / 2`: MSL `max(x, y)` drops NaN with either floor and `exp(s - M)`
+// stays NaN either way, while the finite floor keeps `M` finite on an all-masked block so `ms`
+// never computes `exp(-INF - (-INF))`, and keeps each simdgroup's `M` finite in the merge.
+// Published `partial_ml` values may still be `-INFINITY` on purpose (an empty split writes
+// `(-INFINITY, 0)` and the merge writes `-INFINITY` when its sum is `0`; the reduce skips both).
+template<uint hd, uint C, uint NE, uint NL, uint NI, bool O_REG>
+inline void attnvec_block_step(device const half4* k4,
+                               device const half4* v4,
+                               threadgroup const float4* sq4,
+                               threadgroup float* ss,
+                               threadgroup float4* so4,
+                               thread float4* o_reg,
+                               thread float& S,
+                               thread float& M,
+                               uint ic, uint lo, uint abs, uint kvl,
+                               uint kvh, uint n_kv, uint cap_rows, float scale,
+                               uint tx, uint ty, ushort tiisg) {
+    constexpr uint hd4 = hd / 4u;
+    // Q*K^T — each (ty, tx) fold: row ic + NE*cc + ty, 8-lane split of the hd dot.
+    {
+        float mqk[C / NE];
+        for (uint cc = 0u; cc < C / NE; cc++) {
+            // clamp tail rows into the cache; their scores are masked below
+            uint rc = min(ic + NE * cc + ty, kvl - 1u);
+            uint rr = attn_kv_row(rc, cap_rows);
+            device const half4* pk = k4 + ((ulong)rr * n_kv + kvh) * hd4;
+            float acc = 0.0f;
+            for (uint ii = 0u; ii < NI; ii++)
+                acc += dot(float4(pk[ii * NL + tx]), sq4[ii * NL + tx]);
+            // fold the 8 tx-lane partials of each row
+            acc += simd_shuffle_down(acc, 4);
+            acc += simd_shuffle_down(acc, 2);
+            acc += simd_shuffle_down(acc, 1);
+            mqk[cc] = simd_shuffle(acc, NL * ty);  // broadcast row sum within the ty group
+        }
+        ss[NE * tx + ty] = mqk[tx];  // lane (tx, ty) stores score of row ic + NE*tx + ty
+    }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+
+    // online softmax — one pass over the whole 32-score block
+    {
+        float s = ss[tiisg] * scale;
+        uint jkv = ic + tiisg;
+        bool valid = (jkv >= lo) && (jkv <= abs);
+        float m = M;
+        M = simd_max(max(M, valid ? s : -MAXFLOAT / 2));
+        float ms = exp(m - M);
+        float vs = valid ? exp(s - M) : 0.0f;
+        S = S * ms + simd_sum(vs);
+        ss[tiisg] = vs;
+        if (ty == 0u) {
+            for (uint ii = 0u; ii < NI; ii++) {
+                if (O_REG) {
+                    o_reg[ii] *= ms;
+                } else {
+                    so4[ii * NL + tx] *= ms;
+                }
+            }
+        }
+    }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+
+    // O += P*V — same (ty, tx) fold as Q*K^T, accumulated into the ty==0 lanes' columns.
+    // Skip V loads when `pw == 0` so a non-finite V under a masked key (window edge or
+    // past-causal row) never contaminates the sum via `0 * non-finite`.
+    {
+        float4 lov[NI];
+        for (uint ii = 0u; ii < NI; ii++) lov[ii] = float4(0.0f);
+        for (uint cc = 0u; cc < C / NE; cc++) {
+            float pw = ss[NE * cc + ty];
+            if (pw != 0.0f) {
+                uint rc = min(ic + NE * cc + ty, kvl - 1u);
+                uint rr = attn_kv_row(rc, cap_rows);
+                device const half4* pv = v4 + ((ulong)rr * n_kv + kvh) * hd4;
+                for (uint ii = 0u; ii < NI; ii++)
+                    lov[ii] += float4(pv[ii * NL + tx]) * pw;
+            }
+        }
+        for (uint ii = 0u; ii < NI; ii++) {
+            lov[ii] += simd_shuffle_down(lov[ii], 16);
+            lov[ii] += simd_shuffle_down(lov[ii], 8);
+        }
+        if (ty == 0u) {
+            for (uint ii = 0u; ii < NI; ii++) {
+                if (O_REG) {
+                    o_reg[ii] += lov[ii];
+                } else {
+                    so4[ii * NL + tx] += lov[ii];
+                }
+            }
+        }
+    }
+}
 
 // ---- Vector flash attention for decode (f16 KV cache, hd 64 or 128, one query row per
 // threadgroup): the llama.cpp `kernel_flash_attn_ext_vec` structure. NSG simdgroups each own
@@ -984,6 +2031,7 @@ kernel attnflash2_c128_t attnflash2_f16kv_t<128, 4, 128>;
 // The body is a plain inline function so the static kernel (baked pos/kv_len from AttnParams)
 // and the DYNAMIC-POS kernel (pos read from the bound positions buffer — the decode-replay
 // contract, where one recorded dispatch is replayed every token) share it exactly.
+
 template<uint hd, uint NSG>
 inline void attnvec_body(device const float* q,
                          device const half*  k,
@@ -1027,69 +2075,9 @@ inline void attnvec_body(device const float* q,
 
     for (uint ic = sgitg * C; ic <= abs; ic += NSG * C) {
         if (ic + C <= lo) continue;   // whole block below the window (uniform per simdgroup)
-
-        // Q*K^T — each (ty, tx) fold: row ic + NE*cc + ty, 8-lane split of the hd dot
-        {
-            float mqk[C / NE];
-            for (uint cc = 0; cc < C / NE; cc++) {
-                // clamp tail rows into the cache; their scores are masked below
-                uint rc = min(ic + NE * cc + ty, kvl - 1u);
-                uint rr = attn_kv_row(rc, p.cap_rows);
-                device const half4* pk = k4 + ((ulong)rr * p.n_kv + kvh) * hd4;
-                float acc = 0.0f;
-                for (uint ii = 0; ii < NI; ii++)
-                    acc += dot(float4(pk[ii * NL + tx]), sq4[ii * NL + tx]);
-                // fold the 8 tx-lane partials of each row
-                acc += simd_shuffle_down(acc, 4);
-                acc += simd_shuffle_down(acc, 2);
-                acc += simd_shuffle_down(acc, 1);
-                mqk[cc] = simd_shuffle(acc, NL * ty);  // broadcast row sum within the ty group
-            }
-            ss[NE * tx + ty] = mqk[tx];  // lane (tx, ty) stores score of row ic + NE*tx + ty
-        }
-        simdgroup_barrier(mem_flags::mem_threadgroup);
-
-        // online softmax — one pass over the whole 32-score block
-        {
-            float s = ss[tiisg] * p.scale;
-            uint jkv = ic + tiisg;
-            bool valid = (jkv >= lo) && (jkv <= abs);
-            float m = M;
-            M = simd_max(max(M, valid ? s : -MAXFLOAT / 2));
-            float ms = exp(m - M);
-            float vs = valid ? exp(s - M) : 0.0f;
-            S = S * ms + simd_sum(vs);
-            ss[tiisg] = vs;
-            if (ty == 0) {
-                for (uint ii = 0; ii < NI; ii++) so4[ii * NL + tx] *= ms;
-            }
-        }
-        simdgroup_barrier(mem_flags::mem_threadgroup);
-
-        // O += P*V — same (ty, tx) fold as Q*K^T, accumulated into the ty==0 lanes' columns.
-        // Skip V loads when `pw == 0` so a non-finite V under a masked key (window edge or
-        // past-causal row) never contaminates the sum via `0 * non-finite`.
-        {
-            float4 lov[NI];
-            for (uint ii = 0; ii < NI; ii++) lov[ii] = float4(0.0f);
-            for (uint cc = 0; cc < C / NE; cc++) {
-                float pw = ss[NE * cc + ty];
-                if (pw != 0.0f) {
-                    uint rc = min(ic + NE * cc + ty, kvl - 1u);
-                    uint rr = attn_kv_row(rc, p.cap_rows);
-                    device const half4* pv = v4 + ((ulong)rr * p.n_kv + kvh) * hd4;
-                    for (uint ii = 0; ii < NI; ii++)
-                        lov[ii] += float4(pv[ii * NL + tx]) * pw;
-                }
-            }
-            for (uint ii = 0; ii < NI; ii++) {
-                lov[ii] += simd_shuffle_down(lov[ii], 16);
-                lov[ii] += simd_shuffle_down(lov[ii], 8);
-            }
-            if (ty == 0) {
-                for (uint ii = 0; ii < NI; ii++) so4[ii * NL + tx] += lov[ii];
-            }
-        }
+        attnvec_block_step<hd, C, NE, NL, NI, false>(
+            k4, v4, sq4, ss, so4, nullptr, S, M,
+            ic, lo, abs, kvl, kvh, p.n_kv, p.cap_rows, p.scale, tx, ty, tiisg);
     }
 
     // publish (S, M) for the merge (scores are dead)
@@ -1164,6 +2152,209 @@ template [[host_name("attnvec_dyn_f16kv_hd128")]] kernel attnvec_dyn_t attnvec_d
 // serial chain 16x vs the plain split kernel; the merge tree just starts one level lower.
 template [[host_name("attnvec_f16kv_hd256")]]     kernel attnvec_t     attnvec_f16kv_t<256, 16>;
 template [[host_name("attnvec_dyn_f16kv_hd256")]] kernel attnvec_dyn_t attnvec_dyn_f16kv_t<256, 16>;
+
+// ---- Multi-threadgroup split-KV decode attention for under-subscribed f16 hd=256 launches.
+// Single-row models with few query heads (e.g. 4 or 8) launch too few threadgroups in
+// `attnvec_f16kv_hd256` to fill Apple Silicon GPUs. Splitting the live 32-key KV blocks across
+// `n_splits` threadgroups per head raises occupancy while keeping `o_reg` in registers inside the
+// KV loop (writing `so_m` only once at the end for the NSG merge). Empty splits write `(-inf, 0)`
+// to `partial_ml` and skip `partial_o`; `attnvec_split_reduce_f32` merges the non-empty splits.
+struct AttnVecSplitParams {
+    uint rows;
+    uint kv_len;
+    uint n_head;
+    uint n_kv;
+    uint head_dim;
+    float scale;
+    uint window;
+    uint pos;
+    uint cap_rows;
+    uint n_splits;
+};
+
+template<uint hd, uint NSG>
+inline void attnvec_split_body(device const float* q,
+                               device const half*  k,
+                               device const half*  v,
+                               device float*       partial_o,
+                               device float*       partial_ml,
+                               constant AttnVecSplitParams& p,
+                               uint abs, uint kvl,
+                               threadgroup float* sq,
+                               threadgroup float* ssc,
+                               threadgroup float* so_m,
+                               uint3  tgpig,
+                               ushort sgitg,
+                               ushort tiisg) {
+    constexpr uint C = 32u, NE = 4u, NL = 32u / NE;
+    constexpr uint hd4 = hd / 4u;
+    constexpr uint NI = hd4 / NL;
+
+    uint split = tgpig.x % p.n_splits;
+    uint h     = tgpig.x / p.n_splits;
+    uint kvh   = h / (p.n_head / p.n_kv);
+    uint lo    = (p.window > 0u && abs + 1u > p.window) ? (abs + 1u - p.window) : 0u;
+    uint first_blk  = lo / C;
+    uint last_blk   = abs / C;
+    uint total_blks = last_blk - first_blk + 1u;
+    uint b0 = first_blk + (uint)(((ulong)total_blks * split) / p.n_splits);
+    uint b1 = first_blk + (uint)(((ulong)total_blks * (split + 1u)) / p.n_splits);
+    if (b0 >= b1) {
+        if (sgitg == 0u && tiisg == 0u) {
+            ulong ml_idx = ((ulong)split * p.n_head + h) * 2u;
+            partial_ml[ml_idx + 0u] = -INFINITY;
+            partial_ml[ml_idx + 1u] = 0.0f;
+        }
+        return;
+    }
+
+    uint tx = tiisg % NL, ty = tiisg / NL;
+    {
+        device const float4* q4 = (device const float4*)(q + (ulong)h * hd);
+        threadgroup float4* sq4 = (threadgroup float4*)sq;
+        for (uint i = sgitg * 32u + tiisg; i < hd4; i += NSG * 32u) sq4[i] = q4[i];
+    }
+    threadgroup float* ss = ssc + sgitg * C;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    // Seed M = -MAXFLOAT / 2 (see attnvec_block_step) so all-masked blocks and per-simdgroup merges keep M finite.
+    float S = 0.0f, M = -MAXFLOAT / 2;
+    float4 o_reg[NI];
+    for (uint ii = 0u; ii < NI; ii++) o_reg[ii] = float4(0.0f);
+
+    device const half4* k4 = (device const half4*)k;
+    device const half4* v4 = (device const half4*)v;
+    threadgroup const float4* sq4 = (threadgroup const float4*)sq;
+    uint ic_end = b1 * C;
+
+    for (uint ic = (b0 + sgitg) * C; ic < ic_end; ic += NSG * C) {
+        attnvec_block_step<hd, C, NE, NL, NI, true>(
+            k4, v4, sq4, ss, nullptr, o_reg, S, M,
+            ic, lo, abs, kvl, kvh, p.n_kv, p.cap_rows, p.scale, tx, ty, tiisg);
+    }
+
+    if (tiisg == 0u) { ss[0] = S; ss[1] = M; }
+    if (ty == 0u) {
+        threadgroup float4* so4 = (threadgroup float4*)so_m + sgitg * hd4;
+        for (uint ii = 0u; ii < NI; ii++) so4[ii * NL + tx] = o_reg[ii];
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+
+    if (sgitg == 0u) {
+        float gm = -INFINITY;
+        for (uint sg = 0u; sg < NSG; sg++) {
+            float ls = ssc[sg * C + 0u];
+            float ms = ssc[sg * C + 1u];
+            if (ls != 0.0f) gm = max(gm, ms);
+        }
+        float gl = 0.0f;
+        float w[NSG];
+        for (uint sg = 0u; sg < NSG; sg++) {
+            float ls = ssc[sg * C + 0u];
+            float ms = ssc[sg * C + 1u];
+            w[sg] = (ls != 0.0f && gm > -INFINITY) ? exp(ms - gm) : 0.0f;
+            gl += ls * w[sg];
+        }
+        device float4* out4 = (device float4*)(partial_o + ((ulong)split * p.n_head + h) * hd);
+        for (uint i = tiisg; i < hd4; i += 32u) {
+            float4 acc = float4(0.0f);
+            for (uint sg = 0u; sg < NSG; sg++) {
+                float ws = w[sg];
+                if (ws != 0.0f) acc += ((threadgroup float4*)so_m)[sg * hd4 + i] * ws;
+            }
+            out4[i] = acc;
+        }
+        if (tiisg == 0u) {
+            ulong ml_idx = ((ulong)split * p.n_head + h) * 2u;
+            partial_ml[ml_idx + 0u] = (gl == 0.0f) ? -INFINITY : gm;
+            partial_ml[ml_idx + 1u] = gl;
+        }
+    }
+}
+
+template<uint hd, uint NSG>
+kernel void attnvec_split_f16kv_t(device const float* q          [[buffer(0)]],
+                                  device const half*  k          [[buffer(1)]],
+                                  device const half*  v          [[buffer(2)]],
+                                  device float*       partial_o  [[buffer(3)]],
+                                  device float*       partial_ml [[buffer(4)]],
+                                  constant AttnVecSplitParams& p [[buffer(5)]],
+                                  uint3  tgpig [[threadgroup_position_in_grid]],
+                                  ushort sgitg [[simdgroup_index_in_threadgroup]],
+                                  ushort tiisg [[thread_index_in_simdgroup]]) {
+    threadgroup float sq[hd];
+    threadgroup float ssc[NSG * 32u];
+    threadgroup float so_m[NSG * hd];
+    uint abs = p.pos;
+    attnvec_split_body<hd, NSG>(
+        q, k, v, partial_o, partial_ml, p, abs, p.kv_len, sq, ssc, so_m, tgpig, sgitg, tiisg);
+}
+
+template<uint hd, uint NSG>
+kernel void attnvec_dyn_split_f16kv_t(device const float* q          [[buffer(0)]],
+                                      device const half*  k          [[buffer(1)]],
+                                      device const half*  v          [[buffer(2)]],
+                                      device float*       partial_o  [[buffer(3)]],
+                                      device float*       partial_ml [[buffer(4)]],
+                                      device const int*   posb       [[buffer(5)]],
+                                      constant AttnVecSplitParams& p [[buffer(6)]],
+                                      uint3  tgpig [[threadgroup_position_in_grid]],
+                                      ushort sgitg [[simdgroup_index_in_threadgroup]],
+                                      ushort tiisg [[thread_index_in_simdgroup]]) {
+    threadgroup float sq[hd];
+    threadgroup float ssc[NSG * 32u];
+    threadgroup float so_m[NSG * hd];
+    uint abs = (uint)posb[0];
+    attnvec_split_body<hd, NSG>(
+        q, k, v, partial_o, partial_ml, p, abs, abs + 1u, sq, ssc, so_m, tgpig, sgitg, tiisg);
+}
+
+typedef decltype(attnvec_split_f16kv_t<256, 8>) attnvec_split_t;
+typedef decltype(attnvec_dyn_split_f16kv_t<256, 8>) attnvec_dyn_split_t;
+template [[host_name("attnvec_split_f16kv_hd256")]]     kernel attnvec_split_t     attnvec_split_f16kv_t<256, 8>;
+template [[host_name("attnvec_dyn_split_f16kv_hd256")]] kernel attnvec_dyn_split_t attnvec_dyn_split_f16kv_t<256, 8>;
+
+// Reduction pass for `attnvec_split_*` (one simdgroup per head, `n_splits <= 32`).
+kernel void attnvec_split_reduce_f32(device const float* partial_o  [[buffer(0)]],
+                                     device const float* partial_ml [[buffer(1)]],
+                                     device float*       dst        [[buffer(2)]],
+                                     constant AttnVecSplitParams& p [[buffer(3)]],
+                                     uint3 tgpig [[threadgroup_position_in_grid]],
+                                     uint  lane  [[thread_index_in_simdgroup]]) {
+    uint h = tgpig.x;
+    if (h >= p.n_head) return;
+    float lm = -INFINITY;
+    if (lane < p.n_splits) {
+        ulong ml_idx = ((ulong)lane * p.n_head + h) * 2u;
+        if (partial_ml[ml_idx + 1u] != 0.0f) lm = partial_ml[ml_idx + 0u];
+    }
+    float gm = simd_max(lm);
+    threadgroup float tg_w[32];
+    float ll = 0.0f;
+    if (lane < p.n_splits) {
+        ulong ml_idx = ((ulong)lane * p.n_head + h) * 2u;
+        float ms = partial_ml[ml_idx + 0u];
+        float ls = partial_ml[ml_idx + 1u];
+        float ws = (ls != 0.0f && gm > -INFINITY) ? exp(ms - gm) : 0.0f;
+        tg_w[lane] = ws;
+        ll = ls * ws;
+    }
+    float gl = simd_sum(ll);
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    float inv_gl = (gl == 0.0f) ? 0.0f : (1.0f / gl);
+    uint hd4 = p.head_dim / 4u;
+    device float4* out4 = (device float4*)(dst + (ulong)h * p.head_dim);
+    for (uint i = lane; i < hd4; i += 32u) {
+        float4 acc = float4(0.0f);
+        for (uint sp = 0u; sp < p.n_splits; sp++) {
+            float ws = tg_w[sp];
+            if (ws != 0.0f) {
+                acc += ((device const float4*)(partial_o + ((ulong)sp * p.n_head + h) * p.head_dim))[i] * ws;
+            }
+        }
+        out4[i] = acc * inv_gl;
+    }
+}
 
 // ---- MLA attention (DeepSeek V2/V3 absorbed form). One thread per (token, head): load the head's
 // q, absorb q_nope via wk_b[h]^T, rope q_pe internally, two-pass SDPA over the f16 KV cache, then

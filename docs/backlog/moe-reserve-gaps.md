@@ -22,24 +22,12 @@ instead of a fixed 2 GiB.
   own comment names, the bucket arrays (`bucket_rows`, `bucket_wts`, `inv_pos`,
   ids, weights) and the expert GEMM's row padding. A few percent of the term,
   inside `ACT_RESERVE_PAD`.
-- **`moe_expert_budget`'s `None` arm** tests the resident weights, the upload
-  staging past the reserve, the post-KV reserve and the cache without the
-  activation reserve, so a session those fit and the reserve does not gets a
-  budget of 0 and pages at the floor slot count instead of the clear error.
 - **The binder's pin path has no unit test.** `moe_resident_rung` is tested on
   its own; the pin and the re-read through it live in the Vulkan MoE binder,
   which needs a device, and the MX550 runs fit at the first rung.
 - **A paged session stays at the session's chunk.** When no rung keeps the
   experts resident, a shorter chunk would still leave the pager more room, the
   trade the dense streaming sweep's pick makes. Not tried.
-- **The re-clamp of a streamed session does not charge its layer-major stream.**
-  Unverified, read in code. The post-load re-clamp also runs for a session that
-  streams its dense layers (`be.dense_paged()`), where layer-major prefill is
-  the default and the streaming budget held room for its residual stream. The
-  re-clamp's walk charges that stream only when it is forced
-  (`forced_layer_major_bytes`), so the cache could take its room. That is rare,
-  since the re-clamp only shrinks, but it could bite with an explicit `--ctx`.
-  Older than this change.
 - **Not re-run on hardware:** Llama 4 Scout's pager placement on a 24 GB card,
   and ERNIE-4.5-21B-A3B Q4_K_M at a 32K context on the RX 9060 XT (16 GB), which
   paged every expert layer before the change; the Linux session was asked to

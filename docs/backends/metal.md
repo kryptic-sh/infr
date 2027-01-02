@@ -8,40 +8,34 @@ serve, native-read KV, MTP, and the replay-tape correctness fix all landed).
 profiling-first; this doc records the architecture that emerged and the measured
 reasoning behind it.
 
-## Numbers (M3 Pro 18-core, `infr compare --sweep --dev MTL0`, same GGUFs)
+The crate reaches Metal through `objc2`, `objc2-metal` and `objc2-foundation`,
+without default features: the root `Cargo.toml` names only the protocols and
+classes it imports. It is compute-only, so it needs neither `objc2-quartz-core`
+nor `block2`.
 
-**Provenance.** The table was recorded in commit `e95d74b9` (2026-07-04) from an
-M3 Pro measured at the time; `4dce39ba` (2026-07-05) only realigned it, and was
-written blind on Linux. Nothing here has been re-measured, and many changes have
-landed since: read the ratios as a July snapshot, not as current. Fresh numbers
-are owed by [`metal-perf-sweep`](../backlog/metal-perf-sweep.md).
+## Numbers
 
-| model                 | pp512 | tg128 | tg64@d4096 |
-| --------------------- | ----- | ----- | ---------- |
-| Qwen3-0.6B Q4_K_M     | 0.88× | 1.00× | **1.02×**  |
-| Qwen3-4B Q4_K_M       | 0.92× | 1.00× | 0.97×      |
-| Qwen3-8B Q4_K_M       | 0.88× | 0.99× | 0.98×      |
-| Qwen3-0.6B Q8_0       | 0.85× | 0.97× | 0.98×      |
-| Qwen3-MoE-2.4B Q4_K_M | 0.87× | 0.97× | 0.97×      |
-| gemma3-1b Q4_K_M      | 0.82× | 0.95× | 0.95×      |
-| TinyLlama-1.1B Q4_0   | 0.86× | 1.00× | 0.97×      |
-| Qwen3.5-4B Q4_K_M     | 0.80× | 0.96× | 0.97×      |
-| Qwen2.5-0.5B Q4_K_M   | 0.82× | 0.95× | 0.99×      |
-| Qwen3-4B IQ4_XS       | 0.89× | 0.89× | 0.87×      |
+Current per-cell figures on the Apple M3 Pro (18 GB unified, Metal 4) are in the
+device page,
+[`perf/devices/apple-m3-pro-metal.md`](../perf/devices/apple-m3-pro-metal.md):
+the 2026-12-30 `infr compare --standard` sweep of six model files against
+llama.cpp (`7b923e60a`).
+
+The notes below are from the July 2026 sweep (`e95d74b9`, 2026-07-04; ratios
+`infr / llama.cpp`, >1 = infr ahead; recorded then, not re-measured here):
 
 The SHORT TURN shape (a tiny suffix prefill on a warm session — multi-turn serve
 TTFT) is healthy too: pp4@d4096 = 0.89× (0.6B) and 1.45× (4B, ahead) — the
 m=2..8 multi-row GEMV and small-m attention routing cover it.
 
-(ratios = infr / llama.cpp; >1 = infr ahead. Sweep-internal rows run a few
-percent hot — a back-to-back sweep heats the chip; only trust a SOLO re-probe
-for a regression call.) **Decode is at parity.** The prefill band decomposes by
-ablation (strip the dequant scale math: −2.4% of GEMM time; strip ALL weight
-loads + decode: −9%) to a tile floor of ~6.9 TFLOPS — ~53% of the f16
-`simdgroup_matrix` peak and about llama.cpp's own effective rate — so what
-remains there is MMA/tile scheduling margin, not an addressable component.
-Decode was weight-stream + launch-latency bound; the levers that closed it are
-recorded below in the order the profiler surfaced them.
+Sweep-internal rows run a few percent hot — a back-to-back sweep heats the chip;
+only trust a SOLO re-probe for a regression call. **Decode is at parity.** The
+prefill band decomposes by ablation (strip the dequant scale math: −2.4% of GEMM
+time; strip ALL weight loads + decode: −9%) to a tile floor of ~6.9 TFLOPS —
+~53% of the f16 `simdgroup_matrix` peak and about llama.cpp's own effective rate
+— so what remains there is MMA/tile scheduling margin, not an addressable
+component. Decode was weight-stream + launch-latency bound; the levers that
+closed it are recorded below in the order the profiler surfaced them.
 
 From the naive reference implementation: decode ~44×, prefill ~250×+. Model load
 is ~10× faster than the repack era and resident weight memory is the raw mmap
@@ -89,22 +83,26 @@ single-generation lifetime:
   that is a multiple of 16 and the cooperative ones a multiple of 32; other
   widths go to a kernel that accepts them.
 
-## Quantized Linear kernels: one decoder, three shapes
+## Quantized Linear kernels: one decoder, multiple shapes
 
 Per-format `DEC16_*` macros decode the 16-element block with global index `bi`
-into `wk[16]`; three kernel shapes instantiate each format:
+into `wk[16]`; the following kernel shapes instantiate each format:
 
-| shape                             | route                                                                  | precision                                |
-| --------------------------------- | ---------------------------------------------------------------------- | ---------------------------------------- |
-| `linear_*` GEMV                   | m == 1 (decode)                                                        | exact f32 (bit-for-bit dequant, f32 dot) |
-| `linear_*_ks` k-split GEMV        | m == 1, row groups ≤ 4096 AND k deep enough to feed 4 simdgroups twice | exact f32, reassociated                  |
-| `linear_*_rt` row-tiled           | 1 < m < 16, or out_f % 16 ≠ 0                                          | exact f32                                |
-| `linear_*_cmm` cooperative GEMM   | m ≥ 16 && out_f % 64 == 0                                              | f16 operands, f32 accumulate             |
-| `linear_*_hmm` per-simdgroup GEMM | m ≥ 16 && out_f % 16 == 0 (fallback)                                   | f16 operands, f32 accumulate             |
+| shape                             | route                                                                                   | precision                                |
+| --------------------------------- | --------------------------------------------------------------------------------------- | ---------------------------------------- |
+| `linear_*` GEMV                   | m == 1 (decode)                                                                         | exact f32 (bit-for-bit dequant, f32 dot) |
+| `linear_*_ks` k-split GEMV        | m == 1, row groups ≤ 4096 AND k deep enough to feed 4 simdgroups twice                  | exact f32, reassociated                  |
+| `linear_*_smm_rt1` / `_smm_rt2`   | 4 ≤ m ≤ 16 (rt1: 4–8, rt2: 9–16), in_f % 64 == 0, out_f ≤ 65535 (`kernels.metal.smm`)   | exact f32 (register-tiled 8x8 MMA)       |
+| `linear_*_rt` row-tiled           | 1 < m < 16, or out_f % 16 ≠ 0 (when SMM is off or inapplicable, and 4-row exceptions)   | exact f32                                |
+| `linear_*_cmm_ks` split-K GEMM    | 17 ≤ m ≤ 64 (or m ≥ 2 if SMM/`_mrv` skip it), out_f % 64 == 0, in_f ≥ 256, underfilled  | f16 operands, f32 accumulate, f32 reduce |
+| `linear_*_cmm` cooperative GEMM   | m > 64 (or m ≥ 2 if SMM/`_mrv` skip it & `quant_cmm_ksplit` is `None`), out_f % 64 == 0 | f16 operands, f32 accumulate             |
+| `linear_*_hmm` per-simdgroup GEMM | m > 16 (or m ≥ 16 when SMM is off/inapplicable) && out_f % 16 == 0 (fallback)           | f16 operands, f32 accumulate             |
 
 The cooperative GEMM is the mul_mm shape (ported from llama.cpp and adapted to
 the DEC16 decoders): a 64-output × 32-token tile per 128-thread threadgroup,
-NK=32. The load-bearing piece is the **threadgroup-memory layout**: staged
+NK=32 (for `m <= 512`, `ntm <= 16`, token tiles vary fastest, measured faster;
+above that, weight tiles vary fastest because token-first was slower at
+`m = 1024`). The load-bearing piece is the **threadgroup-memory layout**: staged
 operands are contiguous 8×8 half tiles (weights written pre-transposed), so
 every `simdgroup_load` is stride-8 and conflict-free — tile size, barrier count,
 and decode width were each probed separately and none of them was the gap. Two
@@ -112,11 +110,15 @@ more mul_mm details each measured real wins later: the device reads + dequant
 issue BEFORE the barrier that drains the previous iteration's MMA (latency-hides
 behind compute, +5% 4B pp2048), and the DEC16 decoders use the reference
 dequantize shapes — in-place high nibble with the /16 folded into the scale
-(Q4_K), uint32-lane ql/qh combines (Q6_K) — bit-identical values, ~+4% more.
-Each thread dequantizes exactly one 16-block per K-step (128 threads = the whole
-weight tile) and x is cast f32→f16 inline during staging. Each simdgroup owns a
-32×16 quadrant as 8 f32 accumulators; partial token tiles stage through
-threadgroup memory with a row-guarded copy-out so every tile takes the MMA path.
+(Q4_K), uint32-lane ql/qh combines (Q6_K), and branch-free FMA decode for
+Q5_0/Q5_1/Q4_0/Q4_1 (avoiding `bi & 1u` simdgroup divergence under
+`il0 = tid & 1u` and fusing the `-16`/`-8` offset) — bit-identical values for
+Q4_K/Q6_K and exact values for Q5_0/Q4_0 (only the sign of zero can differ),
+~+4% more on Q4_K/Q6_K. Each thread dequantizes exactly one 16-block per K-step
+(128 threads = the whole weight tile) and x is cast f32→f16 inline during
+staging. Each simdgroup owns a 32×16 quadrant as 8 f32 accumulators; partial
+token tiles stage through threadgroup memory with a row-guarded copy-out so
+every tile takes the MMA path.
 
 Precision policy: **decode is algebraically identical to `dequant_block`, FP
 reassociation only** (the mul_mv-shape GEMV reconstructs the exact dequant
@@ -126,12 +128,55 @@ llama.cpp trade); its parity tests compare against a reference that rounds
 operands identically, keeping the tolerance at 1e-3 instead of testing nothing
 with a loosened bound.
 
+For half-cast quantized prefill GEMMs (`linear_*_cmm` / `linear_*_cmm_ks`),
+`rmsnorm_srow_f32` and 256-lane `gatedactfused_srow_f32` (falling back to
+`gatedactfused_f32` when the pipeline cap is below 256) emit tag-27 `srow`
+directly outside tape recording when `next_linear_reads_srow` confirms the next
+op is a `Linear` that consumes `dst` on the `cmm` route. `Resident::srow_cache`
+reuses `(src, m, k)` across consecutive same-input projections until a write to
+`src` or `srow` or `flush` clears it.
+
 ## Attention routing
 
 All scalar variants share `AttnParams` and an online-softmax core; routing is by
 launch shape because the scalar kernels are latency-bound on their serial
 O(kv_len) chain:
 
+- **`attnflash2_gqa_f16kv` (hd 64/128/256) + `attnflash2_gqa_reduce_f32`** —
+  GQA-packed, split-KV, register-resident-`O` cooperative flash attention for
+  small-batch causal `f16` launches (`window == 0`, `rows in 2..=16`,
+  `pos + rows >= 4096`, or `>= 8192` for wide `9..=16`-row `hd <= 128` launches
+  with `rows * n_head >= 128` and narrow `2..=3`-row `hd == 256` launches,
+  `FlashKernel::Coop` read-fit gate). Packs all `gqa = n_head / n_kv` query
+  heads sharing a KV head into an 8-row tile so each KV row is loaded once per
+  tile, assigns each KV simdgroup every `KV_SG`-th 32-key block with `O` in
+  registers (zero `threadgroup_barrier` inside the KV loop), and splits active
+  KV blocks across `n_splits` threadgroups (up to `ATTN_GQA_MAX_SPLITS = 32`,
+  targeting 144 threadgroups at `hd <= 128` and 72 at `hd == 256`, tuned on M3
+  Pro; `CSPLIT = 1` for `hd 64`, `CSPLIT = 2` for `hd 128/256`). When
+  `n_splits == 1`, writes `dst` directly without launching
+  `attnflash2_gqa_reduce_f32`; without the reduce pipeline, runs unsplit. When
+  the GQA pipeline does not fit, routing falls back to the standard cooperative
+  / vector / split chain below. Sliding-window layers (`window > 0`) stay on the
+  existing chain because the GQA kernel implements causal masking only (no
+  window mask). For `rows == 4`, `nh >= 16`, `hd == 128`, and `kv_len >= 64`,
+  `attnflash2_c128_f16kv_hd128` handles launches below 4,096 keys,
+  sliding-window launches on a plain cache (a wrapped ring needs
+  `rows * n_head >= 256`), or when the GQA pipeline is unavailable; other shapes
+  fall through to the cooperative / vector / split chain below. On Apple M3 Pro
+  (isolated warm archives, `A-B-B-A`, `r=3`), post-#235 small-batch prefill
+  gains against `03b749d07` reach `2.042×` on `Qwen3.5-0.8B-Q4_K_M`
+  (`pp8@d32768`: `286.61 -> 585.27 t/s`), `1.777×` on `Qwen3-1.7B-Q4_K_M`
+  (`pp4@d32768`: `56.05 -> 99.62 t/s`; `pp4@d16384`: `98.34 -> 153.68 t/s`,
+  `1.563×`), `1.598×` on `Llama-3.2-1B-Q8_0` (`pp4@d32768`:
+  `134.37 -> 214.68 t/s`), and `1.389×` on `gemma-3-1b-it-Q4_K_M`
+  (`pp16@d16384`: `842.44 -> 1169.99 t/s`). Against `90e833b5e`,
+  `Qwen3-1.7B-Q4_K_M` gained `1.307×` (`pp8@d8192`: `307.19 -> 401.62 t/s`) and
+  `1.211×` (`pp4@d4096`: `228.32 -> 276.57 t/s`), `Llama-3.2-1B-Q8_0` gained
+  `1.082×` (`pp16@d8192`: `925.31 -> 1001.57 t/s`), and `gemma-3-1b-it-Q4_K_M`
+  gained `1.043×` (`pp16@d4096`: `1242.13 -> 1295.20 t/s`).
+  `pp512@d16384/d32768` does not reach these kernels at 512 rows and stayed flat
+  (`0.997×–1.003×` before #235).
 - **`attnflash2_f16kv` (hd 64/128/256)** — the llama.cpp `kernel_flash_attn_ext`
   structure for wide launches: NSG=4 simdgroups cooperate on ONE (8-query tile,
   head) threadgroup over C=64 KV positions per iteration, each phase split along
@@ -143,14 +188,32 @@ O(kv_len) chain:
   mask's edges only (`flash_pv`). A check per 8-key piece in every block took
   35% of `pp512@d16k` (449 -> 696 t/s), 38% of `pp512@d32k` (233 -> 374 t/s),
   49% of `pp4@d4k` (130 -> 256 t/s), and 59% of `pp4@d16k` (39 -> 96 t/s) on
-  Qwen3-0.6B Q4_K_M (Apple M3 Pro, macOS 26.7.1, 2026-12-27). The zeroing needs
-  a 512 B scratch, so 8.5 KB of threadgroup memory a group instead of 8 KB at hd
-  128, and 10.5 instead of 10 KB in the 4-row build. Against a kernel with
-  neither scratch nor mask that costs nothing measurable there: `pp512@d16k`
-  696.4 against 698.1 t/s, `pp4@d16k` 95.8 against 95.7. Templated over
-  compile-time head_dim (hd 64/128/256 instantiations — the fully-unrolled loops
-  were worth +38% alone; hd=256 is gemma, whose absence was a 3× prefill
-  crater); NSG=8 benched slower.
+  Qwen3-0.6B Q4_K_M (Apple M3 Pro, macOS 26.7.1, 2026-12-27). Against an earlier
+  kernel with neither scratch nor mask that cost nothing measurable there:
+  `pp512@d16k` 696.4 against 698.1 t/s, `pp4@d16k` 95.8 against 95.7. Templated
+  over compile-time head_dim (hd 64/128/256 instantiations — the fully-unrolled
+  loops were worth +38% alone; hd=256 is gemma, whose absence was a 3× prefill
+  crater); NSG=8 benched slower. Both `attnflash2_body` and
+  `attnflash2_body_rego` run softmax in base-2 log space (`exp2`, scaling
+  `scale`, ALiBi slopes, and sinks by log2(e)), store `2^15`-scaled `half`
+  probabilities (max `32768 < 65504`, full normal precision down to `2^-29`,
+  cutoff `2^-40`; cancelled by `1 / S`) in a disjoint `sp` buffer for
+  `half`×`half`->`f32` `simdgroup_matrix` P·V, pair QK^T score fragments so Q
+  loads once per pair, and use two threadgroup barriers per KV step (with one
+  post-loop barrier in `attnflash2_body` before the row-split O/S epilogue). At
+  `hd=64`, `attnflash2_f16kv_hd64` runs `attnflash2_f16kv_rego_t`, keeping both
+  its two O fragments and its `q_reg[hd/8]` half Q fragments resident in
+  registers across the KV loop (4.1 KiB shared memory). Wider shapes (`hd=128`,
+  `hd=256`, `C=128`, and `attnflash2_canvas_f16kv_hd256`) keep O staged in
+  threadgroup `so` (9, 15, 12, and 15 KiB shared memory respectively) because
+  holding 4–8 O fragments live across QK^T and softmax hits
+  register-pressure/occupancy cliffs on M3 Pro. On wrapped sliding-window ring
+  caches (wide launches with `rows * n_head >= 256`) whose row capacity is a
+  multiple of the kernel's KV block (`C=64`, or `C=128` for
+  `attnflash2_c128_f16kv_hd128`) and at least the call's live key span
+  (`policy::flash_coop_ring_fits`), each block maps contiguously into the ring
+  at `ic % cap_rows` with logical positions retained for bounds, masks, the
+  interior check, and `nkeys`.
 - **`attnflash_f16kv`** — the single-simdgroup flash kernel, kept for hd % 8 ==
   0 shapes outside the hd 64/128 instantiations: one simdgroup per (8-query
   tile, head), K^T/V 8×8 fragments direct from the f16 cache, scalar masked
@@ -159,15 +222,27 @@ O(kv_len) chain:
   threadgroup tiles); zero staging is what makes these win. Tail blocks read
   rows past the causal limit and mask them, so a flash kernel runs only when the
   bound buffers hold every row it reads (`policy::flash_kv_reads_fit`).
-- **`attnvec_f16kv` (hd 64/128)** — the llama.cpp `kernel_flash_attn_ext_vec`
-  structure for long-context decode (kv_len ≥ 128; hd 64/128 at NSG=32, hd=256
-  at NSG=16 — its per-simdgroup O partials are NSG·hd·4 B and 32 simdgroups
-  would blow the threadgroup budget): NSG simdgroups per (query, head), each
-  owning interleaved 32-position KV blocks with a private online softmax — 4 KV
-  rows × 8-lane dots per pass, shuffle-tree reduce, ONE simd_max/simd_sum per
-  block (the split kernels below run that chain once per position and are
-  latency-bound on it) — merged once at the end by a log2 tree. Q stays f32
-  (parity 1e-4); tail rows clamp into the cache and mask in the softmax.
+- **`attnvec_f16kv` (hd 64/128/256)** — the llama.cpp
+  `kernel_flash_attn_ext_vec` structure for long-context decode (kv_len ≥ 128;
+  hd 64/128 at NSG=32, hd=256 at NSG=16 — its per-simdgroup O partials are
+  NSG·hd·4 B and 32 simdgroups would blow the threadgroup budget): NSG
+  simdgroups per (query, head), each owning interleaved 32-position KV blocks
+  with a private online softmax — 4 KV rows × 8-lane dots per pass, shuffle-tree
+  reduce, ONE simd_max/simd_sum per block (`attnsplit32_*` / `attnsplit_*` run
+  that chain once per position and are latency-bound on it) — merged once at the
+  end by a log2 tree. Q stays f32 (parity 1e-4); tail rows clamp into the cache
+  and mask in the softmax.
+- **`attnvec_split_f16kv_hd256` / `attnvec_dyn_split_f16kv_hd256` +
+  `attnvec_split_reduce_f32`** — multi-threadgroup split-KV decode for
+  under-subscribed single-row `f16` `head_dim = 256` launches
+  (`1 <= n_head <= 8`) with full causal context or a long sliding window
+  (`window >= 2048`, `policy::decode_split_splits`). Splits the live 32-key KV
+  blocks across `n_splits = (32 / n_head).clamp(2, 32)` threadgroups per head
+  (`NSG = 8`, 256 threads/TG), keeps `O` in registers inside the KV loop, skips
+  masked `pw == 0` V loads, and writes `(-inf, 0)` on empty splits so the
+  one-simdgroup reduction kernel never reads uninitialized `partial_o`. Shorter
+  sliding windows (`0 < window < 2048`) and wider head counts (`n_head >= 9`)
+  stay on `attnvec_f16kv_*`.
 - **`attnsplit32_*` / `attnsplit_*`** — narrow launches and long contexts on
   head sizes without a vec instantiation: NSG (32 or 8) simdgroups per (query,
   head), each owning a strided KV slice with a private online softmax, merged in
@@ -231,9 +306,9 @@ between the CPU reference and every `writekv_*` kernel.
 arithmetic differences can explain**, to about a factor of 2; a smaller error of
 its own is not ruled out. Measured on one Apple M3 Pro (macOS 26.7.1) and not
 gated: the tolerance table has no Metal rows
-([metal-parity-through-ci](../plan/metal-parity-through-ci.md) S2, S8). Mean KL
-in nats from the reference with the same cache, prefill / 32 decode steps,
-without the first two positions:
+([metal-parity-through-ci](../plan/metal-parity-through-ci.md)). Mean KL in nats
+from the reference with the same cache, prefill / 32 decode steps, without the
+first two positions:
 
 | Model (Q4_K_M) | Prompt tokens | Metal, f16 cache | Metal, `q8_0` cache | Reference, `q8_0`, nudged | What `q8_0` costs the reference |
 | -------------- | ------------- | ---------------- | ------------------- | ------------------------- | ------------------------------- |
@@ -299,8 +374,9 @@ serializing dim/32 dependent loads (~20 µs) with nothing else resident at
 rows==1. The same disease showed in three more places, each fixed the same way:
 
 - `rmsnorm_wide_f32` / `qknormrope_wide_f32`: 8 simdgroups per row (per head for
-  rope), partials folded through threadgroup memory, routed at rows ≤ 4. Fleet
-  decode +8-19%.
+  rope), partials folded through threadgroup memory; `rmsnorm_wide_f32` /
+  `rmsnorm_vec4_f32` stay active up to 32 rows for `dim >= 1152`, while
+  `qknormrope_wide_f32` stays at rows ≤ 4. Fleet decode +8-19%.
 - `rope_f32` ran ONE THREAD per (row, head) — serial pairs, trig included, plus
   a whole-head copy (19% of TinyLlama decode). Now one thread per rotation pair.
 - The k-split GEMVs above (4 simdgroups per row group) — small/mid GEMVs
@@ -333,16 +409,21 @@ intermittently zero/garbage, suspect the tape fingerprint FIRST.
 
 ## Linear attention (DeltaNet / Qwen3-Next)
 
-`deltanet_f32_k{1,2,4,8}`: one SIMDGROUP per (value-dim, head) — 32 lanes split
-the k-dim with KPL = kd/32 state entries per lane held in REGISTERS across the
-whole chunk, so the token recurrence needs only `simd_sum`s (no threadgroup
-memory or barriers; the llama.cpp `kernel_gated_delta_net` parallelization). KPL
-is a compile-time template parameter because MSL cannot register-promote
+`deltanet_f32_k{1,2,4,8}` (plus `_gates_` and `_prepared_`): one SIMDGROUP owns
+4 adjacent value columns (`float4`) across all `kd` keys — 32 lanes split the
+k-dim with `KPL = kd/32` entries per lane held in REGISTERS across the whole
+chunk, indexed `j*32 + lane` so `q`/`k` reads are 128-byte coalesced and shared
+across the 4 columns (`deltanet_norm_k{1,2,4,8}` uses the same coalesced
+indexing). Four simdgroups (16 columns) share a threadgroup
+(`nv * vd.div_ceil(16)` threadgroups, with `if (d >= p.vd) return;` for
+`vd % 16 != 0`). No threadgroup memory or barriers are needed. KPL is a
+compile-time template parameter because MSL cannot register-promote
 runtime-indexed arrays — the runtime-bound version silently spilled the
 "register-resident" state to thread-private memory and ran 1.7× SLOWER than its
-predecessor; fixed-KPL unrolled is 1.6× faster (qwen35 prefill 0.73× → 0.80×;
-the residual is the Linear band). State updates the bound buffer in place;
-`conv1d_silu_f32` runs one thread per channel with the ring state in registers.
+predecessor; on the earlier one-column shape, fixed-KPL unrolled was 1.6× faster
+(qwen35 prefill 0.73× → 0.80×; the residual is the Linear band). State updates
+the bound buffer in place; `conv1d_silu_f32` runs one thread per channel with
+the ring state in registers.
 
 ## Speculative decoding (`--draft` / `--spec-ngram`)
 
@@ -482,15 +563,19 @@ tokens without walking ops, only ever attributes the RECORDED token (a replay
 under `flush` logs a Metal-specific notice once, counts the replayed forwards in
 the exit report, and is disabled by `INFR_SEAM_REPLAY=0`; the Metal GPU test is
 written and awaits macOS CI). `--set prof.metal_device_time=counters` is the
-honest mode: `MTLCounterSampleBuffer` stage-boundary timestamps, one encoder per
-op inside ONE command buffer — true in-context per-op GPU time, with the tape
-disabled so every token attributes. (Apple silicon samples at stage boundaries
-only, not dispatch boundaries; resolved via `objc2-metal`'s
-`resolveCounterRange`.)
+honest mode: `MTLCounterSampleBuffer` stage-boundary timestamps, one sampled
+encoder per DISPATCH inside ONE command buffer — true in-context per-kernel GPU
+time, with the tape disabled so every token attributes. A row is named for the
+kernel each dispatch ran (`row_scale_f16`, `linear_q4k_cmm`) and its count is
+its dispatch count. (Apple silicon samples at stage boundaries only, not
+dispatch boundaries; resolved via `objc2-metal`'s `resolveCounterRange`.)
 
 ## Tests
 
-`tests/parity/` — the GPU parity tests vs the CPU reference: every op, and for
+`tests/parity/` — the GPU parity tests vs the CPU reference: most ops (the ones
+without a test are in
+[`metal-new-model-parity`](../backlog/metal-new-model-parity.md) and in
+[metal-parity-through-ci](../plan/metal-parity-through-ci.md)), and for
 quantized Linear every (format × kernel shape) pair including partial tiles, the
 small-m split-K regime at real verify shapes, and deep-coupled quant-KV
 attention at kv_len=2048; attention covers
@@ -707,8 +792,9 @@ a new evidence class or new hardware:
   likely M5-only.
 - gemma decode at depth (0.92×): +0.58 ms/token of hd=256 vec attention on the
   global layers — 4% of one cell, measured and parked.
-- The routing gates (k-split thresholds, wide-norm rows ≤ 4) were tuned on an M3
-  Pro; a boot-time micro-sweep would adapt them across M1-M4.
+- The routing gates (k-split thresholds, `qknormrope` wide rows ≤ 4, `rmsnorm`
+  wide rows ≤ 32 at `dim >= 1152`) were tuned on an M3 Pro; a boot-time
+  micro-sweep would adapt them across M1-M4.
 - Spec-verify flat cost (the ~2× acceptance ceiling): all three kernel classes
   measured and excluded (register-hoisted ALU-bound, split-K cooperative
   latency-bound, lockstep a wash) — needs a genuinely new shape.
@@ -720,12 +806,17 @@ a new evidence class or new hardware:
   Metal kernel — the fix is engine-level DeltaNet state checkpointing
   (cross-backend), amplified on Metal only because f16 alpha (0.82) is below the
   Vulkan reference (~0.95). No Metal-side lever; measured and handed back.
-- DiffusionGemma batched MoE (Phase D left this unbuilt, see
-  `docs/models/diffusion-gemma.md`): the fused
-  `ffn_gate_up_exps`/`ffn_down_exps` layout doesn't fit the device MoE kernels'
-  assumed shape, so DG's MoE FFN still runs a per-token host loop on Metal — the
-  biggest remaining DG perf gap, and too large to build blind (needs hardware to
-  iterate against).
+- DiffusionGemma batched MoE runs on the device since S4a: the grouped `cmm_id`
+  kernels (`exec/moe_grouped.rs`) take DG's fused `ffn_gate_up_exps` +
+  `ffn_down_exps.scale`, and the real 26B file ran them on an M3 Max (`#224`).
+  Still unported there: the fused self-conditioning softmax
+  (`Op::SoftmaxLinear`) and the LM-head softcap epilogue
+  ([`metal-s4-fused-softmax-and-softcap`](../backlog/metal-s4-fused-softmax-and-softcap.md)).
+- DiffusionGemma's session start runs on the device: `embed_transpose.metal`
+  builds `sc_embT` from the resident `token_embd` table, and the canvas rows are
+  gathered in the denoise graph. On an M3 Max the weight takes 0.11 s instead of
+  1.1 s with the real 26B
+  ([`models/diffusion-gemma.md`](../models/diffusion-gemma.md#session-start-on-the-device)).
 
 **Declined: multi-GPU on Metal** (tensor, expert or pipeline parallel; recorded
 2026-12-12). Apple Silicon has one GPU per machine, so Vulkan's `tp*.rs`,

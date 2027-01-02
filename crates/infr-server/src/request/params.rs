@@ -375,7 +375,7 @@ fn parse_repeat_last_n(v: Option<&serde_json::Value>) -> Result<Option<usize>, P
 /// backend reports log probabilities, then whether `logit_bias` names ids in its vocabulary. With
 /// no engine (a headless state) they pass, and the request is answered `500` further on.
 pub fn check_against_model(params: &GenParams, entry: &ModelEntry) -> Result<(), ParamError> {
-    let Some(engine) = &entry.engine else {
+    let Some(engine) = entry.resident_engine() else {
         return Ok(());
     };
     if params.logprobs && !engine.supports_logprobs() {

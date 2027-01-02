@@ -187,6 +187,12 @@ impl<const CAPPED: bool> RowDots for Q8_0Rows<CAPPED> {
             "Q8_0Rows: row decoded for another width"
         );
         check_q8(acts, self.in_f);
+        if simd::vnni::<CAPPED>() {
+            // SAFETY: the tier check licenses AVX-512BW and AVX-512 VNNI; `nb` checked the decoded
+            // row and `check_q8` every activation field the dot reads (including `bsums`). The load
+            // widths rest on the assertions on `Q8_0_QK` in `q8_0.rs`.
+            return unsafe { vec_dot_q8_0_dec_vnni(dec, acts, out) };
+        }
         if simd::avx512::<CAPPED>() {
             // SAFETY: the tier check licenses AVX-512BW; `nb` checked the decoded row and
             // `check_q8` every activation field the dot reads. The load widths rest on the
@@ -469,7 +475,7 @@ mod tests {
         };
         check(
             "Q8_0",
-            &[SimdTier::Avx2, SimdTier::Avx512],
+            &[SimdTier::Avx2, SimdTier::Avx512, SimdTier::Avx512Vnni],
             || Q8_0Rows::<true>::new(in_f),
             &w(DType::Q8_0),
             rows,

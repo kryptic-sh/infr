@@ -212,6 +212,15 @@ parameter, `gemv_sg.width` for the dense subgroup GEMV, and the submit
 splitter's starting cap and kill switch live under `submit.initial_dispatches`
 (see [Vulkan kernel tuning](kernel-tuning.md)).
 
+`device.ubatch` is the ceiling, not always the height: a MoE model whose routed
+experts no batched expert GEMM serves — the packed int8 arm off or unavailable
+and the batched fp32 K-quant arm not covering its banks either — runs its
+prefill chunks on the small-m expert path, and the seam holds that model's chunk
+at the height that path was measured at regardless of the requested value. A
+device whose experts take the batched fp32 K-quant arm keeps the chunk it asked
+for, with or without an accelerated int8 dot (see
+[MoE kernels](kernel-tuning/moe.md#expert-routing-path-and-small-batch-threshold)).
+
 **`device.gpu_wait_timeout_ms`** (`INFR_GPU_WAIT_TIMEOUT_MS`, default 120000) is
 the longest the Vulkan backend waits for one piece of submitted GPU work. A wait
 that runs past it, or meets a lost device, is an error naming the submit it
@@ -465,6 +474,7 @@ read the words of every [boolean variable](#boolean-variables):
 | `moe_sm_pool`     | `INFR_MOE_SM_POOL`     | on      | take the small-batch MoE path's router, top-k, gate/up, activation and output scratch buffers from a pool; off, each MoE layer gets fresh zero-filled ones (an A/B correctness oracle)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `gpu_pos`         | `INFR_GPU_POS`         | on      | advance the decode position on the device, so a replay needs no host position read or params upload; off keeps those per replay                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `fuse_add`        | `INFR_FUSE_ADD`        | on      | fold the add after a `Linear` into it (the `linear_add` fusion)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `fuse_softcap`    | `INFR_FUSE_SOFTCAP`    | on      | fold the in-place softcap after a `Linear` into the warp-tile epilogue (`cap · tanh(y / cap)`, the `softcap` fusion)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 | `f8_prepack`      | `INFR_F8_PREPACK`      | off     | experiment: repack the Q8_0 weight to E4M3 on every call for the fp8 cooperative-matrix GEMM, to isolate the in-shader dequantize cost; needs the `gemm_f8cm.enabled` tuning opt-in too. For profiling, not a deployment shape                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `i8_row_scale`    | `INFR_I8_ROW_SCALE`    | off     | experiment: a whole-row activation scale in place of the per-32-block scale in the int8 cooperative-matrix Q8_0 GEMM; needs the `gemm.i8_coopmat_q8` tuning opt-in too                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
 | `bda_chunk_elems` | `INFR_BDA_CHUNK_ELEMS` | `2^32`  | the most elements one device-address unit may cover before a weight is split: in the dense GEMV a weight that reaches the cap is split into output-row chunks (folding any nonzero slice offset such as fused-QKV or quantized DSV4 `wo_a` into each chunk's 64-bit base address), and the embedding gather folds rows into the 64-bit base. At the default caps only the LM head and embedding tables reach them; a lowered cap reaches every dense weight, and the tiled prefill GEMMs then reroute it to the per-row GEMV or refuse it. A smaller cap forces the split, mainly for the parity test. `0` and `1` are refused at config load from every source (environment, file and `--set`), and once a model's shapes are known at load time a cap too small to split any breaching dense weight into 64-row chunks is refused cleanly with an error naming the key and minimum |
@@ -481,26 +491,27 @@ the row-tiled kernel: one simdgroup per 8-row tile and output, reusing the
 weight across the rows, exact f32. The Apple backend cannot be run on Linux, so
 these are validated by macOS CI.
 
-| key             | env                        | what it does                                                                                                                                                                                                      |
-| --------------- | -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `f16_native`    | `INFR_METAL_F16_NATIVE`    | read F16 weights in F16; `f16_cmm` and `f16_rt` need it                                                                                                                                                           |
-| `f32_native`    | `INFR_METAL_F32_NATIVE`    | read F32 weights in F32; `f32_cmm` and `f32_rt` need it                                                                                                                                                           |
-| `bf16_native`   | `INFR_METAL_BF16_NATIVE`   | read BF16 weights in BF16; `bf16_cmm` and `bf16_rt` need it                                                                                                                                                       |
-| `f16_cmm`       | `INFR_METAL_F16_CMM`       | the F16 CMM GEMM, for 8 or more rows and widths that are multiples of 32 (input) and 64 (output)                                                                                                                  |
-| `f32_cmm`       | `INFR_METAL_F32_CMM`       | the F32 CMM GEMM, same shape rule as `f16_cmm`                                                                                                                                                                    |
-| `bf16_cmm`      | `INFR_METAL_BF16_CMM`      | the BF16 CMM GEMM, for 6 or more rows and widths that are multiples of 32 (input) and 64 (output)                                                                                                                 |
-| `f16_rt`        | `INFR_METAL_F16_RT`        | the F16 RT kernel, for 2 to 15 rows and an input width that is a multiple of 16                                                                                                                                   |
-| `f32_rt`        | `INFR_METAL_F32_RT`        | the F32 RT kernel, for 2 to 15 rows and an input width that is a multiple of 16                                                                                                                                   |
-| `bf16_rt`       | `INFR_METAL_BF16_RT`       | the BF16 RT kernel, for 2 or more rows with no upper bound, and an input width that is a multiple of 16                                                                                                           |
-| `q5k_rt`        | `INFR_METAL_Q5K_RT`        | send a Q5_K `Linear` of exactly 4 rows to RT; off, it takes CMM like the other row counts. It applies only while `kquant_native` is on: with that off a Q5_K weight takes the quik kernels and this never matches |
-| `kquant_native` | `INFR_METAL_KQUANT_NATIVE` | read Q5_K, Q2_K and Q3_K blocks raw (Q4_K and Q6_K always do); off, those three go through the factored quik repack for every shape                                                                               |
-| `rmsnorm_vec4`  | `INFR_METAL_RMSNORM_VEC4`  | the vec4 RMSNorm, for up to 4 rows with a dimension of at least 2048 that is a multiple of 4                                                                                                                      |
-| `conv1d_par`    | `INFR_METAL_CONV1D_PAR`    | the parallel conv1d, for at least `max(kernel - 1, 2)` rows; it is part of the `deltanet` arm and needs it on                                                                                                     |
-| `dn_gate_prep`  | `INFR_METAL_DN_GATE_PREP`  | the DeltaNet gate-prep kernel, for 8 or more rows                                                                                                                                                                 |
-| `dn_norm_prep`  | `INFR_METAL_DN_NORM_PREP`  | the DeltaNet norm-prep kernel, for 8 or more rows; it also needs `dn_gate_prep`                                                                                                                                   |
-| `lmhead_mrv`    | `INFR_METAL_LMHEAD_MRV`    | off by default; on, it lifts the 65535 output-width ceiling of the 2 to 8 row Q4_K and Q6_K `_mrv` GEMV, so the LM head takes it too                                                                              |
-| `deltanet`      | `INFR_METAL_DELTANET`      | the on-device `Conv1dSilu`, `ShortConv` and `DeltaNet` arms; `0` turns it off, and a graph with those ops then leaves the decode replay                                                                           |
-| `moe`           | `INFR_METAL_MOE`           | the `MoeFfn` kernel; `0` turns it off, and the graph then leaves the decode replay too                                                                                                                            |
+| key             | env                        | what it does                                                                                                                                                                                                                                                                   |
+| --------------- | -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `f16_native`    | `INFR_METAL_F16_NATIVE`    | read F16 weights in F16; `f16_cmm` and `f16_rt` need it                                                                                                                                                                                                                        |
+| `f32_native`    | `INFR_METAL_F32_NATIVE`    | read F32 weights in F32; `f32_cmm` and `f32_rt` need it                                                                                                                                                                                                                        |
+| `bf16_native`   | `INFR_METAL_BF16_NATIVE`   | read BF16 weights in BF16; `bf16_cmm` and `bf16_rt` need it                                                                                                                                                                                                                    |
+| `f16_cmm`       | `INFR_METAL_F16_CMM`       | the F16 CMM GEMM, for 8 or more rows and widths that are multiples of 32 (input) and 64 (output)                                                                                                                                                                               |
+| `f32_cmm`       | `INFR_METAL_F32_CMM`       | the F32 CMM GEMM, same shape rule as `f16_cmm`                                                                                                                                                                                                                                 |
+| `bf16_cmm`      | `INFR_METAL_BF16_CMM`      | the BF16 CMM GEMM, for 6 or more rows and widths that are multiples of 32 (input) and 64 (output)                                                                                                                                                                              |
+| `f16_rt`        | `INFR_METAL_F16_RT`        | the F16 RT kernel, for 2 to 15 rows and an input width that is a multiple of 16                                                                                                                                                                                                |
+| `f32_rt`        | `INFR_METAL_F32_RT`        | the F32 RT kernel, for 2 to 15 rows and an input width that is a multiple of 16                                                                                                                                                                                                |
+| `bf16_rt`       | `INFR_METAL_BF16_RT`       | the BF16 RT kernel, for 2 or more rows with no upper bound, and an input width that is a multiple of 16                                                                                                                                                                        |
+| `q5k_rt`        | `INFR_METAL_Q5K_RT`        | send a Q5_K `Linear` of exactly 4 rows to RT (respected by both `smm` and CMM); off, it takes `smm` when enabled and `in_f` is a multiple of 64, else CMM. Applies only while `kquant_native` is on: with that off a Q5_K weight takes the quik kernels and this never matches |
+| `smm`           | `INFR_METAL_SMM`           | register-tiled `simdgroup_float8x8` quantized `Linear` (`*_smm_rt1` for 4 to 8 rows, `*_smm_rt2` for 9 to 16 rows) when `in_f` is a multiple of 64 and `out_f <= 65535`; pure f32, no `f16` operand cast; respects the `IQ4_NL` and `q5k_rt` 4-row RT exceptions               |
+| `kquant_native` | `INFR_METAL_KQUANT_NATIVE` | read Q5_K, Q2_K and Q3_K blocks raw (Q4_K and Q6_K always do); off, those three go through the factored quik repack for every shape                                                                                                                                            |
+| `rmsnorm_vec4`  | `INFR_METAL_RMSNORM_VEC4`  | the vec4 RMSNorm, for up to 4 rows with a dimension of at least 2048 that is a multiple of 4                                                                                                                                                                                   |
+| `conv1d_par`    | `INFR_METAL_CONV1D_PAR`    | the parallel conv1d, for at least `max(kernel - 1, 2)` rows; it is part of the `deltanet` arm and needs it on                                                                                                                                                                  |
+| `dn_gate_prep`  | `INFR_METAL_DN_GATE_PREP`  | the DeltaNet gate-prep kernel, for 8 or more rows                                                                                                                                                                                                                              |
+| `dn_norm_prep`  | `INFR_METAL_DN_NORM_PREP`  | the DeltaNet norm-prep kernel, for 8 or more rows; it also needs `dn_gate_prep`                                                                                                                                                                                                |
+| `lmhead_mrv`    | `INFR_METAL_LMHEAD_MRV`    | off by default; on, it lifts the 65535 output-width ceiling of the 2 to 8 row Q4_K and Q6_K `_mrv` GEMV (with `smm` on, `smm` stops at 65535 and `_mrv` covers 2 to 3 rows when `in_f` is a multiple of 64)                                                                    |
+| `deltanet`      | `INFR_METAL_DELTANET`      | the on-device `Conv1dSilu`, `ShortConv` and `DeltaNet` arms; `0` turns it off, and a graph with those ops then leaves the decode replay                                                                                                                                        |
+| `moe`           | `INFR_METAL_MOE`           | the `MoeFfn` kernel; `0` turns it off, and the graph then leaves the decode replay too                                                                                                                                                                                         |
 
 **`kernels.vulkan.max_vram`** (`INFR_MAX_VRAM`, the size grammar: `4g`, `1536m`,
 or a percentage of the device's own figure) makes a Vulkan device report no more
@@ -576,12 +587,41 @@ refused with `--draft`), `ngram_min` / `ngram_max` (`INFR_SPEC_NGRAM_MIN` /
 | `gpu_mtp_accept`  | `INFR_GPU_MTP_ACCEPT`  | on      | verify reads back one argmax id per row instead of the full logits; needs `gpu_argmax`. A grammar constraint or a backend without the multi-row kernel reads the logits whatever this says                               |
 
 **`[multi]`** — multi-GPU splits: `pipeline`, `tensor_parallel` (both need ≥ 2
-devices) and `expert_parallel` (≥ 1); too few devices is a hard error. The three
-`*_p2p` flags choose GPU-to-GPU transport (`true`, the default) over staging
-through host RAM; they are `pipeline_p2p` (`INFR_PIPELINE_P2P`), `tp_p2p`
-(`INFR_TP_P2P`) and `ep_p2p` (`INFR_EP_P2P`); `0` turns one off. Two GPUs on
-different Vulkan drivers always stage through host RAM: sharing memory across
-drivers is refused.
+devices) and `expert_parallel` (≥ 1); too few devices is a hard error.
+`expert_parallel_split` (`INFR_MULTI_EP_SPLIT`, default `"equal"`) controls how
+routed experts are distributed across `expert_parallel` ranks:
+
+- `"equal"` (default) assigns equal `E / W` bands across all devices (requires
+  `n_expert` to be divisible by the world size, and keeps symmetric mode).
+- Explicit counts, written `[24, 8]` in TOML or `"24,8"` in TOML,
+  `INFR_MULTI_EP_SPLIT`, or `--set multi.expert_parallel_split=24,8`, assign
+  explicit per-rank expert counts (every rank must get `>= 1` expert, the list
+  length must match the device count, and the counts must sum to `n_expert`;
+  keeps symmetric mode).
+- `"auto"` fills discrete GPU(s) first up to their usable free VRAM after
+  reserving dense weights, KV cache, and activation headroom. When the discrete
+  ranks' combined headroom covers every expert, `"auto"` divides all `n_expert`
+  experts across the discrete ranks proportionally to usable free VRAM and gives
+  each integrated rank 0 experts, dropping it from the EP world entirely so the
+  expert all-reduce never crosses drivers to a slow UMA device. Otherwise the
+  remaining overflow experts spill to the secondary/UMA ranks (guaranteeing at
+  least 1 expert per rank). When rank 0 is discrete, ranks `1..` are integrated
+  (iGPU), and some experts spill to them, `"auto"` also enables
+  **primary-offload mode**: dense layers, attention, KV cache, and the LM head
+  execute solely on rank 0 while offload ranks hold zero KV and execute only
+  their overflow MoE expert bands (emitting a startup warning if an offload iGPU
+  reports `<= 4` compute units, where CPU AVX-512/VNNI paged offload may be
+  faster on DDR5). When all GPUs share a class (all discrete or all integrated),
+  `"auto"` splits experts proportionally to usable free VRAM in symmetric mode.
+
+The three `*_p2p` flags choose GPU-to-GPU transport (`true`, the default) over
+staging through host RAM; they are `pipeline_p2p` (`INFR_PIPELINE_P2P`),
+`tp_p2p` (`INFR_TP_P2P`) and `ep_p2p` (`INFR_EP_P2P`); `0` turns one off. Two
+GPUs on different Vulkan drivers always stage through host RAM: sharing memory
+across drivers is refused. `allreduce_dtype` (`INFR_MULTI_ALLREDUCE_DTYPE`,
+default `f32`) chooses the wire dtype for TP and EP all-reduce transport: `f32`
+keeps the zero-cast full-precision path, while `f16` and `bf16` halve PCIe and
+host-bounce traffic and accumulate in `f32`.
 
 **`[prof]`** — every key is `INFR_PROF_*`, and every one is settable three ways
 (env, `--set prof.<name>=…`, or a `[prof]` section in the file):
@@ -594,7 +634,7 @@ drivers is refused.
 | `vram`              | log live VRAM in use after the session init, and Vulkan memory checkpoints (below)                                      |
 | `out`               | ALSO write the exit report as JSON to this path                                                                         |
 | `diffusion_trace`   | per-step schedule/entropy trace for diffusion models                                                                    |
-| `metal_device_time` | `off` / `flush` / `counters` — how Metal obtains per-op device time                                                     |
+| `metal_device_time` | `off` / `flush` / `counters` — how Metal obtains device time: `flush` per op, `counters` per kernel dispatch            |
 | `metal_debug`       | extra Metal profiler output                                                                                             |
 
 `vram` on Vulkan also logs one `vram checkpoint '…' on <device>` line at backend
@@ -676,17 +716,28 @@ with two limits: the context-fit line is not logged (the session's buffers wrap
 one buffer per device, which the line does not unwrap), and a device's forward
 number counts the segments of each forward it ran, not forwards.
 
-`ops` prints its process-exit aggregate under `== per-op device report: …`.
-Vulkan decode replays a recording that carries no timestamps, so a decode run
-needs `kernels.vulkan.replay` off (`INFR_SEAM_REPLAY=0`) to be timed. A decode
-the replay could serve then lowers as the replay does, so it times the replay's
-kernels, less the replay's own position advance. With `replay` on, the run logs
-one line saying so and the report says how many replayed forwards (decode steps
-and MTP draft-head forwards) it is missing. With `ops` on, a command that runs a
-model (`run`, `serve`, `multi`, `bench`, `tune check`, and `compare` for a
-diffusion-gemma model, the one it measures in its own process) always prints a
-device section, and says why when it is empty (Metal times the device only with
+`ops` prints its process-exit aggregate under `== per-op device report: …`, and
+the per-backend `[prof:<backend>]` table once at exit beside it: every submit
+folds into that one table, so an expert-parallel run prints one table for all
+its segments (the per-segment timestamp readback is still paid — each segment's
+query pool dies with its recorder). Vulkan decode replays a recording that
+carries no timestamps, so a decode run needs `kernels.vulkan.replay` off
+(`INFR_SEAM_REPLAY=0`) to be timed. A decode the replay could serve then lowers
+as the replay does, so it times the replay's kernels, less the replay's own
+position advance. With `replay` on, the run logs one line saying so and the
+report says how many replayed forwards (decode steps and MTP draft-head
+forwards) it is missing. With `ops` on, a command that runs a model (`run`,
+`serve`, `multi`, `bench`, `tune check`, and `compare` for a diffusion-gemma
+model, the one it measures in its own process) always prints a device section,
+and says why when it is empty (Metal times the device only with
 `metal_device_time`).
+
+Metal's two device-time modes name their rows differently. With `flush` a row is
+an op (`Linear`, `MoeFfn`) holding its flushed GPU wall. With `counters` a row
+is a kernel (`row_scale_f16`, `linear_q4k_cmm`, `cmm_ks_reduce`): every dispatch
+gets its own stage-boundary timestamp pair inside the shared command buffer, so
+a row's calls are its dispatches and its time is what that kernel ran. The
+host-encode table names ops in both modes.
 
 Two consolidations are worth knowing if you have old scripts. Per-op profiling
 answered to a different knob on each backend (`INFR_PROF2` on vulkan,
@@ -715,6 +766,31 @@ is not here — it stays on the request. Four more keys shape the HTTP surface:
 | `allowed_hosts`        | `INFR_SERVE_ALLOWED_HOSTS`        | host names a request's `Host` header may carry (comma-separated in the environment, a list in the file); `*` turns the check off                |
 | `sse_keepalive_secs`   | `INFR_SERVE_SSE_KEEPALIVE_SECS`   | how long a streamed reply may stay silent before the server sends an SSE comment line (on `/v1/messages`, a `ping` event); `0` sends none       |
 | `max_body_bytes`       | `INFR_SERVE_MAX_BODY_BYTES`       | the largest request body accepted; a larger one is a `413`                                                                                      |
+| `max_resident`         | —                                 | maximum simultaneously resident models per device (unset: no limit on the count; `0` is refused)                                                |
+| `min_resident_secs`    | —                                 | minimum residency duration in seconds before a loaded model may be parked (`0` = no hold); read but not applied yet                             |
+| `switch_hold_secs`     | —                                 | batching hold in seconds before switching to another waiting model (`0` = no hold); read but not applied yet                                    |
+| `queue_timeout_secs`   | —                                 | optional tighter deadline in seconds for waiting on a model load or generation slot (`0` = falls back to `request_timeout_secs`)                |
+
+**`[serve.models.<id>]`** declares models for multi-model `infr serve` (config
+file and `--set serve.models.<id>.<field>=<value>` only; no `INFR_*` environment
+twin). Each table is keyed by wire model id (`<id>`), and cannot be combined
+with `[multi]` pipeline/TP/EP splits:
+
+| key         | default                                   | what it does                                                                               |
+| ----------- | ----------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `path`      | required                                  | model path or Hugging Face `org/repo[:quant]`                                              |
+| `dev`       | automatic                                 | target device in `device.dev`'s grammar (`Vulkan0`, `cpu`, `metal`)                        |
+| `ctx`       | `device.ctx`                              | context per slot (shared size grammar)                                                     |
+| `parallel`  | `--parallel` (or `1`)                     | concurrent generation slots (`0` is refused)                                               |
+| `vram`      | unset (whole device, never co-resident)   | device memory share, in bytes; a percentage is not resolved yet and counts as unset        |
+| `min_vram`  | unset (park rather than demote)           | smallest share the model may be demoted to (shared size grammar); read but not applied yet |
+| `pin`       | `false`; `true` for a single-model server | load eagerly at startup and never demote or park                                           |
+| `priority`  | `0`                                       | eviction priority (higher is demoted or parked later); read but not applied yet            |
+| `idle_secs` | `0` (never parked for idleness)           | park after this many seconds unused (ignored when `pin = true`)                            |
+
+The shares of co-resident models are not added up against the device yet, so set
+`serve.max_resident`, or shares whose models fit together. What is left is in
+[serve-model-manager](plan/serve-model-manager.md).
 
 **`prefix_cache_per_key` keeps one client from probing another's prompts.** With
 the cache shared, a request whose prompt starts with something an earlier

@@ -96,6 +96,19 @@ pub(super) const PARAMS: &[Param] = &[
         set: |t, _, v| t.split_k_max_splits = v.usize(),
     },
     Param {
+        family: "split_k",
+        name: "min_k_per_split",
+        kind: Kind::Host,
+        ty: uint(0, 65536),
+        axis: Axis::None,
+        doc: "smallest per-split depth k / splits a coopmat prefill GEMM whose plain tile grid is \
+              above half the split-K window may split to (0 accepts every split)",
+        rule: "0",
+        default: |_, _| Value::Uint(0),
+        get: |t, _| Value::Uint(t.split_k_min_k_per_split as u64),
+        set: |t, _, v| t.split_k_min_k_per_split = v.usize(),
+    },
+    Param {
         family: "gemm_warp",
         name: "enabled",
         kind: Kind::Variant,
@@ -173,6 +186,20 @@ pub(super) const PARAMS: &[Param] = &[
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.gemm_warp_direct_a),
         set: |t, _, v| t.gemm_warp_direct_a = v.flag(),
+    },
+    Param {
+        family: "gemm_warp",
+        name: "q5_0_ag",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the Q5_0 A_GLOBAL warp-tile builds (native_gemm_warp_q5_0_ag, _n128_ag, _sk_ag) \
+              for Q5_0-weight prefill Linears; off keeps the staged narrow tile \
+              (native_gemm_warp_q5_0 / _n128, f32 A staged in shared memory)",
+        rule: "false (the table row radv-rdna3-dense-q5-0-ag turns it on for the measured class)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.gemm_warp_q5_0_ag),
+        set: |t, _, v| t.gemm_warp_q5_0_ag = v.flag(),
     },
     Param {
         family: "gemm",
@@ -391,6 +418,37 @@ pub(super) const PARAMS: &[Param] = &[
     },
     Param {
         family: "gemm",
+        name: "float_cm8",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the 8x8x16 f16 and bf16 cooperative-matrix prefill GEMMs for F16 and BF16 weights \
+              (native_gemm_warp_f16_cm8_sg8 and native_gemm_warp_bf16_cm8_sg8, and their _wr \
+              builds) on a device whose only trusted f16 tile it is and that can pin a subgroup of 8 \
+              (Intel DG2/Alchemist XMX under Mesa ANV); no effect where 16x16x16 is available, or \
+              with gemm.float_coopmat off. Quantized weights never follow it",
+        rule: "false everywhere: cooperative matrix on Intel pre-Xe2 is a documented regression \
+               (llama.cpp); a table row turns it on for a class where it is measured to beat the \
+               fma GEMMs",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.gemm_float_cm8),
+        set: |t, _, v| t.gemm_float_cm8 = v.flag(),
+    },
+    Param {
+        family: "gemm",
+        name: "float_cm8_min_grid",
+        kind: Kind::Host,
+        ty: uint(0, 65536),
+        axis: Axis::None,
+        doc: "fewest 64x64 tiles (rows / 64 times out_f / 64, each rounded up) for which a Linear \
+              takes gemm.float_cm8; a smaller grid keeps the fma GEMM",
+        rule: "64",
+        default: |_, _| Value::Uint(64),
+        get: |t, _| Value::Uint(t.gemm_float_cm8_min_grid as u64),
+        set: |t, _, v| t.gemm_float_cm8_min_grid = v.usize(),
+    },
+    Param {
+        family: "gemm",
         name: "mmq_lo",
         kind: Kind::Variant,
         ty: Ty::Bool,
@@ -398,7 +456,8 @@ pub(super) const PARAMS: &[Param] = &[
         doc: "per weight format (MMQ_DTYPES), whether the non-coopmat tier's int8 prefill GEMMs \
               (mmq tiles, dp4a K-quant GEMM) run on two int8 codes per activation: a second code \
               for what the first leaves (quant_q8.comp's -DLO), about 16-bit activation precision \
-              for the cost of a second int8 dot",
+              for the cost of a second int8 dot; @q8_0 also covers the Q8_0 Linears that \
+              mmv_mrow.untiled_int8 sends to the int8 multi-row GEMV",
         rule: "false everywhere: one code is faster; a table row turns it on for a class that \
                needs it, where one code was measured outside gemma-3's Int8 row \
                (intel-xe-lp-anv-integrated-mmq-lo turns it on for integrated Intel Xe1 under Mesa \
@@ -432,14 +491,31 @@ pub(super) const PARAMS: &[Param] = &[
     },
     Param {
         family: "gemm",
+        name: "mmq_lo_joint",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "where gemm.mmq_lo runs a dense mmq tile on two int8 codes per activation, sum both \
+              codes as one integer (code1 * 254 + code2) and convert and scale it once, instead of \
+              adding a scaled term per code: the 64x64 tile in Q4_K, Q6_K, Q5_0, Q5_1, Q8_0, \
+              Q4_1 and Q5_K, gemm.mmq_wide's 128x64 tile in Q4_K, Q5_K, Q6_K, Q5_0, Q5_1 and \
+              Q8_0; formats without a joint build keep the split form",
+        rule: "false: rounds differently from the two-term form, and is measured on the Intel Arc \
+               A750 alone (docs/kernel-tuning.md)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.gemm_mmq_lo_joint),
+        set: |t, _, v| t.gemm_mmq_lo_joint = v.flag(),
+    },
+    Param {
+        family: "gemm",
         name: "mmq_wide",
         kind: Kind::Variant,
         ty: Ty::Choice(crate::kernels::MmqWideTile::NAMES),
         axis: Axis::None,
         doc: "wide, low-register, barrier-amortized non-coopmat dp4a prefill MMQ GEMM tile \
-              (native_gemm_mmq_wide: Q4_K, Q6_K, Q5_0, Q5_1, Q8_0, Q4_0, IQ4_NL, IQ4_XS, MXFP4, \
-              Q2_0, PQ2_0, Q1_0, PQ1_0, TQ1_0, PTQ1_0, plain and two-code); off keeps the 64x64 \
-              mmq tile",
+              (native_gemm_mmq_wide: Q4_K, Q5_K, Q6_K, Q5_0, Q5_1, Q8_0, Q4_0, Q4_1, IQ4_NL, \
+              IQ4_XS, MXFP4, Q2_0, PQ2_0, Q1_0, PQ1_0, TQ1_0, PTQ1_0, IQ2_S, IQ3_S, plain and \
+              two-code); off keeps the 64x64 mmq tile",
         rule: "off (rows set 128x64 on integrated Intel Xe1 under Mesa ANV via \
                intel-xe-lp-anv-integrated-gemm-mmq-wide, on discrete Intel Xe1 under Mesa ANV \
                via intel-xe1-discrete-gemm-mmq-wide, on integrated AMD RDNA2 under \

@@ -15,4 +15,3 @@ already refused with `400`.
   produce it. `empty_step_outcome` and the CLI plans are tested, the call
   between them only read.
 - `compute_mask` errors reach the client as a generic `500`, not as `Stuck`.
-- Whether `NonCanonicalEnv` can still get stuck was not run.

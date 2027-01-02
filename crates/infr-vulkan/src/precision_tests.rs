@@ -1198,6 +1198,7 @@ const NARROW: &[(&str, Narrow)] = &[
     ("dequant_kv_f16", Narrow::Methods(&["dequant_kv_f16"])),
     ("dequant_q8_f16", Narrow::Methods(&["dequant_q8_f16"])),
     ("dequant_turbo_f16", Narrow::Methods(&["dequant_turbo_f16"])),
+    ("embed_transpose", Narrow::Methods(&["embed_transpose"])),
     ("exl3_dequant", Narrow::Exact),
     ("head_gate", Narrow::Methods(&["head_gate_q8"])),
     ("gelu", Narrow::Methods(&["gelu_q8", "gelu_erf_q8"])),
@@ -1208,6 +1209,8 @@ const NARROW: &[(&str, Narrow)] = &[
         "mla_kv_norm_rope_write",
         Narrow::Methods(&["mla_kv_norm_rope_write"]),
     ),
+    // Its `-DWIDE_READS` build packs the activations it stages for the f16 multiply.
+    ("native_gemm_warp_f16", Narrow::Math),
     (
         "qk_norm_rope",
         Narrow::Methods(&[
@@ -1271,6 +1274,10 @@ const NARROW: &[(&str, Narrow)] = &[
             "rope_f16_addressed_at",
             "rope_f16_addressed_dyn",
         ]),
+    ),
+    (
+        "cast_half",
+        Narrow::Methods(&["cast_f32_to_f16", "cast_f32_to_bf16"]),
     ),
     ("silu_mul", Narrow::Methods(&["gated_mul_q8"])),
     ("silu_mul_fused", Narrow::Methods(&["gated_mul_fused_q8"])),
@@ -1939,6 +1946,25 @@ fn every_flash_kernel_blocks_keys_by_the_declared_tile() {
         if name == "attn_flash_combine" {
             continue;
         }
+        // One build per head dim, each with a block of its own, which its declaration names.
+        if name == "attn_flash_cm8" {
+            let widths: Vec<usize> = src
+                .lines()
+                .filter_map(|l| declared_width(l, &["BN"]))
+                .map(|(_, width)| width)
+                .collect();
+            let declared = [128, 256].map(|hd| match attn_flash_cm8(hd) {
+                Precision::Attention {
+                    kv_tile: Some(tile),
+                    kv_tile_aligned: true,
+                    ..
+                } => tile as usize,
+                other => panic!("{other:?} declares no grid of keys"),
+            });
+            assert_eq!(widths, declared, "{name}'s BN at head dims 128 and 256");
+            flash.push(name);
+            continue;
+        }
         let (var, width) = declared_width(&src, &["BN", "BC"])
             .unwrap_or_else(|| panic!("{name} declares no block of keys"));
         assert_eq!(width, FLASH_KV_TILE, "{name}'s {var}");
@@ -1950,6 +1976,7 @@ fn every_flash_kernel_blocks_keys_by_the_declared_tile() {
         [
             "attn_flash",
             "attn_flash_cm2",
+            "attn_flash_cm8",
             "attn_flash_own",
             "attn_flash_partial",
             "attn_flash_reg",

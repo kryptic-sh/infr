@@ -93,21 +93,16 @@ clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
 clap_complete_nushell = "4"
 clap_mangen = "0.3"
-# preserve_order: see serde_json below — template values must keep map key order end-to-end.
-# fuel: the chat template is attacker-supplied (it ships inside the DOWNLOADED model's GGUF), so
-# `infr_chat::template` bounds every render with `Environment::set_fuel` — without this feature the
-# setter does not exist and a template with a nested loop renders forever. See CHAT_TEMPLATE_FUEL.
-# loop_controls: `{% break %}` / `{% continue %}`, which Hugging Face's chat-template environment
-# loads (`jinja2.ext.loopcontrols`) and real templates use (Kimi-K3, Cohere's command-r7b).
-minijinja = { version = "2", features = ["preserve_order", "fuel", "loop_controls"] }
-minijinja-contrib = { version = "2", features = ["pycompat"] }
+# Pure-Rust, fuel-bounded, Python-semantics Jinja2 engine for LLM chat templates
+# (`Environment::chat_template`, `{% generation %}`, `tojson`, `raise_exception`, serde bridge).
+jnjr = { version = "0.1.0", features = ["serde"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 ash = "0.38"
 # `Location` (where a buffer's memory lives: device-only, host-to-device, device-to-host) and the
 # Vulkan memory-type choice for it, from the heapr allocator family; `heapr` is the sub-allocator they
 # plug into.
-heapr-vulkan = "0.2"
+heapr-vulkan = "0.2.1"
 heapr = "0.2"
 objc2 = "0.6.5"
 objc2-foundation = { version = "0.3.2", default-features = false, features = [
@@ -141,15 +136,18 @@ objc2-metal = { version = "0.3.2", default-features = false, features = [
 ] }
 reqwest = { version = "0.12", default-features = false, features = [
     "blocking",
-    "rustls-tls",
+    "rustls-tls-webpki-roots-no-provider",
     "json",
     "stream",
 ] }
+# Pure-Rust TLS crypto provider for `rustls` (replaces `ring` so the workspace has no C/asm build
+# dependency). Installed once in `infr_hub::http` before constructing any `reqwest` client.
+rustls-graviola = "0.4.6"
 sha2 = "0.10"
 indicatif = "0.17"
 dirs = "5"
 tknz = "0.1"
-llguidance = "1"
+mskr = { version = "0.2.0", features = ["tknz"] }
 
 # The shared lints: a member takes them with `workspace = true` under `[lints]`.
 # A member not clean yet usually keeps `[lints]` empty, since cargo warns about one without and CI denies it.

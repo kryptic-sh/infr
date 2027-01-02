@@ -13,8 +13,8 @@
 //!    writes results into the bound `Output` buffers. `Internal`/`Output` scratch is transient.
 
 use crate::error::{Error, Result};
-use crate::graph::Graph;
-use crate::tensor::TensorId;
+use crate::graph::{Activation, Graph};
+use crate::tensor::{DType, TensorId};
 
 mod bench;
 pub use bench::{BenchReport, BenchSegments, run_segmented};
@@ -170,6 +170,42 @@ impl<'a> Bindings<'a> {
     }
 }
 
+/// One routed layer's expert GEMM inputs: the facts a backend's batched fp32 K-quant MoE expert
+/// GEMM gate reads about an `Op::MoeFfn` (see [`Backend::moe_experts_kq_fma`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MoeExpertGemm {
+    /// The gate bank's dtype: `ffn_gate_exps`, or the up bank an `ungated` layer runs alone.
+    pub gate_dtype: DType,
+    /// The up bank's dtype: `ffn_up_exps`, or the fused `ffn_gate_up_exps` bank.
+    pub up_dtype: DType,
+    /// The down bank's dtype: `ffn_down_exps`.
+    pub down_dtype: DType,
+    /// The expert FFN's activation (`Config::ffn_act`).
+    pub act: Activation,
+    /// Gate and up are one GEMM of twice `nff` (`Op::MoeFfn::fused_gate_up`).
+    pub fused_gate_up: bool,
+    /// No gate bank: the up bank runs alone (`Op::MoeFfn::ungated`).
+    pub ungated: bool,
+    /// The expert-row width of the banks (the `Op::MoeFfn`'s `ne`).
+    pub ne: usize,
+    /// Per-expert FFN width (the `Op::MoeFfn`'s `n_ff_exp`).
+    pub nff: usize,
+    /// The rows the question is about.
+    pub rows: usize,
+}
+
+impl MoeExpertGemm {
+    /// The width of the gate/up expert GEMM: twice `nff` when the two are one fused bank, else
+    /// `nff`.
+    pub fn gate_up_width(&self) -> usize {
+        if self.fused_gate_up {
+            2 * self.nff
+        } else {
+            self.nff
+        }
+    }
+}
+
 /// A compute device. Implementations: `infr-vulkan`, `infr-cpu`, `infr-metal`.
 pub trait Backend: Send + Sync {
     fn name(&self) -> &str;
@@ -181,6 +217,94 @@ pub trait Backend: Send + Sync {
     /// and Metal answer `false`, since the runner builds them into their graphs unasked.
     fn asks_canvas_in_graph(&self) -> bool {
         false
+    }
+
+    /// Whether this backend's `Op::EbSample` writes the optional `dst_max`/`dst_z` outputs.
+    /// Defaults to `true` — a backend whose sampler writes no statistics overrides it to `false`,
+    /// and wrappers forward their inner backend's answer.
+    fn eb_sample_stats(&self) -> bool {
+        true
+    }
+
+    /// Whether this backend runs DiffusionGemma's dense in-graph self-conditioning softmax and
+    /// its `sc_embT` projection as one [`Op::SoftmaxLinear`](crate::graph::Op::SoftmaxLinear) for
+    /// a `rows`-row canvas of `vocab` logits into `ne` dims: the softmax applied to the GEMM's
+    /// operand as it loads it, normalised by the previous step's `Op::EbSample` row `max` and `Z`.
+    /// `false` (the default, and every backend whose own kind would not run the fused path) keeps
+    /// the separate `Op::Softmax` and `Op::Linear`. An emulated CPU reference answers as the run
+    /// it emulates did (`GraphShape::sc_softmax_linear`), so the two build the same graph.
+    fn sc_softmax_linear(&self, rows: usize, vocab: usize, ne: usize) -> bool {
+        let _ = (rows, vocab, ne);
+        false
+    }
+
+    /// Whether this backend builds DiffusionGemma's transposed f16 `sc_embT` weight from a
+    /// resident `token_embd` table of `dtype` on the device ([`Self::build_sc_embt`]). Where it
+    /// does, the session start gathers the canvas rows in its graph and builds that weight on the
+    /// device, so the host f32 table is never materialized; `false` (the default) keeps the host
+    /// build and the host gather, which give the same values. An emulated CPU reference answers as
+    /// the run it emulates did (`GraphShape::embed_transpose`), so the two build the same graph.
+    fn embed_transpose(&self, dtype: crate::DType, ne: usize, vocab: usize) -> bool {
+        let _ = (dtype, ne, vocab);
+        false
+    }
+
+    /// Build [`Self::embed_transpose`]'s device path: dequantize the resident `table` (`[vocab,
+    /// ne]` elements of `dtype`) and transpose it into `dst` (`[ne, vocab]`, f16).
+    ///
+    /// # Errors
+    ///
+    /// When the table's geometry is refused
+    /// ([`check_embed_transpose`](crate::graph::check_embed_transpose)), the dtype has no kernel,
+    /// or the dispatch fails. Never called where [`Self::embed_transpose`] answered `false`.
+    fn build_sc_embt(
+        &self,
+        table: &dyn Buffer,
+        dtype: crate::DType,
+        dst: &dyn Buffer,
+        ne: usize,
+        vocab: usize,
+    ) -> crate::Result<()> {
+        let _ = (table, dtype, dst, ne, vocab);
+        Err(crate::Error::Backend(
+            "build_sc_embt: this backend has no device embed transpose".into(),
+        ))
+    }
+
+    /// Whether this backend runs DiffusionGemma's entropy-bound canvas step — the acceptance
+    /// (entropy order and cumulative bound), the renoise choice, the canvas update and the
+    /// adaptive stop test — in its own kernel ([`Self::canvas_step`]) for a `rows`-row canvas,
+    /// so the step loop needs no host round trip for them.
+    ///
+    /// `false` by default (the host loop, `diffusion.rs`'s `denoise_block`). Vulkan answers `true`
+    /// where the device has `shaderFloat64` (the bound sums in f64 with the host's own operation
+    /// sequence) and `rows` is within the kernel's
+    /// [`MAX_ROWS`](crate::eb_step::MAX_ROWS); the CPU executes the reference over the same
+    /// buffers, so an emulated session can run the device loop; Metal has no f64 and keeps the
+    /// host step. `infr-llama`'s `device_step_loop` gates the loop further on the experimental
+    /// `kernels.exp_device_step_loop` knob, off by default.
+    fn device_canvas_step(&self, rows: usize) -> bool {
+        let _ = rows;
+        false
+    }
+
+    /// Run [`Self::device_canvas_step`]'s kernel: one entropy-bound canvas step over `bufs`,
+    /// writing the next canvas, the accepted mask and the state words (see
+    /// [`crate::eb_step::CanvasStepBufs`] for the layout and [`crate::eb_step`] for the
+    /// arithmetic it must reproduce).
+    ///
+    /// # Errors
+    ///
+    /// When the canvas is refused (`rows` outside `1..=MAX_ROWS`, the lengths the buffers carry)
+    /// or the dispatch fails. Never called where [`Self::device_canvas_step`] answered `false`.
+    fn canvas_step(
+        &self,
+        _bufs: &crate::eb_step::CanvasStepBufs<'_>,
+        _params: &crate::eb_step::StepParams,
+    ) -> crate::Result<()> {
+        Err(crate::Error::Backend(
+            "canvas_step: this backend has no device canvas step".into(),
+        ))
     }
 
     /// Whether this backend's batched and paged MoE expert GEMMs may run on the packed int8 dot —
@@ -199,6 +323,22 @@ pub trait Backend: Send + Sync {
         None
     }
 
+    /// Whether this backend's batched fp32 K-quant MoE expert GEMM (`gemm.kq_fma` on Vulkan) serves
+    /// one routed layer's `Op::MoeFfn`, whose expert banks, activation, shape and rows are `gemm`.
+    ///
+    /// `None` for a backend with no tuning layer (the CPU and Metal backends), which every caller
+    /// reads as "no such arm": the seam's prefill chunk cap
+    /// ([`crate::tensor::MOE_SMALL_M_CHUNK_MAX_ROWS`]) then stands, as it does where the parameter
+    /// is off. A wrapper over several devices answers conservatively: `Some(false)` when any of
+    /// its ranks would not serve the layer from that arm.
+    ///
+    /// The seam's prefill chunk cap reads this beside [`Self::moe_experts_int8`]: the cap bounds
+    /// chunks the small-m expert path would run, and this arm serves them at any height.
+    fn moe_experts_kq_fma(&self, gemm: &MoeExpertGemm) -> Option<bool> {
+        let _ = gemm;
+        None
+    }
+
     /// Whether this backend executes its forward passes through the planned activation arena
     /// (the Vulkan tuning parameter `memory.act_arena`), so placement sizes the activation
     /// reserve against the arena's peak rather than separate per-tensor buffers. Defaults to
@@ -214,6 +354,13 @@ pub trait Backend: Send + Sync {
     /// it. The Vulkan backend answers `false` where no route of it can take such scratch.
     fn attn_score_tile(&self) -> bool {
         true
+    }
+
+    /// Whether this backend routes `head_dim == 256` causal non-sliding-window attention through
+    /// FlashAttention-2 (`attn_flash.hd256` with enough shared memory and 16x16x16 f16 coopmat),
+    /// so `nonfa_s` score tiles are never allocated for that shape. Defaults to `false`.
+    fn attn_flash_hd256(&self) -> bool {
+        false
     }
 
     /// Whether this backend's `Op::Mla` accepts native `Q8_0` `wk_b`/`wv_b` matrices for a layer
@@ -248,6 +395,16 @@ pub trait Backend: Send + Sync {
     /// uninitialized VRAM otherwise, so relying on implicit zeroing is a silent CPU-works/GPU-garbage
     /// trap — always `alloc` unless you can prove every element is written before it's read.
     fn alloc(&self, bytes: usize, usage: BufferUsage) -> Result<Box<dyn Buffer>>;
+    /// Allocate a zero-initialized [`BufferUsage::KvCache`] buffer belonging to transformer `layer`.
+    ///
+    /// Backends that place every layer on the same device (CPU, Metal, single-device Vulkan, TP,
+    /// EP) ignore `layer` and forward to [`alloc`](Self::alloc) with [`BufferUsage::KvCache`].
+    /// Layer-split backends (`PipelineBackend`) use `layer` to place the buffer on the stage that
+    /// owns that layer, so multiple KV sets (slot forks, recurrent checkpoints, depth snapshots)
+    /// can allocate for any layer in any order.
+    fn alloc_kv(&self, bytes: usize, _layer: usize) -> Result<Box<dyn Buffer>> {
+        self.alloc(bytes, BufferUsage::KvCache)
+    }
     /// Allocate WITHOUT zero-initialization — an explicit opt-out for hot buffers whose full extent is
     /// provably written before any read (e.g. weights, which are immediately uploaded). Faster (skips
     /// the zero-fill) but UNSAFE if misused. In debug builds the returned memory is POISONED (filled
@@ -349,11 +506,12 @@ pub trait Backend: Send + Sync {
     /// of 8 would be ~1.7 s in a single command buffer, against a device that kills a job at
     /// ~2.06 s).
     ///
-    /// The CALLER clamps with this before it commits to `n`, so the chain it asks for already
-    /// fits the budget. The backend may still decline the chain or return fewer ids (see
-    /// [`Backend::execute_chain`]); the runner advances its sampling stream by the ids returned,
-    /// so neither moves a seeded run's tokens. Default `usize::MAX`: no bound (every backend whose
-    /// forward is nowhere near a watchdog, which is all of them except a slow iGPU).
+    /// The CALLER clamps with this before it commits to `n`. That is the bound the whole device
+    /// has; one that depends on the chain's own KV cache is applied by the backend, which may
+    /// decline the chain or return fewer ids (see [`Backend::execute_chain`]); the runner advances
+    /// its sampling stream by the ids returned, so neither moves a seeded run's tokens. Default
+    /// `usize::MAX`: no bound (every backend whose forward is nowhere near a watchdog, which is all
+    /// of them except a slow iGPU).
     fn max_decode_chain(&self) -> usize {
         usize::MAX
     }

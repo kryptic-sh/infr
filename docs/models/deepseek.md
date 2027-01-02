@@ -145,25 +145,18 @@ routing, the router selection bias, YaRN, an indexer, and a first-N-dense
 `is_moe_layer` — has all landed; the stage sections below say how, and what each
 is verified against. What is still missing:
 
-- **The V4 compressed-KV tiers** (`compress_ratio` 4 and 128) on the GPU
-  backends: they run on the CPU backend only. See
+- **Metal GPU parity for DeepSeek** (`deepseek2`, `deepseek32`, `deepseek4`,
+  `deepseek41`): Metal's load refusals are lifted, and MLA, the router gating
+  variants (including group-limited routing, `exp_probs_b` and sigmoid/softmax
+  gating), `Op::MoeSharedExpertAdd`, and `Op::Attention::comp` are implemented
+  in `infr-metal`. MLA and the gating variants pass their parity tests in CI;
+  `Op::MoeSharedExpertAdd` and `Op::Attention::comp` have no parity test, and no
+  test runs a whole DeepSeek model on Metal against the CPU
+  ([metal-parity-through-ci](../plan/metal-parity-through-ci.md)). The V4
+  compressed-KV tiers (`compress_ratio` 4 and 128) run on CPU and Metal; Vulkan
+  refuses them (`refuse_dsv4_compressed_on_gpu`). See
   [deepseek-v4.md](deepseek-v4.md) and
   [`dsv4-graph-left`](../backlog/dsv4-graph-left.md).
-- **Metal cannot run a DeepSeek MoE layer at all.** Its `Op::MoeFfn` arm
-  implements softmax gating + top-k renorm + output-weighting and asserts on
-  anything else, so V2-Lite (`norm_topk_prob = false`) fails that assert, and V3
-  (sigmoid) fails it too. It also reads neither `exp_probs_b` nor the
-  group-routing fields — softmax + renorm + `expert_group_count > 1` is a legal
-  `deepseek2` config that used to pass the assert and then route with neither
-  applied, silently; that combination now asserts as well. DeepSeek is CPU +
-  Vulkan for the MoE layers until a Metal router gains those inputs. MLA
-  attention itself IS implemented on Metal.
-- **Metal has no `MoeSharedExpertAdd` kernel** (`infr-metal/src/exec/moe.rs`
-  refuses it by name), but **this does not bite DeepSeek**: that op is only
-  emitted for a per-token-sigmoid-gated shared expert (qwen35moe); an ungated
-  one is summed in plain with `Op::Add`, which is the llama4 path and exists on
-  all three backends — see `FfnW::Moe`'s `shexp` doc in `seam/weights.rs` and
-  `Config::shexp_gated`.
 
 ### Places a new arch string must be registered
 

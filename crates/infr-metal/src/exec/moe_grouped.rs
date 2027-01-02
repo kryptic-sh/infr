@@ -122,16 +122,70 @@ pub fn moe_ffn_on_device(op: &Op, g: &Graph, m: &MetalCfg) -> bool {
 /// threadgroup to its pipeline's limit, and in a narrower one they compute a wrong tile.
 pub const CMM_ID_THREADS: usize = 128;
 
-/// The route's `[gate, up, down]` kernels for the three expert banks' dtypes, each Q4_K or Q6_K.
-/// The down one (`_w`) also applies the routing weight.
-pub fn cmm_id_kernels(gate: DType, up: DType, down: DType) -> [&'static str; 3] {
-    let kernel = |dt: DType, weighted: bool| match (dt, weighted) {
-        (DType::Q4K, false) => "linear_q4k_cmm_id",
-        (DType::Q4K, true) => "linear_q4k_cmm_id_w",
-        (DType::Q6K, false) => "linear_q6k_cmm_id",
-        _ => "linear_q6k_cmm_id_w",
+/// The route's `[gate, up, down]` kernels for the three expert banks' dtypes, or `None` when any
+/// bank uses a dtype without a `*_cmm_id` kernel. The down one (`_w`) also applies the routing
+/// weight and optional per-expert `down_scale`.
+pub fn cmm_id_kernels(gate: DType, up: DType, down: DType) -> Option<[&'static str; 3]> {
+    let kernel = |dt: DType, weighted: bool| -> Option<&'static str> {
+        Some(match (dt, weighted) {
+            (DType::Q4K, false) => "linear_q4k_cmm_id",
+            (DType::Q4K, true) => "linear_q4k_cmm_id_w",
+            (DType::Q6K, false) => "linear_q6k_cmm_id",
+            (DType::Q6K, true) => "linear_q6k_cmm_id_w",
+            (DType::Q8_0, false) => "linear_q8_0_cmm_id",
+            (DType::Q8_0, true) => "linear_q8_0_cmm_id_w",
+            (DType::Q5_0, false) => "linear_q5_0_cmm_id",
+            (DType::Q5_0, true) => "linear_q5_0_cmm_id_w",
+            (DType::Q5K, false) => "linear_q5k_cmm_id",
+            (DType::Q5K, true) => "linear_q5k_cmm_id_w",
+            (DType::Q4_0, false) => "linear_q4_0_cmm_id",
+            (DType::Q4_0, true) => "linear_q4_0_cmm_id_w",
+            _ => return None,
+        })
     };
-    [kernel(gate, false), kernel(up, false), kernel(down, true)]
+    Some([
+        kernel(gate, false)?,
+        kernel(up, false)?,
+        kernel(down, true)?,
+    ])
+}
+
+/// Expert-grouped cooperative GEMM (`*_cmm_id`) kernels `[gate, up, down]` for an `Op::MoeFfn`
+/// (already admitted by [`moe_ffn_on_device`]), or `None` when the op's flags or bank dtypes must
+/// stay on chunked GPU GEMVs. Supports split or `fused_gate_up` banks and optional `down_scale`;
+/// excludes `ungated`, `weight_before`, and per-expert biases (`*_exps_b`).
+pub fn moe_grouped_kernels(op: &Op, g: &Graph) -> Option<[&'static str; 3]> {
+    let Op::MoeFfn {
+        gate_exps,
+        up_exps,
+        down_exps,
+        fused_gate_up,
+        ungated,
+        weight_before,
+        gate_exps_b,
+        up_exps_b,
+        down_exps_b,
+        ..
+    } = *op
+    else {
+        return None;
+    };
+    if ungated
+        || weight_before
+        || gate_exps_b.is_some()
+        || up_exps_b.is_some()
+        || down_exps_b.is_some()
+    {
+        return None;
+    }
+    let ddt = g.desc(down_exps).dtype;
+    let gdt = g.desc(gate_exps).dtype;
+    let udt = if fused_gate_up {
+        gdt
+    } else {
+        g.desc(up_exps).dtype
+    };
+    cmm_id_kernels(gdt, udt, ddt)
 }
 
 /// Whether the route takes these shapes and every one of `kernels`. `limit` gives a pipeline's

@@ -56,6 +56,7 @@ ALL_JOBS=(
   docs-check
   linux
   windows
+  windows-gnu
   cpu-goldens
   build
   metal-check
@@ -78,7 +79,7 @@ scope_headline=""
 
 if [ "$event" != "pull_request" ]; then
   scope_headline="Non-PR event (\`${event}\` on \`${ref:-unknown}\`): selecting all applicable jobs."
-  for job in linux windows cpu-goldens build metal-check macos windows-smoke dist; do
+  for job in linux windows windows-gnu cpu-goldens build metal-check macos windows-smoke dist; do
     selected["$job"]="true"
     reason["$job"]="non-PR event (${event})"
   done
@@ -199,7 +200,7 @@ else
       why="shared/cross-platform crate changed (${shared_example})"
     fi
     scope_headline="Pull request: ${why} -> selecting all PR check jobs."
-    for job in linux windows cpu-goldens build metal-check linux-arm-check macos windows-smoke; do
+    for job in linux windows windows-gnu cpu-goldens build metal-check linux-arm-check macos windows-smoke; do
       selected["$job"]="true"
       reason["$job"]="$why"
     done
@@ -210,21 +211,21 @@ else
     if [ "$saw_vulkan" = "true" ] && [ "$saw_metal" = "true" ]; then
       why="only crates/infr-vulkan/ and crates/infr-metal/ changed"
       scope_headline="Pull request: ${why} -> running Linux, Windows, release build, aarch64 check, and Apple/Metal jobs; skipping CPU real-model jobs."
-      for job in linux windows build metal-check linux-arm-check macos; do
+      for job in linux windows windows-gnu build metal-check linux-arm-check macos; do
         selected["$job"]="true"
         reason["$job"]="$why"
       done
     elif [ "$saw_metal" = "true" ]; then
       why="only crates/infr-metal/ changed"
       scope_headline="Pull request: ${why} -> running Linux, Windows, release build, aarch64 check, and Apple/Metal jobs; skipping CPU real-model jobs."
-      for job in linux windows build metal-check linux-arm-check macos; do
+      for job in linux windows windows-gnu build metal-check linux-arm-check macos; do
         selected["$job"]="true"
         reason["$job"]="$why"
       done
     else
       why="only crates/infr-vulkan/ changed (compiled out on macOS)"
       scope_headline="Pull request: ${why} -> running Linux, Windows, release build, and aarch64 check; skipping macOS/Metal and CPU real-model jobs."
-      for job in linux windows build linux-arm-check; do
+      for job in linux windows windows-gnu build linux-arm-check; do
         selected["$job"]="true"
         reason["$job"]="$why"
       done
@@ -249,14 +250,14 @@ else
     else
       reason["docs-check"]="docs-only change (citations + manifests)"
     fi
-    for job in linux windows cpu-goldens build metal-check linux-arm-check macos windows-smoke; do
+    for job in linux windows windows-gnu cpu-goldens build metal-check linux-arm-check macos windows-smoke; do
       selected["$job"]="false"
       reason["$job"]="docs-only change; covered by docs-check"
     done
   else
     # Unreachable defensive fallback.
     scope_headline="Pull request: fallback -> selecting all PR check jobs."
-    for job in linux windows cpu-goldens build metal-check linux-arm-check macos windows-smoke; do
+    for job in linux windows windows-gnu cpu-goldens build metal-check linux-arm-check macos windows-smoke; do
       selected["$job"]="true"
       reason["$job"]="defensive fallback"
     done

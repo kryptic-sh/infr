@@ -142,7 +142,7 @@ fn coopmat_shape_selection() {
     let both = [t8, t16];
     assert_eq!(select_coopmat_shape(both, false), Some(t16));
     assert_eq!(select_coopmat_shape(both, true), Some(t16));
-    // Intel Arc (ANV): 8x8x16 only — dark unless the opt-in asks for it.
+    // Intel Arc (ANV): 8x8x16 only — dark unless the parameter asks for it.
     let anv = [t8];
     assert_eq!(select_coopmat_shape(anv, false), None);
     assert_eq!(select_coopmat_shape(anv, true), Some(t8));
@@ -152,61 +152,122 @@ fn coopmat_shape_selection() {
     assert_eq!(select_coopmat_shape([(32, 32, 16)], true), None);
 }
 
+/// Every combination of four flags.
+fn four_flags() -> impl Iterator<Item = [bool; 4]> {
+    (0..16u32).map(|bits| std::array::from_fn(|i| (bits >> i) & 1 == 1))
+}
+
 #[test]
-fn gemm_cm8_selects_the_8x8_tile_only_on_an_8x8_only_device_that_pins_16() {
+fn each_8x8_opt_in_selects_the_tile_only_with_its_own_subgroup_pin() {
     let t16 = COOPMAT_TILE_16;
     let t8 = COOPMAT_TILE_8;
     // Arc A770 (ANV) enumerates 8x8x16 only, and its trust keeps only that tile.
     let trust = trust_of(&arc_a770_anv());
-    let anv = || {
-        [t8].into_iter()
-            .filter(move |&s| coopmat_shape_trusted(trust, s))
+    let pick = |usable, [cm8, cm8_sg8, pins_8, pins_16]: [bool; 4]| {
+        let anv = [t8]
+            .into_iter()
+            .filter(move |&s| coopmat_shape_trusted(trust, s));
+        select_f16_coopmat_shape(anv, cm8, cm8_sg8, usable, pins_8, pins_16)
     };
-    assert_eq!(select_f16_coopmat_shape(anv(), true, true, true), Some(t8));
-    assert_eq!(select_f16_coopmat_shape(anv(), false, true, true), None);
-    // The `_cm8` builds need a pinnable subgroup of 16, and a masked tier stays dark.
-    assert_eq!(select_f16_coopmat_shape(anv(), true, true, false), None);
-    assert_eq!(select_f16_coopmat_shape(anv(), true, false, true), None);
-    // A 16x16x16 device keeps the production tile whatever the parameter says.
-    for shapes in [vec![t16], vec![t8, t16], vec![t16, t8]] {
-        for cm8 in [false, true] {
+    for flags in four_flags() {
+        let [cm8, cm8_sg8, pins_8, pins_16] = flags;
+        let want = ((cm8 && pins_16) || (cm8_sg8 && pins_8)).then_some(t8);
+        assert_eq!(pick(true, flags), want, "{flags:?}");
+        assert_eq!(pick(false, flags), None, "{flags:?}, masked off");
+        // A 16x16x16 device keeps the production tile whatever the parameters say.
+        for shapes in [vec![t16], vec![t8, t16], vec![t16, t8]] {
             assert_eq!(
-                select_f16_coopmat_shape(shapes.clone(), cm8, true, true),
+                select_f16_coopmat_shape(shapes.clone(), cm8, cm8_sg8, true, pins_8, pins_16),
                 Some(t16),
-                "{shapes:?} cm8={cm8}"
+                "{shapes:?} {flags:?}"
             );
-            assert_eq!(
-                select_f16_coopmat_shape(shapes.clone(), cm8, true, false),
-                Some(t16),
-                "{shapes:?} cm8={cm8}, no pin of 16"
-            );
+        }
+    }
+    // Spelled out: a parameter never borrows the other's pin, and either one is enough.
+    assert_eq!(pick(true, [true, false, true, false]), None);
+    assert_eq!(pick(true, [false, true, false, true]), None);
+    assert_eq!(pick(true, [true, true, true, false]), Some(t8));
+    assert_eq!(pick(true, [true, true, false, true]), Some(t8));
+}
+
+#[test]
+fn each_8x8_opt_in_stays_on_only_where_it_engaged_and_says_why_otherwise() {
+    for (lanes, pin_name) in [(8, "subgroup of 8"), (16, "subgroup of 16")] {
+        for tile in [None, Some(COOPMAT_TILE_8), Some(COOPMAT_TILE_16)] {
+            for pinned in [false, true] {
+                let says = format!("lanes={lanes} tile={tile:?} pinned={pinned}");
+                // Not asked for: nothing to settle.
+                let mut flag = false;
+                let out = settle_cm8(&mut flag, tile, lanes, pinned);
+                assert_eq!((flag, out), (false, Ok(false)), "{says}");
+                // Asked for: on where the tile and this parameter's own pin are there, else off
+                // with the reason for the report. The tile without the pin is what another
+                // parameter alone leaves behind.
+                let mut flag = true;
+                let out = settle_cm8(&mut flag, tile, lanes, pinned);
+                let engaged = tile == Some(COOPMAT_TILE_8) && pinned;
+                assert_eq!(flag, engaged, "{says}");
+                if engaged {
+                    assert_eq!(out, Ok(true), "{says}");
+                    continue;
+                }
+                let why = out.expect_err(&says);
+                if tile == Some(COOPMAT_TILE_16) {
+                    assert!(why.contains("default 16x16x16"), "{says}: {why}");
+                    continue;
+                }
+                // With the tile there, the pin alone is missing, and the reason says only that.
+                assert!(why.contains(pin_name), "{says}: {why}");
+                assert_eq!(
+                    why.contains("no usable 8x8x16"),
+                    tile.is_none(),
+                    "{says}: {why}"
+                );
+            }
         }
     }
 }
 
+/// The bf16 tile follows `gemm.float_cm8` as device init settled it, and never `gemm.cm8`, which
+/// has no kernel with bf16 operands: on its own that parameter must leave the device's bf16
+/// feature off.
 #[test]
-fn gemm_cm8_stays_on_only_where_it_engaged_and_says_why_otherwise() {
-    let settle = |on: bool, tile| {
-        let mut flag = on;
-        let out = settle_gemm_cm8(&mut flag, tile);
-        (flag, out)
-    };
-    // Not asked for: nothing to settle, whatever the tile.
-    for tile in [None, Some(COOPMAT_TILE_8), Some(COOPMAT_TILE_16)] {
-        assert_eq!(settle(false, tile), (false, Ok(false)), "{tile:?}");
+fn the_8x8_bf16_tile_follows_float_cm8_alone() {
+    use crate::tuning::tests::fixture_tuning_env;
+    for flags in four_flags() {
+        let [cm8, float_cm8, pins_8, pins_16] = flags;
+        let says = format!("cm8={cm8} float_cm8={float_cm8} pins_8={pins_8} pins_16={pins_16}");
+        let tune = format!("gemm.cm8={cm8},gemm.float_cm8={float_cm8}");
+        let mut tuned = fixture_tuning_env("intel-arc-a770-anv", &[("INFR_TUNE", tune.as_str())]);
+        assert_eq!((tuned.gemm_cm8, tuned.gemm_float_cm8), (cm8, float_cm8));
+        // Device init's steps: the f16 tile, both settles, then the bf16 tile.
+        let bf16 = |tuned: &mut crate::tuning::Tuning, shapes: &[(u32, u32, u32)]| {
+            let f16 = select_f16_coopmat_shape(
+                shapes.iter().copied(),
+                tuned.gemm_cm8,
+                tuned.gemm_float_cm8,
+                true,
+                pins_8,
+                pins_16,
+            );
+            let _ = settle_cm8(&mut tuned.gemm_cm8, f16, 16, pins_16);
+            let _ = settle_cm8(&mut tuned.gemm_float_cm8, f16, 8, pins_8);
+            select_coopmat_shape(shapes.iter().copied(), bf16_coopmat_8x8_allowed(tuned))
+        };
+        let got = bf16(&mut tuned.clone(), &[COOPMAT_TILE_8]);
+        let want = (float_cm8 && pins_8).then_some(COOPMAT_TILE_8);
+        assert_eq!(got, want, "{says}");
+        let caps = infr_core::Capabilities {
+            coopmat_bf16: got,
+            ..Default::default()
+        };
+        assert_eq!(caps.bf16_coopmat_8x8(), want.is_some(), "{says}");
+        assert!(!caps.bf16_coopmat(), "{says}: the 16x16x16 tier");
+        // A 16x16x16 device turns the parameter off and keeps its own tile.
+        let got = bf16(&mut tuned, &[COOPMAT_TILE_8, COOPMAT_TILE_16]);
+        assert_eq!(got, Some(COOPMAT_TILE_16), "{says}");
+        assert!(!bf16_coopmat_8x8_allowed(&tuned), "{says}");
     }
-    // Asked for on the 8x8x16 tile: it engaged and stays on.
-    assert_eq!(settle(true, Some(COOPMAT_TILE_8)), (true, Ok(true)));
-    // Asked for where it cannot act: switched off, with the reason for the report.
-    let (flag, out) = settle(true, Some(COOPMAT_TILE_16));
-    assert!(!flag);
-    assert!(out.is_err_and(|why| why.contains("16x16x16")), "{out:?}");
-    let (flag, out) = settle(true, None);
-    assert!(!flag);
-    assert!(
-        out.is_err_and(|why| why.contains("no usable 8x8x16")),
-        "{out:?}"
-    );
 }
 
 #[test]
@@ -1864,4 +1925,65 @@ fn coopmat_f4_selects_e2m1_operands_only() {
         ]),
         None
     );
+}
+
+/// The 8x8 accumulator check takes the one layout `attn_flash_cm8.comp` reads, and names what is
+/// wrong with any other.
+#[test]
+fn the_cm8_layout_check_accepts_only_the_layout_the_kernel_reads() {
+    let good: Vec<i32> = [8, 8]
+        .into_iter()
+        .chain((0..8).flat_map(|lane| (0..8).map(move |e| 8 * e + lane + 1)))
+        .collect();
+    assert_eq!(good.len(), CM8_PROBE_WORDS);
+    assert_eq!(check_cm8_layout(&good), Ok(()));
+    let transposed: Vec<i32> = [8, 8].into_iter().chain(1..=64).collect();
+    let refused = |out: &[i32], says: &str| {
+        let why = check_cm8_layout(out).expect_err(says);
+        assert!(why.contains(says), "{why}");
+    };
+    refused(&transposed, "element 1 of lane 0");
+    refused(&good[..40], "40 words");
+    let mut wide = good.clone();
+    wide[1] = 16;
+    refused(&wide, "subgroup 16");
+    let mut unwritten = good;
+    unwritten[2 + 63] = 0;
+    refused(&unwritten, "element 7 of lane 7 read back as 0");
+    // The inputs give that product.
+    let (a, b) = cm8_probe_inputs();
+    let at = |m: &[u16], i: usize, k: usize| half::f16::from_bits(m[i * 16 + k]).to_f32();
+    for r in 0..8 {
+        for c in 0..8 {
+            let dot: f32 = (0..16).map(|k| at(&a, r, k) * at(&b, c, k)).sum();
+            assert_eq!(dot, (8 * r + c + 1) as f32);
+        }
+    }
+}
+
+/// `attn_flash.cm8` selects the 8x8x16 f16 tile on its own and does not turn `gemm.cm8` on.
+#[test]
+fn flash_cm8_selects_the_tile_and_nothing_else() {
+    let mut tuned = crate::tuning::Tuning {
+        flash_cm8: true,
+        ..Default::default()
+    };
+    let tile = |tuned: &crate::tuning::Tuning, pins_8| {
+        select_f16_coopmat_shape(
+            [COOPMAT_TILE_8],
+            tuned.gemm_cm8,
+            tuned.flash_cm8,
+            true,
+            pins_8,
+            true,
+        )
+    };
+    assert_eq!(tile(&tuned, true), Some(COOPMAT_TILE_8));
+    let picked = tile(&tuned, true);
+    assert_eq!(settle_cm8(&mut tuned.flash_cm8, picked, 8, true), Ok(true));
+    assert!(tuned.flash_cm8 && !tuned.gemm_cm8);
+    let none = tile(&tuned, false);
+    assert_eq!(none, None);
+    assert!(settle_cm8(&mut tuned.flash_cm8, none, 8, false).is_err());
+    assert!(!tuned.flash_cm8);
 }

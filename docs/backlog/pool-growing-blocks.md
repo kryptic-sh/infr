@@ -15,5 +15,3 @@ Open:
   whether a workload that allocates many pooled buffers larger than the current
   block at once comes near `maxMemoryAllocationCount` or pays for the extra
   allocations in time.
-- **Test gap** (`pool/gpu_tests.rs`, read 2026-12-26): no block-retention or
-  trim test keeps a host-visible block.

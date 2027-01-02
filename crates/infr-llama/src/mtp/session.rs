@@ -46,11 +46,12 @@ impl MtpHeadCache {
         let own_embed = resolve_own_embed_table(g, head)?;
         let (wbufs, wspecs, wscales) = upload_mtp_head_bufs(be, bind_weight, g, cfg, head)?;
         let kvrow = cfg.n_kv * cfg.head_dim;
+        let mtp_layer = cfg.n_layer.saturating_sub(1);
         let k_cache = be
-            .alloc(max_ctx * kvrow * 2, BufferUsage::KvCache) // f16 KV — 2 bytes/elem
+            .alloc_kv(max_ctx * kvrow * 2, mtp_layer) // f16 KV — 2 bytes/elem
             .map_err(|e| anyhow!("{e}"))?;
         let v_cache = be
-            .alloc(max_ctx * kvrow * 2, BufferUsage::KvCache)
+            .alloc_kv(max_ctx * kvrow * 2, mtp_layer)
             .map_err(|e| anyhow!("{e}"))?;
         let (embed_buf, embed_dtype) = build_embed_chain_buf(be, bind_weight, g, cfg, head)?;
         Ok(Self {
@@ -79,7 +80,7 @@ impl MtpHeadCache {
     }
 
     /// Construct on a Vulkan backend using its standard weight binder.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     pub(crate) fn new_vulkan(
         vk: &infr_vulkan::VulkanBackend,
         g: &Gguf,
@@ -110,11 +111,12 @@ impl MtpHeadCache {
             return Ok(());
         }
         let kvrow = cfg.n_kv * cfg.head_dim;
+        let mtp_layer = cfg.n_layer.saturating_sub(1);
         let k_cache = be
-            .alloc(need_ctx * kvrow * 2, BufferUsage::KvCache)
+            .alloc_kv(need_ctx * kvrow * 2, mtp_layer)
             .map_err(|e| anyhow!("{e}"))?;
         let v_cache = be
-            .alloc(need_ctx * kvrow * 2, BufferUsage::KvCache)
+            .alloc_kv(need_ctx * kvrow * 2, mtp_layer)
             .map_err(|e| anyhow!("{e}"))?;
         let copy_rows = keep_rows.min(self.max_ctx);
         if copy_rows > 0 && kvrow > 0 {
@@ -237,7 +239,7 @@ impl<'a> MtpHeadSession<'a> {
 
     /// Construct over the Vulkan backend (padded upload — mirrors
     /// `VulkanBinding` in `seam/model/diffusion_gemma.rs`, which calls `vulkan_moe_binder`).
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     pub fn new_vulkan(
         vk: &'a infr_vulkan::VulkanBackend,
         g: &Gguf,
@@ -253,7 +255,7 @@ impl<'a> MtpHeadSession<'a> {
 
     /// Construct over the Metal backend (raw native-dtype upload — mirrors
     /// `SeamModel::generate_metal_session`'s weight closure).
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub fn new_metal(
         mtl: &'a infr_metal::MetalBackend,
         g: &Gguf,

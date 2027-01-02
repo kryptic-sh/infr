@@ -7,6 +7,8 @@
 //! - verifies tensor shape mismatch and EP backend refusals (`expert_parallel`), while CPU,
 //!   Vulkan, and Metal are allowed;
 //! - verifies Vulkan-vs-CPU prefill and multi-step decode logit parity on GPU;
+//! - verifies Metal-vs-CPU prefill and multi-step decode logit parity, with the kernels each
+//!   architecture must dispatch, when a Metal GPU is available;
 //! - verifies live `llama-debug` CPU logit parity when `llama-debug` is present on `PATH`,
 //!   `/usr/bin`, or `/usr/sbin` (skipping cleanly via `infr_testkit::note_skip` when absent).
 
@@ -247,14 +249,17 @@ fn qwen3vl_and_qwen3vlmoe_allow_cpu_vulkan_metal_and_refuse_ep_and_bad_tensor_sh
                 && err.contains("expert_parallel"),
             "{arch} on expert_parallel: {err}"
         );
-        let ep_err = seam
-            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-            .expect_err("EP must refuse")
-            .to_string();
-        assert!(
-            ep_err.contains(arch) && ep_err.contains("not yet implemented"),
-            "{arch} EP refusal: {ep_err}"
-        );
+        #[cfg(vulkan_backend)]
+        {
+            let ep_err = seam
+                .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+                .expect_err("EP must refuse")
+                .to_string();
+            assert!(
+                ep_err.contains(arch) && ep_err.contains("not yet implemented"),
+                "{arch} EP refusal: {ep_err}"
+            );
+        }
 
         // Break a weight tensor shape and verify load refuses it.
         let mut bad = build_model(arch, true, Some(2));
@@ -273,7 +278,7 @@ fn qwen3vl_and_qwen3vlmoe_allow_cpu_vulkan_metal_and_refuse_ep_and_bad_tensor_sh
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn qwen3vl_and_qwen3vlmoe_vulkan_matches_cpu() {
@@ -342,7 +347,7 @@ fn qwen3vl_and_qwen3vlmoe_vulkan_matches_cpu() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[test]
 fn qwen3vl_and_qwen3vlmoe_metal_matches_cpu() {
     if infr_metal::MetalBackend::new().is_err() {
@@ -377,7 +382,7 @@ fn qwen3vl_and_qwen3vlmoe_metal_matches_cpu() {
             qwen3vlmoe_q8_model(),
             true,
             true,
-            3.0e-2f32,
+            1.5e-2f32,
         ),
     ] {
         let tmp = TempGguf::write(tag, &model);
@@ -436,16 +441,45 @@ fn qwen3vl_and_qwen3vlmoe_metal_matches_cpu() {
                 mtl_f.kernels
             );
         }
+        if is_q8 {
+            assert!(
+                mtl_f.kernels.contains(&"linear_q8_0_cmm")
+                    && (mtl_f.kernels.contains(&"row_scale_f16")
+                        || mtl_f.kernels.contains(&"rmsnorm_srow_f32")
+                        || mtl_f.kernels.contains(&"gatedactfused_srow_f32")),
+                "{tag}: expected Metal fused-QKV half-fragment kernels, got {:?}",
+                mtl_f.kernels
+            );
+        }
         let err = max_abs_diff(&cpu_f.logits, &mtl_f.logits);
+        let mag = cpu_f
+            .logits
+            .iter()
+            .fold(0.0f32, |m, &v| m.max(v.abs()))
+            .max(1.0);
+        let rel = err / mag;
         println!(
-            "{tag} prefill+{}-decode: max |logit diff| = {err:e}",
+            "{tag} prefill+{}-decode: max |logit diff| = {err:e} (max |logit| {mag:e}, rel {rel:e})",
             decode_tokens.len()
         );
-        assert!(
-            err < bound,
-            "{tag} prefill+{}-decode diverges on Metal: {err:e} (bound {bound:e})",
-            decode_tokens.len()
-        );
+        if is_q8 {
+            // Q8_0 attn weights pass Metal's fused-QKV gate (`combined_gu` + native dense dtype),
+            // so the prefill QKV GEMM runs `linear_q8_0_cmm`: the half-fragment tile stages its
+            // weights and row-scaled activations as f16 (`row_scale_f16` or a fused `*_srow_f32`
+            // producer) while `CpuReference`
+            // stays pure f32. Bound relative to max|logit|, as the other quant Metal checks do.
+            assert!(
+                rel < bound,
+                "{tag} prefill+{}-decode rel diff on Metal: {rel:e} (abs {err:e}, bound {bound:e})",
+                decode_tokens.len()
+            );
+        } else {
+            assert!(
+                err < bound,
+                "{tag} prefill+{}-decode diverges on Metal: {err:e} (bound {bound:e})",
+                decode_tokens.len()
+            );
+        }
     }
 }
 

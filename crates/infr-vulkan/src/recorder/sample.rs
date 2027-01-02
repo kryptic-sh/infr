@@ -350,11 +350,13 @@ impl<'a> Recorder<'a> {
         );
     }
 
-    /// DiffusionGemma perf slice 3 (docs/models/diffusion-gemma.md): fused per-canvas-row entropy-bound
-    /// sampler reduction — argmax/entropy/CDF-sample over `[rows, dim]` logits, one workgroup per
-    /// row. `u` is `rows` host-drawn uniform `[0,1)` floats (the CDF-inversion target draw).
-    /// Writes `argmax_out`/`entropy_out`/`sampled_out` (each `[rows]`) — only those tiny arrays
-    /// need to leave the GPU, not the `[rows, dim]` logits themselves. See `dg_eb_sample.comp`.
+    /// DiffusionGemma entropy-bound sampler reduction (docs/models/diffusion-gemma.md): fused
+    /// per-canvas-row entropy-bound sampler reduction — argmax/entropy/CDF-sample over `[rows, dim]`
+    /// logits, one workgroup per row, plus the row's `max z` and `Z` for the fused-softmax op.
+    /// `u` is `rows` host-drawn uniform `[0,1)` floats (the CDF-inversion target draw). Writes
+    /// `argmax_out`/`entropy_out`/`sampled_out`/`max_out`/`z_out` (each `[rows]`) — only those tiny
+    /// arrays need to leave the GPU, not the `[rows, dim]` logits themselves. See
+    /// `dg_eb_sample.comp`.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant, and what sizes the grid"
@@ -366,6 +368,8 @@ impl<'a> Recorder<'a> {
         argmax_out: &dyn Buffer,
         entropy_out: &dyn Buffer,
         sampled_out: &dyn Buffer,
+        max_out: &dyn Buffer,
+        z_out: &dyn Buffer,
         rows: usize,
         dim: usize,
         temp_inv: f32,
@@ -373,7 +377,7 @@ impl<'a> Recorder<'a> {
         let k = self.be.kernel_params(
             "dg_eb_sample",
             crate::kernels::dg_eb_sample_spv(),
-            5,
+            7,
             8,
             self.wg256_pow2_params(),
         );
@@ -389,8 +393,54 @@ impl<'a> Recorder<'a> {
                 Self::vkb(argmax_out),
                 Self::vkb(entropy_out),
                 Self::vkb(sampled_out),
+                Self::vkb(max_out),
+                Self::vkb(z_out),
             ],
-            3,
+            5,
+            &push,
+            rows as u32,
+        );
+    }
+
+    /// Experimental sparse self-conditioning soft-embedding (`Op::ExpSparseSoft`, the
+    /// `kernels.exp_sparse_sc` knob): per-row top-K probabilities of `[rows, vocab]` logits and
+    /// the weighted gather of their `k` embedding rows from the row-major f16 `table`, one
+    /// workgroup per row. See `exp_sparse_sc.comp`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one argument per binding and push constant, and what sizes the grid"
+    )]
+    pub fn exp_sparse_sc(
+        &self,
+        logits: &dyn Buffer,
+        table: &dyn Buffer,
+        dst: &dyn Buffer,
+        dropped: &dyn Buffer,
+        rows: usize,
+        vocab: usize,
+        ne: usize,
+        k: usize,
+        temp_inv: f32,
+    ) {
+        let kernel = self
+            .be
+            .kernel("exp_sparse_sc", crate::kernels::exp_sparse_sc_spv(), 4, 20);
+        let mut push = [0u8; 20];
+        push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
+        push[4..8].copy_from_slice(&(vocab as u32).to_ne_bytes());
+        push[8..12].copy_from_slice(&(ne as u32).to_ne_bytes());
+        push[12..16].copy_from_slice(&(k as u32).to_ne_bytes());
+        push[16..20].copy_from_slice(&temp_inv.to_ne_bytes());
+        self.neutral();
+        self.dispatch(
+            kernel,
+            &[
+                Self::vkb(logits),
+                Self::vkb(table),
+                Self::vkb(dst),
+                Self::vkb(dropped),
+            ],
+            2,
             &push,
             rows as u32,
         );

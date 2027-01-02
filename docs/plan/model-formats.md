@@ -2,9 +2,11 @@
 
 **Status:** built: unquantised safetensors directories for `qwen2`, `qwen3` and
 `lfm3` (S1, S2a, S2b), and EXL3 on the CPU and Vulkan (S7a to S7d-3):
-`docs/internals/model-formats.md`. Left: S0, S2c to S6, S7d-4 and S7e. S7 (EXL3)
-was lifted ahead of the rest (owner, 2026-12-06 and 2026-12-07). The owner asked
-for other formats too (2026-12-06), beside safetensors and EXL3 (2026-11-26).
+`docs/internals/model-formats.md`. Left: S0, S2c to S6, the rest of S7d-4, and a
+native EXL3 path on Metal (S7e), which loads EXL3 dequantized to F16 since
+2026-12-30. S7 (EXL3) was lifted ahead of the rest (owner, 2026-12-06 and
+2026-12-07). The owner asked for other formats too (2026-12-06), beside
+safetensors and EXL3 (2026-11-26).
 
 ## Why
 
@@ -133,14 +135,18 @@ lands.
    - **S7a to S7c, and S7d-1 to S7d-3** (the oracle, the reader, CPU, Vulkan):
      done, see `docs/internals/model-formats.md`.
    - **S7d, Vulkan**, what is left:
-     - **S7d-4, follow-ups.** Padded widths on the GPU, a column-chunked LM
-       head, a row-batched GEMV, and a dedicated prefill GEMM (the hybrid's
-       prefill is 0.784 of the dense path's at pp512 on the Xe1, 0.953 at
-       d16384; the figures are in `docs/kernel-tuning.md`, `exl3.native`).
+     - **S7d-4, follow-ups** (the multi-row GEMV landed, `6436e4752`). Padded
+       widths on the GPU, a column-chunked LM head, and a dedicated prefill GEMM
+       (the hybrid's prefill is 0.784 of the dense path's at pp512 on the Xe1,
+       0.953 at d16384; the figures are in `docs/kernel-tuning.md`,
+       `exl3.native`).
 
-   - **S7e, Metal**, held to the same CPU reference. The diffusers directory and
-     the stable-diffusion.cpp layout belong to
-     [image-generation](image-generation.md). They build on S1's container.
+   - **S7e, Metal**, held to the same CPU reference. The dense route is in
+     (`policy::EXL3_WEIGHTS` is `DenseF16Unpadded`; `b29cc8c27`), checked by
+     policy tests only: no EXL3 model has run on Metal. Left: that run, in
+     [metal-parity-through-ci](metal-parity-through-ci.md) S2, and the trellis
+     kernels. The diffusers directory and the stable-diffusion.cpp layout belong
+     to [image-generation](image-generation.md). They build on S1's container.
 
 ## When it is done
 

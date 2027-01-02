@@ -45,6 +45,9 @@ pub struct VulkanShared {
     pub(crate) caps: Capabilities,
     /// VK_EXT_memory_budget enabled → `vram()` can report live free bytes (else total only).
     pub(crate) has_mem_budget: bool,
+    /// `shaderFloat64` enabled on the device: the DiffusionGemma canvas step sums its entropy
+    /// bound in f64 (`Backend::device_canvas_step`).
+    pub(crate) has_float64: bool,
     /// The per-heap ceilings every budget reading is held at ([`heap_free`]), set when the backend
     /// is built ([`probe_budget_ceiling`] or [`wddm_discrete_budget_ceiling`]): `None` where the
     /// driver's free figure drops reliably with this process's allocations, which is the reading
@@ -122,6 +125,13 @@ pub struct VulkanShared {
         reason = "probed for opt-in E4M3 FP8 coopvec GEMV pending hardware validation"
     )]
     pub(crate) coopvec_f8_f32: bool,
+    /// Whether the 8x8 f32 accumulator-layout probe passed on this device. Unset where
+    /// `attn_flash.cm8` did not engage, and then the probe never ran. Read through
+    /// [`VulkanBackend::attn_cm8_ready`].
+    pub(crate) cm8_layout_ok: OnceLock<bool>,
+    /// The `attn_flash_cm8` builds whose pipeline this device refused, so that each is tried once.
+    /// Read through [`VulkanBackend::attn_cm8_takes`].
+    pub(crate) cm8_refused: std::sync::Mutex<Vec<&'static str>>,
     /// `VK_KHR_push_descriptor` loader, when the device supports it — every dispatch's
     /// descriptor binding then records via `cmd_push_descriptor_set` (`recorder/binding.rs`,
     /// `bind_descriptors`) instead of a pooled `alloc_set` + `update_descriptor_sets` +
@@ -156,6 +166,11 @@ pub struct VulkanShared {
     pub(crate) external_semaphore_fd: Option<ash::khr::external_semaphore_fd::Device>,
     /// Generic cache of compute kernels by name and parameters (see `cached_kernels.rs`).
     pub(crate) kernels: Mutex<KernelCache>,
+    /// Compute kernel names requested through `kernel_inner` since creation or the last
+    /// [`VulkanBackend::reset_run_state`]. Used by [`VulkanBackend::used_kernel_names`] so a
+    /// reused resident backend reports only the current run's kernels rather than every pipeline
+    /// cached by earlier runs.
+    pub(crate) used_kernels: Mutex<std::collections::HashSet<&'static str>>,
     /// For [`VulkanBackend::build_error`].
     pub(crate) build_errors: Mutex<BuildErrors>,
     /// `DISPATCH_BASE` twins of kernels whose dispatches the work bound cut into ranges, by
@@ -205,6 +220,8 @@ pub struct VulkanShared {
     pub(crate) replay_rebound_logged: AtomicBool,
     /// [`VulkanBackend::decode_refusal`].
     pub(crate) decode_refusal: Mutex<Option<&'static str>>,
+    /// Chains declined for want of a pace ([`VulkanBackend::chains_unpaced`]).
+    pub(crate) chains_unpaced: AtomicU64,
     /// What each dispatch computed in, once a caller asks for it
     /// ([`VulkanBackend::record_precision`]).
     pub(crate) precision: precision::PrecisionLog,
@@ -241,6 +258,12 @@ pub struct VulkanShared {
     /// every forward (`infr_core::submit_cap_from_measurement`), so the bound tracks whatever the
     /// device actually is rather than a table of magic numbers.
     pub(crate) submit_dispatch_cap: AtomicUsize,
+    /// Decode's own cap, where [`Self::separate_decode_cap`] gives it one: `0` until one decode
+    /// step passes the danger threshold (`VulkanBackend::observe_replay`).
+    pub(crate) decode_dispatch_cap: AtomicUsize,
+    /// Decode has a cap apart from prefill's (`pacing::separate_decode_cap`), so a slow prefill
+    /// leaves it whole. Fixed at start.
+    pub(crate) separate_decode_cap: bool,
     /// Cap is only a `slow_device` seed: decode ignores it until a measured forward tightens it.
     pub(crate) split_prefill_only: AtomicBool,
     /// An explicit `submit.initial_dispatches = 0` (`INFR_TUNE=submit.initial_dispatches=0`) was
@@ -315,6 +338,122 @@ pub struct VulkanShared {
     /// The bound on every host wait for GPU work, and the poisoned state a failed wait leaves
     /// (see `gpu_wait`).
     pub(crate) gpu_wait: gpu_wait::GpuWait,
+    /// Query and descriptor pools from dropped `PendingSegment`/`RecordedCmd` instances whose wait
+    /// was refused (e.g. under a `QueueHold`) while the device was still live; destroyed in
+    /// `Drop(&mut self)` after `wait_queue_idle` drains the queue.
+    pub(crate) leaked_transients: Mutex<LeakedTransients>,
+    /// Bounded cache of idle timestamp query pools for reuse across segments (`open_segment_stamps`
+    /// and `WatchStamps`), destroyed in `Drop(&mut self)` before `vkDestroyDevice`.
+    pub(crate) stamp_query_pools: StampQueryPools,
+}
+
+/// Maximum idle timestamp query pools retained on [`VulkanShared`] for segment and work-watch
+/// reuse; pools returned past this bound are destroyed immediately.
+const MAX_IDLE_STAMP_POOLS: usize = 32;
+
+/// A timestamp query pool handle paired with its allocated query count (`capacity`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StampQueryPool {
+    pub(crate) pool: vk::QueryPool,
+    pub(crate) capacity: u32,
+}
+
+impl StampQueryPool {
+    /// Null handle sentinel (untimed segment or unallocated watch pool).
+    pub(crate) const NULL: Self = Self {
+        pool: vk::QueryPool::null(),
+        capacity: 0,
+    };
+
+    /// Whether this handle is null (`vk::QueryPool::null()`).
+    pub(crate) fn is_null(self) -> bool {
+        self.pool == vk::QueryPool::null()
+    }
+}
+
+/// Bounded best-fit cache of reusable query pool handles keyed by query capacity.
+struct QueryPoolCache<H> {
+    idle: Vec<(H, u32)>,
+    cap: usize,
+}
+
+impl<H> QueryPoolCache<H> {
+    fn new(cap: usize) -> Self {
+        Self {
+            idle: Vec::with_capacity(cap),
+            cap,
+        }
+    }
+
+    /// Take the smallest idle pool whose `capacity >= needed` (breaking ties by most recently
+    /// returned), or `None` when `needed == 0` or no idle pool fits.
+    fn take(&mut self, needed: u32) -> Option<(H, u32)> {
+        if needed == 0 {
+            return None;
+        }
+        let idx = self
+            .idle
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, (_, cap))| *cap >= needed)
+            .min_by_key(|(_, (_, cap))| *cap)
+            .map(|(i, _)| i)?;
+        Some(self.idle.swap_remove(idx))
+    }
+
+    /// Return `(handle, capacity)` to the cache, or return `Some(handle)` for immediate destruction
+    /// when `capacity == 0` or the cache is already at `self.cap`.
+    fn put(&mut self, handle: H, capacity: u32) -> Option<H> {
+        if capacity == 0 || self.idle.len() >= self.cap {
+            return Some(handle);
+        }
+        self.idle.push((handle, capacity));
+        None
+    }
+
+    fn drain(&mut self) -> impl Iterator<Item = H> + '_ {
+        self.idle.drain(..).map(|(handle, _)| handle)
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.idle.len()
+    }
+}
+
+/// Reusable timestamp `vk::QueryPool` cache on [`VulkanShared`], guarded by its own mutex and
+/// destroyed in `VulkanShared::drop` before `vkDestroyDevice`.
+pub struct StampQueryPools {
+    cache: Mutex<QueryPoolCache<vk::QueryPool>>,
+    #[cfg(test)]
+    created: AtomicUsize,
+}
+
+impl Default for StampQueryPools {
+    fn default() -> Self {
+        Self {
+            cache: Mutex::new(QueryPoolCache::new(MAX_IDLE_STAMP_POOLS)),
+            #[cfg(test)]
+            created: AtomicUsize::new(0),
+        }
+    }
+}
+
+#[cfg(test)]
+impl StampQueryPools {
+    /// Timestamp query pools created so far on this device.
+    pub(crate) fn created(&self) -> usize {
+        self.created.load(Ordering::Relaxed)
+    }
+}
+
+/// Vulkan pools parked on [`VulkanShared`] when a segment or recording drops without waiting on a
+/// still-live device (e.g. under a [`QueueHold`](crate::lease::QueueHold)).
+#[derive(Default)]
+pub struct LeakedTransients {
+    query_pools: Vec<vk::QueryPool>,
+    desc_pools: Vec<vk::DescriptorPool>,
 }
 
 // SAFETY: `VulkanShared` is safe to transfer across threads:
@@ -329,7 +468,7 @@ pub struct VulkanShared {
 // - Every other field is either immutable, `OnceLock`, atomic, or `Mutex`-guarded (`pool`,
 //   `cmd_pools`, `submit_queue`, `admissions`, `kernels`, `build_errors`, `base_pipelines`,
 //   `work`, `pcache`, `weight_pb`, `vram_checkpoints`, `decode_refusal`, `precision`,
-//   `staging_ring`, `gpu_wait`).
+//   `staging_ring`, `gpu_wait`, `leaked_transients`, `stamp_query_pools`).
 unsafe impl Send for VulkanShared {}
 
 // SAFETY: Concurrent access through `&VulkanShared` is sound:
@@ -346,7 +485,8 @@ unsafe impl Send for VulkanShared {}
 // - Shared mutable fields synchronize via `OnceLock`, atomics (including `memory_plan` and
 //   `kv_spill`), or `Mutex` (`pool`, `cmd_pools`, `submit_queue`, `admissions`, `kernels`,
 //   `build_errors`, `base_pipelines`, `work`, `pcache`, `weight_pb`, `vram_checkpoints`,
-//   `decode_refusal`, `precision`, `staging_ring`, `gpu_wait`).
+//   `decode_refusal`, `precision`, `staging_ring`, `gpu_wait`, `leaked_transients`,
+//   `stamp_query_pools`).
 // - `cmd_pool` (whose `Mutex` only guards copying the handle out, not allocate/free calls) and
 //   direct submits to `queue` that bypass `submit_queue` (in `staging.rs` and
 //   `tp_sem.rs::tp_submit_wait_free`) rely on callers serialising use of a backend across
@@ -397,6 +537,94 @@ impl VulkanShared {
     /// yet ([`probe_kv_alloc_cost`]; the backend's construction does it first).
     pub(crate) fn kv_alloc_cost(&self) -> (KvAllocCost, bool) {
         *self.kv_alloc_cost.get_or_init(|| probe_kv_alloc_cost(self))
+    }
+
+    /// Acquire a timestamp `vk::QueryPool` with at least `needed` queries, reusing an idle pooled
+    /// handle when one fits or creating a new pool otherwise. Returns `None` if `needed == 0` or
+    /// `vkCreateQueryPool` fails.
+    pub(crate) fn acquire_stamp_query_pool(&self, needed: u32) -> Option<StampQueryPool> {
+        if needed == 0 {
+            return None;
+        }
+        {
+            let mut cache = self
+                .stamp_query_pools
+                .cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((pool, capacity)) = cache.take(needed) {
+                return Some(StampQueryPool { pool, capacity });
+            }
+        }
+        // SAFETY: `self.device` is live while `&self` is borrowed and the create info is a
+        // temporary.
+        let pool = unsafe {
+            self.device.create_query_pool(
+                &vk::QueryPoolCreateInfo::default()
+                    .query_type(vk::QueryType::TIMESTAMP)
+                    .query_count(needed),
+                None,
+            )
+        }
+        .ok()?;
+        #[cfg(test)]
+        self.stamp_query_pools
+            .created
+            .fetch_add(1, Ordering::Relaxed);
+        Some(StampQueryPool {
+            pool,
+            capacity: needed,
+        })
+    }
+
+    /// Return a completed timestamp query pool to [`Self::stamp_query_pools`] for reuse, or
+    /// destroy it immediately if the cache is already at capacity. No-op when `sqp` is null or
+    /// the backend has been poisoned.
+    ///
+    /// # Safety
+    ///
+    /// `sqp.pool` is either null or a query pool created on `self.device` with `sqp.capacity`
+    /// queries that no pending GPU submission references.
+    pub(crate) unsafe fn release_stamp_query_pool(&self, sqp: StampQueryPool) {
+        if sqp.is_null() || self.poisoned() {
+            return;
+        }
+        let excess = {
+            let mut cache = self
+                .stamp_query_pools
+                .cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            cache.put(sqp.pool, sqp.capacity)
+        };
+        if let Some(qp) = excess {
+            // SAFETY: caller guarantees `qp` belongs to `self.device` and no pending submission
+            // references it.
+            unsafe { self.device.destroy_query_pool(qp, None) };
+        }
+    }
+
+    /// Park pools owned by an unwaited segment or recording so [`Drop`] can destroy them once
+    /// `wait_queue_idle` drains the device.
+    pub(crate) fn park_leaked_transients(
+        &self,
+        query_pools: impl IntoIterator<Item = vk::QueryPool>,
+        desc_pools: impl IntoIterator<Item = vk::DescriptorPool>,
+    ) {
+        let mut leaked = self
+            .leaked_transients
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        leaked.query_pools.extend(
+            query_pools
+                .into_iter()
+                .filter(|&p| p != vk::QueryPool::null()),
+        );
+        leaked.desc_pools.extend(
+            desc_pools
+                .into_iter()
+                .filter(|&p| p != vk::DescriptorPool::null()),
+        );
     }
 }
 
@@ -464,11 +692,80 @@ impl Drop for VulkanShared {
             self.device.destroy_command_pool(pool, None);
             // Every `CmdLease` holds this struct alive, so none is left.
             self.cmd_pools.destroy();
+            {
+                let mut stamps = self
+                    .stamp_query_pools
+                    .cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for qp in stamps.drain() {
+                    self.device.destroy_query_pool(qp, None);
+                }
+            }
+            {
+                let mut leaked = self
+                    .leaked_transients
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for qp in leaked.query_pools.drain(..) {
+                    self.device.destroy_query_pool(qp, None);
+                }
+                for dp in leaked.desc_pools.drain(..) {
+                    self.device.destroy_descriptor_pool(dp, None);
+                }
+            }
             // Drop the allocator *before* destroying the device.
             ManuallyDrop::drop(&mut self.pool);
             // The device is the last object this backend owns. The instance is the process's
             // (`SharedVk`) and stays: it is never destroyed, so it outlives this device.
             self.device.destroy_device(None);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::QueryPoolCache;
+
+    #[test]
+    fn stamp_pool_cache_reuses_smallest_fitting_capacity() {
+        let mut cache = QueryPoolCache::new(8);
+        assert_eq!(cache.take(2), None);
+
+        assert_eq!(cache.put(10u64, 128), None);
+        assert_eq!(cache.put(20u64, 2), None);
+        assert_eq!(cache.put(30u64, 8), None);
+        assert_eq!(cache.put(40u64, 2), None);
+
+        // Best-fit prefers capacity 2 over 8 and 128, breaking ties by most recently returned.
+        assert_eq!(cache.take(2), Some((40, 2)));
+        assert_eq!(cache.take(2), Some((20, 2)));
+        // Next smallest >= 4 is 8.
+        assert_eq!(cache.take(4), Some((30, 8)));
+        // A request larger than the remaining pool misses without removing it.
+        assert_eq!(cache.take(256), None);
+        assert_eq!(cache.len(), 1);
+        // A smaller request can still reuse the oversized 128-query pool.
+        assert_eq!(cache.take(2), Some((10, 128)));
+        assert_eq!(cache.len(), 0);
+    }
+
+    #[test]
+    fn stamp_pool_cache_enforces_cap_and_drains_all() {
+        let mut cache = QueryPoolCache::new(3);
+        assert_eq!(cache.put(1u64, 2), None);
+        assert_eq!(cache.put(2u64, 2), None);
+        assert_eq!(cache.put(3u64, 2), None);
+        // At capacity: excess handle is returned for immediate destruction.
+        assert_eq!(cache.put(4u64, 2), Some(4));
+        assert_eq!(cache.len(), 3);
+
+        // Zero-capacity pools are never retained; zero-needed acquires miss.
+        assert_eq!(cache.put(5u64, 0), Some(5));
+        assert_eq!(cache.take(0), None);
+
+        let drained: Vec<_> = cache.drain().collect();
+        assert_eq!(drained, vec![1, 2, 3]);
+        assert_eq!(cache.len(), 0);
     }
 }

@@ -7,7 +7,9 @@ mod report;
 
 use diffusion::cmd_bench_diffusion_gemma;
 pub use diffusion::{DgBenchResult, dg_bench_run};
-use report::{print_bench_avg, print_bench_avg_mtp};
+use report::print_bench_avg;
+#[cfg(any(vulkan_backend, metal_backend))]
+use report::print_bench_avg_mtp;
 
 /// The most tokens `infr bench`'s sizes may add up to: far past any context, and small enough that
 /// the sums its arms make of them cannot overflow.
@@ -55,6 +57,7 @@ pub fn cmd_bench(
     json: bool,
     workload: Option<String>,
     rep_pause_ms: f64,
+    mtp: bool,
     cfg: &Arc<Config>,
 ) -> anyhow::Result<()> {
     let rep_pause = rep_pause_from_ms(rep_pause_ms)?;
@@ -73,6 +76,21 @@ pub fn cmd_bench(
         })
         .transpose()?;
     check_bench_sizes(n_prompt, n_gen, depth, pg)?;
+    // `--mtp` asks for the MTP self-speculative decode arm alongside the baseline. Its
+    // preconditions that need no model are refused by name HERE, before any file is looked for;
+    // the `-n 0` and `--pg` ones first, then the device ones once the backend and `[multi]` are
+    // resolved, and the head one once the GGUF is. Without `--mtp` no path below loads an MTP
+    // head, so a plain `infr bench` matches `llama-bench` (which has no MTP arm at all).
+    if mtp {
+        anyhow::ensure!(
+            pg.is_none(),
+            "`--mtp` measures the MTP decode arm, which has no `--pg` turn equivalent"
+        );
+        anyhow::ensure!(
+            n_gen > 0,
+            "`--mtp` measures the MTP decode arm, which needs a decode: pass `-n > 0`"
+        );
+    }
     let workload_arg = workload
         .as_deref()
         .map(WorkloadArg::parse)
@@ -88,11 +106,35 @@ pub fn cmd_bench(
         selected_backend(cfg)?
     };
     // Refused as soon as the device is chosen, before any model file is looked for.
-    if cfg!(not(target_os = "macos")) && matches!(backend, Backend::Metal) {
+    let multi = infr_llama::BenchMulti::resolve(cfg)?;
+    if let Some(m) = &multi {
+        if cfg!(not(vulkan_backend)) {
+            return Err(vulkan_unavailable());
+        }
+        if !matches!(backend, Backend::Vulkan(_)) {
+            anyhow::bail!(
+                "{} is a Vulkan {} path — not compatible with INFR_DEV=cpu / -ngl 0 / INFR_DEV=metal / diffusion",
+                m.mode.env_var(),
+                m.mode.model_kind(),
+            );
+        }
+    }
+    if cfg!(not(metal_backend)) && matches!(backend, Backend::Metal) {
         return Err(metal_unavailable());
     }
-    if cfg!(target_os = "macos") && matches!(backend, Backend::Vulkan(_)) {
+    if cfg!(not(vulkan_backend)) && matches!(backend, Backend::Vulkan(_)) {
         return Err(vulkan_unavailable());
+    }
+    if mtp {
+        anyhow::ensure!(
+            multi.is_none(),
+            "`--mtp` runs the MTP driver on one device — not compatible with a [multi] split"
+        );
+        anyhow::ensure!(
+            !matches!(backend, Backend::Cpu),
+            "`--mtp` runs on a Vulkan or Metal device, not the CPU reference backend (`-ngl 0` / \
+             `--dev cpu`)"
+        );
     }
     anyhow::ensure!(
         rep_pause.is_zero() || matches!(backend, Backend::Vulkan(_)),
@@ -103,7 +145,18 @@ pub fn cmd_bench(
     // diffusion-gemma (docs/models/diffusion-gemma.md): llama-bench has no diffusion mode, so
     // `infr bench` measures infr's OWN decode shape (block prefill + canvas denoise, see
     // `cmd_bench_diffusion_gemma`'s doc) instead of routing through the AR pp/tg arms below.
-    if infr_llama::diffusion::is_diffusion_gemma(&gguf)? {
+    let is_dg = infr_llama::diffusion::is_diffusion_gemma(&gguf)?;
+    if let Some(m) = &multi
+        && (is_dg || infr_llama::diffusion::is_text_diffusion(&gguf)?)
+    {
+        anyhow::bail!(
+            "{} is a Vulkan {} path — not compatible with INFR_DEV=cpu / -ngl 0 / INFR_DEV=metal / diffusion",
+            m.mode.env_var(),
+            m.mode.model_kind(),
+        );
+    }
+    if is_dg {
+        anyhow::ensure!(!mtp, "`--mtp` does not apply to diffusion-gemma");
         anyhow::ensure!(
             rep_pause.is_zero(),
             "`--rep-pause-ms` does not apply to diffusion-gemma"
@@ -128,6 +181,17 @@ pub fn cmd_bench(
             metal,
             json,
             cfg,
+        );
+    }
+    if mtp {
+        // Cheap header check first, for the message; `load_mtp_head` itself then validates the
+        // rest of its gates (dense qwen35, `nextn == 1`, not MoE/`prism.hadamard`/`hy_v4_flash`,
+        // every head tensor present and shaped) right after the model loads, before any rep is
+        // timed.
+        anyhow::ensure!(
+            infr_llama::mtp::has_mtp_head(&gguf)?,
+            "`--mtp` needs a model that ships an MTP head infr can load, and `{model}`'s GGUF has \
+             none (`nextn_predict_layers` is absent, 0, or the GGUF is unreadable)"
         );
     }
     // qwen35 (Qwen3.5) benches through the STANDARD arms below (`cmd_bench_cpu` / the seam's
@@ -165,23 +229,35 @@ pub fn cmd_bench(
             reps,
             json,
             &workload_arg,
+            mtp,
             cfg,
         );
     }
     // `--dev VulkanN` is `device.dev` on this `cfg`, which the seam hands to
     // `VulkanBackend::new_with` when it picks the physical device; the prefill chunk
     // (`-u`/`device.ubatch`) rides the same config. Nothing to set here — straight to the seam.
-    #[cfg(target_os = "macos")]
+    #[cfg(not(vulkan_backend))]
     {
         let _ = rep_pause;
         Err(vulkan_unavailable())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     {
         let model = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), cfg.clone())?;
         // Stamped from the loaded model's own descriptors and checked before reporting, so the
         // whole timed window is covered.
         let watch = model.weight_watch()?;
+        // `--mtp`: resolve the head NOW — before the workload, the backend and every timed rep —
+        // so a head `load_mtp_head` refuses fails at once with its own message instead of after
+        // the whole baseline bench. A plain `infr bench` never calls it.
+        let head = if mtp {
+            Some(infr_llama::mtp::load_mtp_head(
+                model.gguf(),
+                model.config(),
+            )?)
+        } else {
+            None
+        };
         let workload = workload_arg.load(&model)?;
         let (samples, placement, device) =
             model.bench_vulkan(&workload, n_prompt, n_gen, depth, pg, reps, rep_pause)?;
@@ -192,21 +268,24 @@ pub fn cmd_bench(
         } else {
             format!("pp{n_prompt}")
         };
-        // MTP arm: a model that ships an MTP head gets its self-speculative decode measured
-        // ADDITIONALLY alongside the baseline tg above (not instead: seeing the two side by side in one
-        // run is the point). Only when there's a decode length to measure (`-n > 0`) and no `--pg`
-        // (that's a combined ingest+reply shape the MTP arm doesn't have an equivalent for). Models
-        // without a head take the exact path above unchanged — `mtp` stays `None`,
-        // `print_bench_avg_mtp` falls straight through to the pre-existing `print_bench_avg` line.
-        let mtp = if infr_llama::mtp::mtp_enabled()
-            && pg.is_none()
-            && n_gen > 0
-            && model.config().n_layer_nextn > 0
-        {
-            Some(bench_mtp_tg(&model, n_prompt, depth, n_gen, reps, cfg)?)
-        } else {
-            None
+        // MTP arm: OPT-IN via `--mtp`, whose preconditions (`-n > 0`, no `--pg`, one Vulkan or
+        // Metal device) `cmd_bench` refused by name before here, and whose head was resolved by
+        // `load_mtp_head` above (its own refusal is the loader's error, before the timed loop).
+        // With it, a self-speculative decode is measured ADDITIONALLY alongside the baseline tg
+        // above (not instead: seeing the two side by side in one run is the point). Without
+        // `--mtp`, the head was never loaded, `mtp` stays `None`, `print_bench_avg_mtp` falls
+        // straight through to the pre-existing `print_bench_avg`, and a head-bearing model's
+        // output is byte-identical to a headless one's.
+        let mtp = match head {
+            Some(head) => Some(bench_mtp_tg(
+                &model, &head, n_prompt, depth, n_gen, reps, cfg,
+            )?),
+            None => None,
         };
+        let tag = device
+            .multi
+            .as_ref()
+            .map_or_else(String::new, infr_llama::BenchMulti::bench_tag);
         // Numbers measured against a mapping whose file moved under it are not numbers. Checked
         // before REPORTING rather than before running, so the whole timed window is covered.
         watch.check()?;
@@ -214,7 +293,7 @@ pub fn cmd_bench(
             &samples,
             &label,
             depth,
-            "",
+            &tag,
             reps,
             json,
             workload.label(),
@@ -228,6 +307,10 @@ pub fn cmd_bench(
 
 /// What [`bench_mtp_tg`] measured.
 struct MtpBenchStats {
+    #[cfg_attr(
+        not(any(vulkan_backend, metal_backend)),
+        allow(dead_code, reason = "printed by print_bench_avg_mtp on GPU builds")
+    )]
     n_gen: usize,
     ts: f64,
     alpha: f64,
@@ -246,8 +329,12 @@ pub const MTP_SENTENCE: &str = "The quick brown fox jumps over the lazy dog. ";
 /// result line, and a diffusion-gemma bench ([`dg_bench_run`]).
 const SENTENCE_WORKLOAD: &str = "sentence";
 
-/// The MTP-spec-decode measurement `infr bench` reports alongside the baseline tg rate — for models
-/// whose GGUF ships an MTP head. Runs [`infr_llama::mtp::generate_mtp_spec_vulkan_timed`] on a
+/// The MTP-spec-decode measurement `infr bench --mtp` reports alongside the baseline tg rate — for
+/// models whose GGUF ships an MTP head. Runs ONLY under the opt-in `--mtp` flag (plain `infr bench`
+/// matches `llama-bench`, which has no MTP arm, and never loads an MTP head), on the `head` its
+/// caller resolved with [`infr_llama::mtp::load_mtp_head`] BEFORE the timed baseline loop, so a
+/// refused head fails there rather than after the baseline reps. Runs
+/// [`infr_llama::mtp::generate_mtp_spec_vulkan_timed`] on a
 /// synthetic text prompt sized to match `-p`/`-d` (the same "repeat a fixed sentence to ~N tokens"
 /// convention `dg_bench_run` follows — the MTP driver takes a rendered PROMPT, not raw token ids,
 /// unlike `bench_vulkan`'s dummy-id arm), once per rep (no persistent MTP session yet —
@@ -255,15 +342,16 @@ const SENTENCE_WORKLOAD: &str = "sentence";
 /// trunk+head — so each rep re-pays the full weight upload; keep `-r` small for this arm), and
 /// aggregates the per-cycle draft/verify/catchup wall time into phase shares + the accept rate
 /// (alpha) via [`infr_llama::mtp::MtpTiming`].
+#[cfg(any(vulkan_backend, metal_backend))]
 fn bench_mtp_tg(
     model: &infr_llama::SeamModel,
+    head: &infr_llama::mtp::MtpHeadWeights,
     n_prompt: usize,
     depth: usize,
     n_gen: usize,
     reps: usize,
     cfg: &Config,
 ) -> anyhow::Result<MtpBenchStats> {
-    let head = infr_llama::mtp::load_mtp_head(model.gguf(), model.config())?;
     let want = (n_prompt + depth).max(1);
     let prompt = MTP_SENTENCE.repeat(want.div_ceil(10));
     let mut samples = Vec::with_capacity(reps.max(1));
@@ -275,34 +363,34 @@ fn bench_mtp_tg(
     let use_metal = matches!(selected_backend(cfg)?, Backend::Metal);
     for _ in 0..reps.max(1) {
         let (stats, t) = if use_metal {
-            #[cfg(target_os = "macos")]
+            #[cfg(metal_backend)]
             {
                 infr_llama::mtp::generate_mtp_spec_metal_timed(
                     model,
-                    &head,
+                    head,
                     &prompt,
                     n_gen,
                     None,
                     |_| {},
                 )?
             }
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(metal_backend))]
             {
                 return Err(metal_unavailable());
             }
         } else {
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(vulkan_backend)]
             {
                 infr_llama::mtp::generate_mtp_spec_vulkan_timed(
                     model,
-                    &head,
+                    head,
                     &prompt,
                     n_gen,
                     None,
                     |_| {},
                 )?
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(not(vulkan_backend))]
             {
                 return Err(vulkan_unavailable());
             }
@@ -324,7 +412,7 @@ fn bench_mtp_tg(
     })
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(metal_backend, test))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum MetalBenchMetric {
     Prompt,
@@ -332,7 +420,7 @@ enum MetalBenchMetric {
     Turn,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(metal_backend, test))]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct MetalBenchShape {
     max_ctx: usize,
@@ -343,7 +431,7 @@ struct MetalBenchShape {
     metric: MetalBenchMetric,
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(metal_backend, test))]
 fn metal_bench_shape(
     n_prompt: usize,
     n_gen: usize,
@@ -388,19 +476,30 @@ fn cmd_bench_metal(
     reps: usize,
     json: bool,
     workload: &WorkloadArg,
+    mtp: bool,
     cfg: &Arc<Config>,
 ) -> anyhow::Result<()> {
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(metal_backend))]
     {
         let _ = (
-            gguf, tok, n_prompt, n_gen, depth, pg, reps, json, workload, cfg,
+            gguf, tok, n_prompt, n_gen, depth, pg, reps, json, workload, mtp, cfg,
         );
         Err(metal_unavailable())
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     {
         let model = infr_llama::SeamModel::load_with(gguf, tok, cfg.clone())?;
         let watch = model.weight_watch()?;
+        // `--mtp`: resolve the head before the session and every timed rep (the Vulkan arm's
+        // twin), so a head `load_mtp_head` refuses fails at once with its own message.
+        let head = if mtp {
+            Some(infr_llama::mtp::load_mtp_head(
+                model.gguf(),
+                model.config(),
+            )?)
+        } else {
+            None
+        };
         let workload = workload.load(&model)?;
         let shape = metal_bench_shape(n_prompt, n_gen, depth, pg);
         // ONE session for warmup + every rep: backend, uploaded weights, compiled pipelines and
@@ -449,18 +548,17 @@ fn cmd_bench_metal(
         } else {
             format!("pp{n_prompt}")
         };
-        // MTP arm: twin of the Vulkan path's arm — a model shipping an MTP head gets its
-        // self-speculative Metal decode (accept rate + phase split) measured alongside the baseline
-        // tg above. `bench_mtp_tg` reads the resolved backend (Metal here, via INFR_DEV) to route
-        // onto the Metal timed driver. Models without a head keep `mtp = None` → byte-identical.
-        let mtp = if infr_llama::mtp::mtp_enabled()
-            && pg.is_none()
-            && n_gen > 0
-            && model.config().n_layer_nextn > 0
-        {
-            Some(bench_mtp_tg(&model, n_prompt, depth, n_gen, reps, cfg)?)
-        } else {
-            None
+        // MTP arm: twin of the Vulkan path's arm and gated the same way — opt-in via `--mtp`
+        // (preconditions refused by name before here, head resolved above), measuring the
+        // self-speculative Metal decode (accept rate + phase split) alongside the baseline tg.
+        // `bench_mtp_tg` reads the resolved backend (Metal here, via INFR_DEV) to route onto the
+        // Metal timed driver. Without `--mtp` `mtp` stays `None` → byte-identical to a headless
+        // model's run, and no MTP head is loaded.
+        let mtp = match head {
+            Some(head) => Some(bench_mtp_tg(
+                &model, &head, n_prompt, depth, n_gen, reps, cfg,
+            )?),
+            None => None,
         };
         // Numbers measured against a mapping whose file moved under it are not numbers. Checked
         // before REPORTING rather than before running, so the whole timed window is covered.

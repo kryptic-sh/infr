@@ -5,13 +5,13 @@
 Figures: `docs/perf/cpu.md`, "Decode-once per-row kernels, blocked" and "MoE
 expert GEMMs: blocking and task order, measured".
 
-- **The AVX-512 Q8_0 dot is slow.** On the 9950X3D, Llama-3.2-1B Q8_0 is faster
-  held to AVX2 (pp512 395.6 against 361.8 t/s, pp2048 334.6 against 307.5), with
-  the same bits. In token blocks at AVX-512 it loses 2.8% and 1.9% on the Ryzen
-  5 7600 and gains 0.9% and 3.5% on the 9950X3D, so `q8_0_decodes_once` keeps it
-  off there. First suspects: the 256-to-512 lane inserts, and two dependent adds
-  per pair. Needs an A/B on the 7600; a threshold would see the chunk's rows,
-  not the prompt's.
+- **Q8_0 decode-once at AVX-512:** `q8_0_decodes_once` still keeps decode-once
+  off at AVX-512 because the old AVX-512 Q8_0 dot lost 2.8% and 1.9% in token
+  blocks on the Ryzen 5 7600. The AVX-512 Q8_0 dot has since been rewritten
+  (AVX-512 VNNI `vpdpbusd` + pure 512-bit BW, 4-token accumulation, parallel
+  8-block reduction: pp512 356.2→705.0 t/s, pp2048 336.0→625.4 t/s on 9950X3D).
+  Re-run the decode-once A/B on the 7600 to see whether `q8_0_decodes_once` can
+  turn on at AVX-512; a threshold would see the chunk's rows, not the prompt's.
 - **Formats that still decode per call:** Q5_K, Q2_K, Q3_K, the IQ and TQ
   formats, the other 32-element formats, the float dots, the AVX-512 Q4_K 8- and
   2-row tiles, the scalar tier, NEON. One at a time, each measured before its
@@ -26,3 +26,6 @@ expert GEMMs: blocking and task order, measured".
 - **Largest-first order** lost about 3% on real text; why is unknown.
 - **Cache detection:** the Intel Mac arm has only a fixture; the CPUID fallback
   was checked on the 9950X3D only.
+
+Packed weights below AVX-512 are planned in
+[cpu-packed-prefill](../plan/cpu-packed-prefill.md).

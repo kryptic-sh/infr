@@ -5,6 +5,10 @@ use super::*;
 /// One side's f16 dequant scratch; `None` where the attention reads the cache itself.
 type KvScratch = Option<Arc<MtlBuffer>>;
 
+/// The cooperative flash kernel for bidirectional masks; `policy::prefer_canvas_flash2` routes
+/// only its one head size (256) here.
+const CANVAS_FLASH2_KERNEL: &str = "attnflash2_canvas_f16kv_hd256";
+
 /// 1:1 `#[repr(C)]` layout with `struct AttnBidirParams` in `shaders/attention.metal`.
 #[repr(C)]
 struct AttnBidirParams {
@@ -44,31 +48,31 @@ impl AttnBidirParams {
 
 /// What the steps of the `Op::Attention` arm share: the shape as this execution reads it (the
 /// live position already applied) and the buffers every path binds.
-struct AttnCall<'a> {
-    rows: usize,
-    kv_len: usize,
-    nh: usize,
-    nkv: usize,
-    hd: usize,
-    scale: f32,
-    window: u32,
-    pos: u32,
-    cap_rows: u32,
+pub(super) struct AttnCall<'a> {
+    pub(super) rows: usize,
+    pub(super) kv_len: usize,
+    pub(super) nh: usize,
+    pub(super) nkv: usize,
+    pub(super) hd: usize,
+    pub(super) scale: f32,
+    pub(super) window: u32,
+    pub(super) pos: u32,
+    pub(super) cap_rows: u32,
     /// `(mask_type, mask_param)` for bidirectional masks routed to `ATTNSPLIT_CANVAS_KERNEL`;
     /// `None` for causal / causal sliding-window masks.
-    bidir_mask: Option<(u32, u32)>,
-    k_cache: TensorId,
-    v_cache: TensorId,
-    dst: TensorId,
-    kbuf: &'a crate::MetalBuffer,
-    vbuf: &'a crate::MetalBuffer,
-    bq: Arc<MtlBuffer>,
-    bd: Arc<MtlBuffer>,
+    pub(super) bidir_mask: Option<(u32, u32)>,
+    pub(super) k_cache: TensorId,
+    pub(super) v_cache: TensorId,
+    pub(super) dst: TensorId,
+    pub(super) kbuf: &'a crate::MetalBuffer,
+    pub(super) vbuf: &'a crate::MetalBuffer,
+    pub(super) bq: Arc<MtlBuffer>,
+    pub(super) bd: Arc<MtlBuffer>,
 }
 
 impl AttnCall<'_> {
     /// 1:1 layout with `struct AttnParams` in `shaders/attention.metal`.
-    fn params_bytes(&self) -> [u8; 36] {
+    pub(super) fn params_bytes(&self) -> [u8; 36] {
         let mut out = [0u8; 36];
         let words = [
             self.rows as u32,
@@ -571,6 +575,16 @@ impl MetalBackend {
         // every kv_len from 1 up. The usual shape routing below would bake this
         // token's kv_len into the kernel CHOICE, which is exactly what a replayed
         // tape can't have.
+        if self.try_attention_decode_split(
+            r,
+            a,
+            g.desc(k_cache).dtype == DType::F16,
+            &kbuf.raw,
+            &vbuf.raw,
+            Some(&posbuf),
+        )? {
+            return Ok(());
+        }
         let kern = dyn_attnvec_kern(g.desc(k_cache).dtype, hd);
         let nsg = attnvec_nsg(hd);
         let pso = self.pipelines.get(kern)?;
@@ -838,8 +852,9 @@ impl MetalBackend {
         Ok(())
     }
 
-    /// Bidirectional split-KV attention (`Canvas`, `BidirectionalSwa`, `BidirectionalAlibi`,
-    /// `BidirectionalLeftWindow`) with optional per-head sinks.
+    /// Bidirectional attention (`Canvas`, `BidirectionalSwa`, `BidirectionalAlibi`,
+    /// `BidirectionalLeftWindow`) with optional per-head sinks: the cooperative flash kernel for
+    /// wide f16 `head_dim = 256` launches, else the split-KV family.
     #[expect(
         clippy::too_many_arguments,
         reason = "shared attention call state plus bidirectional mask, sinks, and KV cache views"
@@ -870,9 +885,9 @@ impl MetalBackend {
             ref bd,
             ..
         } = a;
-        if hd > 256 {
+        if hd > 512 {
             return Err(Error::Unsupported(format!(
-                "metal attention: bidirectional head_dim {hd} exceeds split kernel cap 256"
+                "metal attention: bidirectional head_dim {hd} exceeds split kernel cap 512"
             )));
         }
         let split32_name = if f16 {
@@ -880,10 +895,11 @@ impl MetalBackend {
         } else {
             "attention_canvas32_f32"
         };
-        let split_name = if f16 {
-            "attention_canvas_f16kv"
-        } else {
-            "attention_canvas_f32"
+        let split_name = match (f16, hd > 256) {
+            (true, true) => "attention_canvas_hd512_f16kv",
+            (true, false) => "attention_canvas_f16kv",
+            (false, true) => "attention_canvas_hd512_f32",
+            (false, false) => "attention_canvas_f32",
         };
         // Same threadgroup-cap gating as the ordinary split32/split kernels below
         // (maxTotalThreadsPerThreadgroup is per-pipeline; a paravirtual/CI device can
@@ -895,16 +911,6 @@ impl MetalBackend {
                 .max_total_threads_per_threadgroup()
                 >= threads)
         };
-        let (kern, nsg) = if hd <= 128 && fits(split32_name, 1024)? {
-            (split32_name, 32usize)
-        } else if fits(split_name, 256)? {
-            (split_name, 8usize)
-        } else {
-            return Err(Error::Unsupported(format!(
-                "metal attention: bidirectional split kernel {split_name} doesn't fit this \
-                 device's threadgroup cap"
-            )));
-        };
         let bsk = sinks
             .map(|sk| self.weight_buf(sk, CacheUse::NonLinear, g, bindings))
             .transpose()?;
@@ -913,7 +919,6 @@ impl MetalBackend {
             Some(b) => b.as_ref(),
             None => bq.as_ref(),
         };
-        let pso = self.pipelines.get(kern)?;
         let params = AttnBidirParams {
             rows: rows as u32,
             kv_len: kv_len as u32,
@@ -926,13 +931,60 @@ impl MetalBackend {
             mask_type,
             has_sinks: u32::from(bsk.is_some()),
         };
+        // The cooperative flash kernel reads whole 8-row K fragments, so it runs only where the
+        // bound f16 K/V views hold every row it reads (see `policy::prefer_canvas_flash2`).
+        let kv_cap_rows =
+            (k_raw.length().min(v_raw.length()) / (nkv * hd * 2).max(1) as u64) as usize;
+        if policy::prefer_canvas_flash2(f16, hd, rows, nh, kv_len, kv_cap_rows)
+            && fits(CANVAS_FLASH2_KERNEL, 128)?
+        {
+            let pso = self.pipelines.get(CANVAS_FLASH2_KERNEL)?;
+            // Cast q to f16 once, as the causal flash path does; tag 22 is its pooled scratch.
+            let n = rows * nh * hd;
+            let qh = self.scratch_buf((n * 2).max(4).div_ceil(4), 22)?;
+            let cast = self.pipelines.get("cast_f32_f16")?;
+            self.encode(
+                r,
+                &cast,
+                &[bq.as_ref(), qh.as_ref()],
+                &(n as u32).to_ne_bytes(),
+                n,
+            );
+            // 4 cooperating simdgroups per (8-query tile, head) threadgroup.
+            self.encode_tg_w(
+                r,
+                &pso,
+                &[qh.as_ref(), k_raw, v_raw, sinks_buf, bd.as_ref()],
+                1 << 4,
+                &params.to_bytes(),
+                rows.div_ceil(8) * nh * 128,
+                128,
+            );
+            r.loc[dst.0 as usize] = Loc::Device;
+            return Ok(());
+        }
+        let (kern, nsg, row_groups) = if policy::prefer_canvas_hd512_q4(f16, hd, rows, kv_len)
+            && fits("attention_canvas_hd512_q4_f16kv", 256)?
+        {
+            ("attention_canvas_hd512_q4_f16kv", 8usize, rows.div_ceil(4))
+        } else if hd <= 128 && fits(split32_name, 1024)? {
+            (split32_name, 32usize, rows)
+        } else if fits(split_name, 256)? {
+            (split_name, 8usize, rows)
+        } else {
+            return Err(Error::Unsupported(format!(
+                "metal attention: bidirectional split kernel {split_name} doesn't fit this \
+                 device's threadgroup cap"
+            )));
+        };
+        let pso = self.pipelines.get(kern)?;
         self.encode_tg_w(
             r,
             &pso,
             &[bq.as_ref(), k_raw, v_raw, sinks_buf, bd.as_ref()],
             1 << 4,
             &params.to_bytes(),
-            rows * nh * nsg * 32,
+            row_groups * nh * nsg * 32,
             nsg * 32,
         );
         r.loc[dst.0 as usize] = Loc::Device;
@@ -969,6 +1021,12 @@ impl MetalBackend {
         // (fully unrolled QK/PV loops) and needs a 128-thread threadgroup
         // (pipeline-cap gated like the split kernels); other head sizes keep the
         // single-simdgroup flash.
+        let gqa_flash2_kern = match hd {
+            64 => Some("attnflash2_gqa_f16kv_hd64"),
+            128 => Some("attnflash2_gqa_f16kv_hd128"),
+            256 => Some("attnflash2_gqa_f16kv_hd256"),
+            _ => None,
+        };
         let standard_flash2_kern = match hd {
             64 => Some("attnflash2_f16kv_hd64"),
             128 => Some("attnflash2_f16kv_hd128"),
@@ -1006,27 +1064,40 @@ impl MetalBackend {
         // The flash kernels load whole KV blocks, reading past the newest key to the next
         // block boundary, so the rows the bound buffers (the cache, or the dequant scratch
         // above) hold decide whether they may run; see `policy::select_attention`. On a
-        // wrapped ring cache (`cap_rows < kv_len.max(pos + rows)`), report `cap_rows` so
-        // `flash_kv_reads_fit` declines flash and routes to the ring-aware split/vec/plain
-        // kernels.
+        // wrapped ring cache (`cap_rows < kv_len.max(pos + rows)`), cooperative flash runs only
+        // when `policy::flash_coop_ring_fits` proves `cap_rows` is block-aligned and covers the
+        // live key span; single-simdgroup flash always refuses wrapped rings through
+        // `kv_cap_rows`.
         let cap_rows = a.cap_rows as usize;
+        let buf_rows = (k_raw.length().min(v_raw.length()) / (nkv * hd * 2) as u64) as usize;
         let kv_cap_rows = if cap_rows > 0 && cap_rows < kv_len.max(pos as usize + rows) {
-            cap_rows
+            cap_rows.min(buf_rows)
         } else {
-            (k_raw.length().min(v_raw.length()) / (nkv * hd * 2) as u64) as usize
+            buf_rows
         };
         let shape = policy::AttnShape {
             f16,
             rows,
             n_head: nh,
+            n_kv: nkv,
             kv_len,
             head_dim: hd,
             pos: pos as usize,
+            window: a.window as usize,
+            cap_rows,
             kv_cap_rows,
+        };
+        let split_kern = match (f16, hd > 256) {
+            (true, true) => "attnsplit_hd512_f16kv",
+            (true, false) => "attnsplit_f16kv",
+            (false, true) => "attnsplit_hd512_f32",
+            (false, false) => "attnsplit_f32",
         };
         let choice = policy::select_attention(&shape, |pipe| -> Result<bool> {
             use policy::AttnPipe as P;
             Ok(match pipe {
+                P::Flash2Gqa => gqa_flash2_kern.is_some_and(|kn| pipe_ok(kn, 128)),
+                P::Flash2Reduce => pipe_ok("attnflash2_gqa_reduce_f32", 32),
                 P::Flash2C128 => pipe_ok("attnflash2_c128_f16kv_hd128", 128),
                 P::Flash2 => standard_flash2_kern.is_some_and(|kn| pipe_ok(kn, 128)),
                 P::Vec => vec_kern.is_some_and(|kn| pipe_ok(kn, vec_nsg as u64 * 32)),
@@ -1038,23 +1109,21 @@ impl MetalBackend {
                     },
                     1024,
                 )?,
-                P::Split => fits(
-                    if f16 {
-                        "attnsplit_f16kv"
-                    } else {
-                        "attnsplit_f32"
-                    },
-                    256,
-                )?,
+                P::Split => fits(split_kern, 256)?,
             })
         })?;
         use policy::AttnKernel as K;
+        if let K::Flash2Gqa { n_splits } = choice {
+            let kern = gqa_flash2_kern.expect("Flash2Gqa is chosen only for a named pipeline");
+            return self.attention_gqa_split(r, a, kern, n_splits, k_raw, v_raw);
+        }
         let flash = matches!(choice, K::Flash2C128 | K::Flash2 | K::Flash);
         let flash2 = matches!(choice, K::Flash2C128 | K::Flash2);
         let vec = choice == K::Vec;
         let split32 = choice == K::Split32;
         let split = choice == K::Split;
         let kern = match (choice, f16) {
+            (K::Flash2Gqa { .. }, _) => unreachable!("handled above"),
             (K::Flash2C128, _) => "attnflash2_c128_f16kv_hd128",
             // The selection only names these where the head size has an instantiation.
             (K::Flash2, _) => {
@@ -1063,12 +1132,14 @@ impl MetalBackend {
             (K::Flash, _) => "attnflash_f16kv",
             (K::Vec, _) => vec_kern.expect("Vec is chosen only for a named pipeline"),
             (K::Split32, true) => "attnsplit32_f16kv",
-            (K::Split, true) => "attnsplit_f16kv",
+            (K::Split, _) => split_kern,
             (K::Plain, true) => "attention_f16kv",
             (K::Split32, false) => "attnsplit32_f32",
-            (K::Split, false) => "attnsplit_f32",
             (K::Plain, false) => "attention_f32",
         };
+        if vec && self.try_attention_decode_split(r, a, f16, k_raw, v_raw, None)? {
+            return Ok(());
+        }
         let pso = self.pipelines.get(kern)?;
         let p = a.params_bytes();
         if flash {

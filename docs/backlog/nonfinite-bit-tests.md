@@ -1,4 +1,4 @@
-# Other shaders that test for NaN/Inf, and two masked-V tests that skip on both GPUs
+# Other shaders that test for NaN/Inf
 
 2026-12-14.
 
@@ -9,21 +9,19 @@ that never fired). Vulkan does not guarantee NaN and Inf survive without
 driver-dependent.
 
 - `exact_div.glsl` compares the operand bits (`xa > EXACT_DIV_INF`) to route
-  NaN, Inf and zero. Its behaviour on the MX550 for non-finite operands is
-  unverified (no test feeds it one there). It is included by `quant_q8.comp`,
-  `quant_q8_row.comp`, `quant_f8_row.comp`, `quant_kv.comp`, `quant_turbo.comp`,
-  `store_q8.comp`, `native_mmv_mrow.comp` and `rope_angle.glsl` (so `rope.comp`,
-  `qk_norm_rope.comp`, `qk_norm_rope_interleaved.comp`, `mla.comp` and
-  `rope_angle_test.comp`). Check: run a non-finite input through each family on
-  Vulkan1 and compare with the host.
+  NaN, Inf and zero. `exact_div_routes_nonfinite_and_zero_operands_like_cpu`
+  (`rope_angle_test.comp`) verifies all 289 combinations of quiet/signaling NaN,
+  `+Inf`, `-Inf`, signed zeros, subnormals and finite values against the host on
+  the RX 7900 XTX (`Vulkan0`, RADV). Its behaviour on the MX550 (`Vulkan1`) for
+  non-finite operands, and non-finite inputs across the remaining shaders that
+  include it (`quant_q8.comp`, `quant_q8_row.comp`, `quant_f8_row.comp`,
+  `quant_kv.comp`, `quant_turbo.comp`, `store_q8.comp`, `native_mmv_mrow.comp`
+  and `rope_angle.glsl` — `rope.comp`, `qk_norm_rope.comp`,
+  `qk_norm_rope_interleaved.comp`, `mla.comp`), remain unverified. Check: run
+  `exact_div_routes_nonfinite_and_zero_operands_like_cpu` and a non-finite input
+  through each family on `Vulkan1` and compare with the host.
 - Bit identity of `attn_nc_fa`'s finite output with the previous release is
   verified only on the Xe1 (Mesa ANV 26.3.1) and the MX550 (620.85.02), whose
   compilers fused the old `part += S * V`. glslang emits a separate multiply and
   add without `NoContraction`, so on a driver that did not fuse it the explicit
   `fma` can move a term by an ulp: unverified there, within tolerance expected.
-- `attention_prefill_flash_masked_nonfinite_v` and
-  `attention_prefill_nonfa_masked_nonfinite_v` both print
-  `skip: ... needs the 16x16x16 f16 cooperative matrix tier` on the MX550
-  (Vulkan1) and the Xe1 (Vulkan0), so the coopmat flash and non-fa prefill
-  kernels' masked-V handling is not exercised by any device here. It needs a
-  device with that tier.

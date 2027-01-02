@@ -3,9 +3,11 @@
 //!
 //! [`crate::tp_allreduce::AllReduce`] (`AllReduceMode::P2pHostFence`) uses the bounded per-rank
 //! `TpFence` primitives (`VulkanBackend::tp_create_fence`, `VulkanBackend::tp_wait_fence_slice`,
-//! `VulkanBackend::tp_reset_fence`, `VulkanBackend::tp_submit_publish_fenced`,
-//! `VulkanBackend::tp_submit_gather_fenced`) so every rank's publish fence is waited on the host
-//! in slices before gathers are submitted, preventing pending cross-device waits on a lost rank.
+//! `VulkanBackend::tp_reset_fence`, `VulkanBackend::tp_submit_publish_fenced`) so every rank's
+//! publish fence is waited on the host in slices before gathers are submitted, preventing pending
+//! cross-device waits on a lost rank, then runs each rank's gather copies + ascending peer-order
+//! f32 Add reduction in a single command buffer and single bounded fence wait via
+//! `VulkanBackend::tp_gather_and_reduce`.
 //!
 //! Also hosts the `VK_KHR_external_semaphore_fd` timeline semaphore export/import primitives
 //! mirroring [`crate::p2p`]:
@@ -27,8 +29,10 @@ use std::time::Duration;
 
 use ash::vk;
 
+use crate::tp_allreduce::wire_alloc_bytes;
 use crate::{VulkanBackend, VulkanShared, as_own_vk_buf, be, check_extent};
 use infr_core::backend::Buffer;
+use infr_core::config::AllReduceDType;
 use infr_core::error::{Error, Result};
 
 /// A reusable host-visible fence owned by one rank's backend for bounded tensor-parallel
@@ -333,19 +337,185 @@ impl VulkanBackend {
         self.tp_submit_fenced(cmd, submit, Some(fence), "tp_submit_publish_fenced")
     }
 
-    /// Record and submit a P2P gather batch (acquiring each imported `src` from
-    /// `QUEUE_FAMILY_EXTERNAL` and copying into local scratch `dst`) signalling `fence`, with no
-    /// cross-device semaphore wait (the host already waited on every rank's publish fence).
-    pub(crate) fn tp_submit_gather_fenced(
+    /// Record and execute a half-precision P2P publish: cast f32 `own` into packed f16/bf16
+    /// `export`, release `export` to `QUEUE_FAMILY_EXTERNAL` (`COMPUTE_SHADER / SHADER_WRITE ->
+    /// BOTTOM_OF_PIPE`), and wait on the recorder's bounded fence.
+    pub(crate) fn tp_publish_cast(
+        &self,
+        own: &dyn Buffer,
+        export: &dyn Buffer,
+        elems: usize,
+        wire_dtype: AllReduceDType,
+    ) -> Result<()> {
+        self.shared.live()?;
+        if wire_dtype == AllReduceDType::F32 {
+            return Err(be("tp_publish_cast: called with F32 wire dtype"));
+        }
+        let own_bytes = elems
+            .checked_mul(4)
+            .ok_or_else(|| be("tp_publish_cast: element count overflow"))?;
+        let dst_bytes = wire_alloc_bytes(elems, wire_dtype)?;
+        check_extent(
+            "tp_publish_cast",
+            "out of",
+            own_bytes,
+            as_own_vk_buf(&self.shared, own)?.size,
+        )?;
+        check_extent(
+            "tp_publish_cast",
+            "into",
+            dst_bytes,
+            as_own_vk_buf(&self.shared, export)?.size,
+        )?;
+        let rec = self.recorder()?;
+        match wire_dtype {
+            AllReduceDType::F32 => unreachable!("F32 rejected above"),
+            AllReduceDType::F16 => rec.cast_f32_to_f16(own, export, elems),
+            AllReduceDType::Bf16 => rec.cast_f32_to_bf16(own, export, elems),
+        }
+        rec.release_external_buffers(
+            &[export],
+            vk::PipelineStageFlags::COMPUTE_SHADER,
+            vk::AccessFlags::SHADER_WRITE,
+        )?;
+        rec.finish()
+    }
+
+    /// Record and execute a half-precision cast (`own` f32 -> `dst` packed f16/bf16) for
+    /// host-bounce staging before downloading the halved wire payload.
+    pub(crate) fn tp_cast_to_wire(
+        &self,
+        own: &dyn Buffer,
+        dst: &dyn Buffer,
+        elems: usize,
+        wire_dtype: AllReduceDType,
+    ) -> Result<()> {
+        self.shared.live()?;
+        if wire_dtype == AllReduceDType::F32 {
+            return Err(be("tp_cast_to_wire: called with F32 wire dtype"));
+        }
+        let own_bytes = elems
+            .checked_mul(4)
+            .ok_or_else(|| be("tp_cast_to_wire: element count overflow"))?;
+        let dst_bytes = wire_alloc_bytes(elems, wire_dtype)?;
+        check_extent(
+            "tp_cast_to_wire",
+            "out of",
+            own_bytes,
+            as_own_vk_buf(&self.shared, own)?.size,
+        )?;
+        check_extent(
+            "tp_cast_to_wire",
+            "into",
+            dst_bytes,
+            as_own_vk_buf(&self.shared, dst)?.size,
+        )?;
+        let rec = self.recorder()?;
+        match wire_dtype {
+            AllReduceDType::F32 => unreachable!("F32 rejected above"),
+            AllReduceDType::F16 => rec.cast_f32_to_f16(own, dst, elems),
+            AllReduceDType::Bf16 => rec.cast_f32_to_bf16(own, dst, elems),
+        }
+        rec.finish()
+    }
+
+    /// Record and execute P2P gather copies + ascending peer-order f32 Add reduction in a single
+    /// command buffer and a single bounded fence wait:
+    /// 1. Acquire every imported `src` buffer from `QUEUE_FAMILY_EXTERNAL` (`TOP_OF_PIPE ->
+    ///    TRANSFER`, `TRANSFER_READ`).
+    /// 2. Copy each `(src, dst, bytes)` into this rank's local scratch `dst`.
+    /// 3. Barrier `TRANSFER_WRITE -> COMPUTE_SHADER / SHADER_READ` (emitted by `Recorder`'s hazard
+    ///    tracker on the first `add`) and run `own += cast_to_f32(dst)` for each peer in `copies`
+    ///    order (`add` for `F32`, `add_f16` for `F16`, `add_bf16` for `Bf16`).
+    /// 4. Submit once and wait on the recorder's bounded fence (`Recorder::finish`).
+    pub(crate) fn tp_gather_and_reduce(
         &self,
         copies: &[(&dyn Buffer, &dyn Buffer, usize)],
-        fence: &TpFence,
-    ) -> Result<vk::CommandBuffer> {
+        own: &dyn Buffer,
+        elems: usize,
+        wire_dtype: AllReduceDType,
+    ) -> Result<()> {
+        self.shared.live()?;
+        if copies.is_empty() {
+            return Ok(());
+        }
+        let own_bytes = elems
+            .checked_mul(4)
+            .ok_or_else(|| be("tp_gather_and_reduce: element count overflow"))?;
+        let scratch_bytes = wire_alloc_bytes(elems, wire_dtype)?;
+        check_extent(
+            "tp_gather_and_reduce",
+            "in",
+            own_bytes,
+            as_own_vk_buf(&self.shared, own)?.size,
+        )?;
+        for &(src, dst, bytes) in copies {
+            check_extent(
+                "tp_gather_and_reduce",
+                "out of",
+                bytes,
+                as_own_vk_buf(&self.shared, src)?.size,
+            )?;
+            let dst_size = as_own_vk_buf(&self.shared, dst)?.size;
+            check_extent("tp_gather_and_reduce", "into", bytes, dst_size)?;
+            check_extent("tp_gather_and_reduce", "from", scratch_bytes, dst_size)?;
+        }
+        let rec = self.recorder()?;
         let acquire: Vec<&dyn Buffer> = copies.iter().map(|(s, _, _)| *s).collect();
-        let cmd = self.tp_record_copies(copies, &acquire, &[])?;
-        let cmds = [cmd];
-        let submit = vk::SubmitInfo::default().command_buffers(&cmds);
-        self.tp_submit_fenced(cmd, submit, Some(fence), "tp_submit_gather_fenced")
+        rec.acquire_external_buffers(&acquire)?;
+        for &(src, dst, bytes) in copies {
+            rec.copy(src, 0, dst, 0, bytes);
+        }
+        for &(_, dst, _) in copies {
+            match wire_dtype {
+                AllReduceDType::F32 => rec.add(own, dst, own, elems),
+                AllReduceDType::F16 => rec.add_f16(own, dst, own, elems),
+                AllReduceDType::Bf16 => rec.add_bf16(own, dst, own, elems),
+            }
+        }
+        rec.finish()
+    }
+
+    /// Record and execute the ascending peer-order f32 Add reduction (`own += cast_to_f32(scratch)`
+    /// for each peer in `scratches`) in a single command buffer and a single bounded fence wait.
+    pub(crate) fn tp_reduce_scratches(
+        &self,
+        scratches: &[&dyn Buffer],
+        own: &dyn Buffer,
+        elems: usize,
+        wire_dtype: AllReduceDType,
+    ) -> Result<()> {
+        self.shared.live()?;
+        if scratches.is_empty() {
+            return Ok(());
+        }
+        let own_bytes = elems
+            .checked_mul(4)
+            .ok_or_else(|| be("tp_reduce_scratches: element count overflow"))?;
+        let scratch_bytes = wire_alloc_bytes(elems, wire_dtype)?;
+        check_extent(
+            "tp_reduce_scratches",
+            "in",
+            own_bytes,
+            as_own_vk_buf(&self.shared, own)?.size,
+        )?;
+        for &sc in scratches {
+            check_extent(
+                "tp_reduce_scratches",
+                "from",
+                scratch_bytes,
+                as_own_vk_buf(&self.shared, sc)?.size,
+            )?;
+        }
+        let rec = self.recorder()?;
+        for &sc in scratches {
+            match wire_dtype {
+                AllReduceDType::F32 => rec.add(own, sc, own, elems),
+                AllReduceDType::F16 => rec.add_f16(own, sc, own, elems),
+                AllReduceDType::Bf16 => rec.add_bf16(own, sc, own, elems),
+            }
+        }
+        rec.finish()
     }
 
     /// Shared submit path for `tp_submit_*`: serializes `self.shared.queue` via `submit_queue`,
@@ -498,20 +668,24 @@ impl VulkanBackend {
                     )
                     .map_err(|e| be(format!("tp_record_copies begin: {e}")))?;
                 // ── acquire imported peer buffers from EXTERNAL (before the reads) ────────────────
-                if !acquire_external.is_empty() {
-                    let barriers: Vec<vk::BufferMemoryBarrier> = acquire_external
+                let acquire_handles: Vec<vk::Buffer> = acquire_external
+                    .iter()
+                    .map(|b| Ok(as_own_vk_buf(&self.shared, *b)?.buffer))
+                    .collect::<Result<Vec<_>>>()?;
+                if !acquire_handles.is_empty() {
+                    let barriers: Vec<vk::BufferMemoryBarrier> = acquire_handles
                         .iter()
-                        .map(|b| {
-                            Ok(vk::BufferMemoryBarrier::default()
+                        .map(|&buffer| {
+                            vk::BufferMemoryBarrier::default()
                                 .src_access_mask(vk::AccessFlags::empty())
                                 .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
                                 .src_queue_family_index(vk::QUEUE_FAMILY_EXTERNAL)
                                 .dst_queue_family_index(qf)
-                                .buffer(as_own_vk_buf(&self.shared, *b)?.buffer)
+                                .buffer(buffer)
                                 .offset(0)
-                                .size(vk::WHOLE_SIZE))
+                                .size(vk::WHOLE_SIZE)
                         })
-                        .collect::<Result<Vec<_>>>()?;
+                        .collect();
                     device.cmd_pipeline_barrier(
                         cmd,
                         vk::PipelineStageFlags::TOP_OF_PIPE,
@@ -519,6 +693,25 @@ impl VulkanBackend {
                         vk::DependencyFlags::empty(),
                         &[],
                         &barriers,
+                        &[],
+                    );
+                }
+                // ── ensure prior compute writes are visible to transfer reads of local sources ───
+                let copy_srcs: Vec<(vk::Buffer, usize)> = copies
+                    .iter()
+                    .map(|&(src, _, bytes)| Ok((as_own_vk_buf(&self.shared, src)?.buffer, bytes)))
+                    .collect::<Result<Vec<_>>>()?;
+                if copies_need_compute_to_transfer_barrier(&copy_srcs, &acquire_handles) {
+                    let mb = vk::MemoryBarrier::default()
+                        .src_access_mask(vk::AccessFlags::SHADER_WRITE)
+                        .dst_access_mask(vk::AccessFlags::TRANSFER_READ);
+                    device.cmd_pipeline_barrier(
+                        cmd,
+                        vk::PipelineStageFlags::COMPUTE_SHADER,
+                        vk::PipelineStageFlags::TRANSFER,
+                        vk::DependencyFlags::empty(),
+                        &[mb],
+                        &[],
                         &[],
                     );
                 }
@@ -605,5 +798,51 @@ impl VulkanBackend {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         // SAFETY: not poisoned, and the rest is this function's contract.
         unsafe { self.shared.device.free_command_buffers(pool, cmds) };
+    }
+}
+
+/// Whether `tp_record_copies` must emit a `COMPUTE_SHADER (SHADER_WRITE) -> TRANSFER
+/// (TRANSFER_READ)` memory barrier before its copies: true whenever at least one non-zero copy
+/// reads a local buffer that was not just acquired from `QUEUE_FAMILY_EXTERNAL` (e.g. a P2P
+/// publish reading a partial written by the preceding compute submit).
+fn copies_need_compute_to_transfer_barrier(
+    copy_srcs: &[(vk::Buffer, usize)],
+    acquire_handles: &[vk::Buffer],
+) -> bool {
+    copy_srcs
+        .iter()
+        .any(|&(src, bytes)| bytes > 0 && !acquire_handles.contains(&src))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ash::vk::Handle;
+
+    #[test]
+    fn compute_to_transfer_barrier_required_only_for_non_acquired_nonzero_copies() {
+        let local = vk::Buffer::from_raw(1);
+        let imp1 = vk::Buffer::from_raw(2);
+        let imp2 = vk::Buffer::from_raw(3);
+
+        // Publish: local source, no external acquire -> needs SHADER_WRITE -> TRANSFER_READ.
+        assert!(copies_need_compute_to_transfer_barrier(
+            &[(local, 1024)],
+            &[]
+        ));
+        // Zero-byte copy is skipped by Vulkan -> no barrier needed.
+        assert!(!copies_need_compute_to_transfer_barrier(&[(local, 0)], &[]));
+        // Pure gather: every source is acquired from QUEUE_FAMILY_EXTERNAL -> no compute barrier.
+        assert!(!copies_need_compute_to_transfer_barrier(
+            &[(imp1, 1024), (imp2, 1024)],
+            &[imp1, imp2],
+        ));
+        // Mixed batch with a local source -> needs compute barrier.
+        assert!(copies_need_compute_to_transfer_barrier(
+            &[(imp1, 1024), (local, 1024)],
+            &[imp1],
+        ));
+        // Empty copy list -> no barrier needed.
+        assert!(!copies_need_compute_to_transfer_barrier(&[], &[]));
     }
 }

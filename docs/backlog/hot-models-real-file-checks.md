@@ -17,17 +17,16 @@ On Metal, `Op::MsaIndexer`, `Op::MsaAttention`, `Op::Kda`, unroped `Op::Mla`,
 `Op::PleGate`, `Op::LightningIndexerCand`, `Op::IndexPool`/`IndexPoolSelect`,
 `Op::Mamba2`, `Op::AttnRes`, `Activation::Situ`, `SwigluClamp::PostAct`,
 `grouped_heads` DeltaNet, and Hyper-Connections are implemented in
-`crates/infr-metal` and `refusals.rs` allows Metal; only `macos-15` CI /
-real-file verification ([`metal-new-models`](../plan/metal-new-models.md))
-remains for those families.
+`crates/infr-metal` and `refusals.rs` allows Metal; a check against the CPU
+([`metal-new-model-parity`](metal-new-model-parity.md)) and real files remain
+for those families.
 
 Still open:
 
-- **`gpt-oss`:** S2c Metal MXFP4 MoE parity cases (Metal has MXFP4 dense kernels
-  but no MXFP4 expert kernel yet; run via macOS CI); S2g real-file `20b`/`120b`
-  checks (CPU and GPU logits vs `llama.cpp` on identical token ids at several
-  prompt lengths including past the sliding window, computed-limit
-  `gpu_tolerance` row, tokenizer parity, and `infr compare`).
+- **`gpt-oss`:** real-file `20b`/`120b` checks (CPU and GPU logits vs
+  `llama.cpp` on identical token ids at several prompt lengths including past
+  the sliding window, computed-limit `gpu_tolerance` row, tokenizer parity, and
+  `infr compare`).
 - **`mistral3`:** computed-limit `gpu_tolerance` row, `infr serve` on GPU, iGPU
   run, centred `Q4_K` synthetic test, CPU golden, and real-file metadata /
   `tekken` / EOG checks on Mistral Small 3.x and Devstral Small files (only

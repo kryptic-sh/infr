@@ -79,3 +79,6 @@ causal end and window masks at chunk boundaries, and ring-cache clamping were
 read and agree. Not read: the `attn_flash_warp*`, `attn_partial*` and combine
 kernel internals, the KV store kernels, serve's prefix reuse, the pager paths,
 and Metal and CPU.
+
+Item 2 is planned in
+[scalar-flash-attention](../plan/scalar-flash-attention.md).

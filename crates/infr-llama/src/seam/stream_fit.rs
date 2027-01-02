@@ -12,16 +12,6 @@ use super::*;
 // `budgets_agree_with_the_allocator_ceiling` and `fit_math_and_placement_pick_the_same_rung`
 // guard the drift.
 
-/// Will the KV cache a placement/fit decision is pricing actually RING (SWA rows capped at
-/// `window + chunk`)? The config/env gate AND f16/q8 on BOTH sides — the same pair of conditions
-/// the runner applies. A low-bit side keeps full-context caches, so pricing it as a ring would
-/// hand out a context the allocation cannot honor.
-pub fn placement_ring(cfg: &Config, ec: &EngineConfig, k_fmt: DType, v_fmt: DType) -> bool {
-    kv_ring_wanted(cfg, ec)
-        && matches!(k_fmt, DType::F16 | DType::Q8_0)
-        && matches!(kv_v_fmt(cfg, k_fmt, v_fmt), DType::F16 | DType::Q8_0)
-}
-
 /// Bytes a FULLY-RESIDENT dense session needs at one EXPLICIT prefill chunk height and KV format
 /// pair: weights + the exact KV allocation ([`kv_bytes_estimate_fmt`]) + the activation reserve
 /// ([`dense_act_reserve_with_kv`]). The arithmetic both the fit math and the placement sweep compare
@@ -134,10 +124,9 @@ pub fn dense_resident_rung(
 /// allocates and the guard then refuses, and every byte it under-states is context the fit admits
 /// and the post-load re-clamp then cuts.
 ///
-/// `resident_weights` is the resident half at the ARENA FLOOR plus its pre-load overhead
-/// ([`with_preload_weight_overhead`] of [`weight_arena_floor`]), not its raw footprint: the arena
-/// pads each upload unit to its alignment and its block minimum, and first-fit tails plus driver
-/// overhead sit past that floor.
+/// `resident_weights` is the resident half as the arena commits it ([`weight_arena_price`]), not
+/// its raw footprint: the arena pads each upload unit to its alignment and its block minimum, and
+/// first-fit tails plus driver overhead sit past that.
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is an independent term of the memory budget"
@@ -172,23 +161,6 @@ pub fn dense_stream_budget_at(
         .saturating_sub(staging)
         .saturating_sub(vram.post_kv_reserve);
     net_of_preload_weight_overhead(raw, vram.weight_overhead_bp)
-}
-
-/// What a streamed session's layer-major prefill holds beside the arenas. A streamed session
-/// prefills LAYER-MAJOR by default, which holds every chunk's residual stream at once — those
-/// bytes come out of the same VRAM the arenas want, and they are allocated later, so the arena has
-/// to leave room for them (see `layer_major_act_bytes`).
-pub fn stream_layer_major_bytes(
-    cfg: &Config,
-    ec: &EngineConfig,
-    want_ctx: usize,
-    ubatch: usize,
-) -> u64 {
-    if ec.paging.layer_major == Some(false) {
-        0
-    } else {
-        layer_major_act_bytes(cfg, want_ctx, ubatch)
-    }
 }
 
 /// The EXACT largest context a session whose dense weights STREAM fits: the bytes the fit holds
@@ -352,93 +324,8 @@ pub fn dense_stream_spill_budget_at(
     net_of_preload_weight_overhead(raw, vram.weight_overhead_bp)
 }
 
-/// One streamable dense weight group: the tensors the runner uploads as ONE block (a fused qkv or
-/// gate_up concat included — the shared `fuse_*_decision` helpers keep this enumeration and the
-/// runner's upload order from drifting), their shared dtype, and the mmap bytes the arena prices
-/// them with.
-pub struct DenseStreamGroup {
-    /// Component tensor names in upload order. `comps[0]` is the name `bind_weight` receives for
-    /// the group, and the plan's key.
-    pub(crate) comps: Vec<String>,
-    pub(crate) dtype: DType,
-    /// Raw bytes of the group's tensors, as they sit in the file.
-    pub(crate) raw: usize,
-}
-
-/// The streamable dense weight groups of a model whose per-layer projections stream, in LAYER
-/// ORDER — the cyclic-sweep schedule key. A group whose tensors are missing (DeltaNet layers,
-/// gemma4 V-less layers), whose tensors disagree on dtype, or whose dtype has no arena-addressed
-/// dispatch ([`infr_vulkan::linear::dense_stream_supported`]) stays resident and is not listed;
-/// so does the q/k pair of a NEOX-permuted model (`cfg.permute_qk_neox`), whose upload bytes are
-/// load-time rewrites of the mmap (v still uploads raw and streams). `combined_gu` is the device's
-/// fused-gate_up capability (`Capabilities::combined_gu`), which decides the ffn grouping; the
-/// fused qkv decision also reads `ec`.
-pub fn dense_stream_groups(
-    g: &Gguf,
-    cfg: &Config,
-    ec: &EngineConfig,
-    combined_gu: bool,
-) -> Vec<DenseStreamGroup> {
-    dense_stream_groups_of(g.tensors(), cfg, ec, combined_gu)
-}
-
-/// [`dense_stream_groups`] over `tensors`, without needing a [`Gguf`] handle.
-pub(in crate::seam) fn dense_stream_groups_of(
-    tensors: &[infr_core::TensorInfo],
-    cfg: &Config,
-    ec: &EngineConfig,
-    combined_gu: bool,
-) -> Vec<DenseStreamGroup> {
-    let fuse_gu = runner::fuse_gu_decision_of(combined_gu, tensors, cfg);
-    let fuse_qkv = runner::fuse_qkv_decision_of(combined_gu, tensors, cfg, ec);
-    // Candidate groups in LAYER ORDER. Key = names[0] (what `bind_weight` receives for the group).
-    let mut groups: Vec<Vec<String>> = Vec::new();
-    for l in 0..cfg.n_layer {
-        let p = |s: &str| format!("blk.{l}.{s}");
-        if !cfg.permute_qk_neox {
-            if fuse_qkv {
-                groups.push(vec![
-                    p("attn_q.weight"),
-                    p("attn_k.weight"),
-                    p("attn_v.weight"),
-                ]);
-            } else {
-                groups.push(vec![p("attn_q.weight")]);
-                groups.push(vec![p("attn_k.weight")]);
-                groups.push(vec![p("attn_v.weight")]);
-            }
-        } else if !fuse_qkv {
-            // Permuted q/k stay resident (their upload bytes are load-time rewrites of the
-            // mmap); v uploads raw and can still stream.
-            groups.push(vec![p("attn_v.weight")]);
-        }
-        groups.push(vec![p("attn_output.weight")]);
-        if fuse_gu {
-            groups.push(vec![p("ffn_gate.weight"), p("ffn_up.weight")]);
-        } else {
-            groups.push(vec![p("ffn_gate.weight")]);
-            groups.push(vec![p("ffn_up.weight")]);
-        }
-        groups.push(vec![p("ffn_down.weight")]);
-    }
-    let tinfo = |n: &str| tensors.iter().find(|t| t.name == n);
-    // Eligible groups with their (dtype, raw bytes, numel) — a group whose tensors are missing
-    // or whose dtype has no arena-addressed dispatch simply stays resident.
-    groups
-        .into_iter()
-        .filter_map(|comps| {
-            let infos: Vec<_> = comps.iter().map(|n| tinfo(n)).collect::<Option<_>>()?;
-            let dtype = infos[0].dtype;
-            if !infos.iter().all(|t| t.dtype == dtype)
-                || !infr_vulkan::linear::dense_stream_supported(dtype)
-            {
-                return None;
-            }
-            let raw: usize = infos.iter().map(|t| t.nbytes).sum();
-            Some(DenseStreamGroup { comps, dtype, raw })
-        })
-        .collect()
-}
+pub(in crate::seam) use super::stream_groups::dense_stream_groups_of;
+pub use super::stream_groups::{DenseStreamGroup, dense_stream_groups};
 
 /// The dense streaming pools `groups` split into, in first-seen order: one per distinct
 /// `(dtype, slot stride)` pair, with the number of blocks it holds. The stride
@@ -712,17 +599,24 @@ pub(super) fn upload_units_of_tensors(
             _ => None,
         }
     };
-    let mut units = Vec::new();
-    let mut fused: std::collections::BTreeMap<(usize, u8), u64> = Default::default();
+    let mut units: Vec<u64> = Vec::new();
+    // Where each fused unit sits in `units`: at its first component, so the units keep the
+    // tensors' order, which the arena's price depends on.
+    let mut fused: std::collections::HashMap<(usize, u8), usize> = Default::default();
     for t in tensors.iter().filter(|t| keep(&t.name)) {
         let widened = crate::weights::mla_weight_widened_f32(t, tensors, &accepts_native_q8);
         let uploads = crate::weights::upload_units_with(t, exl3, widened);
         match fused_unit(&t.name) {
-            Some(key) => *fused.entry(key).or_default() += uploads.iter().sum::<u64>(),
+            Some(key) => {
+                let at = *fused.entry(key).or_insert_with(|| {
+                    units.push(0);
+                    units.len() - 1
+                });
+                units[at] += uploads.iter().sum::<u64>();
+            }
             None => units.extend(uploads),
         }
     }
-    units.extend(fused.into_values());
     // The native path's one `W_hat` scratch is a device allocation of the session beside the
     // weights.
     let scratch =
@@ -755,12 +649,28 @@ pub fn weight_arena_floor(units: &[u64], cost: infr_vulkan::WeightLoadCost) -> u
     whole + shared.div_ceil(cost.block_min) * cost.block_min
 }
 
+/// What a load of upload units `units` bytes, in upload order, is priced at before it: what the
+/// arena's first-fit commits for them ([`infr_vulkan::WeightLoadCost::arena_bytes`]), or, where
+/// that is more, [`weight_arena_floor`] with its overhead share
+/// ([`with_preload_weight_overhead`]). Neither alone will do: blocks no later unit fits in can
+/// commit far more than the share allows for, and the share also covers the driver's own memory,
+/// which the placement rule does not see.
+pub fn weight_arena_price(
+    units: &[u64],
+    cost: infr_vulkan::WeightLoadCost,
+    overhead_bp: u32,
+) -> u64 {
+    with_preload_weight_overhead(weight_arena_floor(units, cost), overhead_bp)
+        .max(cost.arena_bytes(units.iter().copied()))
+}
+
 /// Denominator of `memory.weight_overhead_bp`, the pre-load weight/driver overhead allowance: it is
 /// in parts per ten thousand, so a share below one percent is exact.
 pub const PRELOAD_WEIGHT_OVERHEAD_DENOM: u64 = 10_000;
 
 /// The allowance the load of `bytes` of weight or pager-arena allocations is priced with
-/// beyond them, for both BDA first-fit arena tails past [`weight_arena_floor`] and the Vulkan
+/// beyond them, for both BDA first-fit arena tails past [`weight_arena_floor`] (a resident load
+/// is also held to its tails in full, [`weight_arena_price`]) and the Vulkan
 /// driver's own memory during weight/arena allocation (`docs/kernel-tuning.md` has what was
 /// measured): `overhead_bp` parts per ten thousand of
 /// `bytes`, rounded up. `overhead_bp` is the backend's `memory.weight_overhead_bp`
@@ -850,8 +760,7 @@ impl DenseFitDevice {
 
 /// What a dense model's resident weight load takes from the device's room besides the KV cache and
 /// what is allocated after it, priced before the load: `(weights, staging)`, the weights as the
-/// resident arena commits them at the least ([`weight_arena_floor`]) plus the pre-load
-/// arena-tail and driver-memory allowance ([`with_preload_weight_overhead`]), and the part of the
+/// resident arena commits them ([`weight_arena_price`]), and the part of the
 /// upload staging ring the post-load reserve does not already cover ([`staging_past_reserve`]:
 /// the ring is freed before the re-clamp reads the room). The weights half of what the fit before
 /// the load (`SeamModel::preload_held`) and the spill rung of dense placement hold back.
@@ -915,15 +824,14 @@ pub(in crate::seam) fn resident_load_held_for(
         |_| true,
     );
     (
-        with_preload_weight_overhead(weight_arena_floor(&units, cost), weight_overhead_bp),
+        weight_arena_price(&units, cost, weight_overhead_bp),
         staging_past_reserve(cost.staging, post_kv_reserve),
     )
 }
 
 /// The resident half of a streamed dense load and its upload staging: every tensor no streamable
-/// group covers ([`dense_stream_groups`]) as the arena commits them at the least
-/// ([`weight_arena_floor`]) plus the pre-load arena-tail and driver-memory allowance
-/// ([`with_preload_weight_overhead`]), and the part of the staging ring the uploads copy through
+/// group covers ([`dense_stream_groups`]) as the arena commits them ([`weight_arena_price`]),
+/// and the part of the staging ring the uploads copy through
 /// ([`infr_vulkan::VulkanBackend::weight_load_cost`]) that the post-load reserve does not cover
 /// ([`staging_past_reserve`]). Shared by the streamed fit
 /// ([`dense_stream_load_held`]) and placement's streaming budget, so the two hold back one set of
@@ -994,14 +902,14 @@ pub(in crate::seam) fn dense_stream_resident_held_for(
         |name| !streamed.contains(name),
     );
     (
-        with_preload_weight_overhead(weight_arena_floor(&units, cost), weight_overhead_bp),
+        weight_arena_price(&units, cost, weight_overhead_bp),
         staging_past_reserve(cost.staging, post_kv_reserve),
     )
 }
 
 /// [`resident_load_held`] for a model whose per-layer dense weights stream instead of staying
 /// resident: the weights that DO stay in device memory (every tensor no streamable group covers,
-/// at the arena floor plus pre-load overhead, plus the streaming arenas' slot floor
+/// at [`weight_arena_price`], plus the streaming arenas' slot floor
 /// [`dense_stream_floor`] and their counted VRAM upload ring [`pager_ring_vram_over`] at the price
 /// the guard charges for it, with pre-load overhead, widened to the largest slot as
 /// `DensePagerSession::new` sizes it) and the upload staging past the reserve

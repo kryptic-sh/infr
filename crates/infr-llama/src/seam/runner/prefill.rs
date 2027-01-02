@@ -649,6 +649,10 @@ fn dispatch(
             span: Some(span.clone()),
             layer_taps: Vec::new(),
             shared_kv_tap: Vec::new(),
+            eb_sample: false,
+            eb_stats: false,
+            sparse_sc: false,
+            sc_fused: false,
         },
     );
     pf_g.weight_reuse = weight_reuse;

@@ -32,7 +32,10 @@ fn class(kind: &FailureKind) -> Class {
         FailureKind::ContextLength(_) => Some("context_length_exceeded"),
         FailureKind::Unauthorized => Some("invalid_api_key"),
         FailureKind::ModelNotFound(_) => Some("model_not_found"),
-        FailureKind::Timeout(_) | FailureKind::ShuttingDown | FailureKind::Internal(_) => {
+        FailureKind::Timeout(_)
+        | FailureKind::ModelLoadFailed(_)
+        | FailureKind::ShuttingDown
+        | FailureKind::Internal(_) => {
             return Class::Server;
         }
     };
@@ -54,7 +57,9 @@ pub fn openai_status(kind: &FailureKind) -> StatusCode {
         FailureKind::HostRefused(_) => StatusCode::FORBIDDEN,
         FailureKind::ModelNotFound(_) => StatusCode::NOT_FOUND,
         FailureKind::Timeout(_) => StatusCode::GATEWAY_TIMEOUT,
-        FailureKind::ShuttingDown => StatusCode::SERVICE_UNAVAILABLE,
+        FailureKind::ModelLoadFailed(_) | FailureKind::ShuttingDown => {
+            StatusCode::SERVICE_UNAVAILABLE
+        }
         FailureKind::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
     }
 }
@@ -79,6 +84,7 @@ pub fn message(kind: &FailureKind) -> Cow<'_, str> {
         .into(),
         FailureKind::ModelNotFound(id) => format!("The model `{id}` does not exist").into(),
         FailureKind::Timeout(stage) => format!("request deadline exceeded while {stage}").into(),
+        FailureKind::ModelLoadFailed(err) => format!("model failed to load: {err}").into(),
         FailureKind::ShuttingDown => "server shutting down".into(),
     }
 }

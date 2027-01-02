@@ -1535,3 +1535,39 @@ unchecked on non-RADV hardware is in
   went"), dense layer streaming (`paging.cache` / `paging.dram`), the
   `AttnMask::Canvas` DiffusionGemma path (`dg-step`), and Metal parity (verified
   on macOS CI only).
+
+## Qwen3.6-35B-A3B at depth on the RX 7900 XTX (2026-12-29 and 30)
+
+`UD-Q4_K_M` under RADV. Its deep prefill had been 0.32x to 0.76x of llama.cpp at
+16k and 32k (Run 14 of the device page), for two reasons:
+
+- **The experts were paged though they fit.** At `pp512@d32768` all 40 expert
+  layers were paged and about 950 of 1,275 ms went to host-to-GPU staging,
+  against 328.5 ms of device time. The activation reserve had charged a score
+  tile that `attn_flash.hd256` never allocates, and the op-local scratch of
+  every layer at once (2,940 MiB reserved). `9ea33e5f5` prices both as they are
+  (230.9 MiB against a peak of 201.0), and all layers stay resident:
+  `pp512@d32768` went from 564 to 2,895.8 t/s, `pp32768@d0` from 1,117 to
+  3,865.9, `pp512@d16384` from 1,808 to 3,454.4.
+- **Turns of 4 to 16 rows at depth** took no GQA-folded flash build at head
+  dim 256. The `attn_flash_own_fold*_hd256` builds cut their attention time 2.7x
+  to 4.2x (Qwen3.5-4B `pp4@d16k` 138.5 to 329.8 t/s).
+
+Shallow turns gained from the int8 `Q5_K` expert GEMV (`native_mmv_idm_q5k`,
+33.8 against 72.0 µs a dispatch): `pp2` +2.3%, `pp4` +3.0%, `pp8` +4.7%.
+
+After both, t/s (`ubatch 1024`, f16 KV, no expert paged) against Run 14's
+llama.cpp `7b923e60af`:
+
+| Shape          |    infr | llama.cpp | infr/llama |
+| -------------- | ------: | --------: | ---------: |
+| `pp4@d0`       |   326.4 |       387 |      0.843 |
+| `pp8@d0`       |   482.5 |       560 |      0.862 |
+| `pp16@d0`      |   520.9 |       505 |      1.031 |
+| `pp512@d0`     | 4,305.9 |     3,994 |      1.078 |
+| `tg128@d0`     |   180.0 |       180 |      1.000 |
+| `tg256@d32768` |   146.3 |       151 |      0.969 |
+
+At `pp4@d0` the routed experts take 35% of device time and the `Q8_0` dense and
+shared projections 23%; at `tg256@d32768` the `Q8_0` GEMVs take 29% and
+`attn_decode_hd256_dynac` 19%.

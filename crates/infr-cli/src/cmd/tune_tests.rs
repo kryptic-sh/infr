@@ -1,4 +1,4 @@
-#![cfg(not(target_os = "macos"))]
+#![cfg(vulkan_backend)]
 
 use super::*;
 

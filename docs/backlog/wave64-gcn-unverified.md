@@ -30,6 +30,17 @@ filter on `coopmat_f16`).
   right. `infr bench`, t/s: gemma-4-E4B `Q4_K_M` pp512 9.8, tg128 12.9; the
   26B-A4B pp512 12.0, tg128 9.4 (experts paged, ubatch 64). No llama.cpp figure,
   and no accuracy test: the tolerance gate has not run on GCN.
+- **Telemetry on a Vega 7 Renoir by the reporter of #248** (2027-01-01, the same
+  Ryzen 5 5600G, Mesa 26.2.4, `main` `8990958`, `subgroup:64-64`, no packed int8
+  dot): every model tried loaded and ran on the wave64 path. Dense/hybrid
+  `pp512`/`tg64`, t/s: Qwen3-1.7B-Q4_K_M 228.96 / 32.05, Qwen3.5-0.8B-Q4_K_M
+  500.47 / 53.47, gemma-4-E2B-it-Q4_K_M 154.04 / 23.74, Ternary-Bonsai-2-2B-Q2_0
+  31.68 / 21.43. MoEs at `ubatch=64`: LFM2-8B-A1B 85.78 / ~29, gemma-4-26B-A4B
+  36.76 / 9.18, Qwen3-30B-A3B 40.01 / 12.52. Still no tolerance gate on GCN. The
+  open prefill gap this shows is [`gcn-q2_0-prefill`](gcn-q2_0-prefill.md); the
+  MoE chunk cap is fixed and
+  [`moe-chunk-cap-not-int8-only`](moe-chunk-cap-not-int8-only.md) now holds only
+  its unrun Vega 7 measurement.
 - **E4B's slow prefill there** has its cause and its fix in
   [`kq-fma-gemm-default`](kq-fma-gemm-default.md).
 - **Verified here (2026-11-16/17):** the same path on RDNA, forced with

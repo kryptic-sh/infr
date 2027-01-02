@@ -209,6 +209,10 @@ pub(super) fn run_step(
                 span: None,        // the whole model in one graph
                 layer_taps: Vec::new(),
                 shared_kv_tap: Vec::new(),
+                eb_sample: false,
+                eb_stats: false,
+                sparse_sc: false,
+                sc_fused: false,
             },
         );
         let plan = be.compile(&g).map_err(|e| anyhow!("{e}"))?;
@@ -363,7 +367,7 @@ pub(super) fn take_token<F: FnMut(u32)>(
             // stepping and host-side `on_token` callbacks.
             drop(gp);
             // Grammar-forced span (serve's tool_choice "required"/named): the shared
-            // llguidance step, which also applies and records the request's penalties.
+            // mskr grammar step, which also applies and records the request's penalties.
             // Empty step ⇒ the constrained span ended.
             let crate::grammar::ConstrainedStep {
                 tokens: step,

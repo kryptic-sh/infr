@@ -199,8 +199,11 @@ driver 620.85.02):**
   measured on RX 7900 XTX); `nvidia-mx550-weight-overhead` sets `31` on MX550.
 
 Share in parts per ten thousand (`VramInfo::weight_overhead_bp`) added to
-`weight_arena_floor` by every pre-load fit, streaming/paged grant, and spill
-budget for first-fit tails and driver overhead during weight load.
+`weight_arena_floor` and to a streaming or paged arena by every pre-load fit,
+streaming/paged grant, and spill budget for what is committed past the floor and
+driver overhead during weight load. A resident weight load is never priced below
+what the arena's first-fit commits for its uploads (`weight_arena_price`),
+whatever this share says.
 
 **MX550 measurement (`weight_commit_over_floor_by_model`, driver 620.85.02,
 three byte-identical runs):** `heapBudget` rose `983,040` bytes on every load:
@@ -355,12 +358,14 @@ These parameters protect against driver watchdog resets (~2 s default on Windows
 
 Initial dispatch cap per submit before any forward has been measured; after each
 forward the splitter lowers the cap to keep submits at ~250 ms (never below 16)
-and never raises it. Setting `submit.initial_dispatches` explicitly (via a
-tuning row, tuning file, `[kernels.vulkan.tune]`, `INFR_TUNE`, or `--set`)
-overrides the starting cap (applying to decode as well on slow-class discrete
-devices), and an explicit `0` (distinguished from the derived discrete `0`
-default) is the kill switch that prevents measurement from arming the splitter
-and disables the work bound.
+and never raises it. Where the default is `0`, prefill and decode each have a
+cap of their own, so a slow prefill does not split the decode after it
+([`dispatch`](../internals/dispatch.md#the-dispatch-cap)). Setting
+`submit.initial_dispatches` explicitly (via a tuning row, tuning file,
+`[kernels.vulkan.tune]`, `INFR_TUNE`, or `--set`) overrides the starting cap
+(applying to decode as well on slow-class discrete devices), and an explicit `0`
+(distinguished from the derived discrete `0` default) is the kill switch that
+prevents measurement from arming the splitter and disables the work bound.
 
 ### `submit.early_dispatches`
 
@@ -407,3 +412,153 @@ watchdog.
 Default prefill chunk height (rows per forward) when `device.ubatch` /
 `INFR_UBATCH` / `--ubatch` is unset; adaptive VRAM placement and multi-GPU
 merging may still clamp lower.
+
+## DiffusionGemma sampler reduction layout
+
+DiffusionGemma's `Op::EbSample` (`dg_eb_sample.comp`) is folded into the denoise
+graph since the one-read rewrite, so the sampler reduction runs in the same
+submit as the forward (`build_graph`'s `eb_sample`); its draw upload and small
+readbacks are session buffers (`SeamKv::eb_bufs`), not per-step allocations.
+
+The one-pass loop over the row's `WG_X` contiguous chunks (256 on a device that
+admits a 256-thread workgroup) is written warp-cooperatively: a warp owns `P_SG`
+chunks and its lanes stride one chunk by the subgroup width (coalesced loads),
+reducing the chunk's online `(max, sum_e, sum_ez)` and lowest-index argmax with
+subgroup ops. The earlier one-thread-per-chunk layout (thread `t` sequentially
+scanning `[t*csz, (t+1)*csz)`) was tried and declined: its 4 KB-strided
+per-thread streams plus the max-dependent branch are latency-bound and measured
+11.2 ms/step on the RX 7900 XTX (RADV 26.3.3), 2× the old three-pass kernel. The
+warp-cooperative layout measures 0.60 ms/step (one 268 MB read, 30.0 ms over 50
+calls against 293.7 ms for the three-pass version); the selected chunk's rescan
+is staged over contiguous sub-blocks summed in index order so the draw stays
+deterministic. Measurements and the rest of the slice are in
+[`../plan/diffusion-gemma-beyond-vulkan.md`](../plan/diffusion-gemma-beyond-vulkan.md).
+
+## DiffusionGemma canvas step kernel (`dg_canvas_step`)
+
+`Backend::canvas_step` runs one entropy-bound canvas step's acceptance, renoise
+choice, canvas update and adaptive stop test in a 256-thread workgroup
+(`dg_canvas_step.comp`, `Backend::device_canvas_step(rows)` gating it): the loop
+it serves is `infr_core::eb_step`'s, and `infr_core::eb_step::canvas_step` is
+the reference the host loop and the CPU backend run. The arithmetic is the
+reference's exactly:
+
+- the entropy order is Rust's `total_cmp` order with ties by ascending position:
+  the f32 bit pattern maps to an ascending u32 key (`~bits` when the sign bit is
+  set, else `bits | 0x8000_0000`), which puts `-NaN < -inf < … < +inf < +NaN` in
+  ascending order as the reference's sort does, and a bitonic sort over the
+  `(key, position)` pairs in shared memory reproduces a stable sort's order;
+- the cumulative bound sums in **f64**, the host's own operation sequence:
+  `cum = cum + double(e)`, then `(cum - double(e)) <= double(bound)`, stopping
+  at the first rejection. `cum <= bound` would differ by up to an ulp, which is
+  why the kernel needs `shaderFloat64` (the device feature is enabled at device
+  creation when present, and a device without it keeps the host step). A NaN or
+  infinite entropy and a NaN or infinite bound follow the host's ordered
+  comparison — a non-finite entropy stops the scan, a NaN or `-inf` bound admits
+  nothing, a `+inf` bound admits every finite entropy — and the kernel tests
+  those f32 inputs directly, because RADV answers a comparison of a NaN `double`
+  true ([`known-issues`](../known-issues.md), "RADV accepts a NaN in an ordered
+  double comparison");
+- the mean entropy sums in f32 in index order and divides by the row count, so
+  the confidence test is the host's bit for bit;
+- `stable` compares the whole argmax canvas with the previous step's (only once
+  a previous step exists in the block), `held` counts consecutive stable steps,
+  and the block stops when `held >= stability_threshold` and the mean entropy is
+  below the confidence threshold.
+
+The kernel is subgroup-free (`local_size_x = 256`, class C5b) and takes a canvas
+of up to `infr_core::eb_step::MAX_ROWS` (256) rows, one per thread; it is
+dispatched as its own submit right after the step's forward, one dispatch per
+step, so the step's logits still never leave the device.
+
+The buffers a step writes are a ping-pong pair per field (`SeamKv::eb_bufs`):
+`argmax[step % 2]`, `accepted[step % 2]`, `state[step % 2]` (the `[STATE_WORDS]`
+f32 words a driver reads back) and the next canvas's ids in
+`canvas[1 - step % 2]`, which the next step's `Op::EmbedGather` reads. That is
+what lets the driver enqueue step `s + 1` before it reads step `s`'s stop flag:
+the speculative step overwrites nothing the unread state or the host's readback
+needs, and on a stop its draws are taken back from the snapshotted generator
+(`Rng::restore`) along with the ping slot and sampler statistics its forward
+moved, so `DeviceBlockResult::rng_state` carries only the executed steps' draws.
+
+The driver's per-step readback — the `[STATE_WORDS]` state words and the argmax
+canvas from the host-mapped buffers, plus the accepted mask where a renderer
+hook is attached — happens in `denoise_block_on_device` after `denoise_forward`
+returns, so `INFR_PROF_STAGES`'s `dl` stage (and its `total`) leaves it out: the
+bench reads `dl 0.000 s` for the device path while those two or three small
+mapped reads still run every step. The per-step wall time and the op profile's
+whole-step device total bracket it.
+
+`Backend::device_canvas_step` answers `false` on Metal (no f64 arithmetic) and
+the session keeps the host step, which is the same reference; the multi-GPU
+Vulkan wrappers do not forward the hook and fall back to the host loop the same
+way. The gate is `runner::device_step_loop`, and it also requires the
+experimental `kernels.exp_device_step_loop` (`INFR_EXP_DEVICE_STEP_LOOP`), **off
+by default**: measured ~0 on the full-schedule bench and a wasted speculative
+step on each block that stops early (−9.6% decode on a 7-step block), so the
+default path keeps the host loop
+([`plan`](../plan/diffusion-gemma-beyond-vulkan.md), S9).
+
+## Experimental sparse self-conditioning (`exp_sparse_sc`)
+
+`Op::ExpSparseSoft` (`exp_sparse_sc.comp`, the experimental
+`kernels.exp_sparse_sc` / `INFR_EXP_SPARSE_SC` knob, off by default and selected
+by no table row) replaces DiffusionGemma's dense full-vocab SC softmax and
+`sc_embT` GEMM. One 256-thread workgroup per canvas row streams the row for its
+softmax normaliser and a 256-bin histogram of the top bits of the
+order-preserving float key, narrows the threshold bucket one byte per pass until
+the top-`k` count is certain (at most four passes, usually two), collects the
+`k` candidates, sorts them and writes `p_k = exp(z_k - m) / Z` and
+`dropped = max(0, 1 - Σ p_k)`, then gathers those `k` embedding rows from the
+row-major f16 table (read as 32-bit words) and sums `p_k · E_k` per column. The
+kernel is subgroup-free (`local_size_x = 256`, `tuning/classes.rs` class C5b),
+so it carries no `params.glsl`.
+
+The dropped mass is the accuracy statement: a row's sparse soft-embed error is
+bounded by `dropped · max_v ||E_v||_2`, logged each step the knob is on along
+with `dropped_max`. On the RX 7900 XTX (RADV 26.3.3,
+`diffusiongemma-26B-A4B Q4_K_M`, the max embedding-row norm is `6.5335`) the
+bench (`-p 0 -n 128 -r 1`) measures `exp_sparse_sc` at 2.0 ms/step (95.4 ms over
+48 calls) against `lin_vocab_in` 20.5 ms/step and `softmax_dyn` 1.9 ms/step
+(measured before S4 fused the dense pair into one `sc_embT` GEMM, see the plan):
+device total 4.54 → 3.53 s, gen128 28.6 → 36.6 t/s. A greedy 64-token prompt run
+has bounds 0.0013–0.188 over its 6 steps and produces the dense run's tokens;
+the bench's random canvases reach a bound of 2.44 (dropped mass 0.373), which is
+why the knob stays off. Details are in
+[`../plan/diffusion-gemma-beyond-vulkan.md`](../plan/diffusion-gemma-beyond-vulkan.md).
+
+## DiffusionGemma session start on the device (`embed_transpose`)
+
+`embed_transpose.comp` (`Backend::build_sc_embt`, picked where
+`Backend::embed_transpose(dtype, n_embd, vocab)` answers yes) builds the
+transposed f16 `sc_embT` weight (`[n_embd, vocab]`) straight from the resident
+`token_embd` table: `dst[e, v] = f16(table[v, e])`. One workgroup per (64-token
+tile, 32-element sub-block) — lane `l` decodes token `v = tile*64 + l`'s
+sub-block through `native_decode.glsl`'s `dqblk` (the same per-format decode
+`embed_gather` reads, `-DFMT_*` per table dtype, read from the arena by device
+address: the STREAMED build only) and writes its 32 f16 values down column `v`,
+so each of the 32 stores is coalesced across the 64 lanes. It is subgroup-free
+with a fixed 64-lane workgroup (`tuning/classes.rs` class C5a), so it carries no
+`params.glsl`.
+
+The f16 cast is `float16_t(x)` (`OpFConvert`, round-to-nearest-even) rather than
+`packHalf2x16`: RADV lowers `packHalf2x16` to the round-toward-zero pack
+instruction, which on a midpoint-heavy f32 table differed from the host
+`half::f16::from_f32` on 136 of 320 entries (truncating values below the
+midpoint, not only ties). With the cast, f16 and f32 tables are bitwise the host
+transpose, and a Q6_K table matches the GPU's own `embed_gather` decode bit for
+bit and the host dequant's f16 rounding except at exact zeros with a negative
+scale (`dsc · 0 = -0.0` against the host's `a + (-a) = +0.0`).
+
+On the RX 7900 XTX (RADV 26.3.3, `unsloth/diffusiongemma-26B-A4B-it-GGUF`
+`Q4_K_M`, `ne = 2816`, `vocab = 262144`) the single `embed_transpose_q6k`
+dispatch measures 7.49 ms in the op profile, and the build line
+(`built the SC soft-embedding weight (1476 MB) on device in 0.131 s`) includes
+the pipeline creation, the 1.48 GB allocation and the wait: the host path it
+replaces reads 1.008–1.035 s, and the session's `setup` line drops 1.27/1.23 →
+0.35/0.35 s. The canvas rows themselves come from `Op::EmbedGather` in the
+denoise graph on the same table (`sc::device_session_start`), so the 2.95 GB
+host f32 table is never materialized. The measurements and the gate list are in
+[`../plan/diffusion-gemma-beyond-vulkan.md`](../plan/diffusion-gemma-beyond-vulkan.md)
+(S1); Metal's port is S6 of
+[`../plan/metal-diffusion-gemma-perf.md`](../plan/metal-diffusion-gemma-perf.md).

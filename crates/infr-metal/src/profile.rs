@@ -10,10 +10,11 @@ use std::time::Duration;
 pub struct Profile {
     /// op name → (call count, total wall time spent in `run_op` for that op)
     per_op: HashMap<&'static str, (u64, Duration)>,
-    /// op name → total GPU wall (commit+wait) attributed to that op — only populated under
-    /// `prof.metal_device_time=flush`, where the batch is flushed after each op so its GPU time is
-    /// isolable. Costs the batching, so it's for analysis, not the fast path.
-    per_op_gpu: HashMap<&'static str, Duration>,
+    /// row name → (samples, total GPU time). Only populated when a device-time mode pays for it:
+    /// `prof.metal_device_time=flush` adds one sample per op (named for the op) with its flushed
+    /// commit+wait wall; `=counters` adds one per dispatch (named for the kernel) with its
+    /// stage-boundary timestamp delta. The count is this table's own, not the host-encode one.
+    per_op_gpu: HashMap<&'static str, (u64, Duration)>,
     /// total wall time inside `dispatch()` (commit + GPU schedule + wait), summed over all ops
     dispatch_wall: Duration,
     dispatch_count: u64,
@@ -28,7 +29,15 @@ impl Profile {
     }
 
     pub fn add_op_gpu(&mut self, name: &'static str, d: Duration) {
-        *self.per_op_gpu.entry(name).or_default() += d;
+        let e = self.per_op_gpu.entry(name).or_default();
+        e.0 += 1;
+        e.1 += d;
+    }
+
+    /// The device row `name`: (samples, total GPU time), if any were recorded.
+    #[cfg(test)]
+    pub(crate) fn device_row(&self, name: &str) -> Option<(u64, Duration)> {
+        self.per_op_gpu.get(name).copied()
     }
 
     pub fn add_dispatch(&mut self, wall: Duration) {
@@ -40,6 +49,17 @@ impl Profile {
         self.forwards += 1;
     }
 
+    /// The device-time rows as the shared reporter's table, in its sort order. Fed from
+    /// `per_op_gpu`, whose counts are the samples that table recorded — never from `per_op`, whose
+    /// rows are host-encode calls and name ops rather than kernels.
+    fn device_table(&self) -> infr_core::prof::OpProf {
+        let mut p = infr_core::prof::OpProf::new("metal", infr_core::prof::Unit::Device);
+        for (name, (calls, d)) in &self.per_op_gpu {
+            p.add_n(*name, d.as_secs_f64() * 1e6, *calls);
+        }
+        p
+    }
+
     /// Print through the shared reporter ([`infr_core::prof::OpProf`]) so this backend's table has
     /// the same columns, the same sort and the same `[prof:<backend>]` tag as vulkan's and
     /// the cpu backend's — and so its DEVICE rows land in the process-wide exit aggregate and the
@@ -47,10 +67,11 @@ impl Profile {
     ///
     /// Two tables, not one, because Metal measures two different quantities and only one of them is
     /// device time: the always-available per-op number is host ENCODE wall (ops batch into one
-    /// command buffer, so nothing else is free), while GPU wall per op exists only in the modes
-    /// that pay for it (`prof.metal_device_time=flush` flushes after each op; `=counters` samples
-    /// stage-boundary counters). Summing them would be meaningless, so they print as separate units
-    /// and only the device one feeds the aggregate.
+    /// command buffer, so nothing else is free), while device time exists only in the modes that
+    /// pay for it (`prof.metal_device_time=flush` flushes after each op and names its rows for the
+    /// op; `=counters` samples stage-boundary counters and names its rows for the kernel). Summing
+    /// them would be meaningless, so they print as separate units and only the device one feeds
+    /// the aggregate.
     pub fn print_summary(&self) {
         if self.forwards == 0 {
             return;
@@ -64,12 +85,7 @@ impl Profile {
         // columns.
         eprintln!("\n── infr-metal profile ({} forwards) ──", self.forwards);
         if !self.per_op_gpu.is_empty() {
-            let mut p = infr_core::prof::OpProf::new("metal", infr_core::prof::Unit::Device);
-            for (name, d) in &self.per_op_gpu {
-                let calls = self.per_op.get(name).map_or(1, |(c, _)| *c);
-                p.add_n(*name, d.as_secs_f64() * 1e6, calls);
-            }
-            p.flush();
+            self.device_table().flush();
         }
         let mut p = infr_core::prof::OpProf::new("metal", infr_core::prof::Unit::HostEncode);
         for (name, (calls, d)) in &self.per_op {
@@ -96,5 +112,32 @@ impl Profile {
             self.dispatch_count,
             self.dispatch_count as f64 / f
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_rows_count_their_own_samples_not_host_encode_calls() {
+        let mut p = Profile::default();
+        // One host-encode call for an op that dispatched the same kernel three times.
+        p.add_op("Linear", Duration::from_micros(5));
+        for _ in 0..3 {
+            p.add_op_gpu("linear_q4k_cmm", Duration::from_micros(10));
+        }
+        assert_eq!(
+            p.device_row("linear_q4k_cmm"),
+            Some((3, Duration::from_micros(30)))
+        );
+        assert_eq!(p.device_row("Linear"), None);
+        // The printed table ranks the device rows, not the host-encode ones: a regression to
+        // `per_op` here would report one `Linear` call instead.
+        let table = p.device_table();
+        let rows = table.ranked();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!((rows[0].0, rows[0].1), ("linear_q4k_cmm", 3));
+        assert!((rows[0].2 - 30.0).abs() < 1e-6, "{rows:?}");
     }
 }

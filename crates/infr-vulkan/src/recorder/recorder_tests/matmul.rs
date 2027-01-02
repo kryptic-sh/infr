@@ -369,6 +369,93 @@ fn nc_gemm_split_grid_matches_unsplit() {
     assert!(ran > 0, "no GEMM ran");
 }
 
+/// `matmul_float_cm8_at` writes the same bits from a grid `dispatch_wide` split in two dimensions
+/// as from the flat one, and nothing past its output from either:
+/// [`nc_gemm_split_grid_matches_unsplit`] for the 8x8x16 float GEMM. It has inputs of its own
+/// because that test's byte patterns, read as f32 activations, overflow f16, and an output of
+/// infinities would hide a misplaced tile.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn float_cm8_split_grid_matches_unsplit() {
+    use infr_core::DType;
+    const NAME: &str = "float_cm8_split_grid_matches_unsplit";
+    const SPLIT_AT: u32 = 3;
+    const GUARD: usize = 256;
+    const K: usize = 48;
+    // Two column tiles each: 128 stores whole fragments straight to the output, and 70, no multiple
+    // of 4, clips every one of them through shared memory.
+    const NS: [usize; 2] = [128, 64 + 6];
+    // 6 tiles fill two rows of the split grid; 8 leave one padding workgroup in a third.
+    const MS: [usize; 2] = [2 * 64 + 5, 3 * 64 + 5];
+    let be = be_with(|vk| vk.tune.pin("gemm.float_cm8", "true"));
+    if !be.caps().f16_coopmat_8x8() {
+        eprintln!("skip: this device has no usable 8x8x16 f16 cooperative matrix");
+        return;
+    }
+    let sentinel = f32::from_bits(0xDEAD_BEEF);
+    let w: Vec<f32> = (0..NS[0] * K)
+        .map(|i| (i as f32 * 0.031).sin() * 0.4)
+        .collect();
+    for dt in [DType::F16, DType::Bf16] {
+        if dt == DType::Bf16 && !be.caps().bf16_coopmat_8x8() {
+            infr_testkit::not_exercised(NAME, "no 8x8x16 bf16 cooperative matrix");
+            continue;
+        }
+        let wb: Vec<u8> = w
+            .iter()
+            .flat_map(|&v| match dt {
+                DType::F16 => half::f16::from_f32(v).to_le_bytes(),
+                _ => half::bf16::from_f32(v).to_le_bytes(),
+            })
+            .collect();
+        let w_buf = be.alloc(wb.len(), BufferUsage::Weights).unwrap();
+        be.upload(w_buf.as_ref(), &wb).unwrap();
+        for (m, n) in MS.into_iter().flat_map(|m| NS.map(|n| (m, n))) {
+            // No two rows alike, so a tile written in another's place changes the output.
+            let x: Vec<f32> = (0..m * K).map(|i| (i as f32 * 0.017).sin()).collect();
+            let x_buf = be.alloc(m * K * 4, BufferUsage::Activations).unwrap();
+            be.upload(x_buf.as_ref(), bytemuck::cast_slice(&x)).unwrap();
+            let tiles = (m.div_ceil(64) * n.div_ceil(64)) as u32;
+            let run = |split: Option<u32>| {
+                let out = be
+                    .alloc((m * n + GUARD) * 4, BufferUsage::Activations)
+                    .unwrap();
+                let init = vec![sentinel; m * n + GUARD];
+                be.upload(out.as_ref(), bytemuck::cast_slice(&init))
+                    .unwrap();
+                let (n_split, _) = record_counting_grids(&be, split, |rec| {
+                    let w_addr = w_buf.device_addr().unwrap();
+                    rec.matmul_float_cm8_at(dt, x_buf.as_ref(), w_addr, 0, out.as_ref(), m, K, n);
+                });
+                assert_eq!(
+                    n_split,
+                    u32::from(split.is_some()),
+                    "{dt:?} m={m} n={n} {tiles} tiles"
+                );
+                let bits: Vec<u32> = download_f32(&be, out.as_ref(), m * n + GUARD)
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect();
+                let (body, guard) = bits.split_at(m * n);
+                assert!(
+                    guard.iter().all(|&b| b == sentinel.to_bits()),
+                    "{dt:?} m={m} n={n} split={split:?}: wrote past the output"
+                );
+                assert!(
+                    body.iter()
+                        .all(|&b| b != sentinel.to_bits() && f32::from_bits(b).is_finite()),
+                    "{dt:?} m={m} n={n} split={split:?}: an element was not written or is not finite"
+                );
+                body.to_vec()
+            };
+            assert!(
+                run(None) == run(Some(SPLIT_AT)),
+                "{dt:?} m={m} n={n}: the split grid wrote different bits"
+            );
+        }
+    }
+}
+
 /// `gemm.coopmat_fresh_acc` picks the `_fa` twin of the f16 projection GEMM `matmul_proj_at`
 /// dispatches and leaves the tile pick alone: off (the default) is `native_gemm_f16` and
 /// `native_gemm_warp_f16`, on is their twins, at each shape, and every name is a built kernel.
@@ -605,9 +692,12 @@ fn matmul_native_splitk_f16_matches_cpu() {
 
 /// The IQ4_NL warp-GEMM family vs a CPU dequant reference — wide (BN=256), n128, n128_ag,
 /// sk, and sk_ag tiles. Synthetic IQ4_NL blocks ([f16 d][u8 qs[16]] = 18 bytes / 32 elems,
-/// value = d·kvalues[nibble]); m=70 (not %64) exercises padded rows, k=1024 gives split-K
-/// multiple BK stages, n=16384 fills the wide-tile grid gate (ceil(70/64)·(16384/256) = 128).
-/// The host reference rounds A to f16 first — every warp tile does (stage or A_GLOBAL cast).
+/// value = d·kvalues[nibble]). Two row counts cover the swizzled warp grid: m = 70 (not %64;
+/// two row tiles, one partial group of two, with the padded rows exercised) at k = 1024,
+/// n = 16384 (wide gate ceil(70/64)·(16384/256) = 128), and m = 300 (five row tiles, a full
+/// four-tile group plus a one-tile tail group) at k = 256, n = 6656 (wide grid 5·26 = 130 ≥
+/// 128). The host reference rounds A to f16 first — every warp tile does (stage or A_GLOBAL
+/// cast).
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn native_gemm_warp_iq4nl_matches_cpu() {
@@ -615,129 +705,140 @@ fn native_gemm_warp_iq4nl_matches_cpu() {
         -127, -104, -83, -65, -49, -35, -22, -10, 1, 13, 25, 38, 53, 69, 89, 113,
     ];
     let be = VulkanBackend::new().unwrap();
-    let (m, k, n_max) = (70usize, 1024usize, 16384usize);
     if !crate::test_has_f16_coopmat(&be, "native_gemm_warp_iq4nl_matches_cpu") {
         return;
     }
-    let mpad = m.div_ceil(64) * 64;
-    let a: Vec<f32> = (0..m * k)
-        .map(|i| half::f16::from_f32(((i % 23) as f32 - 11.0) * 0.04).to_f32())
-        .collect();
-    // weight element g = col*k + kk; blocks packed col-major contiguous
-    let q: Vec<u32> = (0..n_max * k).map(|i| (i * 7 % 16) as u32).collect();
-    let nblk = n_max * k / 32;
-    let d: Vec<half::f16> = (0..nblk)
-        .map(|b| half::f16::from_f32(0.01 + (b % 7) as f32 * 0.002))
-        .collect();
-    let mut blk = vec![0u8; nblk * 18];
-    for b in 0..nblk {
-        let db = d[b].to_bits().to_le_bytes();
-        blk[b * 18] = db[0];
-        blk[b * 18 + 1] = db[1];
-        for j in 0..16 {
-            blk[b * 18 + 2 + j] = (q[b * 32 + j] | (q[b * 32 + 16 + j] << 4)) as u8;
-        }
-    }
-    let dq = |g: usize| -> f32 { d[g / 32].to_f32() * KV[q[g] as usize] as f32 };
 
-    let ba = be.alloc(a.len() * 4, BufferUsage::Staging).unwrap();
-    be.upload(ba.as_ref(), bytemuck::cast_slice(&a)).unwrap();
-    let bw = be.upload_weight_bytes(&blk).unwrap();
-    let a16 = be.alloc(mpad * k * 2, BufferUsage::Activations).unwrap();
-    {
-        let rec = be.recorder().unwrap();
-        rec.store_f16(ba.as_ref(), a16.as_ref(), m * k, 0);
-        rec.finish().unwrap();
-    }
-    let check = |bc: &dyn Buffer, n: usize, label: &str| {
-        let mut bytes = vec![0u8; mpad * n * 4];
-        be.download(bc, &mut bytes).unwrap();
-        let got: &[f32] = bytemuck::cast_slice(&bytes);
-        let mut e = 0f32;
-        for r in 0..m {
-            for col in 0..n {
-                let want: f32 = (0..k).map(|x| a[r * k + x] * dq(col * k + x)).sum();
-                e = infr_testkit::nan_max(e, (got[r * n + col] - want).abs());
+    // (m, k, n_max): the swizzled grid's row-tile groups at the wide gate. m = 70 is two tiles
+    // (one partial group, mg = min(4, 2) = 2); m = 300 is five (a full group of four plus a
+    // one-tile tail group, mg = 1). The m = 300 pass takes a smaller k and n so the
+    // host-reference check stays cheap in a debug build: k = 256 is eight IQ4_NL blocks (four
+    // 64-wide k-stages on the narrow tiles, eight 32-wide on the wide one) and n = 6656 puts its
+    // wide grid at 5·26 = 130 ≥ 128.
+    for (m, k, n_max) in [(70usize, 1024usize, 16384usize), (300, 256, 6656)] {
+        // weight element g = col*k + kk; blocks packed col-major contiguous
+        let q: Vec<u32> = (0..n_max * k).map(|i| (i * 7 % 16) as u32).collect();
+        let nblk = n_max * k / 32;
+        let d: Vec<half::f16> = (0..nblk)
+            .map(|b| half::f16::from_f32(0.01 + (b % 7) as f32 * 0.002))
+            .collect();
+        let mut blk = vec![0u8; nblk * 18];
+        for b in 0..nblk {
+            let db = d[b].to_bits().to_le_bytes();
+            blk[b * 18] = db[0];
+            blk[b * 18 + 1] = db[1];
+            for j in 0..16 {
+                blk[b * 18 + 2 + j] = (q[b * 32 + j] | (q[b * 32 + 16 + j] << 4)) as u8;
             }
         }
-        println!("native_gemm_warp_iq4nl {label} max_err={e:e}");
-        assert!(e < 5e-2, "native_gemm_warp_iq4nl {label} mismatch: {e}");
-    };
+        let dq = |g: usize| -> f32 { d[g / 32].to_f32() * KV[q[g] as usize] as f32 };
+        let bw = be.upload_weight_bytes(&blk).unwrap();
 
-    // wide BN=256 tile (grid gate: ceil(70/64)·(16384/256) = 128 ≥ 128)
-    let bc = be.alloc(mpad * n_max * 4, BufferUsage::Readback).unwrap();
-    {
-        let rec = be.recorder().unwrap();
-        rec.matmul_native(
-            infr_core::DType::Iq4Nl,
-            ba.as_ref(),
-            bw.as_ref(),
-            bc.as_ref(),
-            m,
-            k,
-            n_max,
-        );
-        rec.finish().unwrap();
-    }
-    check(bc.as_ref(), n_max, "wide");
-    // n128 tile (n=128: below the wide gate, n%128==0)
-    let n = 128usize;
-    let bc = be.alloc(mpad * n * 4, BufferUsage::Readback).unwrap();
-    {
-        let rec = be.recorder().unwrap();
-        rec.matmul_native(
-            infr_core::DType::Iq4Nl,
-            ba.as_ref(),
-            bw.as_ref(),
-            bc.as_ref(),
-            m,
-            k,
-            n,
-        );
-        rec.finish().unwrap();
-    }
-    check(bc.as_ref(), n, "n128");
-    // n128_ag (A pre-cast to f16)
-    let bc = be.alloc(mpad * n * 4, BufferUsage::Readback).unwrap();
-    {
-        let rec = be.recorder().unwrap();
-        rec.matmul_native_f16a(
-            infr_core::DType::Iq4Nl,
-            a16.as_ref(),
-            bw.device_addr().unwrap(),
-            0,
-            bc.as_ref(),
-            m,
-            k,
-            n,
-        );
-        rec.finish().unwrap();
-    }
-    check(bc.as_ref(), n, "n128_ag");
-    // sk (split-K, f32 A) and sk_ag (split-K, f16 A)
-    let splits = 4usize;
-    let pk = be
-        .alloc(splits * mpad * n * 4, BufferUsage::Activations)
-        .unwrap();
-    for (a_is_f16, label) in [(false, "sk"), (true, "sk_ag")] {
+        let mpad = m.div_ceil(64) * 64;
+        let a: Vec<f32> = (0..m * k)
+            .map(|i| half::f16::from_f32(((i % 23) as f32 - 11.0) * 0.04).to_f32())
+            .collect();
+        let ba = be.alloc(a.len() * 4, BufferUsage::Staging).unwrap();
+        be.upload(ba.as_ref(), bytemuck::cast_slice(&a)).unwrap();
+        let a16 = be.alloc(mpad * k * 2, BufferUsage::Activations).unwrap();
+        {
+            let rec = be.recorder().unwrap();
+            rec.store_f16(ba.as_ref(), a16.as_ref(), m * k, 0);
+            rec.finish().unwrap();
+        }
+        let check = |bc: &dyn Buffer, n: usize, label: &str| {
+            let mut bytes = vec![0u8; mpad * n * 4];
+            be.download(bc, &mut bytes).unwrap();
+            let got: &[f32] = bytemuck::cast_slice(&bytes);
+            let mut e = 0f32;
+            for r in 0..m {
+                for col in 0..n {
+                    let want: f32 = (0..k).map(|x| a[r * k + x] * dq(col * k + x)).sum();
+                    e = infr_testkit::nan_max(e, (got[r * n + col] - want).abs());
+                }
+            }
+            println!("native_gemm_warp_iq4nl m={m} {label} max_err={e:e}");
+            assert!(
+                e < 5e-2,
+                "native_gemm_warp_iq4nl m={m} {label} mismatch: {e}"
+            );
+        };
+
+        // wide BN=256 tile (grid gate: ceil(m/64)·(n_max/256) = 128 at m=70, 130 at m=300)
+        let bc = be.alloc(mpad * n_max * 4, BufferUsage::Readback).unwrap();
+        {
+            let rec = be.recorder().unwrap();
+            rec.matmul_native(
+                infr_core::DType::Iq4Nl,
+                ba.as_ref(),
+                bw.as_ref(),
+                bc.as_ref(),
+                m,
+                k,
+                n_max,
+            );
+            rec.finish().unwrap();
+        }
+        check(bc.as_ref(), n_max, "wide");
+        // n128 tile (n=128: below the wide gate, n%128==0)
+        let n = 128usize;
         let bc = be.alloc(mpad * n * 4, BufferUsage::Readback).unwrap();
-        let ab: &dyn Buffer = if a_is_f16 { a16.as_ref() } else { ba.as_ref() };
-        let rec = be.recorder().unwrap();
-        rec.matmul_native_splitk(
-            infr_core::DType::Iq4Nl,
-            ab,
-            bw.device_addr().unwrap(),
-            0,
-            pk.as_ref(),
-            bc.as_ref(),
-            m,
-            k,
-            n,
-            splits,
-            a_is_f16,
-        );
-        rec.finish().unwrap();
-        check(bc.as_ref(), n, label);
+        {
+            let rec = be.recorder().unwrap();
+            rec.matmul_native(
+                infr_core::DType::Iq4Nl,
+                ba.as_ref(),
+                bw.as_ref(),
+                bc.as_ref(),
+                m,
+                k,
+                n,
+            );
+            rec.finish().unwrap();
+        }
+        check(bc.as_ref(), n, "n128");
+        // n128_ag (A pre-cast to f16)
+        let bc = be.alloc(mpad * n * 4, BufferUsage::Readback).unwrap();
+        {
+            let rec = be.recorder().unwrap();
+            rec.matmul_native_f16a(
+                infr_core::DType::Iq4Nl,
+                a16.as_ref(),
+                bw.device_addr().unwrap(),
+                0,
+                bc.as_ref(),
+                m,
+                k,
+                n,
+            );
+            rec.finish().unwrap();
+        }
+        check(bc.as_ref(), n, "n128_ag");
+        // sk (split-K, f32 A) and sk_ag (split-K, f16 A)
+        let splits = 4usize;
+        let pk = be
+            .alloc(splits * mpad * n * 4, BufferUsage::Activations)
+            .unwrap();
+        for (a_is_f16, label) in [(false, "sk"), (true, "sk_ag")] {
+            let bc = be.alloc(mpad * n * 4, BufferUsage::Readback).unwrap();
+            let ab: &dyn Buffer = if a_is_f16 { a16.as_ref() } else { ba.as_ref() };
+            let rec = be.recorder().unwrap();
+            rec.matmul_native_splitk(
+                infr_core::DType::Iq4Nl,
+                ab,
+                bw.device_addr().unwrap(),
+                0,
+                pk.as_ref(),
+                bc.as_ref(),
+                m,
+                k,
+                n,
+                splits,
+                a_is_f16,
+            );
+            rec.finish().unwrap();
+            check(bc.as_ref(), n, label);
+        }
     }
 }
 
@@ -1230,4 +1331,155 @@ fn kq_fma_gemm_streamed_matches_resident_and_repeats() {
         }
     }
     assert!(ran > 0, "no GEMM ran");
+}
+
+/// The fused self-conditioning softmax GEMM (`native_gemm_fma_wide_f16_{t64,t128}_sc`,
+/// `Op::SoftmaxLinear`) against an f64 CPU reference of `p = exp(x·t − max) / z` projected onto
+/// the f16 weight, across both tile widths, direct and split-K dispatches, a partial last row
+/// tile (`m = 65, 130`) and a 1-element temperature buffer; and no write past `ceil(m/64)*64`
+/// rows.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn matmul_fma_wide_sc_matches_cpu() {
+    let Some(be) = infr_testkit::gpu_or_skip(crate::VulkanBackend::new()) else {
+        infr_testkit::note_skip(&"no Vulkan device");
+        return;
+    };
+    let max_shared = be.caps().max_shared_memory_bytes;
+    let mut ran = 0usize;
+
+    for bn in crate::kernels::FMA_WIDE_BN {
+        if crate::kernels::native_gemm_fma_wide_shared_bytes(bn) > max_shared
+            || crate::kernels::native_gemm_fma_wide_sc_spv(bn).is_none()
+        {
+            continue;
+        }
+        for &(m, k, n, splits) in &[
+            (65usize, 128usize, 128usize, 1usize),
+            (130, 256, 256, 1),
+            (130, 256, 128, 4),
+            (512, 256, 256, 2),
+        ] {
+            let mut w_f32 = Vec::with_capacity(n * k);
+            let mut w_bytes = Vec::with_capacity(n * k * 2);
+            for i in 0..n * k {
+                let raw = ((i as u32).wrapping_mul(2654435761) >> 16) as i16 as f32 / 65536.0;
+                let h = half::f16::from_f32(raw);
+                w_f32.push(h.to_f32());
+                w_bytes.extend_from_slice(&h.to_le_bytes());
+            }
+            // f32 logits, and a `max`/`z` pair the CPU reference normalises the same rows with.
+            let x: Vec<f32> = (0..m * k)
+                .map(|i| ((i as f32) * 0.17).sin() * 3.0 - 0.03)
+                .collect();
+            let temp_inv = 1.25f32;
+            let mut max = vec![0f32; m];
+            let mut z = vec![0f32; m];
+            for r in 0..m {
+                let row = &x[r * k..(r + 1) * k];
+                let mx = row
+                    .iter()
+                    .fold(f32::NEG_INFINITY, |a, &v| a.max(v * temp_inv));
+                let sum: f64 = row
+                    .iter()
+                    .map(|&v| (f64::from(v) * f64::from(temp_inv) - f64::from(mx)).exp())
+                    .sum();
+                max[r] = mx;
+                z[r] = sum as f32;
+            }
+
+            let x_buf = be.alloc(m * k * 4, BufferUsage::Activations).unwrap();
+            be.upload(x_buf.as_ref(), bytemuck::cast_slice(&x)).unwrap();
+            let max_buf = be.alloc(m * 4, BufferUsage::Activations).unwrap();
+            be.upload(max_buf.as_ref(), bytemuck::cast_slice(&max))
+                .unwrap();
+            let z_buf = be.alloc(m * 4, BufferUsage::Activations).unwrap();
+            be.upload(z_buf.as_ref(), bytemuck::cast_slice(&z)).unwrap();
+            let sbuf = be.alloc(4, BufferUsage::Activations).unwrap();
+            be.upload(sbuf.as_ref(), bytemuck::cast_slice(&[temp_inv]))
+                .unwrap();
+            let w_buf = be.alloc(w_bytes.len(), BufferUsage::Weights).unwrap();
+            be.upload(w_buf.as_ref(), &w_bytes).unwrap();
+            let w_addr = w_buf.device_addr().unwrap();
+
+            let mpad = m.div_ceil(64) * 64;
+            let sentinel = f32::from_bits(0xDEAD_BEEF);
+            let init = vec![sentinel; (mpad + 1) * n];
+            let out = be
+                .alloc((mpad + 1) * n * 4, BufferUsage::Activations)
+                .unwrap();
+            be.upload(out.as_ref(), bytemuck::cast_slice(&init))
+                .unwrap();
+            let parts = (splits > 1).then(|| {
+                be.alloc(splits * mpad * n * 4, BufferUsage::Activations)
+                    .unwrap()
+            });
+
+            let rec = be.recorder().unwrap();
+            if let Some(p) = &parts {
+                rec.matmul_fma_wide_sc_splitk_at(
+                    bn,
+                    x_buf.as_ref(),
+                    max_buf.as_ref(),
+                    z_buf.as_ref(),
+                    sbuf.as_ref(),
+                    w_addr,
+                    0,
+                    p.as_ref(),
+                    out.as_ref(),
+                    m,
+                    k,
+                    n,
+                    splits,
+                );
+            } else {
+                rec.matmul_fma_wide_sc_at(
+                    bn,
+                    x_buf.as_ref(),
+                    max_buf.as_ref(),
+                    z_buf.as_ref(),
+                    sbuf.as_ref(),
+                    w_addr,
+                    0,
+                    out.as_ref(),
+                    m,
+                    k,
+                    n,
+                );
+            }
+            rec.finish().unwrap();
+
+            let mut got = vec![0f32; (mpad + 1) * n];
+            be.download(out.as_ref(), bytemuck::cast_slice_mut(&mut got))
+                .unwrap();
+            assert!(
+                got[mpad * n..]
+                    .iter()
+                    .all(|v| v.to_bits() == sentinel.to_bits()),
+                "t{bn} m={m} k={k} n={n} splits={splits}: wrote past mpad={mpad}"
+            );
+            for r in 0..m {
+                let p_row: Vec<f64> = (0..k)
+                    .map(|v| {
+                        (f64::from(x[r * k + v]) * f64::from(temp_inv) - f64::from(max[r])).exp()
+                            / f64::from(z[r])
+                    })
+                    .collect();
+                for o in 0..n {
+                    let cpu: f64 = w_f32[o * k..(o + 1) * k]
+                        .iter()
+                        .zip(&p_row)
+                        .map(|(&w, &p)| f64::from(w) * p)
+                        .sum();
+                    let g = got[r * n + o];
+                    assert!(
+                        g.is_finite() && (f64::from(g) - cpu).abs() < 1e-4 + 1e-4 * cpu.abs(),
+                        "t{bn} m={m} k={k} n={n} splits={splits} at ({r},{o}): gpu={g} cpu={cpu}"
+                    );
+                }
+            }
+            ran += 1;
+        }
+    }
+    assert!(ran > 0, "no fused softmax build fit device shared memory");
 }

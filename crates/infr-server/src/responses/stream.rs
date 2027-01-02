@@ -57,9 +57,10 @@ fn failed_code(kind: &FailureKind) -> &'static str {
         | FailureKind::HostRefused(_) => "invalid_request_error",
         FailureKind::Unauthorized => "invalid_api_key",
         FailureKind::ModelNotFound(_) => "model_not_found",
-        FailureKind::Timeout(_) | FailureKind::ShuttingDown | FailureKind::Internal(_) => {
-            "server_error"
-        }
+        FailureKind::Timeout(_)
+        | FailureKind::ModelLoadFailed(_)
+        | FailureKind::ShuttingDown
+        | FailureKind::Internal(_) => "server_error",
     }
 }
 

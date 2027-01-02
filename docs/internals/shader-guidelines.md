@@ -39,9 +39,12 @@ found on Metal and Intel; check it for a kernel on any backend.
   contiguous memory rather than scalar element loads.
 - Read quantized block headers as packed words where the format allows it
   (`-DQ4K_PACKED_META` via `wb_k4.glsl`) instead of byte-by-byte unpacking.
-- For odd-stride quantized blocks (`Q6_K`, `Q3_K`, `Q8_0`, `Q4_0`), use
-  funnel-shifted wide loads (`rw4`) to keep transactions 128-bit aligned instead
-  of falling back to narrow unaligned reads.
+- For odd-stride quantized blocks, use funnel-shifted wide loads (`rw4`) to keep
+  transactions 128-bit aligned instead of falling back to narrow unaligned
+  reads. `native_decode.glsl`'s `rw4` comment is the source of truth for which
+  formats call `rw4` (BF16, Q4_0, Q5_0, Q3_K, MXFP4, TQ1_0, TQ2_0) and which
+  call `NW4` directly (Q8_0, Q2_K, Q4_K, Q5_K, Q6_K, NVFP4, IQ4_XS, PTQ1_0, and
+  IQ2_S's STREAMED path).
 - Never read packed 16-bit weights through native `float16_t[]` or
   `bfloat16_t[]` SSBO declarations: on RADV those narrow storage loads measure
   roughly 27% slower than 32-bit/128-bit `uint` / `uvec4` loads unpacked in
@@ -179,13 +182,13 @@ on 2026-12-26, or on the date an entry gives.
   times their size and could not run; Q5_K repacked to 8 bits (+10-14% native).
   Native is not always faster: Q3_K and Q2_K measured 8% and 2% slower, yet
   Metal reads them natively by default (`kernels.metal.kquant_native`).
-  Elsewhere: on Vulkan, without cooperative matrices, IQ2_XXS, IQ2_XS and
-  IQ3_XXS have no tile, and no device has a multi-row build
-  ([planned](../plan/vulkan-format-and-nextgen-kernels.md)).
+  Elsewhere: Vulkan has a tile and multi-row builds for every grid format since
+  `bcb9c51ec`, untimed without cooperative matrices
+  ([open](../backlog/codebook-prefill-unmeasured.md)).
 - **Small row counts restream the weight** (#59, #60, #63). A multi-row batch in
   a one-row GEMV; time grows with rows. A row tile: BF16 1.9x to 3.9x (2 to 32
   rows), F32 1.8x to 5.6x (2 to 8). Elsewhere: Vulkan has multi-row builds for
-  F16, BF16, F32 and most quants, but no IQ1/IQ2/IQ3 one.
+  F16, BF16, F32 and every quant.
 - **No matrix-unit tile for a float type** (#61, #62). BF16 3x to 5x over the
   row tile; F32 13x to 25x over per-row GEMV at 16 and 32 rows. Elsewhere: on a
   coopmat device Vulkan keeps F32 on the row-tiled GEMV, never reaching its FMA
@@ -277,8 +280,9 @@ on 2026-12-26, or on the date an entry gives.
   [other discrete cards are untimed](../backlog/xe1-discrete-rows-untimed.md)).
 - **Width the driver picks** (#184). An array of one slot per subgroup sized for
   16 lanes overflows at 8. Size by the smallest width or pin it. Elsewhere:
-  fixed in the Vulkan `reg` GEMV; unpinned FP reductions are
-  [listed](../backlog/unpinned-subgroup-width.md).
+  fixed in the Vulkan `reg` GEMV; every FP reduction is pinned, and
+  `unpinned_fp_subgroup_add_kernels_are_explicitly_listed` refuses a new
+  unpinned one.
 - **Silent fallback** (#27, #28, #82). On Metal a kernel missing from the
   library, or a route mapped to another format's kernel, gave slow or wrong
   output with no error (35 against 104 t/s; zeros and NaN). Assert the

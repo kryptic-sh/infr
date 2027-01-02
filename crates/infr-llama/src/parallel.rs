@@ -92,13 +92,7 @@ fn pick_recycle(
         .map(|(idx, _, _, _)| idx)
 }
 
-/// A slot's prefix score as the request of `tenant` may use it: the slot's cached tokens are
-/// visible only to the tenant they were written under (`None` is the one shared, untenanted cache),
-/// so another tenant's slot offers nothing to continue or to seed from. Twin of the pick in
-/// `seam::model::SlotPool`, which applies the same rule.
-pub(crate) fn visible_score(slot_tenant: Option<u32>, tenant: Option<u32>, score: usize) -> usize {
-    if slot_tenant == tenant { score } else { 0 }
-}
+use crate::seam::model::visible_score;
 
 /// One KV slot: its cache (moved OUT while a request holds it, so the generation gets the
 /// `&mut Option<SeamKv>` the runner wants without holding the pool lock), plus the bookkeeping the
@@ -281,7 +275,8 @@ impl ParallelSeam {
             crate::seam::PlacementPins::for_caps(&infr_core::backend::Backend::capabilities(&vk))
                 .with_decode_logits_of(&vk)
                 .with_act_arena(infr_core::backend::Backend::act_arena(&vk))
-                .with_score_tile(infr_core::backend::Backend::attn_score_tile(&vk)),
+                .with_score_tile(infr_core::backend::Backend::attn_score_tile(&vk))
+                .with_flash_hd256(infr_core::backend::Backend::attn_flash_hd256(&vk)),
         );
         let scope = crate::seam::PlacementScope::enter(pins.clone());
         let max_ctx = model.vulkan_slot_ctx(&vk, n_slots, want_ctx)?;

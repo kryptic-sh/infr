@@ -423,14 +423,17 @@ fn qwen3tts_and_hunyuan_vl_allow_cpu_vulkan_metal_and_refuse_ep_and_invalid_mode
                 && err.contains("expert_parallel"),
             "{arch} on expert_parallel: {err}"
         );
-        let ep_err = seam
-            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-            .expect_err("EP must refuse")
-            .to_string();
-        assert!(
-            ep_err.contains(arch) && ep_err.contains("not yet implemented"),
-            "{arch} EP refusal: {ep_err}"
-        );
+        #[cfg(vulkan_backend)]
+        {
+            let ep_err = seam
+                .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+                .expect_err("EP must refuse")
+                .to_string();
+            assert!(
+                ep_err.contains(arch) && ep_err.contains("not yet implemented"),
+                "{arch} EP refusal: {ep_err}"
+            );
+        }
 
         // Bad tensor shape refused.
         for t in &mut bad.tensors {
@@ -467,7 +470,7 @@ fn qwen3tts_and_hunyuan_vl_allow_cpu_vulkan_metal_and_refuse_ep_and_invalid_mode
     assert!(err.contains("fourth M-RoPE stream"), "{err}");
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn qwen3tts_and_hunyuan_vl_vulkan_matches_cpu() {
@@ -596,7 +599,7 @@ fn qwen3tts_and_hunyuan_vl_vulkan_matches_cpu() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[test]
 fn qwen3tts_and_hunyuan_vl_metal_matches_cpu() {
     if infr_metal::MetalBackend::new().is_err() {

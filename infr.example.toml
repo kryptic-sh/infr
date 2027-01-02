@@ -179,9 +179,10 @@ replay = true # false records no decode replay tape
 # (amd-proprietary-rdna4-wddm-budget-90).
 # "memory.wddm_budget_pct" = 85
 # The share, in parts per ten thousand (0 to 10000; 200 = 2%), that a pre-load
-# fit adds to the weight arena's committed bytes for first-fit tails and the
-# driver's own memory during the load. 0 prices exactly the arena floor, which
-# under-prices any load that commits past it. Default: 200; 31 on the NVIDIA MX550
+# fit adds to the weight arena's floor and to a streaming or paged arena, for
+# what is committed past the floor and the driver's own memory during the load.
+# A resident load is never priced below what the arena's first-fit commits for
+# it, whatever this says. Default: 200; 31 on the NVIDIA MX550
 # (nvidia-mx550-weight-overhead).
 # "memory.weight_overhead_bp" = 200
 # Which memory the weight-load upload staging ring lives in: bar (the
@@ -272,6 +273,22 @@ replay = true # false records no decode replay tape
 # out_f % 16 == 0, and 64-byte BDA alignment). Activations are rounded to f16,
 # so one past 65504 becomes inf. Default: false.
 # "gemv.coopvec" = false
+# Opt-in int8 cooperative-matrix EXPERT_GRID batched MoE expert GEMM
+# (native_gemm_i8cm_*_xp / _xp32, and native_gemm_i8cm_cm2_*_xp / _xp32 when
+# coopmat2 is active) for Q4_K and Q6_K when the device enumerates int8 coopmat
+# and passes the accumulator-layout probe. Default: false (on for discrete AMD
+# RDNA3 under Mesa RADV via radv-rdna3-moe-coopmat-experts).
+# "moe.coopmat_experts" = false
+# Opt-in int8 cooperative-matrix EXPERT_GRID batched MoE expert GEMM
+# (native_gemm_i8cm_mxfp4_xp / _xp32) for MXFP4 when the device enumerates int8
+# coopmat and passes the accumulator-layout probe. Default: false.
+# "moe.coopmat_mxfp4" = false
+# Opt-in int8 cooperative-matrix EXPERT_GRID batched MoE expert GEMM
+# (native_gemm_i8cm_q5_0_xp / _xp32 and native_gemm_i8cm_q8_0_xp / _xp32)
+# for Q5_0 and Q8_0 when the device enumerates int8 coopmat and passes the
+# accumulator-layout probe. Default: false (on for discrete AMD RDNA3 under
+# Mesa RADV via radv-rdna3-moe-coopmat-legacy).
+# "moe.coopmat_q5_0_q8_0" = false
 # Opt-in VK_NV_cooperative_vector MoE expert GEMV over an F16 expert bank
 # (native_idm_f16_coopvec, M=16/K=32, decode and small-batch MoE; requires
 # caps.f16 && caps.coopvec_f16_f32, in_f % 32 == 0 && out_f % 16 == 0, and a
@@ -353,6 +370,11 @@ replay = true # false records no decode replay tape
 # true, false, false, false.
 # "attn_flash.warp" = true
 # "attn_flash.kv_bda" = false
+# Prefill attention of head dims 128 and 256 on 8x8x16 f16 cooperative matrices
+# (Intel Arc Alchemist's XMX, at a pinned subgroup of 8), where attn_nc_fa would
+# run. Default: false, except on discrete Intel Xe1 under Mesa ANV
+# (intel-xe1-discrete-attn-flash-cm8).
+# "attn_flash.cm8" = false
 # "attn_flash.stage" = false
 # "attn_flash.dequant" = false
 # Opt-in: whether the hd=128 bound-f16 coopmat flash prefill takes
@@ -437,6 +459,17 @@ replay = true # false records no decode replay tape
 # or "all". Other shapes keep their build. Default: "off", "hd128" on a discrete
 # Intel Xe1 under Mesa ANV (measured on an Arc A750).
 # "attn_decode.short_pipeline" = "off"
+# At head dim 128 without a sliding window, raise any grouped
+# attn_split.decode_gqa_heads step (>= 2) to 4 query heads a workgroup where
+# nh / nkv is a multiple of 4 and take the 4xSIMD32 two-phase row-split builds
+# (attn_decode_g4_rowsplit{,_dynac}, 128 threads, 1 query head per pinned
+# 32-lane subgroup) instead of attn_decode_g4{,_dynac}. Leaves hd=64, 1-head
+# steps, 2:1 layers, and windowed layers unchanged; resolves back to false on
+# devices that cannot pin 32-lane subgroups or run the wave64 path.
+# Default: false, true on a discrete Intel Xe1 under Mesa ANV (measured on an
+# Arc A750; setting attn_decode.g4_rowsplit=false alone reverts to the 2-head
+# short-pipeline build).
+# "attn_decode.g4_rowsplit" = false
 # The replayed split-K decode combines its partials in one pass over a third of the
 # shared memory, from scratch buffers packed to the most chunks a token can count
 # (bit-identical on the Arc A750 under ANV, Mesa 26.3.3). Default: false, except on
@@ -485,10 +518,10 @@ replay = true # false records no decode replay tape
 # Default: true for all 14 formats.
 # "mmv_mrow.prefill_int8@q4_k" = true
 # Whether a Linear past the multi-row bands whose shape the tiled GEMMs cannot take
-# (out_f not a multiple of 64) runs the int8 multi-row GEMV in row chunks instead of
+# (out_f not a multiple of 64) runs the int8 multi-row GEMV instead of
 # the per-row f32 GEMV, so an int8 prefill has no f32 Linear. Default: false; true on
-# integrated Intel Xe1 under Mesa ANV only (the NVIDIA MX550 row is held for an accuracy
-# margin).
+# Intel Xe1 under Mesa ANV only, integrated and discrete (the NVIDIA MX550 row is held for
+# an accuracy margin).
 # "mmv_mrow.untiled_int8" = true
 # Whether one-row decode of a Q4_K or Q6_K weight takes the int8 GEMV built for one row
 # instead of four. The output was the same on the one card tested (Arc A750, Mesa ANV); elsewhere
@@ -512,14 +545,20 @@ replay = true # false records no decode replay tape
 # Non-coopmat dp4a K-quant prefill GEMM row floor (`m > dp4a_kq_min_rows`, 1..=4096).
 # "gemm.dp4a_kq_min_rows" = 64
 # Whether the non-coopmat tier's int8 prefill GEMMs of a weight format run on two
-# int8 codes per activation (`-DACT_LO`). Unqualified ("gemm.mmq_lo") sets all 18
-# MMQ_DTYPES formats. Default: false everywhere (integrated Intel Xe1 under Mesa
-# ANV sets true via intel-xe-lp-anv-integrated-mmq-lo and disables @q2_0/@pq2_0
-# via intel-xe-lp-anv-integrated-mmq-lo-q2-off; discrete Intel Xe1 under Mesa ANV
+# int8 codes per activation (`-DACT_LO`), and with them the Q8_0 Linears that
+# mmv_mrow.untiled_int8 sends to the int8 multi-row GEMV. Unqualified
+# ("gemm.mmq_lo") sets all 18 MMQ_DTYPES formats. Default: false everywhere
+# (integrated Intel Xe1 under Mesa ANV sets true via
+# intel-xe-lp-anv-integrated-mmq-lo and disables @q2_0/@pq2_0 via
+# intel-xe-lp-anv-integrated-mmq-lo-q2-off; discrete Intel Xe1 under Mesa ANV
 # sets the 16 other formats true via intel-xe1-discrete-gemm-mmq-lo and leaves
 # @q2_0/@pq2_0 false because both pass their gates on one code there and two
 # codes cost speed).
 # "gemm.mmq_lo@q2_0" = false
+# Where gemm.mmq_lo runs a dense mmq tile on two codes, sum both as one integer and
+# scale it once instead of adding a term per code (formats without a joint build keep
+# the split form). Default: false.
+# "gemm.mmq_lo_joint" = false
 # fp32 quantized-weight prefill GEMM (gemm.kq_fma) grid fill, in workgroups per
 # compute unit: the wide BN=128 tile's floor and the split-K aim. Defaults: 1, 8.
 # "gemm_kq_fma.wide_fill_per_cu" = 1
@@ -566,6 +605,13 @@ replay = true # false records no decode replay tape
 # 8x8x16 f16 cooperative-matrix tile and its native_gemm_warp _cm8 prefill GEMM
 # (Intel Arc / ANV XMX; no effect where 16x16x16 exists). Default: false.
 # "gemm.cm8" = false
+# The same 8x8x16 tile for F16 and BF16 weights, at the subgroup of 8 Intel
+# DG2/Alchemist XMX runs at (native_gemm_warp_f16_cm8_sg8, native_gemm_warp_bf16_cm8_sg8;
+# no effect where 16x16x16 exists or with gemm.float_coopmat off). Default: false.
+# "gemm.float_cm8" = false
+# Fewest 64x64 tiles (rows / 64 times out_f / 64, each rounded up) for which a
+# Linear takes gemm.float_cm8. Default: 64.
+# "gemm.float_cm8_min_grid" = 64
 # Coopmat warp-GEMM enablement and tile selection (bm32/bm16 row cutoffs, BN=256
 # grid floor, A_GLOBAL wide tile and direct-A f32 staging opt-ins).
 # "gemm_warp.enabled" = true
@@ -577,9 +623,14 @@ replay = true # false records no decode replay tape
 # Non-coopmat tiled prefill GEMM tier (off disables dp4a mmq, kq_fma, and fma
 # warptile alike). Default: true.
 # "gemm.mmq_fallback" = true
-# Coopmat prefill split-K input-width floor (`128..=65536`) and max splits (`1..=32`).
+# Coopmat prefill split-K input-width floor (`128..=65536`), max splits
+# (`1..=32`), and the per-split depth floor (`0..=65536`) a half-filled grid
+# above half the split-K window must leave each split (0 accepts every split;
+# enabled by built-in row radv-rdna3-split-k-depth on discrete RDNA3 under
+# RADV). Defaults: 1024, 8, 0.
 # "split_k.min_k" = 1024
 # "split_k.max_splits" = 8
+# "split_k.min_k_per_split" = 0
 # EXL3 models run on their packed trellis (default true) or, when false, on
 # dense F16 weights dequantized at load (16 / bits times the VRAM).
 # "exl3.native" = true
@@ -698,6 +749,16 @@ gpu_embed = true
 # tensor_parallel = [0, 1]
 # expert_parallel = [0]
 
+# How routed experts are split across expert_parallel ranks (INFR_MULTI_EP_SPLIT):
+#   "equal"    — equal E / W bands across all ranks (requires W | E; symmetric mode)
+#   [24, 8]    — explicit per-rank counts (or "24,8" in env / --set; symmetric mode)
+#   "auto"     — fill discrete GPU(s) first after reserving dense/KV headroom and
+#                spill overflow experts to integrated/UMA GPU(s) in primary-offload
+#                mode (KV, attention, dense, and LM head stay on rank 0; offload
+#                ranks run overflow MoE experts only). Homogeneous GPUs split
+#                proportionally to usable free VRAM in symmetric mode.
+expert_parallel_split = "equal"
+
 # Transport. true = GPU-to-GPU P2P, false = stage through host RAM
 # (INFR_PIPELINE_P2P, INFR_TP_P2P, INFR_EP_P2P).
 pipeline_p2p = true
@@ -777,6 +838,38 @@ sse_keepalive_secs = 15
 
 # Largest request body accepted, in bytes; a larger one is a 413.
 max_body_bytes = 2097152
+
+# Maximum simultaneously resident models per device. Unset = no limit on the
+# count. The models' `vram` shares are not added up against the device yet, so set
+# this, or shares that fit together.
+# max_resident = 2
+
+# Minimum residency duration in seconds before a loaded model may be parked.
+# Read but not applied yet.
+min_resident_secs = 0
+
+# Batching hold in seconds before switching to another waiting model. Read but
+# not applied yet.
+switch_hold_secs = 0
+
+# Optional tighter deadline in seconds for waiting on a model load or generation
+# slot. 0 (the default) falls back to `request_timeout_secs`.
+queue_timeout_secs = 0
+
+# Declared multi-model table (`infr serve` without positional args, or alongside
+# positional models). Reachable via `--set serve.models.<id>.<field>=<value>`.
+# `min_vram` and `priority` are read but not applied yet, and a percentage for
+# `vram` counts as unset.
+# [serve.models.qwen3]
+# path = "Qwen/Qwen3-0.6B-GGUF:Q4_K_M"
+# dev = "Vulkan0"
+# ctx = "32k"
+# parallel = 2
+# vram = "8G"
+# min_vram = "4G"
+# pin = false
+# priority = 0
+# idle_secs = 300
 
 # ── debug ────────────────────────────────────────────────────────────────────
 

@@ -562,28 +562,29 @@ fn synthetic_deepseek41_cpu_rows_give_the_same_bits_in_any_chunks() {
 }
 
 #[test]
-fn synthetic_deepseek41_refuses_metal_backend() {
+fn synthetic_deepseek41_allows_metal_and_refuses_ep_backend() {
     let tmp = TempGguf::write("dsv41-refuse-metal", &deepseek41_model(true));
     let loaded = load(&tmp, ORACLE_KV).expect("synthetic model load");
-    let err = loaded
-        .forced_logits(
-            infr_llama::seam::ForcedOn::Metal,
-            |_| {},
-            SHORT_PROMPT,
-            0,
-            infr_llama::seam::PrefillHead::All,
-            None,
-            |_, _| 0,
-        )
-        .expect_err("Metal must refuse deepseek41")
-        .to_string();
-    assert!(
-        err.contains("not yet implemented") || err.contains("macOS only"),
-        "{err}"
-    );
+    for be in ["cpu", "vulkan", "metal"] {
+        assert!(
+            infr_llama::seam::refuse_unimplemented_arch_on(loaded.config(), be).is_ok(),
+            "deepseek41 should allow {be}"
+        );
+    }
+    #[cfg(vulkan_backend)]
+    {
+        let ep_err = loaded
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse deepseek41")
+            .to_string();
+        assert!(
+            ep_err.contains("deepseek41") && ep_err.contains("not yet implemented"),
+            "{ep_err}"
+        );
+    }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_deepseek41_vulkan_matches_cpu() {

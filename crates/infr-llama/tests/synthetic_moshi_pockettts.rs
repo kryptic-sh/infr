@@ -1,5 +1,5 @@
-//! Synthetic-GGUF CPU and Vulkan parity, tensor-shape validation, and Metal/EP refusal tests for
-//! modern speech / TTS transformer backbones: `moshi` and `pockettts`.
+//! Synthetic-GGUF CPU and Vulkan parity, tensor-shape validation, and expert-parallel refusal
+//! tests for modern speech / TTS transformer backbones: `moshi` and `pockettts`.
 
 #[path = "support/llama_fixture.rs"]
 mod llama_fixture;
@@ -336,7 +336,7 @@ fn pockettts_cpu_logits_match_llama_debug() {
 }
 
 #[test]
-fn moshi_and_pockettts_bad_tensor_shapes_and_metal_ep_backends_are_refused() {
+fn moshi_and_pockettts_bad_tensor_shapes_are_refused_and_backends_allow_metal_and_refuse_ep() {
     for (tag, mut model, bad_name) in [
         (
             "moshi-bad-output",
@@ -399,7 +399,7 @@ fn moshi_and_pockettts_bad_tensor_shapes_and_metal_ep_backends_are_refused() {
                 "{tag} on {be}"
             );
         }
-        let loaded = load_cpu(&tmp).expect("load model for backend refusal");
+        let _loaded = load_cpu(&tmp).expect("load model for backend refusal");
         let err = refuse_unimplemented_arch_on(&cfg, "expert_parallel")
             .expect_err("EP backend must refuse")
             .to_string();
@@ -407,18 +407,21 @@ fn moshi_and_pockettts_bad_tensor_shapes_and_metal_ep_backends_are_refused() {
             err.contains(expected_arch) && err.contains("expert_parallel"),
             "{tag} on expert_parallel: {err}"
         );
-        let ep_err = loaded
-            .generate_ep_ids(&[0], &PROMPT[..4], 1, |_| {})
-            .expect_err("live EP must refuse")
-            .to_string();
-        assert!(
-            ep_err.contains(expected_arch) && ep_err.contains("not yet implemented"),
-            "{tag}: unexpected EP refusal: {ep_err}"
-        );
+        #[cfg(vulkan_backend)]
+        {
+            let ep_err = _loaded
+                .generate_ep_ids(&[0], &PROMPT[..4], 1, |_| {})
+                .expect_err("live EP must refuse")
+                .to_string();
+            assert!(
+                ep_err.contains(expected_arch) && ep_err.contains("not yet implemented"),
+                "{tag}: unexpected EP refusal: {ep_err}"
+            );
+        }
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn moshi_and_pockettts_vulkan_matches_cpu() {
@@ -538,7 +541,7 @@ fn moshi_and_pockettts_vulkan_matches_cpu() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[test]
 fn moshi_metal_matches_cpu() {
     if infr_metal::MetalBackend::new().is_err() {

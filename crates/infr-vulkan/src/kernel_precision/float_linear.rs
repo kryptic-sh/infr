@@ -332,8 +332,9 @@ pub(super) fn run_family(id: &str) {
                 // A coopmat tile whose unit has no model is held to the sequential placeholder,
                 // which says nothing of that unit: the line says so rather than pass quietly.
                 let floor = match (id, r.unit) {
-                    ("float_gemm_coopmat", CoopmatUnit::Unmodelled) => {
-                        "Sequential placeholder, this coopmat unit is unmodelled".to_string()
+                    ("float_gemm_coopmat", CoopmatUnit::Xe1 | CoopmatUnit::Unmodelled) => {
+                        "Sequential placeholder, this tile is unmodelled on this coopmat unit"
+                            .to_string()
                     }
                     _ => format!("{order:?}"),
                 };

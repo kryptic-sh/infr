@@ -7,7 +7,8 @@ idle prefix or a parked conversation is recomputed by prefill. The owner decided
 dependency, designed for speed and for how infr already moves data. Issue #109
 is the outside proposal it answers.
 
-Nothing here is built or measured yet. Every figure marked **guess** is one.
+Of this plan only R0 (the order the spill and the weights' host tier are priced
+in) is built; nothing is measured yet. Every figure marked **guess** is one.
 
 ## Decided by the owner (2026-11-25)
 

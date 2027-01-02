@@ -129,6 +129,10 @@ pub fn host_load_room(unified: bool, load_bytes: u64) -> Result<(), String> {
 /// explicit `paging.cache` is allocated at the size asked, not sized down to what is free, so a
 /// device short of it refuses the run rather than paging further, and a run that must stay
 /// resident would page instead of failing.
+#[allow(
+    dead_code,
+    reason = "gpu_tolerance and mapped_release only call device_verdict on non-macOS builds"
+)]
 pub fn device_verdict(need: u64, room: u64) -> Result<(), String> {
     if need <= room {
         return Ok(());
@@ -142,7 +146,7 @@ pub fn device_verdict(need: u64, room: u64) -> Result<(), String> {
 }
 
 /// What a run on a device has, read on a backend opened for the reading ([`opened_room`]).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub struct OpenedRoom {
     /// What the allocation guard would still admit.
     pub room: u64,
@@ -166,7 +170,7 @@ pub struct OpenedRoom {
 /// overstates the run's room by as much, which on a small card is the difference between a run
 /// that fits and one the guard refuses; read on a backend opened beside whatever else is open now,
 /// as the run's will be, the cost is in the figure.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub fn opened_room(vk: &infr_vulkan::VulkanBackend) -> OpenedRoom {
     OpenedRoom {
         room: vk.alloc_room(),
@@ -178,7 +182,7 @@ pub fn opened_room(vk: &infr_vulkan::VulkanBackend) -> OpenedRoom {
 /// [`device_verdict`] for a resident run of a model of `model_bytes` on `vk`'s device, priced at
 /// its floor (`placement_room::resident_floor`, which every file including this one includes
 /// beside it) against the room [`opened_room`] reads on `vk`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub fn resident_device_verdict(
     vk: &infr_vulkan::VulkanBackend,
     model_bytes: u64,

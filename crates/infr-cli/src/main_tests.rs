@@ -30,6 +30,7 @@ fn only_commands_that_run_a_model_arm_the_device_report() {
     for argv in [
         &["pull", "m.gguf"][..],
         &["devices"],
+        &["doctor"],
         &["tune", "show"],
         &["tune", "list"],
         &["compare", "m.gguf"],

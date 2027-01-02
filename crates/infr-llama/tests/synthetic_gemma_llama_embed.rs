@@ -1090,7 +1090,7 @@ fn gemma_embed_and_llama_embed_match_llama_embedding_when_installed() {
 /// `llama-embed` across F32 and Q8_0 weights, bidirectional SWA + global layers, `dense_2` /
 /// `dense_3` projections, `output.weight` projection, causal vs bidirectional `llama-embed`, and
 /// Mean/Cls/Last pooling + L2 norm.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn gemma_embed_and_llama_embed_vulkan_matches_cpu() {
@@ -1211,7 +1211,7 @@ fn gemma_embed_and_llama_embed_vulkan_matches_cpu() {
 
 /// End-to-end Metal-vs-CPU embedding parity for `llama-embed` across bidirectional Mean (F32
 /// with biases and `rope_freqs`) and causal Last (Q8_0) modes.
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[test]
 fn llama_embed_metal_matches_cpu() {
     if infr_metal::MetalBackend::new().is_err() {

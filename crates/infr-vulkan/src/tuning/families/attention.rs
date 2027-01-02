@@ -266,6 +266,23 @@ pub(super) const PARAMS: &[Param] = &[
     },
     Param {
         family: "attn_flash",
+        name: "cm8",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "the flash prefill of head dims 128 and 256 runs on 8x8x16 f16 cooperative matrices \
+              (attn_flash_cm8, Intel DG2's XMX at a pinned subgroup of 8) where attn_nc_fa would \
+              take it, windowed and ring layers included. Needs that tile, a pinnable subgroup of \
+              8, a verified accumulator layout and the attn_nc_fa tier (attn_nc_fa.enabled=false \
+              leaves it unreached); off or refused, attn_nc_fa runs. attn_nc_fa.gqa_heads sets its \
+              heads a workgroup",
+        rule: "false on every device (rows can turn it on where it is measured faster)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.flash_cm8),
+        set: |t, _, v| t.flash_cm8 = v.flag(),
+    },
+    Param {
+        family: "attn_flash",
         name: "stage",
         kind: Kind::Variant,
         ty: Ty::Bool,
@@ -486,6 +503,22 @@ pub(super) const PARAMS: &[Param] = &[
     },
     Param {
         family: "attn_nc_fa",
+        name: "canvas_tile",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "a Canvas-mask bidirectional non-coopmat flash prefill (attn_nc_fa) launch over head \
+              dim 257..=512 takes the wider row tile (the _r32 build, 32 rows instead of 16), so \
+              one staged K/V stream serves twice the canvas rows: requires a whole tiled tile's \
+              rows and a device whose shared memory holds the tile, and the output is \
+              bit-identical to the base tile; every other bidirectional mask keeps the base tile",
+        rule: "false (a row turns it on where it is measured faster)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.attn_nc_fa_canvas_tile),
+        set: |t, _, v| t.attn_nc_fa_canvas_tile = v.flag(),
+    },
+    Param {
+        family: "attn_nc_fa",
         name: "min_head_rows",
         kind: Kind::Host,
         ty: uint(0, USIZE),
@@ -557,10 +590,13 @@ pub(super) const PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "query heads of one kv group a decode split-K workgroup (attn_decode) takes, so \
               each K/V row it loads serves that many heads (_g2/_g4 at hd 128 and _g2/_g4/_g8 at \
-              hd 64, with 1's arithmetic per head; no window only); auto: a ladder over the \
-              layer's K/V bytes against device.llc_bytes (1@0;2@1;4@4 at hd 128, 2@0;4@4 at hd 64) \
-              unless a row or setting supplies another; a layer whose heads per kv head a step \
-              does not divide takes the largest built count that does",
+              hd 64, with 1's arithmetic per head; no window only); with attn_decode.g4_rowsplit \
+              on, a step of 2 or more runs as 4 at hd 128 on 4:1+ layers \
+              (attn_decode_g4_rowsplit), so forcing 2 heads there needs \
+              attn_decode.g4_rowsplit=false; auto: a ladder over the layer's K/V bytes against \
+              device.llc_bytes (1@0;2@1;4@4 at hd 128, 2@0;4@4 at hd 64) unless a row or setting \
+              supplies another; a layer whose heads per kv head a step does not divide takes the \
+              largest built count that does",
         rule: "2 (cross-tier win across discrete AMD RDNA3, integrated AMD RDNA2, integrated \
                Intel Xe1 and NVIDIA MX550; `auto` selects the cache-aware ladder 1@0;2@1;4@4 \
                against device.llc_bytes; rows set ladders on RX 7900 XTX RADV, RX 9060 XT RADV, \
@@ -613,8 +649,8 @@ pub(super) const PARAMS: &[Param] = &[
               that memory, a workgroup for every 32 dims of a head, and scratch buffers packed to \
               the most chunks a token can count. Bit-identical on the Arc A750 under ANV (Mesa \
               26.3.3); another driver may fuse a multiply-add in one build and not the other",
-        rule: "false (its speed was measured on one card only; a row turns it on for discrete Xe1 \
-               under Mesa ANV, that card's class)",
+        rule: "false (its speed was measured on discrete Xe1 cards alone; a row turns it on for \
+               them under Mesa ANV)",
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.attn_combine_fast),
         set: |t, _, v| t.attn_combine_fast = v.flag(),
@@ -667,6 +703,24 @@ pub(super) const PARAMS: &[Param] = &[
     },
     Param {
         family: "attn_decode",
+        name: "g4_rowsplit",
+        kind: Kind::Variant,
+        ty: Ty::Bool,
+        axis: Axis::None,
+        doc: "at head dim 128 without a sliding window, raise any grouped \
+              attn_split.decode_gqa_heads step (>= 2) to 4 query heads a workgroup where nh / nkv \
+              is a multiple of 4 and take the 4xSIMD32 two-phase row-split builds \
+              (attn_decode_g4_rowsplit{,_dynac}, 128 threads, 1 query head per pinned 32-lane \
+              subgroup) instead of attn_decode_g4{,_dynac}; leaves head dim 64, 1-head steps, \
+              2:1 layers, and windowed layers unchanged. A device that cannot pin 32-lane \
+              subgroups, or runs the wave64 path, resolves it to false",
+        rule: "false on every device (rows can turn it on where it is measured faster)",
+        default: |_, _| Value::Bool(false),
+        get: |t, _| Value::Bool(t.attn_decode_g4_rowsplit),
+        set: |t, _, v| t.attn_decode_g4_rowsplit = v.flag(),
+    },
+    Param {
+        family: "attn_decode",
         name: "dsw",
         kind: Kind::Fixed,
         ty: Ty::Set(&[32]),
@@ -684,9 +738,10 @@ pub(super) const PARAMS: &[Param] = &[
         kind: Kind::Fixed,
         ty: Ty::Set(&[64]),
         axis: Axis::None,
-        doc: "threads per workgroup of the decode split-K pass 1 (attn_decode.comp's \
-              local_size_x)",
-        rule: "64 (fixed: attn_decode.comp)",
+        doc: "threads per workgroup of the standard decode split-K pass 1 builds \
+              (attn_decode.comp's default local_size_x = 64; the attn_decode.g4_rowsplit \
+              builds use 128)",
+        rule: "64 (fixed: attn_decode.comp standard builds; g4_rowsplit uses 128)",
         default: |_, _| Value::Uint(u64::from(crate::kernels::ATTN_DECODE_WG)),
         get: |_, _| Value::Uint(u64::from(crate::kernels::ATTN_DECODE_WG)),
         set: fixed_set,

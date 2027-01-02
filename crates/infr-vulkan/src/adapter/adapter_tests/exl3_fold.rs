@@ -206,6 +206,7 @@ fn fusions(graph: &Graph) -> FusionPlan {
             shared_expert_add: true,
             rmsnorm_act_quant: true,
             mla_indexer: MlaIndexerFolds::default(),
+            softcap: None,
         },
     )
 }

@@ -97,38 +97,6 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
 - **Upstream:** not reported.
 - **Delete when:** unknown, retry at the next upgrade.
 
-## `llguidance`'s decimal arithmetic cannot enforce some number limits
-
-- **Affects:** `llguidance` 1.11.0 and `derivre` 0.3.13 (`Cargo.lock`);
-  `grammar/caps.rs` was written against `llguidance` 1.9.
-- **Looks like:** a `400` for a schema with a very fine or very large
-  `multipleOf`, two steps that combine badly, or an integer bound beyond `i64`.
-- **Cause:** its `multipleOf` matcher works in 32 bits, so a step finer than
-  `NUMBER_STEP` is computed wrong; a large enough coefficient is compiled slowly
-  or fails at the first mask; it holds integer bounds as `i64`; and its float
-  conversion mangles a step such as `0.0007`.
-- **Avoid it:** `check_schema` in `crates/infr-llama/src/grammar/caps.rs`
-  refuses the others, with `MAX_STEP_COEFFICIENT` as infr's safety margin on the
-  coefficient, while `0.0007` gets `llguidance`'s own error; `cap_numbers`
-  inserts no finer step ([server reference](server.md),
-  [what is left](backlog/serve-json-mode-leftovers.md)).
-- **Upstream:** not reported.
-- **Delete when:** unknown, retry at the next upgrade.
-
-## `llguidance` refuses valid schemas with added bounds in intersections
-
-- **Affects:** `llguidance` 1.11.0 (`Cargo.lock`); `grammar/caps.rs` was written
-  against 1.9.
-- **Looks like:** a valid schema is refused once number bounds or the "any
-  value" definition are added inside `allOf`, an applicator beside sibling
-  keywords, or a property that also matches a pattern property.
-- **Cause:** not known.
-- **Avoid it:** infr adds nothing there, so a run of digits there can reach
-  `max_tokens` ([server reference](server.md),
-  [what is left](backlog/serve-json-mode-leftovers.md)).
-- **Upstream:** not reported.
-- **Delete when:** unknown, retry at the next upgrade.
-
 ## A GitHub macOS job never gets a runner
 
 - **Affects:** the `macos` job on GitHub-hosted runners.
@@ -288,6 +256,23 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
 - **Upstream:** not reported.
 - **Delete when:** unknown, retry at the next upgrade.
 
+## RADV accepts a NaN in an ordered double comparison
+
+- **Affects:** Mesa RADV, RX 7900 XTX (RDNA3), Mesa 26.3.3, seen 2027-01-01.
+- **Looks like:** a `<=` on `double` whose operands came from a NaN answers
+  true; `dg_canvas_step.comp`'s entropy-bound scan accepted a NaN entropy row
+  the reference rejects (`dg_canvas_step_matches_the_reference`).
+- **Cause:** seen: the scan's
+  `cum = cum + double(e); (cum - e) <= double(bound)` compiles to
+  `OpFAdd`/`OpFSub`/`OpFOrdLessThanEqual` on `%double` with no fast-math, and
+  answers true for a NaN `e` while `finite <= NaN` answers false. Whether the
+  NaN is lost in the f64 arithmetic or in the comparison is not isolated. Vulkan
+  requires IEEE 754 doubles, so this is a driver fault.
+- **Avoid it:** test the f32 inputs for NaN and infinity before the f64 path
+  (`dg_canvas_step.comp`).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
 ## Mesa folds an f16 round trip back to f32
 
 - **Affects:** Mesa NIR, seen on ANV 26.3.1 (Raptor Lake-U iGPU), recorded
@@ -301,6 +286,18 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
   `attn_partial.comp` still relies on the round trip: one NIR dump of an inline
   Q4_0 build on ANV shows it folded, and the effect on results is inferred
   ([what is left](backlog/anv-f16-round-trip-fold.md)).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
+## ANV rounds an f32 to bf16 toward zero
+
+- **Affects:** Mesa ANV 26.3.3 on an Arc A750, `VK_KHR_shader_bfloat16`; other
+  versions and cards not checked.
+- **Looks like:** `bfloat16_t(x)` returns `x` with its low 16 bits cut, so a
+  bf16 kernel's error is one-signed and larger than its bound allows.
+- **Cause:** not looked for.
+- **Avoid it:** round on the bits first, so that the cast is exact (`round_act`
+  in `native_gemm_warp_f16.comp`).
 - **Upstream:** not reported.
 - **Delete when:** unknown, retry at the next upgrade.
 

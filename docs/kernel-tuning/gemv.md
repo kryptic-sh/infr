@@ -238,8 +238,14 @@ Opt-in `VK_NV_cooperative_vector` F16 decode (`m = 1`) GEMV
 F16-matrix / F32-result entry in
 `vkGetPhysicalDeviceCooperativeVectorPropertiesNV` and has the
 `vulkanMemoryModel` feature, beyond the `cooperativeVector` feature bit
-(`cvec:y`). Activations are rounded to f16 on the way in, so one past 65504
-becomes inf.
+(`cvec:y`). Activations are rounded to f16 on the way in, after an exact
+power-of-two scale per 32-element block whose largest magnitude is past 32768,
+so a loud one stays finite.
+
+The same switch selects `Q8_0` and `Q4_K` builds (`native_coopvec_q8_0`,
+`native_coopvec_q4k`) on a device that lists the INT8-input / INT32-result
+combination. Builds for a raw INT8 and a raw FP8 matrix exist with no route: no
+weight is stored that way. No parity test runs a quantized build.
 
 **Caveats (shared with [`moe.coopvec`](moe.md#moecoopvec)):** each invocation
 points `coopVecMatMulNV` at its own 16-row matrix tile with `RowMajor` layout,
@@ -293,17 +299,16 @@ far.
 
 `gemv_sg.width` (`8`, `16`, `32`, `64`) picks its width. Left alone it is the
 width `device.sg_pref` resolves to, except on a wave64-only device (or under
-`kernels.vulkan.force_wave64`), where it is `64`: this kernel runs the whole
-wave natively there, while every other kernel keeps the `wave64.glsl` emulation.
-There `32` is still accepted and runs the emulation; `8` and `16` are not. On
-any other device the width must be in the device's subgroup range. A width the
-device cannot pin is refused when the backend opens, naming `gemv_sg.width`; a
-built-in table row that asks for one is dropped with a warning. A device whose
-compute stage cannot require a subgroup size is refused as one without size
-control, unless it has only one width, 32 or 64: it is accepted and no size is
-required there (`requiredSubgroupSizeStages` lists all 8 stages on the MX550
-under NVIDIA 620.85.02, and COMPUTE, TASK and MESH on the Xe1 under Mesa
-26.3.1).
+`kernels.vulkan.force_wave64`), where it is `64`, the only width accepted there:
+the 32-lane wave64 emulation that the figures below compare with was removed on
+2026-12-30 (`026213273`). On any other device the width must be in the device's
+subgroup range. A width the device cannot pin is refused when the backend opens,
+naming `gemv_sg.width`; a built-in table row that asks for one is dropped with a
+warning. A device whose compute stage cannot require a subgroup size is refused
+as one without size control, unless it has only one width, 32 or 64: it is
+accepted and no size is required there (`requiredSubgroupSizeStages` lists all 8
+stages on the MX550 under NVIDIA 620.85.02, and COMPUTE, TASK and MESH on the
+Xe1 under Mesa 26.3.1).
 
 Each width splits the K sum over a different number of lanes, so widths are not
 bit-identical to each other. Each is held to its own order (`Order::LaneBlocks`,
@@ -518,6 +523,12 @@ Has the one-row int8 decode GEMV quantize its activations inline (the `_fuseq`
 builds) instead of a separate `quant_q8` dispatch, for the formats that have a
 fused build.
 
+Discrete Intel Xe1 (Arc A770, Mesa 26.2.4 ANV, `#246`, `8990958`,
+`@netkid4ever`): `true` costs decode — `Qwen3.5-0.8B-Q4_K_M` `tg64` `246 -> 164`
+t/s (`-33.5%`; `@d2048` `-31.9%`) and `gemma-4-E2B-it-Q4_K_M` `96 -> 59` t/s
+(`-38.2%`; `@d2048` `-34.0%`), with `Ternary-Bonsai-2-2B-Q2_0` unaffected — so
+no discrete Xe1 row sets it.
+
 ### `mmv_mw.q2_warp`
 
 - **Type / default:** `{"off", "nr2", "k16_nr1", "k16_nr2"}`, default `"off"`.
@@ -728,29 +739,37 @@ llama-bench -m <model>-Q4_K_M.gguf -dev Vulkan0 -ngl 999 -fa auto -p 0 -n 64 -d 
 
 ### `mmv_mrow.untiled_int8`
 
-- **Type / default:** `bool`, default `false`; on for integrated Intel Xe1 under
-  Mesa ANV (its `table.toml` row). The NVIDIA MX550 row is held for the accuracy
-  margin below
+- **Type / default:** `bool`, default `false`; on for Intel Xe1 under Mesa ANV,
+  integrated and discrete (two `table.toml` rows). The NVIDIA MX550 row is held
+  for the accuracy margin below
   ([`mx550-untiled-int8-margin`](../backlog/mx550-untiled-int8-margin.md)).
 
 Keeps an int8 prefill phase int8 on a `Linear` the tiled tier cannot take (such
 as Qwen3.5's `ssm_alpha` and `ssm_beta`, `out_f = 16`, not a multiple of 64).
-On, rows past `mmv_mrow.max_m` go through the int8 multi-row GEMV in chunks of
-`mmv_mrow.max_m` rows (the last chunk the remainder, whatever `mmv_mrow.min_m`
-says), after the same `quant_q8` activation pass; the chunks need each
-activation, scale and output offset to be a multiple of 256 bytes, and a shape
-that misses that keeps the per-row f32 GEMV. The fp32 K-quant tile's demotion
-(`gemm.kq_fma`) takes this route off together with the in-band int8 GEMV. On a
-cooperative-matrix device it swaps an f32 `Linear` for an int8 one inside a
-phase that stays f16-operand mixed, so it buys no consistency there and is
-unmeasured.
+On, rows past `mmv_mrow.max_m` go through the int8 multi-row GEMV after the same
+`quant_q8` activation pass. A Q8_0 weight takes one dispatch for all rows, the
+row-tile build `native_mmv_mrow_q8_0_m16_rt`, whose workgroups each serve 16 of
+them. Where `gemm.mmq_lo` is on for Q8_0, as on Xe1 under ANV, it takes two
+activation codes like the phase's tiled GEMMs, both in that one dispatch
+(`native_mmv_mrow_q8_0_m16_rt_lo`): with one code these Linears were the
+coarsest step of a two-code prefill (below). The other formats run on one code
+in chunks of `mmv_mrow.max_m` rows (the last chunk the remainder, whatever
+`mmv_mrow.min_m` says), one dispatch each. Each chunk's activation, scale and
+output offsets must be a multiple of 256 bytes, and a shape that misses that
+keeps the per-row f32 GEMV. The row-tile build has no chunks, but its shapes
+pass the same check on the strides of `mmv_mrow.max_m` rows. The fp32 K-quant
+tile's demotion (`gemm.kq_fma`) takes this route off together with the in-band
+int8 GEMV. On a cooperative-matrix device it swaps an f32 `Linear` for an int8
+one inside a phase that stays f16-operand mixed, so it buys no consistency there
+and is unmeasured.
 
 Speed A/Bs are on the device pages
 [`perf/devices/xe1-anv.md`](../perf/devices/xe1-anv.md) and
 [`perf/devices/mx550.md`](../perf/devices/mx550.md) (at `357517f72`): `true`
 measured faster on prefill at every depth on both cards (`xe1` `pp33@d0` -0.2%,
-deep prefill wins). Every other device (Raphael RDNA2 iGPU among them) is
-unmeasured.
+deep prefill wins). Both pages' figures are from before the Q8_0 row-tile build,
+which has not been timed on either card. The Arc A750 is below. Every other
+device (Raphael RDNA2 iGPU among them) is unmeasured.
 
 **Accuracy (`gpu_seam_tolerance_qwen35`, `INFR_TOL_REFCACHE=on`, `bd72a545`,
 2026-12-21):** all four runs passed on Xe1 and MX550, eliminating all three
@@ -772,11 +791,37 @@ MX550 `gpu-ub32` p2 reached `92.4%` of its `1.0000e-2` emulated bound (up from
 `28.9%`), likely due to GPU-order effects not tracked by emulation
 ([`int8-floor-lane-layouts`](../backlog/int8-floor-lane-layouts.md)); this is
 why the MX550 row is held
-([`mx550-untiled-int8-margin`](../backlog/mx550-untiled-int8-margin.md)). The
-ignored GPU tests `an_untiled_q8_linear_dispatches_the_int8_gemv_in_chunks` and
-`mmv_mrow_chunked_rows_match_host_reference_and_separate_calls` passed on both
-`Vulkan0` (Xe1) and `Vulkan1` (MX550) (worst abs diff: Xe1 m33 `7.388e-5` / m180
-`3.438e-4`, MX550 m33 `7.598e-5` / m180 `2.388e-4`).
+([`mx550-untiled-int8-margin`](../backlog/mx550-untiled-int8-margin.md)). All of
+this is from when Q8_0 went in chunks too. The chunks' dispatch test, and
+`mmv_mrow_chunked_rows_match_host_reference_and_separate_calls` as it was then,
+passed on both `Vulkan0` (Xe1) and `Vulkan1` (MX550) (worst abs diff: Xe1 m33
+`7.388e-5` / m180 `3.438e-4`, MX550 m33 `7.598e-5` / m180 `2.388e-4`). The
+row-tile build has run on the Arc A750 only.
+
+**Discrete Xe1 (Arc A750, Mesa ANV 26.3.3, 2027-01-01).** On here so that a
+prefill stays int8, not for speed. Qwen3.5-0.8B `Q4_K_M`, t/s, mean of two
+rounds, everything else at the card's defaults:
+
+| Cell           | off     | on      | on/off | llama.cpp |
+| -------------- | ------- | ------- | ------ | --------- |
+| `pp33@d0`      | 1,438.6 | 1,413.5 | 0.983  | 963.6     |
+| `pp512@d0`     | 5,166.4 | 5,095.3 | 0.986  | 5,701.1   |
+| `pp2048@d0`    | 5,088.6 | 5,121.5 | 1.006  | 5,188.9   |
+| `pp512@d16384` | 2,451.1 | 2,435.2 | 0.994  | 1,681.0   |
+| `pp512@d32768` | 1,603.6 | 1,597.6 | 0.996  | 986.1     |
+| `tg64@d0`      | 239.3   | 239.5   | 1.001  | 141.1     |
+
+infr's repetitions did not pause at depth, so the depth rows compare a warm infr
+with a cold llama.cpp
+([depth cells](../perf/benchmarking.md#depth-cells-start-from-an-idle-card)).
+
+`gpu_seam_tolerance_qwen35` passes on both arms. Off, its log reports mixed
+`Linear` data types in four prefill cells (`gpu` and `gpu-ub32`, p1 and p2); on,
+in none. The highest KL is 51% of its bound off and 28% on, and the highest mean
+KL 57% and 49%. `gpu_deep_tolerance_qwen35` at depth 8192 passes on both arms as
+well; its prefill KL goes from 4.81e-7 to 7.73e-7 at worst (mean 6.96e-8 to
+7.40e-8) and its decode KL from 1.13e-3 to 2.14e-3 (mean 2.07e-4 to 2.54e-4). No
+other discrete Xe1 card was measured.
 
 ## RMSNorm and int8 activation quantization (`rmsnorm.*`, `quant_q8.*`)
 
@@ -788,25 +833,32 @@ ignored GPU tests `an_untiled_q8_linear_dispatches_the_int8_gemv_in_chunks` and
 - **`rmsnorm.wide_min_dim`:** `0..=usize::MAX`, default `2048`. Smallest row
   width (`dim`) the wide RMSNorm build takes.
 
-### `rmsnorm.fuse_q8`, `fuse_q8_max_dim`, `fuse_q8_wide_min_rows`
+### `rmsnorm.fuse_q8`, `fuse_q8_max_dim`, `fuse_q8_max_rows`, `fuse_q8_wide_min_rows`
 
 - **`rmsnorm.fuse_q8`:** `bool`, default `true`. Quantizes an RMSNorm's output
   in the norm's own dispatch when the next `Linear` takes int8 activations.
 - **`rmsnorm.fuse_q8_max_dim`:** `0..=usize::MAX`, default `8192`. Widest row
   that fuses `quant_q8` into RMSNorm below `rmsnorm.fuse_q8_wide_min_rows` rows;
   wide Q8 shards pass 2 across 1024-element workgroups.
+- **`rmsnorm.fuse_q8_max_rows`:** `0..=usize::MAX`, default `max` (no ceiling);
+  `1` on discrete RDNA3 under RADV (`radv-rdna3-rmsnorm-fuse-q8-max-rows`). Most
+  rows that fuse `quant_q8` into RMSNorm (`1` keeps single-row decode fused on
+  sharded `rmsnorm_wide_q8` while leaving multi-row prefill unfused; `0` turns
+  norm Q8 fusion off).
 - **`rmsnorm.fuse_q8_wide_min_rows`:** `2..=usize::MAX`, default `32`. Fewest
   rows at which a row wider than `rmsnorm.fuse_q8_max_dim` still fuses
-  `quant_q8`.
+  `quant_q8` (still capped by `rmsnorm.fuse_q8_max_rows`).
 
-On the RX 7900 XTX under RADV (`Vulkan0`), prefill with fusion on against
-`rmsnorm.fuse_q8=false` ran at 0.93 to 0.99 of the speed for 2 to 16 rows and
-0.995 to 1.01 for 32 and 64 (`pp2` to `pp64`, Qwen3-1.7B, Qwen3-8B and
-gemma-3-1b `Q4_K_M`, rows 2048, 4096 and 1152 wide). At several rows the int8
-blocks and scales are the same either way. At one row, 288 to 1024 wide, the
-fused route takes the wide build and the separate one the narrow build, so `y`
-can differ in its last bits
-([backlog](../backlog/rmsnorm-q8-wide-sum-order.md)).
+On the RX 7900 XTX under RADV (`Vulkan0`), multi-row `rmsnorm_q8` runs one
+256-thread workgroup per row with a serial `exact_div` loop, losing to separate
+`rmsnorm` + `quant_q8` (which fans `quant_q8` out across all 96 CUs): capping
+`rmsnorm.fuse_q8_max_rows = 1` gains +1.9% to +9.6% across `pp2`..`pp16` on
+Qwen3-{0.6B,1.7B,8B} `Q4_K_M` while keeping single-row decode fused on sharded
+`rmsnorm_wide_q8` ([`vulkan-decode.md`](../perf/vulkan-decode.md)). On 2-CU
+Raphael iGPU (`Vulkan1`), multi-row fusion gains +0.3% to +0.7%, so the generic
+default stays `max`. Both `rmsnorm_q8` and `add_rmsnorm_q8` gate their wide
+builds on `dim >= rmsnorm.wide_min_dim`, matching `rmsnorm` and `add_rmsnorm`,
+so `y` and the int8 blocks stay bit-identical whether fusion is on or off.
 
 ### `quant_q8.blocks_per_wg` and `quant_q8.experts_hi`
 

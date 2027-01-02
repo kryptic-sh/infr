@@ -40,7 +40,7 @@ pub(in crate::adapter) fn gated_act(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()>
         crate::adapter::moe_fields::check_swiglu_clamp(*swiglu_clamp, *act, "GatedAct")?;
     let n = *rows as usize * *nff as usize;
     let (g_, u_, y) = (r(*gate)?, r(*up)?, r(*dst)?);
-    let eb = graph.desc(*up).dtype.dense_bytes(1).unwrap_or(4);
+    let eb = dense_elem_bytes("Op::GatedAct", graph.desc(*up).dtype)?;
     match act {
         Activation::Silu => {
             if *up_off != 0 || *up_stride != 0 {

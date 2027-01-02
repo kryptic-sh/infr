@@ -74,6 +74,39 @@ pub struct WeightLoadCost {
     pub staging: u64,
 }
 
+impl WeightLoadCost {
+    /// The device memory the resident-BDA arena commits for uploads of `units` bytes made in this
+    /// order: the sum of the blocks `arena_fit` leaves them in, a block being opened at the
+    /// upload's aligned size or `block_min`, whichever is larger. The staging ring is not in it.
+    pub fn arena_bytes(&self, units: impl IntoIterator<Item = u64>) -> u64 {
+        // `(size, cursor)` of every open block.
+        let mut blocks: Vec<(u64, u64)> = Vec::new();
+        for unit in units {
+            let want = unit.max(1).next_multiple_of(self.align);
+            match arena_fit(blocks.iter().copied(), want, self.align) {
+                Some((i, off)) => blocks[i].1 = off + want,
+                None => blocks.push((want.max(self.block_min), want)),
+            }
+        }
+        blocks.iter().map(|&(size, _)| size).sum()
+    }
+}
+
+/// Where the resident-BDA arena puts an upload of `want` aligned bytes: the first of its open
+/// blocks, each `(size, cursor)`, with room past its cursor, as `(block, offset)`; `None` opens a
+/// new one. The one placement rule of the allocation and of its price before the load
+/// ([`WeightLoadCost::arena_bytes`]).
+pub fn arena_fit(
+    blocks: impl Iterator<Item = (u64, u64)>,
+    want: u64,
+    align: u64,
+) -> Option<(usize, u64)> {
+    blocks.enumerate().find_map(|(i, (size, cursor))| {
+        let off = cursor.next_multiple_of(align);
+        (off + want <= size).then_some((i, off))
+    })
+}
+
 /// Largest `Location::CpuToGpu` (`BufferUsage::Staging`) allocation that lands on a heap
 /// counted by `vram_info`.
 ///
@@ -336,5 +369,40 @@ impl VulkanBackend {
         staging_heap_budget_below_size_from(&self.shared.memory_plan, &reading, |heap| {
             heap_ceiling(&self.shared, heap)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const COST: WeightLoadCost = WeightLoadCost {
+        align: 256,
+        block_min: 64 << 20,
+        staging: 0,
+    };
+
+    /// Uploads that leave no room for the next commit a block each, a later one that fits an
+    /// open block's tail none, and one past the block floor a block of its own size.
+    #[test]
+    fn the_arena_commits_what_first_fit_leaves_open() {
+        let mib = |n: u64| n << 20;
+        let bytes = |units: &[u64]| COST.arena_bytes(units.iter().map(|&u| mib(u)));
+        assert_eq!(bytes(&[40, 40, 40]), mib(192));
+        assert_eq!(bytes(&[40, 40, 20, 20]), mib(128));
+        assert_eq!(bytes(&[70, 1]), mib(70 + 64));
+        assert_eq!(bytes(&[]), 0);
+        assert_eq!(COST.arena_bytes([1]), mib(64));
+    }
+
+    /// The cursor is aligned before the upload is placed after it.
+    #[test]
+    fn an_upload_starts_at_the_aligned_cursor() {
+        assert_eq!(arena_fit([(1024, 1)].into_iter(), 768, 256), Some((0, 256)));
+        assert_eq!(arena_fit([(1024, 257)].into_iter(), 768, 256), None);
+        assert_eq!(
+            arena_fit([(512, 512), (1024, 512)].into_iter(), 512, 256),
+            Some((1, 512))
+        );
     }
 }

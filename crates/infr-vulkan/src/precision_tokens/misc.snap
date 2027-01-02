@@ -1,4 +1,5 @@
 add
+add_bf16
 add_bias
 add_scaled
 attn_temp
@@ -6,6 +7,7 @@ attn_temp_dyn
 bw_check
 bw_scan
 bw_sweep
+cast_f32_to_bf16
 conv1d_shift
 conv1d_silu
 conv1d_silu_bias
@@ -63,6 +65,9 @@ ssmax_dyn
 swiglu_oai_mul
 swiglu_oai_mul_fused
 
+add_f16
+  1 call unpackHalf2x16
+
 altup_predict
   9 qual precise
 
@@ -75,6 +80,14 @@ ple_gate
 row_scale_f16
   1 const P_SG=32
   1 const P_WARPS=8
+
+cast_f32_to_f16
+  1 call packHalf2x16
+
+coopmat_f32_layout_8x8
+  2 coopmat float
+  2 coopmat float16_t
+  2 type float16_t
 
 coopmat_i8_layout
   2 coopmat int

@@ -23,27 +23,12 @@ reviewer, none was run.
   a Vulkan device, as `infr_core::config::vulkan_dev_spec` reads it (the
   predicate `resolve_infr_dev_index` is built on, so a bare index or a padded
   value counts). What is left:
-  - **Three skip policies, not one.** `tests/bench_support/mod.rs`
-    (`unavailable`) skips only on a no-driver or no-device message and fails on
-    any other init error, but only when no device is named;
-    `tests/work_split_parity.rs` fails when a device is present or named and the
-    backend did not open; the testkit helpers skip on any error unless a device
-    is named. Unifying them, and classifying "no driver, no device" against a
-    real init failure on a present GPU so that the latter fails with no device
-    named, is not done. There is no switch that makes a GPU test fail when none
-    opens and none is named (`INFR_TEST_REQUIRE_MODELS` is about models only).
   - **A listing does not fail for a missing named device.**
     `VulkanBackend::enumerate_devices` drops the pick error (`.ok()`) and
     returns the list with no device marked `is_default_pick`. The tests that
     list devices are refused in `gpu_devices_or_skip_noted` instead, which
     panics when a Vulkan device is named and none of the listed ones is the
     pick. The production listing is unchanged.
-  - **Left as they are, by design.** `resident_room`
-    (`infr-llama/tests/cpu_backend/main.rs`) treats a failed listing as "no
-    verdict": the load that follows reports the failure itself. `integrated()`
-    (`infr-vulkan/tests/work_split_parity.rs`) reads a failed listing as "not
-    integrated": the test has already opened its backend through that file's own
-    policy.
   - **Not uniform under capture.** The integration tests under `crates/*/tests`
     that already called `gpu_or_skip` still print their own skip line with
     `eprintln!`, which libtest captures on a pass; only the unit tests and
@@ -55,8 +40,6 @@ reviewer, none was run.
   `tests/attn_split_host.rs` holds exactly-once scanning against a host
   attention for full-causal spans only, and is ignored; windowed and ring spans
   are held by `attn_decode_builds_match_their_emulation`.
-  `the_chunks_cover_each_key_once`, which only checked a helper of its own, is
-  deleted.
 - **The AMD integrated `queue.family` row cannot be limited to Windows.** The
   tuning table's `Match` has no OS field, so an AMD integrated GPU on a Linux
   driver reporting the same driver id would get the compute-only family,

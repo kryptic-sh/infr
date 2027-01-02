@@ -164,7 +164,7 @@ pub fn check_unimplemented_gated_fields(g: &Graph) -> Result<(), String> {
 
 /// The host-side geometry check every backend runs before an [`Op::EbSample`]: f32 operands, at
 /// least one row and one logit, `x` holding `rows × n` values, `draws` a graph input of `rows + 1`
-/// and each output `rows`.
+/// and each output `rows` (the optional `dst_max`/`dst_z` included when present).
 pub fn check_eb_sample(g: &Graph, op: &Op) -> Result<(), String> {
     let Op::EbSample {
         x,
@@ -172,6 +172,8 @@ pub fn check_eb_sample(g: &Graph, op: &Op) -> Result<(), String> {
         dst_argmax,
         dst_entropy,
         dst_sampled,
+        dst_max,
+        dst_z,
         rows,
         n,
     } = *op
@@ -182,13 +184,7 @@ pub fn check_eb_sample(g: &Graph, op: &Op) -> Result<(), String> {
         return Err(format!("Op::EbSample: {rows} rows of {n} logits is empty"));
     }
     let total = u64::from(rows) * u64::from(n);
-    for (what, t, want) in [
-        ("x", x, total),
-        ("draws", draws, u64::from(rows) + 1),
-        ("dst_argmax", dst_argmax, u64::from(rows)),
-        ("dst_entropy", dst_entropy, u64::from(rows)),
-        ("dst_sampled", dst_sampled, u64::from(rows)),
-    ] {
+    let check = |what: &str, t: TensorId, want: u64| -> Result<(), String> {
         let d = g.desc(t);
         if d.dtype != DType::F32 {
             return Err(format!(
@@ -202,9 +198,211 @@ pub fn check_eb_sample(g: &Graph, op: &Op) -> Result<(), String> {
                 d.numel()
             ));
         }
+        Ok(())
+    };
+    for (what, t, want) in [
+        ("x", x, total),
+        ("draws", draws, u64::from(rows) + 1),
+        ("dst_argmax", dst_argmax, u64::from(rows)),
+        ("dst_entropy", dst_entropy, u64::from(rows)),
+        ("dst_sampled", dst_sampled, u64::from(rows)),
+    ] {
+        check(what, t, want)?;
+    }
+    for (what, t) in [("dst_max", dst_max), ("dst_z", dst_z)] {
+        if let Some(t) = t {
+            check(what, t, u64::from(rows))?;
+        }
     }
     if g.tensors[draws.0 as usize].kind != TensorKind::Input {
         return Err("Op::EbSample: draws must be a graph input, which the host writes".into());
+    }
+    Ok(())
+}
+
+/// The host-side geometry check every backend runs before an [`Op::SoftmaxLinear`]: f32 `x`
+/// holding `rows × vocab` logits, an f16 `weight` of at least `vocab × ne` elements, f32 `max`,
+/// `z` of at least `rows` values each, f32 `dst` holding `rows × ne`, and an optional f32
+/// `scale_buf` of at least one value.
+pub fn check_softmax_linear(g: &Graph, op: &Op) -> Result<(), String> {
+    let Op::SoftmaxLinear {
+        x,
+        weight,
+        max,
+        z,
+        dst,
+        scale_buf,
+        rows,
+        vocab,
+        ne,
+        ..
+    } = *op
+    else {
+        return Err(format!("check_softmax_linear: got {}", op.kind()));
+    };
+    if rows == 0 || vocab == 0 || ne == 0 {
+        return Err(format!(
+            "Op::SoftmaxLinear: {rows} rows of {vocab} logits into {ne} dims is empty"
+        ));
+    }
+    let check = |what: &str, t: TensorId, dtype: DType, want: u64| -> Result<(), String> {
+        let d = g.desc(t);
+        if d.dtype != dtype {
+            return Err(format!(
+                "Op::SoftmaxLinear: {what} must be {dtype:?}, got {:?}",
+                d.dtype
+            ));
+        }
+        if (d.numel() as u64) < want {
+            return Err(format!(
+                "Op::SoftmaxLinear: {what} holds {} elements, short of {want}",
+                d.numel()
+            ));
+        }
+        Ok(())
+    };
+    for (what, t, dtype, want) in [
+        ("x", x, DType::F32, u64::from(rows) * u64::from(vocab)),
+        (
+            "weight",
+            weight,
+            DType::F16,
+            u64::from(vocab) * u64::from(ne),
+        ),
+        ("max", max, DType::F32, u64::from(rows)),
+        ("z", z, DType::F32, u64::from(rows)),
+        ("dst", dst, DType::F32, u64::from(rows) * u64::from(ne)),
+    ] {
+        check(what, t, dtype, want)?;
+    }
+    if let Some(t) = scale_buf {
+        check("scale_buf", t, DType::F32, 1)?;
+    }
+    Ok(())
+}
+
+/// The host-side geometry check every backend runs before an [`Op::ExpSparseSoft`]: f32 `x`
+/// holding `rows × vocab` logits, an f16 `table` of at least `vocab × ne` elements (and an even
+/// count, so the f16 rows can be read as 32-bit words), f32 `dst` holding `rows × ne`, an optional
+/// f32 `dst_dropped` of `rows`, an optional f32 `scale_buf` of at least one value, and `k` in
+/// `1..=min(vocab, EXP_SPARSE_SC_K)`.
+pub fn check_exp_sparse_soft(g: &Graph, op: &Op) -> Result<(), String> {
+    let Op::ExpSparseSoft {
+        x,
+        table,
+        dst,
+        dst_dropped,
+        scale_buf,
+        rows,
+        vocab,
+        ne,
+        k,
+        ..
+    } = *op
+    else {
+        return Err(format!("check_exp_sparse_soft: got {}", op.kind()));
+    };
+    if rows == 0 || vocab == 0 || ne == 0 {
+        return Err(format!(
+            "Op::ExpSparseSoft: {rows} rows of {vocab} logits into {ne} dims is empty"
+        ));
+    }
+    let kmax = crate::sparse_sc::EXP_SPARSE_SC_K;
+    if k == 0 || k > vocab || k > kmax {
+        return Err(format!(
+            "Op::ExpSparseSoft: k {k} is not in 1..=min({vocab}, {kmax})"
+        ));
+    }
+    let table_elems = u64::from(vocab) * u64::from(ne);
+    if table_elems % 2 != 0 {
+        return Err(format!(
+            "Op::ExpSparseSoft: f16 table of {vocab}×{ne} elements is odd; it is read as 32-bit words"
+        ));
+    }
+    let check = |what: &str, t: TensorId, dtype: DType, want: u64| -> Result<(), String> {
+        let d = g.desc(t);
+        if d.dtype != dtype {
+            return Err(format!(
+                "Op::ExpSparseSoft: {what} must be {dtype:?}, got {:?}",
+                d.dtype
+            ));
+        }
+        if (d.numel() as u64) < want {
+            return Err(format!(
+                "Op::ExpSparseSoft: {what} holds {} elements, short of {want}",
+                d.numel()
+            ));
+        }
+        Ok(())
+    };
+    for (what, t, dtype, want) in [
+        ("x", x, DType::F32, u64::from(rows) * u64::from(vocab)),
+        ("table", table, DType::F16, table_elems),
+        ("dst", dst, DType::F32, u64::from(rows) * u64::from(ne)),
+    ] {
+        check(what, t, dtype, want)?;
+    }
+    if let Some(t) = dst_dropped {
+        check("dst_dropped", t, DType::F32, u64::from(rows))?;
+    }
+    if let Some(t) = scale_buf {
+        check("scale_buf", t, DType::F32, 1)?;
+    }
+    Ok(())
+}
+
+/// The geometry check the backends' `Backend::build_sc_embt` runs before transposing an embedding
+/// table into DiffusionGemma's f16 `sc_embT` weight: a `table` of `dtype` holding at least
+/// `vocab × ne` elements, an `F16` `dst` holding at least `ne × vocab`, and an `ne` that is a
+/// nonzero multiple of 32 — the kernel writes whole 32-element sub-blocks for every dtype, `F32`
+/// included — and, for a quantized table, of the dtype's own block too.
+pub fn check_embed_transpose(
+    dtype: DType,
+    table_numel: usize,
+    dst_dtype: DType,
+    dst_numel: usize,
+    ne: usize,
+    vocab: usize,
+) -> Result<(), String> {
+    if vocab == 0 || ne == 0 {
+        return Err(format!(
+            "embed_transpose: a {vocab}-row table of {ne} elements is empty"
+        ));
+    }
+    if !ne.is_multiple_of(32) {
+        return Err(format!(
+            "embed_transpose: ne {ne} is not a nonzero multiple of 32; the kernel writes whole \
+             32-element sub-blocks"
+        ));
+    }
+    let (block_elems, _) = crate::decode_spec::block_layout(dtype);
+    if block_elems == 0 {
+        return Err(format!(
+            "embed_transpose: {dtype:?} has no element block layout to decode"
+        ));
+    }
+    if !ne.is_multiple_of(block_elems) {
+        return Err(format!(
+            "embed_transpose: ne {ne} is not a whole number of {dtype:?} blocks ({block_elems})"
+        ));
+    }
+    let want = vocab
+        .checked_mul(ne)
+        .ok_or_else(|| format!("embed_transpose: {vocab}×{ne} overflows"))?;
+    if table_numel < want {
+        return Err(format!(
+            "embed_transpose: table holds {table_numel} elements, short of {vocab}×{ne} = {want}"
+        ));
+    }
+    if dst_dtype != DType::F16 {
+        return Err(format!(
+            "embed_transpose: dst must be F16, got {dst_dtype:?}"
+        ));
+    }
+    if dst_numel < want {
+        return Err(format!(
+            "embed_transpose: dst holds {dst_numel} elements, short of {ne}×{vocab} = {want}"
+        ));
     }
     Ok(())
 }

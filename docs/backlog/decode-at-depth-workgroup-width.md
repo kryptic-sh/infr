@@ -30,14 +30,13 @@ constant-folding `sqrt(float(pc.hd))` reproduces it. Also note `dsplit_bench`'s
 `INFR_TUNE=attn_decode.enabled=false` to compare against the old baseline.
 
 **Still falling back to `attn_partial`** — each would need its own member of the
-`attn_decode` family: planar-Q8 and mainline-inline quant KV (**this is what
-gemma runs by DEFAULT at full context, so it is the biggest remaining coverage
-hole**), the DiffusionGemma canvas mask, `rows > 1` (small-m spec-verify and
-prefill), the bound-SSBO (non-BDA) dispatch, `chunk > 512` (only reachable above
-~524k keys under `INFR_KV_OVERFLOW`), head dims other than 128/256/512, and a
-RING cache on a `window == 0` layer (unreachable today — only SWA layers are
-allocated as rings — and the static gate's row bound rejects it rather than
-assuming).
+`attn_decode` family: planar-Q8 and mainline-inline quant KV (only where the
+user asks for such a cache: the default is f16 at any context), the
+DiffusionGemma canvas mask, `rows > 1` (small-m spec-verify and prefill), the
+bound-SSBO (non-BDA) dispatch, `chunk > 512` (only reachable above ~524k keys
+under `INFR_KV_OVERFLOW`), head dims other than 64/128/256/512, and a RING cache
+on a `window == 0` layer (unreachable today — only SWA layers are allocated as
+rings — and the static gate's row bound rejects it rather than assuming).
 
 Gemma above d16384 was the one place it lost (1.5% at d32768); a 2026-12-20
 re-measure found the loss gone (`docs/perf/devices/rx7900xtx-radv.md` at

@@ -123,10 +123,7 @@ fn qwen3next_model_with_ssm(
             ),
         ),
         ("tokenizer.ggml.merges".into(), Meta::StrArr(Vec::new())),
-        (
-            "tokenizer.ggml.eos_token_id".into(),
-            Meta::U32(VOCAB as u32),
-        ),
+        ("tokenizer.ggml.eos_token_id".into(), Meta::U32(2)),
         ("tokenizer.ggml.add_bos_token".into(), Meta::Bool(false)),
     ];
 
@@ -462,7 +459,7 @@ fn synthetic_qwen3next_planted_changes_move_logits() {
 }
 
 #[test]
-fn synthetic_qwen3next_skips_inline_mtp_ties_output_and_refuses_metal_and_ep() {
+fn synthetic_qwen3next_skips_inline_mtp_ties_output_and_allows_metal_and_refuses_ep() {
     let base_model = qwen3next_model(DType::F32, true);
     let base = cpu_logits("q3n-mtp-base", &base_model, LONG_PROMPT);
 
@@ -557,17 +554,20 @@ fn synthetic_qwen3next_skips_inline_mtp_ties_output_and_refuses_metal_and_ep() {
             "qwen3next should allow {be}"
         );
     }
-    let ep_err = seam
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse qwen3next")
-        .to_string();
-    assert!(
-        ep_err.contains("qwen3next") && ep_err.contains("not yet implemented"),
-        "{ep_err}"
-    );
+    #[cfg(vulkan_backend)]
+    {
+        let ep_err = seam
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse qwen3next")
+            .to_string();
+        assert!(
+            ep_err.contains("qwen3next") && ep_err.contains("not yet implemented"),
+            "{ep_err}"
+        );
+    }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_qwen3next_vulkan_matches_cpu_and_replays_bit_identical() {

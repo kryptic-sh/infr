@@ -259,6 +259,11 @@ pub struct Config {
     /// field below plus the `MixerW::DeltaNet` mixer branch in `seam`'s layer loop — the same
     /// shared transformer skeleton every other architecture runs through.
     pub qwen35: bool,
+    /// qwen35moe (Qwen3.6 MoE): `true` only for `arch == "qwen35moe"`, the routed-expert sibling
+    /// of `qwen35` (which is `true` for it too). The MoE-only pieces of that skeleton key off it:
+    /// `shexp_gated` is set alongside it at parse, and the speculative VERIFY path
+    /// (`seam/runner/verify.rs`) runs MoE layers for this arch alone.
+    pub qwen35_moe: bool,
     /// qwen3next (Qwen3-Next-80B-A3B): `true` only for `arch == "qwen3next"`. Hybrid 3:1
     /// grouped-head gated-DeltaNet (`ssm_ba`, `attn_qkv`+`attn_gate` or legacy `ssm_in`) and
     /// Q-gated full attention with partial NEOX RoPE, `post_attention_norm`, routed + gated

@@ -45,23 +45,25 @@
 //! # Scope (v1, correctness-first)
 //!
 //! Dense attention models only (Qwen3/Llama/Gemma-dense); MoE / qwen35 DeltaNet / gemma-E2B /
-//! diffusion-gemma are rejected up front (they need per-op sharding beyond this slice). The
-//! GPU-resident fast paths (decode replay / embed-gather / gpu-sample / argmax) AND the fused
-//! qkv / gate-up weight concatenations are turned OFF via [`infr_core::backend::Backend::capabilities`], so the runner takes the
-//! classic host-embed + host-sample static path over SEPARATE q/k/v/gate/up projections — each a
-//! cleanly sliceable weight + op. Generalizes to any world size `W` that divides `n_head`, `n_kv`
-//! and `n_ff`; the all-reduce data path is `W`-general, only its ring/tree schedule optimization is
-//! deferred (v1 does an all-to-all-ish exchange).
+//! diffusion-gemma are rejected up front (they need per-op sharding beyond this slice). Fused QKV
+//! and fused gate+up weights are inherited conservatively from the ranks via
+//! [`infr_core::backend::Backend::capabilities`] (`combined_gu`), with each component matrix
+//! column-sharded independently by the TP binder and lowered through `CopyStrided` /
+//! `GatedActFused` / offset `Linear`, while the GPU-resident decode fast paths (decode replay,
+//! embed-gather, GPU sampling, argmax) stay ON (except `gpu_penalties`, whose tail segment has no
+//! RoPE/attention for `penalties_dyn` + `hist_log`). Generalizes to any world size `W` that
+//! divides `n_head`, `n_kv` and `n_ff`; the all-reduce data path is `W`-general, only its
+//! ring/tree schedule optimization is deferred (v1 does an all-to-all-ish exchange).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use infr_core::backend::{Backend, Bindings, Buffer, BufferUsage, Capabilities, Plan};
 use infr_core::error::Result;
 use infr_core::graph::{Graph, Op, TensorKind};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 
-use crate::tp_allreduce::AllReduce;
+use crate::tp_allreduce::{AllReduce, AllReduceCache};
 use crate::{VulkanBackend, be};
 
 mod buffer;
@@ -82,6 +84,9 @@ struct Segment {
     /// (including on the last segment when the graph ends in a row-parallel `Op::Linear`), or
     /// `None` when the segment has no trailing row-parallel cut.
     reduce: Option<TensorId>,
+    /// Whether this segment contains any position-dependent op (so a `replay_only` decode plan
+    /// requires every rank's sub-plan here to be `decode_replay_ready`).
+    pos_dep: bool,
 }
 
 /// The lowered + partitioned form of a graph, built once per plan on first execute.
@@ -93,8 +98,9 @@ struct Prepared {
     /// Boundary tensors promoted to bound Inputs: `tid -> per-rank persistent buffer`.
     boundary: HashMap<TensorId, Vec<Box<dyn Buffer>>>,
     /// The cross-device all-reduce transport, set up over the (single) boundary tensor size;
-    /// `None` when the graph has no row-parallel projection, hence no boundary.
-    allreduce: Option<AllReduce>,
+    /// `None` when the graph has no row-parallel projection, hence no boundary. Shared from the
+    /// backend's [`AllReduceCache`] so per-token plans never re-allocate or re-probe P2P.
+    allreduce: Option<Arc<AllReduce>>,
 }
 
 /// A [`TensorParallelBackend`] plan: the full graph + its lazily-built lowering.
@@ -114,8 +120,8 @@ impl Plan for TpPlan {
 /// P2P all-reduce per attention + per FFN.
 pub struct TensorParallelBackend {
     ranks: Vec<VulkanBackend>,
-    /// Try the host-less external-memory (dma-buf) all-reduce transport; falls back per pair.
-    use_p2p: bool,
+    /// Cached per-(bytes, dtype) all-reduce transports + latched P2P availability.
+    allreduce_cache: AllReduceCache,
 }
 
 impl TensorParallelBackend {
@@ -141,7 +147,11 @@ impl TensorParallelBackend {
                 )));
             }
         }
-        Ok(Self { ranks, use_p2p })
+        let wire_dtype = ranks[0].cfg().multi.allreduce_dtype;
+        Ok(Self {
+            ranks,
+            allreduce_cache: AllReduceCache::new(use_p2p, wire_dtype),
+        })
     }
 
     pub fn world(&self) -> usize {
@@ -235,6 +245,7 @@ impl TensorParallelBackend {
         let mut lo = 0usize;
         for (hi, reduce) in seg_specs {
             let sub = crate::multi::segment(&lowered, lo..hi);
+            let pos_dep = sub.ops.iter().any(crate::multi::op_is_position_dependent);
             let mut plans = Vec::with_capacity(w);
             for rank in &self.ranks {
                 plans.push(rank.compile(&sub)?);
@@ -250,6 +261,7 @@ impl TensorParallelBackend {
                 plans,
                 needed: needed.into_iter().collect(),
                 reduce,
+                pos_dep,
             });
             lo = hi;
         }
@@ -268,11 +280,10 @@ impl TensorParallelBackend {
         // A graph with no row-parallel projection (every op replicated) has nothing to reduce.
         let allreduce = match reduce_spec {
             None => None,
-            Some((reduce_bytes, reduce_dtype)) => Some(AllReduce::new(
+            Some((reduce_bytes, reduce_dtype)) => Some(self.allreduce_cache.get_or_init(
                 &self.ranks,
                 reduce_bytes,
                 reduce_dtype,
-                self.use_p2p,
             )?),
         };
 
@@ -290,21 +301,24 @@ impl Backend for TensorParallelBackend {
         "vulkan-tensor-parallel"
     }
 
+    fn eb_sample_stats(&self) -> bool {
+        self.ranks.iter().all(|b| b.eb_sample_stats())
+    }
+
+    fn sc_softmax_linear(&self, rows: usize, vocab: usize, ne: usize) -> bool {
+        self.ranks
+            .iter()
+            .all(|b| b.sc_softmax_linear(rows, vocab, ne))
+    }
+
     fn capabilities(&self) -> Capabilities {
         // The ranks' most conservative caps (see `crate::multi::conservative_capabilities`) with
-        // every fast path the TP lowering does not model turned OFF: the runner then takes the
-        // classic host-embed + host-sample static path over SEPARATE q/k/v/gate/up projections
-        // (combined_gu=false forces fuse_qkv AND fuse_gu off — each projection is a cleanly
-        // sliceable weight + op), which is the only shape TP shards.
+        // the GPU-resident decode fast paths (decode_replay, embed_gather, gpu_sample,
+        // gpu_sample_full_vocab, argmax_rows, argmax_prob, combined_gu) LEFT ON. `gpu_penalties`
+        // stays OFF because the LM-head tail segment sits after the last FFN cut with no
+        // RoPE/Attention to drive `penalties_dyn` + `hist_log` under decode replay.
         let mut c = crate::multi::conservative_capabilities(&self.ranks);
-        c.decode_replay = false;
-        c.embed_gather = false;
-        c.gpu_sample = false;
-        c.gpu_sample_full_vocab = false;
         c.gpu_penalties = false;
-        c.argmax_rows = false;
-        c.argmax_prob = false;
-        c.combined_gu = false;
         c.gated_rmsnorm = false;
         // The lowering rewrites the graph per rank and gathers the sharded results, so a caller
         // cannot count on its own `Input` buffer holding what the ops wrote.
@@ -323,6 +337,17 @@ impl Backend for TensorParallelBackend {
             self.ranks
                 .iter()
                 .all(|b| b.moe_experts_int8().unwrap_or(true)),
+        )
+    }
+
+    /// One rank that does not serve the layer from its batched fp32 K-quant expert GEMM keeps the
+    /// small-batch expert path, whose chunk caps the world's (the same conservative rule as the
+    /// merged `i8_dot`).
+    fn moe_experts_kq_fma(&self, gemm: &infr_core::backend::MoeExpertGemm) -> Option<bool> {
+        Some(
+            self.ranks
+                .iter()
+                .all(|b| b.moe_experts_kq_fma(gemm).unwrap_or(false)),
         )
     }
 
@@ -508,8 +533,8 @@ impl Backend for TensorParallelBackend {
         let w = self.world();
 
         for seg in &prep.segments {
-            // Run this segment on every rank (independent devices).
-            for r in 0..w {
+            // Run this segment on every rank (independent devices) concurrently.
+            crate::multi::run_ranks_parallel(w, |r| {
                 let mut sub = Bindings::new();
                 for &t in &seg.needed {
                     if let Some(bufs) = prep.boundary.get(&t) {
@@ -519,8 +544,8 @@ impl Backend for TensorParallelBackend {
                     }
                     // (unbound = a resized Internal scratch the rank allocates itself)
                 }
-                self.ranks[r].execute(seg.plans[r].as_ref(), &sub)?;
-            }
+                self.ranks[r].execute(seg.plans[r].as_ref(), &sub)
+            })?;
             // All-reduce the boundary partial across ranks (sum), so the next segment's residual Add
             // (or the caller reading a graph Output written by a trailing row-parallel Linear) sees
             // the full sum identically on every rank.
@@ -548,6 +573,37 @@ impl Backend for TensorParallelBackend {
             }
         }
         Ok(())
+    }
+
+    fn max_decode_chain(&self) -> usize {
+        // Multi-GPU synchronizes across ranks between segments on every token, so decode steps do
+        // not chain into a single cross-token submission.
+        1
+    }
+
+    fn decode_replay_ready(&self, plan: &dyn Plan, bindings: &Bindings) -> bool {
+        let Some(tp) = plan.as_any().downcast_ref::<TpPlan>() else {
+            return false;
+        };
+        if tp.graph.no_decode_replay {
+            return false;
+        }
+        let mut guard = tp.prepared.lock().expect("tp plan poisoned");
+        if guard.is_none() {
+            match self.prepare(&tp.graph, bindings) {
+                Ok(prep) => *guard = Some(prep),
+                Err(_) => return false,
+            }
+        }
+        let prep = guard.as_ref().expect("prepared just set");
+        let empty = Bindings::new();
+        prep.segments.iter().any(|s| s.pos_dep)
+            && prep.segments.iter().filter(|s| s.pos_dep).all(|s| {
+                s.plans
+                    .iter()
+                    .enumerate()
+                    .all(|(r, p)| self.ranks[r].decode_replay_ready(p.as_ref(), &empty))
+            })
     }
 
     fn sync(&self) -> Result<()> {

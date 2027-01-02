@@ -36,9 +36,9 @@ fn float_weights_skip_native_tiers() {
 }
 
 /// The 8x8x16 `_cm8` cooperative-matrix tier (Intel Arc/Xe2 XMX) covers all 21 supported formats
-/// with paired plain + `_res` SPIR-V modules, and `cm8_gemm_ok` gates on 8x8x16 capability,
-/// resident weight buffer, `route_caps`, shape divisibility (`in_f % 64`, `out_f % 128`), and
-/// supported dtype without needing an Xe2 GPU.
+/// with paired plain + `_res` SPIR-V modules, and `cm8_gemm_ok` gates on `gemm.cm8`, 8x8x16
+/// capability, resident weight buffer, `route_caps`, shape divisibility (`in_f % 64`,
+/// `out_f % 128`), and supported dtype without needing an Xe2 GPU.
 #[test]
 fn cm8_gemm_ok_routes_all_supported_formats_and_gates_caps_and_shape() {
     use infr_core::DType::*;
@@ -80,6 +80,14 @@ fn cm8_gemm_ok_routes_all_supported_formats_and_gates_caps_and_shape() {
         ..Capabilities::default()
     };
     let caps_none = Capabilities::default();
+    let on = crate::tuning::Tuning {
+        gemm_cm8: true,
+        ..Default::default()
+    };
+    let off = crate::tuning::Tuning {
+        gemm_cm8: false,
+        ..Default::default()
+    };
 
     for (dt, expected_stem) in supported {
         let (name, spv) = crate::kernels::native_gemm_warp_cm8_build_spv(dt)
@@ -95,28 +103,43 @@ fn cm8_gemm_ok_routes_all_supported_formats_and_gates_caps_and_shape() {
         let route_on = gemm_route_caps(&caps_cm8, dt, true, true, true);
         assert!(route_on.is_none(), "{dt:?}");
         assert!(
-            cm8_gemm_ok(&caps_cm8, &route_on, dt, true, true, 256, 256),
+            cm8_gemm_ok(&caps_cm8, &on, &route_on, dt, true, true, 256, 256),
             "{dt:?} should route to _cm8 on 8x8x16 caps"
         );
+        // The tile alone, which another parameter may have asked for, is not enough.
+        assert!(!cm8_gemm_ok(
+            &caps_cm8, &off, &None, dt, true, true, 256, 256
+        ));
         // Rejects 16x16x16, non-coopmat, streamed weight, gemm_ok=false, and unaligned shapes.
-        assert!(!cm8_gemm_ok(&caps_cm16, &None, dt, true, true, 256, 256));
-        assert!(!cm8_gemm_ok(&caps_none, &None, dt, true, true, 256, 256));
-        assert!(!cm8_gemm_ok(&caps_cm8, &None, dt, true, false, 256, 256));
-        assert!(!cm8_gemm_ok(&caps_cm8, &None, dt, false, true, 256, 256));
-        assert!(!cm8_gemm_ok(&caps_cm8, &None, dt, true, true, 96, 256));
-        assert!(!cm8_gemm_ok(&caps_cm8, &None, dt, true, true, 256, 192));
+        assert!(!cm8_gemm_ok(
+            &caps_cm16, &on, &None, dt, true, true, 256, 256
+        ));
+        assert!(!cm8_gemm_ok(
+            &caps_none, &on, &None, dt, true, true, 256, 256
+        ));
+        assert!(!cm8_gemm_ok(
+            &caps_cm8, &on, &None, dt, true, false, 256, 256
+        ));
+        assert!(!cm8_gemm_ok(
+            &caps_cm8, &on, &None, dt, false, true, 256, 256
+        ));
+        assert!(!cm8_gemm_ok(&caps_cm8, &on, &None, dt, true, true, 96, 256));
+        assert!(!cm8_gemm_ok(
+            &caps_cm8, &on, &None, dt, true, true, 256, 192
+        ));
 
         // Respects gemm.float_coopmat / gemm.quant_coopmat / coopmat=false via route_caps.
         let is_float = matches!(dt, F16 | Bf16);
         let route_off = gemm_route_caps(&caps_cm8, dt, !is_float, is_float, true);
         assert!(route_off.is_some(), "{dt:?}");
         assert!(
-            !cm8_gemm_ok(&caps_cm8, &route_off, dt, true, true, 256, 256),
+            !cm8_gemm_ok(&caps_cm8, &on, &route_off, dt, true, true, 256, 256),
             "{dt:?} must respect route_caps disable"
         );
         let route_no_coopmat = gemm_route_caps(&caps_cm8, dt, true, true, false);
         assert!(!cm8_gemm_ok(
             &caps_cm8,
+            &on,
             &route_no_coopmat,
             dt,
             true,
@@ -136,7 +159,7 @@ fn cm8_gemm_ok_routes_all_supported_formats_and_gates_caps_and_shape() {
             "{dt:?} should not have a _cm8_res build"
         );
         assert!(
-            !cm8_gemm_ok(&caps_cm8, &None, dt, true, true, 256, 256),
+            !cm8_gemm_ok(&caps_cm8, &on, &None, dt, true, true, 256, 256),
             "{dt:?} should not route to _cm8"
         );
     }
@@ -252,7 +275,7 @@ fn dp4a_kq_ok_gates_dtype_shape_and_rows() {
 fn mmq_wide_ok_gates_tile_min_m_dtype_shape_and_shared() {
     use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
     use infr_core::DType::{
-        Iq4Nl, Iq4Xs, Mxfp4, Pq2_0, Q2_0, Q4_0, Q4K, Q5_0, Q5_1, Q5K, Q6K, Q8_0,
+        Iq4Nl, Iq4Xs, Mxfp4, Pq2_0, Q2_0, Q2K, Q4_0, Q4K, Q5_0, Q5_1, Q5K, Q6K, Q8_0,
     };
     const SH32K: usize = 32 * 1024;
 
@@ -261,7 +284,7 @@ fn mmq_wide_ok_gates_tile_min_m_dtype_shape_and_shared() {
 
     let t64 = fixture_tuning_env("unknown", &[("INFR_TUNE", "gemm.mmq_wide=128x64")]);
     for dt in [
-        Q4K, Q6K, Q5_0, Q5_1, Q8_0, Q4_0, Iq4Nl, Iq4Xs, Mxfp4, Q2_0, Pq2_0,
+        Q4K, Q5K, Q6K, Q5_0, Q5_1, Q8_0, Q4_0, Iq4Nl, Iq4Xs, Mxfp4, Q2_0, Pq2_0,
     ] {
         for lo in [false, true] {
             assert!(mmq_wide_ok(&t64, SH32K, dt, lo, 65, 256, 64, 0));
@@ -269,7 +292,7 @@ fn mmq_wide_ok_gates_tile_min_m_dtype_shape_and_shared() {
         }
     }
     // Unsupported dtype, zero or unaligned k/n/w_off, and insufficient shared memory.
-    assert!(!mmq_wide_ok(&t64, SH32K, Q5K, false, 128, 256, 128, 0));
+    assert!(!mmq_wide_ok(&t64, SH32K, Q2K, false, 128, 256, 128, 0));
     assert!(!mmq_wide_ok(&t64, SH32K, Q4K, false, 128, 0, 128, 0));
     assert!(!mmq_wide_ok(&t64, SH32K, Q4K, false, 128, 256, 0, 0));
     assert!(!mmq_wide_ok(&t64, SH32K, Q8_0, false, 128, 96, 128, 0));
@@ -298,6 +321,16 @@ fn mmq_wide_ok_gates_tile_min_m_dtype_shape_and_shared() {
     assert!(mmq_wide_ok(&t64, SH32K, Pq2_0, true, 128, 1152, 64, 256));
     assert!(!mmq_wide_ok(&t64, SH32K, Pq2_0, false, 128, 1152, 64, 64));
     assert!(!mmq_wide_ok(&t64, SH32K, Pq2_0, true, 128, 192, 64, 0));
+    // Q5_K: its 256-element superblock gives it Q4_K's 64-element k and 256-element weight-offset
+    // alignment, and its 128x64 builds the same shared-memory sizes.
+    assert!(mmq_wide_ok(&t64, SH32K, Q5K, false, 128, 256, 128, 0));
+    assert!(mmq_wide_ok(&t64, SH32K, Q5K, true, 128, 256, 64, 256));
+    assert!(!mmq_wide_ok(&t64, SH32K, Q5K, false, 128, 256, 64, 128));
+    assert!(!mmq_wide_ok(&t64, SH32K, Q5K, false, 128, 512, 64, 192));
+    assert!(!mmq_wide_ok(&t64, SH32K, Q5K, false, 128, 96, 64, 0));
+    // Plain 128x64 (15,360 B) fits 16 KB, its split two-code build (24,576 B) does not.
+    assert!(mmq_wide_ok(&t64, 16 * 1024, Q5K, false, 128, 256, 128, 0));
+    assert!(!mmq_wide_ok(&t64, 16 * 1024, Q5K, true, 128, 256, 128, 0));
 
     let t128 = fixture_tuning_env(
         "unknown",
@@ -309,6 +342,64 @@ fn mmq_wide_ok_gates_tile_min_m_dtype_shape_and_shared() {
     // Tight shared-memory cap allows plain 128x128 (20,480 B) but rejects lo (29,696 B).
     assert!(mmq_wide_ok(&t128, 24 * 1024, Q4K, false, 128, 256, 128, 0));
     assert!(!mmq_wide_ok(&t128, 24 * 1024, Q4K, true, 128, 256, 128, 0));
+    assert!(mmq_wide_ok(&t128, SH32K, Q5K, true, 128, 256, 128, 256));
+    assert!(!mmq_wide_ok(&t128, 24 * 1024, Q5K, true, 128, 256, 128, 0));
+    // The joint two-code build (`gemm.mmq_lo_joint`) stages half as much, so it fits where the
+    // split one (24,576 B) does not; one code is not affected, and a format without a joint build
+    // is held to its split one (22,016 B).
+    const SH12K: usize = 12 * 1024;
+    let joint = fixture_tuning_env(
+        "unknown",
+        &[("INFR_TUNE", "gemm.mmq_wide=128x64,gemm.mmq_lo_joint=true")],
+    );
+    assert!(!mmq_wide_ok(&t64, SH12K, Q4K, true, 128, 256, 128, 0));
+    assert!(mmq_wide_ok(&joint, SH12K, Q4K, true, 128, 256, 128, 0));
+    assert!(!mmq_wide_ok(&joint, SH12K, Q4K, false, 128, 256, 128, 0));
+    assert!(!mmq_wide_ok(&t64, SH12K, Q5K, true, 128, 256, 128, 0));
+    assert!(mmq_wide_ok(&joint, SH12K, Q5K, true, 128, 256, 128, 0));
+    assert!(!mmq_wide_ok(&joint, SH12K, Q5K, false, 128, 256, 128, 0));
+    assert!(!mmq_wide_ok(&joint, SH12K, Q2_0, true, 128, 256, 128, 0));
+    assert!(mmq_wide_ok(&joint, SH32K, Q2_0, true, 128, 256, 128, 0));
+}
+
+/// `gemm.mmq_lo_joint` picks the joint form only where a joint build exists: every format
+/// with a 64x64 `_lo` build resolves to a build, Q4_0 and IQ4_XS fall back to Split, and the
+/// other formats (with no `_lo` build) stay on Split.
+#[test]
+fn lo_form_picks_joint_only_where_a_joint_build_exists() {
+    use crate::kernels::{LoForm, native_gemm_mmq_lo_spv};
+    use crate::tuning::tests::fixture_tuning_env;
+    use infr_core::DType::{Iq4Xs, Q4_0, Q4_1, Q4K, Q5_0, Q5_1, Q5K, Q6K, Q8_0};
+    let joint = fixture_tuning_env("unknown", &[("INFR_TUNE", "gemm.mmq_lo_joint=true")]);
+    for dt in [Q4K, Q6K, Q5_0, Q5_1, Q8_0, Q4_1, Q5K] {
+        assert_eq!(lo_form(&joint, dt), LoForm::Joint, "{dt:?}");
+        assert!(
+            native_gemm_mmq_lo_spv(dt, LoForm::Joint).is_some(),
+            "{dt:?}"
+        );
+    }
+    for dt in [Q4_0, Iq4Xs] {
+        assert_eq!(lo_form(&joint, dt), LoForm::Split, "{dt:?}");
+        assert!(
+            native_gemm_mmq_lo_spv(dt, LoForm::Split).is_some(),
+            "{dt:?}: two-code build"
+        );
+    }
+    for dt in crate::tuning::MMQ_DTYPES.iter().map(|&(_, dt)| dt) {
+        let form = lo_form(&joint, dt);
+        if native_gemm_mmq_lo_spv(dt, LoForm::Split).is_some() {
+            assert!(
+                native_gemm_mmq_lo_spv(dt, form).is_some(),
+                "{dt:?}: lo_form chose {form:?} without a build"
+            );
+        } else {
+            assert_eq!(form, LoForm::Split, "{dt:?}: no build to choose");
+        }
+    }
+    let split = fixture_tuning_env("unknown", &[]);
+    for dt in crate::tuning::MMQ_DTYPES.iter().map(|&(_, dt)| dt) {
+        assert_eq!(lo_form(&split, dt), LoForm::Split, "{dt:?}");
+    }
 }
 
 /// [`split_k_window`] for `cu` compute units at the defaults, with the CU scaling on (`true`,
@@ -326,12 +417,27 @@ fn window(cu: u32, scale: bool) -> usize {
 fn split_k_plan_scales_with_compute_units() {
     // (m, in_f, out_f) → splits on 96 CUs: Qwen3-30B-A3B attn_output, SmolLM3 ffn_down,
     // ERNIE-4.5 shared-expert up (192 wgs), and a filled 384-wg grid.
-    assert_eq!(split_k_plan(512, 4096, 2048, window(96, true), 1024, 8), 8);
-    assert_eq!(split_k_plan(512, 11008, 2048, window(96, true), 1024, 8), 8);
-    assert_eq!(split_k_plan(512, 2560, 3072, window(96, true), 1024, 8), 4);
-    assert_eq!(split_k_plan(512, 2048, 6144, window(96, true), 1024, 8), 1);
+    assert_eq!(
+        split_k_plan(512, 4096, 2048, window(96, true), 1024, 8, 0),
+        8
+    );
+    assert_eq!(
+        split_k_plan(512, 11008, 2048, window(96, true), 1024, 8, 0),
+        8
+    );
+    assert_eq!(
+        split_k_plan(512, 2560, 3072, window(96, true), 1024, 8, 0),
+        4
+    );
+    assert_eq!(
+        split_k_plan(512, 2048, 6144, window(96, true), 1024, 8, 0),
+        1
+    );
     // The fixed window leaves the 128-wg shape whole.
-    assert_eq!(split_k_plan(512, 4096, 2048, window(0, true), 1024, 8), 1);
+    assert_eq!(
+        split_k_plan(512, 4096, 2048, window(0, true), 1024, 8, 0),
+        1
+    );
     // `split_k.min_k` and `split_k.max_splits` overrides change the floor and cap cleanly.
     let tuned_min_k = crate::tuning::tests::fixture_tuning_env(
         "rx7900xtx-amdwin",
@@ -355,8 +461,8 @@ fn split_k_plan_small_or_unknown_cu_is_the_fixed_window() {
         for &m in &[1usize, 16, 64, 256, 512, 1024] {
             for &(in_f, out_f) in &[(4096usize, 2048usize), (2048, 512), (262144, 2816)] {
                 assert_eq!(
-                    split_k_plan(m, in_f, out_f, window(cu, true), 1024, 8),
-                    split_k_plan(m, in_f, out_f, window(0, true), 1024, 8),
+                    split_k_plan(m, in_f, out_f, window(cu, true), 1024, 8, 0),
+                    split_k_plan(m, in_f, out_f, window(0, true), 1024, 8, 0),
                     "cu={cu} m={m} in_f={in_f} out_f={out_f}"
                 );
             }
@@ -364,7 +470,10 @@ fn split_k_plan_small_or_unknown_cu_is_the_fixed_window() {
     }
     // The DiffusionGemma soft-embedding shape (m=256, k=262144, n=2816 → 88 wgs) keeps its
     // split on 2 CUs — a narrower window would drop it to the slow `matmul_proj` tile.
-    assert_eq!(split_k_plan(256, 262144, 2816, window(2, true), 1024, 8), 2);
+    assert_eq!(
+        split_k_plan(256, 262144, 2816, window(2, true), 1024, 8, 0),
+        2
+    );
 }
 
 /// Only the measured driver gets the scaled window: with `split_k.scale_by_cu` off (every
@@ -375,7 +484,7 @@ fn split_k_scaling_is_limited_to_the_measured_driver() {
     assert_eq!(window(96, true), 384);
     assert_eq!(window(96, false), 128);
     assert_eq!(
-        split_k_plan(512, 4096, 2048, window(96, false), 1024, 8),
+        split_k_plan(512, 4096, 2048, window(96, false), 1024, 8, 0),
         1,
         "an unmeasured driver must keep the fixed window"
     );
@@ -390,6 +499,97 @@ fn split_k_scaling_is_limited_to_the_measured_driver() {
         let t = crate::tuning::tests::fixture_tuning(fixture);
         assert_eq!(t.split_k_scale_by_cu, scaled, "{fixture}");
     }
+}
+
+/// The DiffusionGemma SC soft-embedding GEMM (`m = 256`, `in_f = 262144`, `out_f = 2816`, the
+/// `lin_vocab_in` profile label) on the RADV RDNA3 fixture: `gemm.float_coopmat` is off there
+/// (`radv-rdna3-float-coopmat-off`), so the Linear takes the non-coopmat wide float FMA tile
+/// (`native_gemm_fma_wide_f16_t64`, f32 activations) instead of the coopmat split-K warptile
+/// `split_k_plan` would pick. That is the measured route: the coopmat warptile took ~36 ms/step
+/// at 2 splits against the FMA tile's ~20 ms, and the FMA tile's own slice count is flat (1, 2,
+/// 4 and 8 slices each ~20 ms), so the window stays at 2 splits and the FMA plan at BN=64 with
+/// `gemm_kq_fma.split_k_per_cu` slices.
+#[test]
+fn diffusion_gemma_sc_embt_routes_to_the_fma_wide_tile_on_radv() {
+    use infr_core::DType::F16;
+    use infr_core::backend::{COOPMAT_TILE_16, Capabilities};
+
+    let t = crate::tuning::tests::fixture_tuning("rx7900xtx-radv");
+    // The fixture's own facts (tuning/fixtures.toml: 96 CUs, 64 KB shared memory, 16x16x16 f16
+    // coopmat) and its resolved fill knobs.
+    let facts = crate::tuning::tests::fixture("rx7900xtx-radv");
+    let (cu, shared) = (facts.compute_units as usize, facts.max_shared_memory);
+    let max_x = crate::recorder::Recorder::MAX_GROUP_COUNT_X;
+    assert_eq!((cu, shared), (96, 64 * 1024));
+    assert_eq!(t.gemm_kq_fma_split_k_per_cu, 8);
+    assert_eq!(t.gemm_kq_fma_wide_fill_per_cu, 1);
+    assert_eq!(
+        split_k_plan_for(&t, facts.compute_units, 256, 262144, 2816),
+        2
+    );
+    assert!(
+        !t.gemm_float_coopmat,
+        "the RADV RDNA3 row routes float Linears to the non-coopmat FMA tile"
+    );
+    assert_eq!(
+        fma_wide_plan(
+            256,
+            262144,
+            2816,
+            cu,
+            shared,
+            max_x,
+            KqFmaFill::fma_wide(&t)
+        ),
+        Some((64, 8)),
+        "the unmodified RADV fixture takes the FMA-wide tile at BN=64 with 8 slices"
+    );
+    let caps = Capabilities {
+        compute_units: facts.compute_units,
+        max_shared_memory_bytes: shared,
+        coopmat_f16: facts.matrix_units.then_some(COOPMAT_TILE_16),
+        i8_dot: facts.dot_accelerated,
+        ..Capabilities::default()
+    };
+    assert!(caps.f16_coopmat());
+    let route_caps = gemm_route_caps(&caps, F16, t.gemm_float_coopmat, t.gemm_quant_coopmat, true)
+        .expect("gemm.float_coopmat is off on this fixture");
+    let vk = infr_core::config::VulkanCfg::default();
+    let tier = NcTier {
+        caps: &route_caps,
+        vk: &vk,
+        tuning: &t,
+        max_x,
+        demote_int8_mrow: false,
+    };
+    assert_eq!(
+        nc_gemm_choice(tier, &Graph::new(), F16, true, 256, 262144, 2816, 0),
+        Some(NcGemm::FmaWide { bn: 64, splits: 8 })
+    );
+
+    let plan = |per_cu: usize, wide_fill_per_cu: usize| {
+        let mut t = crate::tuning::tests::fixture_tuning("rx7900xtx-radv");
+        t.gemm_kq_fma_split_k_per_cu = per_cu;
+        t.gemm_kq_fma_wide_fill_per_cu = wide_fill_per_cu;
+        fma_wide_plan(
+            256,
+            262144,
+            2816,
+            cu,
+            shared,
+            max_x,
+            KqFmaFill::fma_wide(&t),
+        )
+    };
+    // The measured slice sweep: per_cu 0, 1, 2, 4 and 8 give 1, 2, 4, 8 and 8 slices.
+    assert_eq!(plan(0, 1), Some((64, 1)));
+    assert_eq!(plan(1, 1), Some((64, 2)));
+    assert_eq!(plan(2, 1), Some((64, 4)));
+    assert_eq!(plan(4, 1), Some((64, 8)));
+    assert_eq!(plan(8, 1), Some((64, 8)));
+    // `wide_fill_per_cu = 0` takes the BN=128 tile (measured 11.5% faster on this shape, but it
+    // regresses small-m F16/F32 prefill on the same card, so the default stays 1).
+    assert_eq!(plan(8, 0), Some((128, 8)));
 }
 
 /// #6: the extracted `split_k_plan` must reproduce the copy-pasted narrow-grid/splits formula
@@ -409,13 +609,35 @@ fn split_k_plan_matches_inline_formula() {
         for &in_f in &[256usize, 512, 1024, 2048, 4096, 6144, 262144] {
             for &out_f in &[128usize, 256, 512, 1024, 1152, 2048, 2816, 4096, 6144, 8192] {
                 assert_eq!(
-                    split_k_plan(m, in_f, out_f, window(0, true), 1024, 8),
+                    split_k_plan(m, in_f, out_f, window(0, true), 1024, 8, 0),
                     inline(m, in_f, out_f),
                     "split_k_plan mismatch at m={m} in_f={in_f} out_f={out_f}"
                 );
             }
         }
     }
+}
+
+/// `split_k.min_k_per_split` gates a half-filled grid (above half the window) on the per-split
+/// depth `k / splits`; a grid at or below half the window keeps its split regardless (filling
+/// the device wins) and `0` accepts every split.
+#[test]
+fn split_k_depth_gate_refuses_half_filled_grids_only() {
+    // 88-wg grids (m=256, n=2816) split 2 ways: k=2112 leaves 1056 per split (below 2048, so
+    // the direct tile), k=4096 leaves exactly 2048 and k=8192 keeps its 2-way split.
+    assert_eq!(split_k_plan(256, 2112, 2816, 128, 1024, 8, 2048), 1);
+    assert_eq!(split_k_plan(256, 4096, 2816, 128, 1024, 8, 2048), 2);
+    assert_eq!(split_k_plan(256, 8192, 2816, 128, 1024, 8, 2048), 2);
+    // A 64-wg grid is half the window: the 4-way split fills the device and is exempt even
+    // though each split is only 704 deep.
+    assert_eq!(split_k_plan(256, 2816, 2048, 128, 1024, 8, 2048), 4);
+    // The 66-wg gate band (m=128, n=4224) splits 4 ways: k=2816 leaves 704 per split and stops
+    // splitting, k=8192 leaves exactly 2048 and keeps its 4 splits.
+    assert_eq!(split_k_plan(128, 2816, 4224, 128, 1024, 8, 2048), 1);
+    assert_eq!(split_k_plan(128, 8192, 4224, 128, 1024, 8, 2048), 4);
+    // `min_k_per_split = 0` accepts every split; `max_splits = 1` still disables split-K.
+    assert_eq!(split_k_plan(256, 2112, 2816, 128, 1024, 8, 0), 2);
+    assert_eq!(split_k_plan(256, 2112, 2816, 128, 1024, 1, 2048), 1);
 }
 
 /// The fp32 K-quant tile's split-K plan fills the device at a small grid, and backs off to a
@@ -699,4 +921,67 @@ fn native_gemv_bf16_params_pin_full_subgroups_at_every_width() {
             })
         );
     }
+}
+
+/// The fused self-conditioning softmax GEMM (`Op::SoftmaxLinear`,
+/// `Backend::sc_softmax_linear`): on the RADV RDNA3 fixture the DiffusionGemma SC shape
+/// (`m = 256`, `vocab = 262144`, `ne = 2816`, the f16 `sc_embT` weight) takes the wide float FMA
+/// tile the `sc_embT` projection routes to, at BN=64 with 8 k slices — the tile the fused
+/// `-DSC_SOFT` build exists for. A shape whose `ne` or `vocab` breaks the tile's alignment, a
+/// small-row f16 GEMV shape, and a device with the 16x16x16 coopmat tier on (no fused build) answer
+/// none. An 8x8x16 device keeps the fused build until `gemm.float_cm8` takes the projection.
+#[test]
+fn the_fused_softmax_gemm_plans_the_sc_embt_tile_on_radv() {
+    use infr_core::backend::{COOPMAT_TILE_8, COOPMAT_TILE_16, Capabilities};
+
+    let t = crate::tuning::tests::fixture_tuning("rx7900xtx-radv");
+    let facts = crate::tuning::tests::fixture("rx7900xtx-radv");
+    let (cu, shared) = (facts.compute_units as usize, facts.max_shared_memory);
+    let max_x = crate::recorder::Recorder::MAX_GROUP_COUNT_X;
+    let caps = Capabilities {
+        compute_units: facts.compute_units,
+        max_shared_memory_bytes: shared,
+        coopmat_f16: facts.matrix_units.then_some(COOPMAT_TILE_16),
+        i8_dot: facts.dot_accelerated,
+        ..Capabilities::default()
+    };
+    let vk = infr_core::config::VulkanCfg::default();
+    let plan = |caps: &Capabilities, t: &crate::tuning::Tuning, rows, vocab, ne| {
+        super::super::linear_route::sc_softmax_linear_plan(caps, &vk, t, max_x, rows, vocab, ne)
+    };
+    assert_eq!(
+        plan(&caps, &t, 256, 262144, 2816),
+        Some((64, 8)),
+        "the SC soft-embedding shape takes the FMA-wide tile at BN=64 with 8 slices"
+    );
+    assert_eq!(
+        plan(&caps, &t, 256, 262144, 2816),
+        fma_wide_plan(
+            256,
+            262144,
+            2816,
+            cu,
+            shared,
+            max_x,
+            KqFmaFill::fma_wide(&t)
+        ),
+        "the fused plan is the sc_embT projection's own"
+    );
+    // Shapes the wide tile cannot take: a ragged `ne`, a ragged `vocab`, a single row.
+    assert_eq!(plan(&caps, &t, 256, 262144, 2810), None);
+    assert_eq!(plan(&caps, &t, 256, 262100, 2816), None);
+    assert_eq!(plan(&caps, &t, 1, 262144, 2816), None);
+    // A device whose coopmat tier owns the shape (float coopmat on) has no fused build.
+    let mut coopmat_on = t.clone();
+    coopmat_on.gemm_float_coopmat = true;
+    assert_eq!(plan(&caps, &coopmat_on, 256, 262144, 2816), None);
+    // An 8x8x16 device keeps the fused build, unless `gemm.float_cm8` takes the projection.
+    let tile_8 = Capabilities {
+        coopmat_f16: Some(COOPMAT_TILE_8),
+        ..caps
+    };
+    assert_eq!(plan(&tile_8, &coopmat_on, 256, 262144, 2816), Some((64, 8)));
+    let mut float_cm8 = coopmat_on.clone();
+    float_cm8.gemm_float_cm8 = true;
+    assert_eq!(plan(&tile_8, &float_cm8, 256, 262144, 2816), None);
 }

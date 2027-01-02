@@ -38,11 +38,7 @@ pub fn kv_spill_reserve_terms(
     streamed: bool,
     post_kv_reserve: u64,
 ) -> KvSpillReserve {
-    let layer_major = if streamed {
-        stream_layer_major_bytes(cfg, ec, ctx, ubatch)
-    } else {
-        forced_layer_major_bytes(cfg, ec, ctx, ubatch)
-    };
+    let layer_major = session_layer_major_bytes(cfg, ec, ctx, ubatch, streamed);
     let (k_fmt, v_fmt) = kv_fit_fmts(cfg, ec);
     let ring = kv_ring_for(cfg, ec, k_fmt, v_fmt);
     KvSpillReserve {
@@ -184,6 +180,7 @@ pub fn refuse_spill_short_of_reserve(
 /// The device room a load that holds `held_weights` and `held_staging` leaves `n_slots` caches and
 /// the run, on a device with `alloc_room` allocatable: the figure the pre-load spill checks read,
 /// the split ([`spill_split_held`]) and the reserve refusal alike.
+#[cfg(any(test, vulkan_backend))]
 pub fn spill_room_held(
     cfg: &Config,
     alloc_room: u64,
@@ -208,6 +205,7 @@ pub fn spill_room_held(
     clippy::too_many_arguments,
     reason = "each argument is an independent term of the memory budget"
 )]
+#[cfg(any(test, vulkan_backend))]
 pub fn spill_split_held(
     cfg: &Config,
     ec: &EngineConfig,
@@ -245,6 +243,7 @@ pub fn spill_split_held(
 /// the headroom the repo's host arenas leave ([`infr_core::hostmem::spare_bytes`]), after
 /// `committed`: what the run already holds there that the probe does not see, the weight-streaming
 /// host tier ([`host_tier_bytes`]).
+#[cfg(any(test, vulkan_backend))]
 pub fn refuse_unhostable_kv(
     ctx: usize,
     split: KvSplit,
@@ -329,6 +328,7 @@ pub fn refuse_unpriced_kv(
 /// ([`refuse_unhostable_kv`]). Nothing to check on a backend that does not spill or cannot report
 /// a room. The diagnostic cap is counted from the first fork, where the allocation counts what
 /// `slot` already placed against it too, so under the cap this prices the forks' host part low.
+#[cfg(vulkan_backend)]
 pub fn refuse_unhostable_forks(
     be: &dyn Backend,
     cfg: &Config,
@@ -354,6 +354,7 @@ pub fn refuse_unhostable_forks(
 }
 
 /// What a fork copies of the slot it forks from: the shape of one KV cache.
+#[cfg(vulkan_backend)]
 #[derive(Clone, Copy)]
 pub(super) struct ForkSource {
     pub(super) ctx: usize,
@@ -369,6 +370,7 @@ pub(super) struct ForkSource {
 /// neither. `host_free` is called once, after the checks that return early and after the backend
 /// gave back what it holds, where the function read it before the split: a release frees
 /// host-visible blocks too, so a reading taken earlier would miss them.
+#[cfg(vulkan_backend)]
 pub(super) fn refuse_unhostable_forks_with_host(
     be: &dyn Backend,
     cfg: &Config,
@@ -435,16 +437,15 @@ pub struct LiveCtx {
 /// after it has ended the weight-load scope, so the upload staging ring is freed and not counted.
 ///
 /// **Why this exists at all.** Every pre-load estimate of "will this fit?" has to model the weight
-/// bytes. The fit before the load prices the arena's block rounding as a lower bound
-/// ([`weight_arena_floor`]), a proportional allowance for first-fit tails and driver memory
-/// ([`with_preload_weight_overhead`]), and the upload staging past the reserve
-/// ([`staging_past_reserve`]), but the true tails and driver memory vary by model and driver (the
-/// arena's tails alone were measured at **+2.20%** of the footprint on gemma-4-31B UD-Q5_K_XL
-/// (481 MiB), +2.43% on gemma-3-12b and +1.16% on Qwen3-14B Q4_K_M). At THIS point none of that
-/// has to be modelled: the weights, the tails and the driver's memory so far are all allocated,
-/// and the staging freed, so the live budget query prices them exactly. What remains predicted is
-/// the activation reserve ([`dense_act_reserve_with_kv`]) and the device's post-KV reserve
-/// (`DeviceMemory::post_kv_reserve`).
+/// bytes. The fit before the load prices the arena's first-fit commitment (`weight_arena_price`,
+/// floored at the arena floor plus its proportional allowance for tails and driver memory) and the
+/// upload staging past the reserve ([`staging_past_reserve`]), but the true tails and driver
+/// memory vary by model and driver (the arena's tails alone were measured at **+2.20%** of the
+/// footprint on gemma-4-31B UD-Q5_K_XL (481 MiB), +2.43% on gemma-3-12b and +1.16% on Qwen3-14B
+/// Q4_K_M). At THIS point none of that has to be modelled: the weights, the tails and the driver's
+/// memory so far are all allocated, and the staging freed, so the live budget query prices them
+/// exactly. What remains predicted is the activation reserve ([`dense_act_reserve_with_kv`]) and
+/// the device's post-KV reserve (`DeviceMemory::post_kv_reserve`).
 ///
 /// **Only ever shrinks**, only a context the SESSION chose, and never below the minimum
 /// ([`post_load_ctx`] has the rule): a window that would fall below it is spilled at the minimum
@@ -519,8 +520,9 @@ pub(super) fn reclamp_ctx_with_host(
     // served whole; a spilled one is held to the spill reserve below.
     let spill = memory.kv_spill_armed();
     let streamed = be.dense_paged();
-    let at =
-        |ub: usize, k: DType, v: DType| kv_fit_ctx_in_budget(cfg, ec, budget, &[ub], align, k, v);
+    let at = |ub: usize, k: DType, v: DType| {
+        kv_fit_ctx_in_budget_for(cfg, ec, budget, &[ub], align, k, v, streamed)
+    };
     // The tallest rung that serves the whole window, else the rung that serves the most of it:
     // `(chunk, fit)` for one format pair, or `None` for a pure recurrent-state arch, which has no
     // per-token KV to size.
@@ -570,7 +572,7 @@ pub(super) fn reclamp_ctx_with_host(
                 .saturating_add(dense_act_reserve_with_kv(
                     cfg, want_ctx, ub, ring, k_fmt, v_fmt,
                 ))
-                .saturating_add(forced_layer_major_bytes(cfg, ec, want_ctx, ub))
+                .saturating_add(session_layer_major_bytes(cfg, ec, want_ctx, ub, streamed))
         };
         let (chunk, fits_budget) = match cands.iter().copied().find(|&ub| need_at(ub) <= budget) {
             Some(ub) => (ub, true),
@@ -600,7 +602,7 @@ pub(super) fn reclamp_ctx_with_host(
         room_bytes = room,
         post_kv_reserve_bytes = post_kv_reserve,
         act_reserve_bytes = dense_act_reserve_with_kv(cfg, fit, ubatch, ring, k_fmt, v_fmt)
-            + forced_layer_major_bytes(cfg, ec, fit, ubatch),
+            + session_layer_major_bytes(cfg, ec, fit, ubatch, streamed),
         kv_bytes = kv_bytes_estimate_fmt(cfg, fit, ring, ubatch, align, k_fmt, v_fmt),
         ubatch,
         want_ctx,
@@ -638,7 +640,7 @@ pub(super) fn reclamp_ctx_with_host(
                 )),
                 gib(
                     dense_act_reserve_with_kv(cfg, ctx, ubatch, ring, k_fmt, v_fmt)
-                        + forced_layer_major_bytes(cfg, ec, ctx, ubatch)
+                        + session_layer_major_bytes(cfg, ec, ctx, ubatch, streamed)
                 ),
                 gib(post_kv_reserve),
             );
@@ -718,7 +720,8 @@ pub(super) fn reclamp_ctx_with_host(
         CtxRung::Refuse => {
             let floor = want_ctx.min(MIN_SESSION_CTX);
             let kv = kv_bytes_estimate_fmt(cfg, floor, ring, ubatch, align, k_fmt, v_fmt);
-            let act = dense_act_reserve_with_kv(cfg, floor, ubatch, ring, k_fmt, v_fmt);
+            let act = dense_act_reserve_with_kv(cfg, floor, ubatch, ring, k_fmt, v_fmt)
+                .saturating_add(session_layer_major_bytes(cfg, ec, floor, ubatch, streamed));
             let need = kv + act + post_kv_reserve;
             Err(anyhow!(
                 "this model does not fit the device's free memory: after its weights are resident \
@@ -764,6 +767,7 @@ pub enum CtxRung {
 /// refuses (`resident_spill_refused`). A window served and a spill that passes both checks are
 /// kept: decode re-reads every streamed weight on each token, where a spill costs PCIe in
 /// proportion to depth.
+#[cfg(vulkan_backend)]
 pub fn retake_needed(resident: CtxRung, resident_spill_refused: bool) -> bool {
     match resident {
         CtxRung::Serve(_) => false,
@@ -776,6 +780,7 @@ pub fn retake_needed(resident: CtxRung, resident_spill_refused: bool) -> bool {
 /// spill that passes the room and host checks at that footprint (`retaken_spill_refused` is false),
 /// the binder's "weights streamed, KV spilled" tier. A refusal, or a spill refused at the lighter
 /// footprint too, is not.
+#[cfg(vulkan_backend)]
 pub fn adopt_retake(retaken: CtxRung, retaken_spill_refused: bool) -> bool {
     match retaken {
         CtxRung::Serve(_) => true,

@@ -145,25 +145,26 @@ impl VulkanBackend {
         // open a fresh `BDA_BLOCK_MIN` block for EACH tiny tensor that follows a big one — ~64 MiB
         // stranded per norm gamma, GiBs across a model's layers (caught live: Qwen3-30B-A3B
         // tripped the VRAM guard flag-on while fitting comfortably flag-off).
-        for b in arena.blocks.iter_mut() {
-            let off = b.cursor.div_ceil(align) * align;
-            if off + want <= b.size {
-                b.cursor = off + want;
-                return Ok(VkBuffer {
-                    shared: Arc::clone(&self.shared),
-                    buffer: b.handle.buf.buffer,
-                    backing: Backing::BdaSub(Arc::clone(&b.handle)),
-                    size,
-                    mem_size: 0,
-                    location: Location::GpuOnly,
-                    sub_offset: off as usize,
-                    // `device_addr()` derives a `BdaSub`'s address from the block's `base_addr` +
-                    // `sub_offset` — no own address needed here.
-                    own_addr: None,
-                    act_bytes: 0,
-                    non_coherent: None,
-                });
-            }
+        let fit =
+            crate::staging::arena_fit(arena.blocks.iter().map(|b| (b.size, b.cursor)), want, align);
+        if let Some((i, off)) = fit {
+            let b = &mut arena.blocks[i];
+            b.cursor = off + want;
+            return Ok(VkBuffer {
+                shared: Arc::clone(&self.shared),
+                buffer: b.handle.buf.buffer,
+                backing: Backing::BdaSub(Arc::clone(&b.handle)),
+                size,
+                mem_size: 0,
+                location: Location::GpuOnly,
+                sub_offset: off as usize,
+                // `device_addr()` derives a `BdaSub`'s address from the block's `base_addr` +
+                // `sub_offset` — no own address needed here.
+                own_addr: None,
+                act_bytes: 0,
+                non_coherent: None,
+                pace: crate::pacing::PaceCell::default(),
+            });
         }
 
         // The current block (if any) has no room: open a fresh dedicated block sized to the
@@ -213,6 +214,7 @@ impl VulkanBackend {
             own_addr: None,
             act_bytes: 0,
             non_coherent: None,
+            pace: crate::pacing::PaceCell::default(),
         })
     }
 

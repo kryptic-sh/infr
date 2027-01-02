@@ -3,7 +3,7 @@
 //! optional QKV biases (`dots1`), leading dense SiLU blocks + routed MoE (`exp_probs_b.bias`,
 //! multi-function gating, `expert_weights_norm`, `expert_weights_scale`) summed with an ungated
 //! shared SwiGLU expert, skipped trailing NextN blocks (`bailingmoe2`), chunked prefill
-//! bit-identity, and explicit refusals on non-CPU backends.
+//! bit-identity, and refusal on expert parallelism.
 //!
 //! ```text
 //! cargo test -p infr-llama --test synthetic_bailingmoe2_dots1 --locked
@@ -616,7 +616,7 @@ fn read_oracle_fixture(rel_path: &str) -> (Vec<u32>, Vec<f32>) {
 }
 
 #[test]
-fn synthetic_bailingmoe2_and_dots1_parse_and_refuse_metal_and_ep() {
+fn synthetic_bailingmoe2_and_dots1_parse_and_allow_metal_and_refuse_ep() {
     let bm_tmp = TempGguf::write(
         "bailingmoe2-refuse",
         &bailingmoe2_model(BailingOpts::default()),
@@ -636,14 +636,17 @@ fn synthetic_bailingmoe2_and_dots1_parse_and_refuse_metal_and_ep() {
             "bailingmoe2 should allow {be}"
         );
     }
-    let ep_err = bm
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse bailingmoe2")
-        .to_string();
-    assert!(
-        ep_err.contains("bailingmoe2") && ep_err.contains("not yet implemented"),
-        "unexpected EP refusal: {ep_err}"
-    );
+    #[cfg(vulkan_backend)]
+    {
+        let ep_err = bm
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse bailingmoe2")
+            .to_string();
+        assert!(
+            ep_err.contains("bailingmoe2") && ep_err.contains("not yet implemented"),
+            "unexpected EP refusal: {ep_err}"
+        );
+    }
 
     let d1_tmp = TempGguf::write("dots1-refuse", &dots1_model(Dots1Opts::default()));
     let d1 = load_with_kv(&d1_tmp, ORACLE_KV).expect("dots1 loads");
@@ -658,17 +661,20 @@ fn synthetic_bailingmoe2_and_dots1_parse_and_refuse_metal_and_ep() {
             "dots1 should allow {be}"
         );
     }
-    let ep_d1_err = d1
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse dots1")
-        .to_string();
-    assert!(
-        ep_d1_err.contains("dots1") && ep_d1_err.contains("not yet implemented"),
-        "unexpected EP refusal: {ep_d1_err}"
-    );
+    #[cfg(vulkan_backend)]
+    {
+        let ep_d1_err = d1
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse dots1")
+            .to_string();
+        assert!(
+            ep_d1_err.contains("dots1") && ep_d1_err.contains("not yet implemented"),
+            "unexpected EP refusal: {ep_d1_err}"
+        );
+    }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_bailingmoe2_and_dots1_vulkan_matches_cpu() {
@@ -1071,7 +1077,7 @@ fn synthetic_bailingmoe2_and_dots1_ablations_move_logits() {
 
 #[test]
 fn synthetic_bailingmoe2_and_dots1_cpu_rows_give_the_same_bits_in_any_chunks() {
-    for (label, mut model) in [
+    for (label, model) in [
         (
             "synthetic bailingmoe2 sigmoid quantized",
             bailingmoe2_model(BailingOpts {
@@ -1108,11 +1114,6 @@ fn synthetic_bailingmoe2_and_dots1_cpu_rows_give_the_same_bits_in_any_chunks() {
             }),
         ),
     ] {
-        for (k, v) in &mut model.meta {
-            if k == "tokenizer.ggml.eos_token_id" {
-                *v = Meta::U32(VOCAB as u32);
-            }
-        }
         let tmp = TempGguf::write(label, &model);
         let load = |cfg| {
             infr_llama::SeamModel::load_with(tmp.path(), None, cfg).expect("synthetic model load")

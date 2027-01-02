@@ -63,7 +63,7 @@ impl SeamModel {
     /// [`text_diffusion_logits_cpu`](Self::text_diffusion_logits_cpu)'s Vulkan twin: runs a
     /// single bidirectional forward over `tokens` (`[tokens.len() * vocab]`) on the Vulkan
     /// backend for `dream`, `llada`, and `llada-moe` (including MoE).
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     pub fn text_diffusion_logits_vulkan(&self, tokens: &[u32]) -> Result<Vec<f32>> {
         self.verify_logits_vulkan(tokens)
     }
@@ -71,7 +71,7 @@ impl SeamModel {
     /// [`text_diffusion_logits_cpu`](Self::text_diffusion_logits_cpu)'s Metal twin: runs a
     /// single bidirectional forward over `tokens` (`[tokens.len() * vocab]`) on the Metal
     /// backend for `dream`, `llada`, and `llada-moe`.
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub fn text_diffusion_logits_metal(&self, tokens: &[u32]) -> Result<Vec<f32>> {
         crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "metal")?;
         let mtl = infr_metal::MetalBackend::new_with(self.ecfg.clone())
@@ -89,7 +89,7 @@ impl SeamModel {
 
     /// [`prefill_logits_cpu`](Self::prefill_logits_cpu)'s Vulkan twin, for the CPU/Vulkan
     /// cross-backend parity check.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     pub fn prefill_logits_vulkan(&self, tokens: &[u32]) -> Result<Vec<f32>> {
         crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "vulkan")?;
         let vk = infr_vulkan::VulkanBackend::new_with(self.ecfg.clone())
@@ -108,7 +108,7 @@ impl SeamModel {
     /// [`verify_logits_and_h_cpu`](Self::verify_logits_and_h_cpu)'s Vulkan twin, logits only:
     /// every position's next-token logits (`[tokens.len() * vocab]`) from one batched prefill
     /// forward. Dense non-MoE models only.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     pub fn verify_logits_vulkan(&self, tokens: &[u32]) -> Result<Vec<f32>> {
         crate::seam::runner::refuse_unimplemented_arch_on(&self.cfg, "vulkan")?;
         let vk = infr_vulkan::VulkanBackend::new_with(self.ecfg.clone())
@@ -135,7 +135,7 @@ impl SeamModel {
         first: u32,
         want_ctx: usize,
     ) -> Result<usize> {
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(vulkan_backend)]
         {
             let mut ec = (*self.ecfg).clone();
             edit(&mut ec);
@@ -149,10 +149,10 @@ impl SeamModel {
                 want_ctx,
             )
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(not(vulkan_backend))]
         {
             let _ = (edit, first, want_ctx);
-            Err(anyhow!("the Vulkan backend is not available on macOS"))
+            Err(anyhow!("the Vulkan backend is not available in this build"))
         }
     }
 
@@ -182,7 +182,40 @@ impl SeamModel {
         route: Option<&crate::seam::Routing>,
         next: impl FnMut(usize, &[f32]) -> u32,
     ) -> Result<crate::seam::ForcedLogits> {
-        self.forced_logits_with_denoise(on, edit, prompt, n_steps, head, route, &[], None, next)
+        self.forced_logits_with_residency(on, edit, prompt, n_steps, head, route, None, next)
+    }
+
+    /// [`forced_logits`](Self::forced_logits) reusing a resident backend from `residency` when
+    /// provided (`None` or [`crate::residency::ResidencyMode::Off`] builds a fresh backend per
+    /// run; [`crate::residency::ResidencyMode::Verify`] runs both and fails on any bit or kernel
+    /// mismatch).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a separate input of the run"
+    )]
+    pub fn forced_logits_with_residency(
+        &self,
+        on: crate::seam::ForcedOn,
+        edit: impl FnOnce(&mut crate::EngineConfig),
+        prompt: &[u32],
+        n_steps: usize,
+        head: crate::seam::PrefillHead,
+        route: Option<&crate::seam::Routing>,
+        residency: Option<&crate::residency::Residency>,
+        next: impl FnMut(usize, &[f32]) -> u32,
+    ) -> Result<crate::seam::ForcedLogits> {
+        self.forced_logits_with_denoise_and_residency(
+            on,
+            edit,
+            prompt,
+            n_steps,
+            head,
+            route,
+            &[],
+            None,
+            residency,
+            next,
+        )
     }
 
     /// [`forced_logits`](Self::forced_logits) followed by canvas `denoise` steps on the same
@@ -204,49 +237,118 @@ impl SeamModel {
         denoise_sc: Option<&[f32]>,
         next: impl FnMut(usize, &[f32]) -> u32,
     ) -> Result<crate::seam::ForcedLogits> {
+        self.forced_logits_with_denoise_and_residency(
+            on, edit, prompt, n_steps, head, route, denoise, denoise_sc, None, next,
+        )
+    }
+
+    /// [`forced_logits_with_denoise`](Self::forced_logits_with_denoise) with optional
+    /// [`crate::residency::Residency`] reuse and verification.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each argument is a separate input of the run"
+    )]
+    pub fn forced_logits_with_denoise_and_residency(
+        &self,
+        on: crate::seam::ForcedOn,
+        edit: impl FnOnce(&mut crate::EngineConfig),
+        prompt: &[u32],
+        n_steps: usize,
+        head: crate::seam::PrefillHead,
+        route: Option<&crate::seam::Routing>,
+        denoise: &[crate::seam::DenoiseStep],
+        denoise_sc: Option<&[f32]>,
+        residency: Option<&crate::residency::Residency>,
+        mut next: impl FnMut(usize, &[f32]) -> u32,
+    ) -> Result<crate::seam::ForcedLogits> {
         let mut ec = (*self.ecfg).clone();
         edit(&mut ec);
         let ec = std::sync::Arc::new(ec);
-        let (g, c, embd, ple) = (
-            &self.gguf,
-            &self.cfg,
-            self.embd(),
-            self.per_layer_embd.as_ref(),
-        );
-        match on {
-            crate::seam::ForcedOn::CpuReference | crate::seam::ForcedOn::Cpu => {
-                crate::seam::forced_run_cpu(
-                    on == crate::seam::ForcedOn::CpuReference,
-                    None,
-                    g,
-                    c,
-                    &ec,
-                    embd,
-                    ple,
-                    prompt,
-                    n_steps,
-                    head,
-                    route,
-                    denoise,
-                    denoise_sc,
-                    next,
-                )
+        let run_fresh = |next_fn: &mut dyn FnMut(usize, &[f32]) -> u32| {
+            let (g, c, embd, ple) = (
+                &self.gguf,
+                &self.cfg,
+                self.embd(),
+                self.per_layer_embd.as_ref(),
+            );
+            match on {
+                crate::seam::ForcedOn::CpuReference | crate::seam::ForcedOn::Cpu => {
+                    crate::seam::forced_run_cpu(
+                        on == crate::seam::ForcedOn::CpuReference,
+                        None,
+                        g,
+                        c,
+                        &ec,
+                        embd,
+                        ple,
+                        prompt,
+                        n_steps,
+                        head,
+                        route,
+                        denoise,
+                        denoise_sc,
+                        next_fn,
+                    )
+                }
+                #[cfg(vulkan_backend)]
+                crate::seam::ForcedOn::Vulkan => crate::seam::forced_run_vulkan(
+                    g, c, &ec, embd, ple, prompt, n_steps, head, route, denoise, denoise_sc,
+                    next_fn,
+                ),
+                #[cfg(not(vulkan_backend))]
+                crate::seam::ForcedOn::Vulkan => {
+                    Err(anyhow!("the Vulkan backend is not available in this build"))
+                }
+                #[cfg(metal_backend)]
+                crate::seam::ForcedOn::Metal => crate::seam::forced_run_metal(
+                    g, c, &ec, embd, ple, prompt, n_steps, head, route, denoise, denoise_sc,
+                    next_fn,
+                ),
+                #[cfg(not(metal_backend))]
+                crate::seam::ForcedOn::Metal => {
+                    Err(anyhow!("the Metal backend is not available in this build"))
+                }
             }
-            #[cfg(not(target_os = "macos"))]
-            crate::seam::ForcedOn::Vulkan => crate::seam::forced_run_vulkan(
-                g, c, &ec, embd, ple, prompt, n_steps, head, route, denoise, denoise_sc, next,
-            ),
-            #[cfg(target_os = "macos")]
-            crate::seam::ForcedOn::Vulkan => {
-                Err(anyhow!("the Vulkan backend is not available on macOS"))
+        };
+
+        let Some(res) = residency.filter(|r| r.mode() != crate::residency::ResidencyMode::Off)
+        else {
+            return run_fresh(&mut next);
+        };
+
+        let resident_out = {
+            let mut lease = res.lease(self, on, &ec, false)?;
+            let (backend, bound) = lease.parts_mut();
+            let (g, c, embd, ple) = (
+                &self.gguf,
+                &self.cfg,
+                self.embd(),
+                self.per_layer_embd.as_ref(),
+            );
+            match backend {
+                crate::residency::ResidentBackend::Cpu(be) => crate::seam::forced_run_cpu_on(
+                    be, bound, g, c, &ec, embd, ple, prompt, n_steps, head, route, denoise,
+                    denoise_sc, &mut next,
+                )?,
+                #[cfg(vulkan_backend)]
+                crate::residency::ResidentBackend::Vulkan(vk) => crate::seam::forced_run_vulkan_on(
+                    vk, bound, g, c, &ec, embd, ple, prompt, n_steps, head, route, denoise,
+                    denoise_sc, &mut next,
+                )?,
+                #[cfg(metal_backend)]
+                crate::residency::ResidentBackend::Metal(be) => crate::seam::forced_run_metal_on(
+                    be, bound, g, c, &ec, embd, ple, prompt, n_steps, head, route, denoise,
+                    denoise_sc, &mut next,
+                )?,
             }
-            #[cfg(target_os = "macos")]
-            crate::seam::ForcedOn::Metal => crate::seam::forced_run_metal(
-                g, c, &ec, embd, ple, prompt, n_steps, head, route, denoise, denoise_sc, next,
-            ),
-            #[cfg(not(target_os = "macos"))]
-            crate::seam::ForcedOn::Metal => Err(anyhow!("the Metal backend runs on macOS only")),
+        };
+
+        if res.mode() == crate::residency::ResidencyMode::Verify {
+            let fresh_out = run_fresh(&mut next)?;
+            crate::residency::verify_forced(&resident_out, &fresh_out)?;
         }
+
+        Ok(resident_out)
     }
 
     /// [`forced_logits`](Self::forced_logits) on an emulated CPU reference
@@ -335,24 +437,73 @@ impl SeamModel {
         prompt: &[u32],
         n: usize,
     ) -> Result<crate::seam::GreedyTail> {
-        #[cfg(not(target_os = "macos"))]
+        self.greedy_tail_vulkan_with_residency(edit, prompt, n, None)
+    }
+
+    /// [`greedy_tail_vulkan`](Self::greedy_tail_vulkan) reusing a resident Vulkan backend from
+    /// `residency` when provided.
+    pub fn greedy_tail_vulkan_with_residency(
+        &self,
+        edit: impl FnOnce(&mut crate::EngineConfig),
+        prompt: &[u32],
+        n: usize,
+        residency: Option<&crate::residency::Residency>,
+    ) -> Result<crate::seam::GreedyTail> {
+        #[cfg(vulkan_backend)]
         {
             let mut ec = (*self.ecfg).clone();
             edit(&mut ec);
-            crate::seam::greedy_tail_vulkan(
-                &self.gguf,
-                &self.cfg,
-                &std::sync::Arc::new(ec),
-                self.embd(),
-                self.per_layer_embd.as_ref(),
-                prompt,
-                n,
-            )
+            let ec = std::sync::Arc::new(ec);
+            let Some(res) = residency.filter(|r| r.mode() != crate::residency::ResidencyMode::Off)
+            else {
+                return crate::seam::greedy_tail_vulkan(
+                    &self.gguf,
+                    &self.cfg,
+                    &ec,
+                    self.embd(),
+                    self.per_layer_embd.as_ref(),
+                    prompt,
+                    n,
+                );
+            };
+            let resident_out = {
+                let mut lease = res.lease(self, crate::seam::ForcedOn::Vulkan, &ec, true)?;
+                let (backend, bound) = lease.parts_mut();
+                match backend {
+                    crate::residency::ResidentBackend::Vulkan(vk) => {
+                        crate::seam::greedy_tail_vulkan_on(
+                            vk,
+                            bound,
+                            &self.gguf,
+                            &self.cfg,
+                            &ec,
+                            self.embd(),
+                            self.per_layer_embd.as_ref(),
+                            prompt,
+                            n,
+                        )?
+                    }
+                    _ => unreachable!("Vulkan lease always yields a Vulkan backend"),
+                }
+            };
+            if res.mode() == crate::residency::ResidencyMode::Verify {
+                let fresh_out = crate::seam::greedy_tail_vulkan(
+                    &self.gguf,
+                    &self.cfg,
+                    &ec,
+                    self.embd(),
+                    self.per_layer_embd.as_ref(),
+                    prompt,
+                    n,
+                )?;
+                crate::residency::verify_greedy_tail(&resident_out, &fresh_out)?;
+            }
+            Ok(resident_out)
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(not(vulkan_backend))]
         {
-            let _ = (edit, prompt, n);
-            Err(anyhow!("the Vulkan backend is not available on macOS"))
+            let _ = (edit, prompt, n, residency);
+            Err(anyhow!("the Vulkan backend is not available in this build"))
         }
     }
 }

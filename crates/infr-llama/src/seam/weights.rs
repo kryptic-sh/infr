@@ -596,6 +596,11 @@ pub struct WeightLayout {
     pub(super) layer_has_in_scale: Vec<bool>,
     /// Per-layer: whether `Op::MoeFfn::down_scale` was uploaded (non-dual-MoE `ffn_down_exps.scale`).
     pub(super) layer_has_down_scale: Vec<bool>,
+    /// Weight-list slot of `token_embd.weight` when the upload holds it on the device (the tied
+    /// LM head's slot, or the untied `gpu_embed` table's): the resident table DiffusionGemma's
+    /// device session start reads (see `sc::device_session_start`). `None` when the table stays
+    /// host-only.
+    pub(super) token_embd: Option<usize>,
 }
 
 /// The upload-once half of a [`SeamKv`]: weight buffers + their declared (dtype, numel) specs and
@@ -629,4 +634,23 @@ impl BoundWeights {
     pub(crate) fn weights_ptr(&self) -> *const SeamWeights {
         std::sync::Arc::as_ptr(&self.weights)
     }
+}
+
+/// The layer index of a `blk.{l}.…_exps…` tensor name.
+pub(super) fn exps_layer(name: &str) -> Option<usize> {
+    if !name.contains("_exps") {
+        return None;
+    }
+    name.strip_prefix("blk.")
+        .and_then(|r| r.split('.').next())
+        .and_then(|l| l.parse::<usize>().ok())
+}
+
+/// Whether `name` is a stacked expert-bank weight (`ffn_{gate,up,down}_exps` or fused
+/// `ffn_gate_up_exps`) — the ONLY tensors Expert Parallelism shards; everything else is replicated.
+pub(super) fn is_expert_bank(name: &str) -> bool {
+    name.ends_with("ffn_gate_exps.weight")
+        || name.ends_with("ffn_up_exps.weight")
+        || name.ends_with("ffn_down_exps.weight")
+        || name.ends_with("ffn_gate_up_exps.weight")
 }

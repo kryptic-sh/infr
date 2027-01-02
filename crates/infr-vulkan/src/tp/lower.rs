@@ -71,13 +71,21 @@ pub(super) fn lower_tp_graph(
                             i,
                             "column-parallel Linear needs a replicated input",
                         )?;
-                        if let Op::Linear { out_f, w_off, .. } = &mut *op {
-                            require(
-                                *w_off == 0,
-                                i,
-                                "column-parallel Linear must be unfused (w_off==0) under TP",
-                            )?;
+                        if let Op::Linear {
+                            in_f, out_f, w_off, ..
+                        } = &mut *op
+                        {
                             *out_f = shard_dim(*out_f, wu, i, "column-parallel out_f")?;
+                            if *w_off != 0 {
+                                require(
+                                    *in_f > 0 && (*w_off).is_multiple_of(*in_f),
+                                    i,
+                                    "column-parallel Linear w_off must be row-aligned (multiple of in_f) under TP",
+                                )?;
+                                let row_off =
+                                    shard_dim(*w_off / *in_f, wu, i, "column-parallel w_off rows")?;
+                                *w_off = row_off * *in_f;
+                            }
                         }
                         state.insert(dst, Shard::Sharded);
                     }
@@ -135,7 +143,13 @@ pub(super) fn lower_tp_graph(
                 // The cache tensor is a per-rank KV shard (state already Sharded from binding).
                 state.insert(cache, Shard::Sharded);
             }
-            Op::Attention { q, dst, comp, .. } => {
+            Op::Attention {
+                q,
+                dst,
+                comp,
+                sinks,
+                ..
+            } => {
                 // The compressed cache would need the same per-rank head split as the raw
                 // one, which nothing allocates.
                 require(
@@ -144,6 +158,22 @@ pub(super) fn lower_tp_graph(
                     "an Attention compressed segment is unsupported under TP",
                 )?;
                 let sq = shard_of(&state, q);
+                if let Some(sk) = sinks {
+                    let want = if sq == Shard::Sharded {
+                        TpRole::Column
+                    } else {
+                        TpRole::Replicated
+                    };
+                    require(
+                        weight_role(sk) == want,
+                        i,
+                        if sq == Shard::Sharded {
+                            "Attention sinks must be column-sharded by head under TP"
+                        } else {
+                            "replicated Attention sinks must be replicated under TP"
+                        },
+                    )?;
+                }
                 if sq == Shard::Sharded
                     && let Op::Attention { n_head, n_kv, .. } = &mut *op
                 {
@@ -170,6 +200,15 @@ pub(super) fn lower_tp_graph(
                 }
                 state.insert(dst, sg);
             }
+            Op::AttnTemp { x, dst, .. } => {
+                let sx = shard_of(&state, x);
+                if sx == Shard::Sharded
+                    && let Op::AttnTemp { n, .. } = &mut *op
+                {
+                    *n = shard_dim(*n, wu, i, "AttnTemp n")?;
+                }
+                state.insert(dst, sx);
+            }
             Op::Add { a, b, dst, .. } => {
                 require(
                     shard_of(&state, a) == Shard::Rep && shard_of(&state, b) == Shard::Rep,
@@ -178,6 +217,26 @@ pub(super) fn lower_tp_graph(
                 )?;
                 state.insert(dst, Shard::Rep);
             }
+            Op::CopyStrided { src, dst, .. } => {
+                let sx = shard_of(&state, src);
+                if sx == Shard::Sharded
+                    && let Op::CopyStrided {
+                        src_off,
+                        src_stride,
+                        dst_off,
+                        dst_stride,
+                        n,
+                        ..
+                    } = &mut *op
+                {
+                    *src_off = shard_dim(*src_off, wu, i, "CopyStrided src_off")?;
+                    *src_stride = shard_dim(*src_stride, wu, i, "CopyStrided src_stride")?;
+                    *dst_off = shard_dim(*dst_off, wu, i, "CopyStrided dst_off")?;
+                    *dst_stride = shard_dim(*dst_stride, wu, i, "CopyStrided dst_stride")?;
+                    *n = shard_dim(*n, wu, i, "CopyStrided n")?;
+                }
+                state.insert(dst, sx);
+            }
             Op::AddBias { x, dst, .. }
             | Op::Scale { x, dst, .. }
             | Op::MulVec { x, dst, .. }
@@ -185,8 +244,7 @@ pub(super) fn lower_tp_graph(
             | Op::HadamardPerm { x, dst, .. }
             | Op::Softcap { x, dst, .. }
             | Op::Softmax { x, dst, .. }
-            | Op::Copy { src: x, dst, .. }
-            | Op::CopyStrided { src: x, dst, .. } => {
+            | Op::Copy { src: x, dst, .. } => {
                 require(
                     shard_of(&state, x) == Shard::Rep,
                     i,
@@ -217,6 +275,8 @@ pub(super) fn lower_tp_graph(
                 dst_argmax,
                 dst_entropy,
                 dst_sampled,
+                dst_max,
+                dst_z,
                 ..
             } => {
                 require(
@@ -227,6 +287,59 @@ pub(super) fn lower_tp_graph(
                 state.insert(dst_argmax, Shard::Rep);
                 state.insert(dst_entropy, Shard::Rep);
                 state.insert(dst_sampled, Shard::Rep);
+                if let Some(id) = dst_max {
+                    state.insert(id, Shard::Rep);
+                }
+                if let Some(id) = dst_z {
+                    state.insert(id, Shard::Rep);
+                }
+            }
+            Op::ExpSparseSoft {
+                x,
+                table,
+                dst,
+                dst_dropped,
+                ..
+            } => {
+                require(
+                    shard_of(&state, x) == Shard::Rep,
+                    i,
+                    "exp-sparse-soft on a sharded tensor is unsupported under TP",
+                )?;
+                require(
+                    weight_role(table) == TpRole::Replicated,
+                    i,
+                    "ExpSparseSoft table must be replicated under TP",
+                )?;
+                state.insert(dst, Shard::Rep);
+                if let Some(id) = dst_dropped {
+                    state.insert(id, Shard::Rep);
+                }
+            }
+            Op::SoftmaxLinear {
+                x,
+                weight,
+                max,
+                z,
+                dst,
+                ..
+            } => {
+                require(
+                    shard_of(&state, x) == Shard::Rep,
+                    i,
+                    "softmax-linear on a sharded tensor is unsupported under TP",
+                )?;
+                require(
+                    weight_role(weight) == TpRole::Replicated,
+                    i,
+                    "SoftmaxLinear weight must be replicated under TP",
+                )?;
+                require(
+                    shard_of(&state, max) == Shard::Rep && shard_of(&state, z) == Shard::Rep,
+                    i,
+                    "SoftmaxLinear row statistics must be replicated under TP",
+                )?;
+                state.insert(dst, Shard::Rep);
             }
             Op::ArgmaxProb {
                 x,
@@ -242,8 +355,19 @@ pub(super) fn lower_tp_graph(
                 state.insert(dst_id, Shard::Rep);
                 state.insert(dst_prob, Shard::Rep);
             }
-            Op::EmbedGather { dst, .. } => {
-                // embed_gather is disabled via caps; a replicated gather if it ever appears.
+            Op::EmbedGather {
+                ids, table, dst, ..
+            } => {
+                require(
+                    shard_of(&state, ids) == Shard::Rep,
+                    i,
+                    "EmbedGather ids must be replicated under TP",
+                )?;
+                require(
+                    weight_role(table) == TpRole::Replicated,
+                    i,
+                    "EmbedGather table must be replicated under TP",
+                )?;
                 state.insert(dst, Shard::Rep);
             }
             other => {
@@ -256,9 +380,20 @@ pub(super) fn lower_tp_graph(
         }
     }
 
-    let promoted_boundary =
-        resize_sharded_decls(&mut lowered, &state, &boundary_set, w, &weight_role, &is_kv)?;
-    let segments = segment_specs(&lowered, &cuts, n_ops)?;
+    let segments = segment_specs(&lowered, &cuts, n_ops);
+    let promoted_replicated =
+        collect_cross_cut_replicated_scratch(&lowered, &state, &boundary_set, &segments);
+    let promoted_boundary = resize_sharded_decls(
+        &mut lowered,
+        &state,
+        &boundary_set,
+        &promoted_replicated,
+        w,
+        &weight_role,
+        &is_kv,
+    )?;
+    let bounds: Vec<usize> = segments.iter().map(|&(hi, _)| hi).collect();
+    crate::multi::refuse_scratch_across_cuts(&lowered, &bounds, "INFR_TENSOR_PARALLEL")?;
     let reduce_spec = boundary_reduce_spec(&lowered, &boundary_order)?;
 
     Ok(LoweredTp {
@@ -269,12 +404,49 @@ pub(super) fn lower_tp_graph(
     })
 }
 
+/// Collect any replicated `Internal` tensor written before a segment cut and read after it before
+/// being overwritten (e.g. `hidden` when `Op::EmbedGather` materializes it as `Internal`). These
+/// are promoted to persistent per-rank `Input` buffers alongside the all-reduced boundaries, but
+/// need no all-reduce because every rank holds the identical value. Sharded `Internal` tensors are
+/// intentionally left unpromoted so `refuse_scratch_across_cuts` still rejects them.
+fn collect_cross_cut_replicated_scratch(
+    lowered: &Graph,
+    state: &HashMap<TensorId, Shard>,
+    boundary_set: &HashSet<TensorId>,
+    segments: &[(usize, Option<TensorId>)],
+) -> HashSet<TensorId> {
+    let mut earlier: HashSet<TensorId> = HashSet::new();
+    let mut promoted: HashSet<TensorId> = HashSet::new();
+    let mut lo = 0usize;
+    for &(hi, _) in segments {
+        let mut here: HashSet<TensorId> = HashSet::new();
+        for op in &lowered.ops[lo..hi] {
+            let (reads, writes) = op.io();
+            for t in reads {
+                if lowered.tensors[t.0 as usize].kind == TensorKind::Internal
+                    && !here.contains(&t)
+                    && earlier.contains(&t)
+                    && !boundary_set.contains(&t)
+                    && shard_of(state, t) == Shard::Rep
+                {
+                    promoted.insert(t);
+                }
+            }
+            here.extend(writes);
+        }
+        earlier.extend(here);
+        lo = hi;
+    }
+    promoted
+}
+
 /// Shrink the decls of the sharded scratch, weight and KV tensors to one rank's share, and promote
-/// each internal boundary to `Input`; returns the promoted ones.
+/// each internal boundary (and cross-cut replicated scratch) to `Input`; returns the promoted ones.
 fn resize_sharded_decls(
     lowered: &mut Graph,
     state: &HashMap<TensorId, Shard>,
     boundary_set: &HashSet<TensorId>,
+    promoted_replicated: &HashSet<TensorId>,
     w: usize,
     weight_role: &impl Fn(TensorId) -> TpRole,
     is_kv: &impl Fn(TensorId) -> bool,
@@ -311,6 +483,11 @@ fn resize_sharded_decls(
             }
             continue;
         }
+        if promoted_replicated.contains(&tid) {
+            decl.kind = TensorKind::Input;
+            promoted_boundary.push(tid);
+            continue;
+        }
         let sharded_weight = decl.kind == TensorKind::Weight
             && matches!(weight_role(tid), TpRole::Column | TpRole::Row);
         let sharded_scratch =
@@ -332,11 +509,7 @@ fn resize_sharded_decls(
 
 /// Each segment's end index and the boundary to all-reduce after it, with a cut after every op
 /// in `cuts`.
-fn segment_specs(
-    lowered: &Graph,
-    cuts: &[usize],
-    n_ops: usize,
-) -> Result<Vec<(usize, Option<TensorId>)>> {
+fn segment_specs(lowered: &Graph, cuts: &[usize], n_ops: usize) -> Vec<(usize, Option<TensorId>)> {
     // ── build segments (cut AFTER every row-parallel Linear, including a trailing one) ───────
     let mut segments: Vec<(usize, Option<TensorId>)> = Vec::with_capacity(cuts.len() + 1);
     for &c in cuts {
@@ -349,9 +522,7 @@ fn segment_specs(
     if segments.last().map(|&(hi, _)| hi) != Some(n_ops) {
         segments.push((n_ops, None));
     }
-    let bounds: Vec<usize> = segments.iter().map(|&(hi, _)| hi).collect();
-    crate::multi::refuse_scratch_across_cuts(lowered, &bounds, "INFR_TENSOR_PARALLEL")?;
-    Ok(segments)
+    segments
 }
 
 /// The one `(bytes, dtype)` every boundary in `boundary_order` shares, or `None` without one.

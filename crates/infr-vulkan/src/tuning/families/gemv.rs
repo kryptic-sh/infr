@@ -456,9 +456,9 @@ pub(super) const PARAMS: &[Param] = &[
               (native_mmv_q2_warp) and its bit-identical multi-row MTP-verify twin \
               (native_mmv_q2_warp_mrow): nr2 (32 K-lanes, 2 outputs/WG), k16_nr1 (2x16 K-lanes, \
               2 outputs/WG), or k16_nr2 (2x16 K-lanes, 4 outputs/WG); off keeps native_mmv_mrow",
-        rule: "off (rows set nr2 on integrated Intel Xe1 under Mesa ANV via \
-               intel-xe-lp-anv-integrated-mmv-q2-warp and k16_nr1 on the NVIDIA MX550 via \
-               nvidia-mx550-mmv-q2-warp)",
+        rule: "off (rows set nr2 on discrete RDNA3 under Mesa RADV via radv-rdna3-mmv-q2-warp and \
+               integrated Intel Xe1 under Mesa ANV via intel-xe-lp-anv-integrated-mmv-q2-warp, \
+               and k16_nr1 on the NVIDIA MX550 via nvidia-mx550-mmv-q2-warp)",
         default: |_, _| Value::Text(crate::kernels::Q2WarpMode::Off.name().to_string()),
         get: |t, _| Value::Text(t.mmv_q2_warp.name().to_string()),
         set: |t, _, v| {
@@ -690,13 +690,14 @@ pub(super) const PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "a Linear past the multi-row bands (more rows than mmv_mrow.max_m) whose shape the \
               tiled GEMMs cannot take (out_f not a multiple of 64) runs the int8 multi-row GEMV \
-              in row chunks, so an int8 prefill has no Linear on the f32 per-row GEMV; off keeps \
-              that GEMV",
-        rule: "false; true on integrated Intel Xe1 under Mesa ANV (its table.toml row), the \
-               device class it was measured on; the NVIDIA MX550 row is held for an accuracy \
-               margin; off elsewhere: unmeasured on the other non-coopmat devices (Raphael's \
-               RDNA2 iGPU among them), and on a cooperative-matrix device it swaps an f32 \
-               Linear for an int8 one inside a phase that stays f16-operand mixed",
+              (Q8_0 in one dispatch, other formats in row chunks), so an int8 prefill has no \
+              Linear on the f32 per-row GEMV; off keeps that GEMV. With gemm.mmq_lo on for Q8_0, \
+              a Q8_0 one runs on two activation codes",
+        rule: "false; true on Intel Xe1 under Mesa ANV (its two table.toml rows: integrated, \
+               and discrete, measured on the Arc A750 and in part on the A770); the NVIDIA MX550 \
+               row is held for an accuracy margin; off elsewhere: unmeasured on the other non-coopmat \
+               devices (Raphael's RDNA2 iGPU among them), and on a cooperative-matrix device it \
+               swaps an f32 Linear for an int8 one inside a phase that stays f16-operand mixed",
         default: |_, _| Value::Bool(false),
         get: |t, _| Value::Bool(t.mmv_mrow_untiled_int8),
         set: |t, _, v| t.mmv_mrow_untiled_int8 = v.flag(),

@@ -9,7 +9,7 @@ pub fn halves(dtype: DType) -> bool {
 
 /// Whether a block of `dtype` carries a minimum.
 pub fn has_min(dtype: DType) -> bool {
-    dtype == DType::Q4K
+    matches!(dtype, DType::Q4K | DType::Q5K | DType::Q4_1 | DType::Q5_1)
 }
 
 /// The decades the weights' block scales span.
@@ -59,4 +59,47 @@ pub fn tensor_bytes(prefix: &[u8], rows: &[u8]) -> Vec<u8> {
     let mut v = [prefix, rows].concat();
     v.resize(v.len().next_multiple_of(4) + WEIGHT_TAIL, 0);
     v
+}
+
+/// [`decode`], with the formats it leaves out that have a two-code case: Q5_K, whose block is
+/// Q4_K's with a plane of fifth bits between the header and the nibbles, and Q4_1 and Q5_1, whose
+/// minimum is added, so [`WBlock::m`] holds it negated.
+pub(super) fn decode_weight(dtype: DType, bytes: &[u8]) -> Vec<WBlock> {
+    let (_, bpb) = infr_gguf::block_layout(dtype);
+    let nibble = |qs: &[u8], e: usize| ((qs[e % 16] >> (4 * (e / 16))) & 0xF) as i8;
+    let one_scale = |blk: &[u8], q: [i8; BLOCK]| WBlock {
+        q,
+        s: [f16_at(blk, 0); 2],
+        m: -f16_at(blk, 2),
+    };
+    match dtype {
+        DType::Q5K => bytes
+            .chunks(bpb)
+            .flat_map(|blk| {
+                let (high, nibbles) = blk[16..].split_at(BLOCK);
+                let mut sub = decode(DType::Q4K, &[&blk[..16], nibbles].concat());
+                for (j, wb) in sub.iter_mut().enumerate() {
+                    for (q, h) in wb.q.iter_mut().zip(high) {
+                        *q |= (((h >> j) & 1) << 4) as i8;
+                    }
+                }
+                sub
+            })
+            .collect(),
+        DType::Q4_1 => bytes
+            .chunks(bpb)
+            .map(|blk| one_scale(blk, std::array::from_fn(|e| nibble(&blk[4..], e))))
+            .collect(),
+        DType::Q5_1 => bytes
+            .chunks(bpb)
+            .map(|blk| {
+                let high = u32::from_le_bytes([blk[4], blk[5], blk[6], blk[7]]);
+                let q = std::array::from_fn(|e| {
+                    nibble(&blk[8..], e) | ((((high >> e) & 1) << 4) as i8)
+                });
+                one_scale(blk, q)
+            })
+            .collect(),
+        _ => decode(dtype, bytes),
+    }
 }

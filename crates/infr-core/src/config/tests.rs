@@ -82,6 +82,8 @@ fn default_config_matches_documented_defaults() {
 
     // The mmv tier is ON by default.
     assert!(d.kernels.vulkan.mmv);
+    // The experimental sparse self-conditioning is OFF unless asked for.
+    assert!(!d.kernels.exp_sparse_sc);
     // cpu, serve.
     assert_eq!(d.kernels.cpu.max_spins, 1 << 15);
     assert!(d.kernels.cpu.spinpool);
@@ -109,6 +111,27 @@ fn default_config_matches_documented_defaults() {
     assert_eq!(d.spec.ngram_min, 2);
     assert_eq!(d.spec.ngram_max, 4);
     assert_eq!(d.spec.decode_chain, 8);
+}
+
+/// The experimental sparse self-conditioning knob is off unless asked for, and an env value
+/// reaches the field.
+#[test]
+fn exp_sparse_sc_is_off_by_default_and_read_from_the_environment() {
+    assert!(!Config::default().kernels.exp_sparse_sc);
+    let cfg = Config::load_from_layers(&[env_layer(&[("INFR_EXP_SPARSE_SC", "1")])]);
+    assert!(cfg.kernels.exp_sparse_sc);
+    let cfg = Config::load_from_layers(&[env_layer(&[("INFR_EXP_SPARSE_SC", "0")])]);
+    assert!(!cfg.kernels.exp_sparse_sc);
+}
+
+/// The experimental device step loop is off unless asked for, and an env value reaches the field.
+#[test]
+fn exp_device_step_loop_is_off_by_default_and_read_from_the_environment() {
+    assert!(!Config::default().kernels.exp_device_step_loop);
+    let cfg = Config::load_from_layers(&[env_layer(&[("INFR_EXP_DEVICE_STEP_LOOP", "1")])]);
+    assert!(cfg.kernels.exp_device_step_loop);
+    let cfg = Config::load_from_layers(&[env_layer(&[("INFR_EXP_DEVICE_STEP_LOOP", "0")])]);
+    assert!(!cfg.kernels.exp_device_step_loop);
 }
 
 // ── Precedence ───────────────────────────────────────────────────────────────
@@ -428,6 +451,8 @@ fn every_boolean_variable_reads_one_grammar() {
         "kernels.vulkan.force_wave64",
         "kernels.vulkan.delta_strided",
         "kernels.metal.lmhead_mrv",
+        "kernels.exp_sparse_sc",
+        "kernels.exp_device_step_loop",
         "spec.mtp",
         "spec.ngram",
         "spec.debug",
@@ -973,6 +998,7 @@ fn no_infr_env_reads_outside_the_config_layer() {
         "INFR_TOL_DEEP_EMULATE",
         "INFR_TOL_OWN_ROUTING",
         "INFR_TOL_REFCACHE",
+        "INFR_TOL_RESIDENT",
         "INFR_TOL_STEP",
         "INFR_TOL_RUN",
         "INFR_UPDATE_OFFSETS",
@@ -1102,6 +1128,11 @@ const FOREIGN_ENV_NAMES: &[&str] = &[
     "VULKAN_SDK",
 ];
 
+/// Prefixes of names other tools own, read from the environment by the tree (such as Cargo's
+/// `CARGO_FEATURE_<NAME>` feature flags in build scripts). Checked by
+/// `every_allowed_foreign_env_name_is_still_read` so unused prefixes do not linger.
+const FOREIGN_ENV_PREFIXES: &[&str] = &["CARGO_FEATURE_"];
+
 /// Every literal name `text` reads from the process environment or, in a build script, hands
 /// to cargo.
 ///
@@ -1180,11 +1211,19 @@ fn env_names_read(text: &str) -> Vec<String> {
     out
 }
 
+/// Whether `name` is owned by another tool rather than the project.
+fn is_foreign_env_name(name: &str) -> bool {
+    FOREIGN_ENV_NAMES.contains(&name)
+        || FOREIGN_ENV_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
 /// The names [`env_names_read`] finds that are neither `INFR_`-prefixed nor in
-/// [`FOREIGN_ENV_NAMES`].
+/// [`FOREIGN_ENV_NAMES`] or [`FOREIGN_ENV_PREFIXES`].
 fn unprefixed_env_names(text: &str) -> Vec<String> {
     let mut names = env_names_read(text);
-    names.retain(|n| !n.starts_with("INFR_") && !FOREIGN_ENV_NAMES.contains(&n.as_str()));
+    names.retain(|n| !n.starts_with("INFR_") && !is_foreign_env_name(n));
     names
 }
 
@@ -1229,8 +1268,8 @@ fn scan_trees_for_unprefixed_env_names(out: &mut Vec<String>) {
 }
 
 /// Every environment variable the project reads or sets for rustc starts with `INFR_`, a test
-/// knob, a probe, a bench and a build script included. Only [`FOREIGN_ENV_NAMES`] are exempt.
-/// This file is not scanned (see `walk_file`).
+/// knob, a probe, a bench and a build script included. Only [`FOREIGN_ENV_NAMES`] and
+/// [`FOREIGN_ENV_PREFIXES`] are exempt. This file is not scanned (see `walk_file`).
 #[test]
 fn every_env_name_the_project_owns_starts_with_infr() {
     let mut offenders = Vec::new();
@@ -1283,6 +1322,7 @@ fn the_env_prefix_scanner_flags_each_read_form() {
         let trailing = 1; // std::env::var("COMMENTED_TRAILING")
         let ok = std::env::var("@OK");
         let tool = std::env::var_os("HOME");
+        let feature = std::env::var_os("CARGO_FEATURE_EXAMPLE");
         let all = std::env::vars();
         let dynamic = std::env::var(name);
         cmd.env("CHILD_ONLY", "1");
@@ -1294,8 +1334,9 @@ fn the_env_prefix_scanner_flags_each_read_form() {
     assert!(clean.is_empty(), "{clean:?}");
 }
 
-/// A [`FOREIGN_ENV_NAMES`] entry nothing reads is a hole in the guard: drop it. This file is
-/// left out of the scan, since its allow-list and its planted samples name them without reading.
+/// A [`FOREIGN_ENV_NAMES`] or [`FOREIGN_ENV_PREFIXES`] entry nothing reads is a hole in the
+/// guard: drop it. This file is left out of the scan, since its allow-list and its planted samples
+/// name them without reading.
 #[test]
 fn every_allowed_foreign_env_name_is_still_read() {
     let Some(crates) = repo_crates_dir() else {
@@ -1325,6 +1366,14 @@ fn every_allowed_foreign_env_name_is_still_read() {
         .filter(|n| !read.iter().any(|r| r == **n))
         .collect();
     assert!(unread.is_empty(), "no longer read anywhere: {unread:?}");
+    let unread_prefixes: Vec<&&str> = FOREIGN_ENV_PREFIXES
+        .iter()
+        .filter(|p| !read.iter().any(|r| r.starts_with(**p)))
+        .collect();
+    assert!(
+        unread_prefixes.is_empty(),
+        "prefix no longer read anywhere: {unread_prefixes:?}"
+    );
 }
 
 // ── `--set` path validation ──────────────────────────────────────────────────
@@ -3085,4 +3134,244 @@ fn secret_keys_are_in_config_schema() {
         );
         assert!(seen.insert(key), "duplicate SECRET_KEYS entry `{key}`");
     }
+}
+
+#[test]
+fn multi_allreduce_dtype_parses_from_toml_env_and_set_and_rejects_invalid() {
+    use super::AllReduceDType;
+
+    // Default is f32.
+    assert_eq!(Config::default().multi.allreduce_dtype, AllReduceDType::F32);
+
+    // Env layer accepts f32, f16, bf16 (case-insensitive, trimmed).
+    for (raw, want) in [
+        ("f32", AllReduceDType::F32),
+        ("f16", AllReduceDType::F16),
+        ("bf16", AllReduceDType::Bf16),
+        (" F16 ", AllReduceDType::F16),
+        ("BF16", AllReduceDType::Bf16),
+    ] {
+        let cfg = Config::load_from_layers(&[env_layer(&[("INFR_MULTI_ALLREDUCE_DTYPE", raw)])]);
+        assert_eq!(cfg.multi.allreduce_dtype, want, "env raw={raw:?}");
+    }
+
+    // TOML file accepts f32, f16, bf16.
+    for (raw, want) in [
+        ("f32", AllReduceDType::F32),
+        ("f16", AllReduceDType::F16),
+        ("bf16", AllReduceDType::Bf16),
+    ] {
+        let toml = format!("[multi]\nallreduce_dtype = \"{raw}\"\n");
+        let (layer, warnings) = file::parse_str(&toml, Path::new("infr.toml")).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let cfg = Config::load_from_layers(&[layer]);
+        assert_eq!(cfg.multi.allreduce_dtype, want, "toml raw={raw:?}");
+    }
+
+    // `--set` overrides env and TOML.
+    let cfg = Config::load_from_layers(&[
+        env_layer(&[("INFR_MULTI_ALLREDUCE_DTYPE", "f16")]),
+        cli_layer(&["multi.allreduce_dtype=bf16"]),
+    ]);
+    assert_eq!(cfg.multi.allreduce_dtype, AllReduceDType::Bf16);
+
+    // Invalid values are rejected in env, TOML, and `--set`.
+    assert!(try_env_layer(&[("INFR_MULTI_ALLREDUCE_DTYPE", "fp8")]).is_err());
+    let toml_err = file::parse_str(
+        "[multi]\nallreduce_dtype = \"q8_0\"\n",
+        Path::new("infr.toml"),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&toml_err, ConfigError::Value { path, .. } if path == "multi.allreduce_dtype"),
+        "unexpected toml err: {toml_err:?}"
+    );
+    let mut partial = PartialConfig::default();
+    assert!(partial.set_path("multi.allreduce_dtype", "int8").is_err());
+}
+
+#[test]
+fn multi_expert_parallel_split_parses_from_toml_env_and_set_and_rejects_invalid() {
+    use super::ExpertParallelSplit;
+
+    // Default is equal.
+    assert_eq!(
+        Config::default().multi.expert_parallel_split,
+        ExpertParallelSplit::Equal
+    );
+
+    // Env layer accepts equal, auto, and comma-separated positive counts.
+    for (raw, want) in [
+        ("equal", ExpertParallelSplit::Equal),
+        ("auto", ExpertParallelSplit::Auto),
+        (" AUTO ", ExpertParallelSplit::Auto),
+        ("24,8", ExpertParallelSplit::Counts(vec![24, 8])),
+        (" 6 , 2 ", ExpertParallelSplit::Counts(vec![6, 2])),
+        ("5,3,2", ExpertParallelSplit::Counts(vec![5, 3, 2])),
+    ] {
+        let cfg = Config::load_from_layers(&[env_layer(&[("INFR_MULTI_EP_SPLIT", raw)])]);
+        assert_eq!(cfg.multi.expert_parallel_split, want, "env raw={raw:?}");
+    }
+
+    // TOML file accepts strings ("equal", "auto", "24,8") and integer arrays ([24, 8]).
+    for (toml_rhs, want) in [
+        ("\"equal\"", ExpertParallelSplit::Equal),
+        ("\"auto\"", ExpertParallelSplit::Auto),
+        ("\"24,8\"", ExpertParallelSplit::Counts(vec![24, 8])),
+        ("[24, 8]", ExpertParallelSplit::Counts(vec![24, 8])),
+        ("[5, 2]", ExpertParallelSplit::Counts(vec![5, 2])),
+    ] {
+        let toml = format!("[multi]\nexpert_parallel_split = {toml_rhs}\n");
+        let (layer, warnings) = file::parse_str(&toml, Path::new("infr.toml")).unwrap();
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let cfg = Config::load_from_layers(&[layer]);
+        assert_eq!(cfg.multi.expert_parallel_split, want, "toml rhs={toml_rhs}");
+    }
+
+    // `--set` overrides env and TOML.
+    let cfg = Config::load_from_layers(&[
+        env_layer(&[("INFR_MULTI_EP_SPLIT", "auto")]),
+        cli_layer(&["multi.expert_parallel_split=24,8"]),
+    ]);
+    assert_eq!(
+        cfg.multi.expert_parallel_split,
+        ExpertParallelSplit::Counts(vec![24, 8])
+    );
+
+    // Invalid values are rejected in env, TOML, and `--set`.
+    for bad in ["", "0,8", "24,0", "bogus", "24,,8", "-4,8"] {
+        assert!(
+            try_env_layer(&[("INFR_MULTI_EP_SPLIT", bad)]).is_err(),
+            "env should reject {bad:?}"
+        );
+        let mut partial = PartialConfig::default();
+        assert!(
+            partial
+                .set_path("multi.expert_parallel_split", bad)
+                .is_err(),
+            "--set should reject {bad:?}"
+        );
+    }
+    for bad_toml in [
+        "[multi]\nexpert_parallel_split = []\n",
+        "[multi]\nexpert_parallel_split = [24, 0]\n",
+        "[multi]\nexpert_parallel_split = [\"auto\"]\n",
+        "[multi]\nexpert_parallel_split = \"unknown\"\n",
+    ] {
+        let err = file::parse_str(bad_toml, Path::new("infr.toml")).unwrap_err();
+        assert!(
+            matches!(&err, ConfigError::Value { path, .. } if path == "multi.expert_parallel_split"),
+            "unexpected toml err for {bad_toml:?}: {err:?}"
+        );
+    }
+}
+
+/// `[serve.models.<id>]` and the top-level residency keys parse from TOML and `--set`, fold
+/// per-field across layers without clobbering, and reject malformed values.
+#[test]
+fn serve_models_and_residency_keys_parse_fold_and_validate() {
+    let toml = r#"
+[serve]
+max_resident = 2
+min_resident_secs = 30
+switch_hold_secs = 10
+queue_timeout_secs = 45
+
+[serve.models.qwen3]
+path = "Qwen/Qwen3-0.6B-GGUF:Q4_K_M"
+dev = "Vulkan0"
+ctx = "32k"
+parallel = 2
+vram = "8G"
+min_vram = "4G"
+pin = false
+priority = 5
+idle_secs = 300
+
+[serve.models."qwen3.5"]
+path = "/models/qwen3.5.gguf"
+vram = "50%"
+pin = true
+priority = -1
+"#;
+    let (file_layer, warnings) = file::parse_str(toml, Path::new("infr.toml")).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    // `--set` overrides individual fields on an existing model without erasing other fields.
+    let cli = cli_layer(&[
+        "serve.models.qwen3.pin=true",
+        "serve.models.qwen3.idle_secs=0",
+        "serve.models.qwen3.dev=none",
+        "serve.queue_timeout_secs=15",
+    ]);
+    let cfg = Config::load_from_layers(&[file_layer, cli]);
+    assert_eq!(cfg.serve.max_resident, Some(2));
+    assert_eq!(cfg.serve.min_resident_secs, 30);
+    assert_eq!(cfg.serve.switch_hold_secs, 10);
+    assert_eq!(cfg.serve.queue_timeout_secs, 15);
+    assert_eq!(cfg.serve.models.len(), 2);
+    assert!(cfg.serve.models.validate().is_ok());
+
+    let qwen3 = cfg.serve.models.get("qwen3").expect("qwen3");
+    assert_eq!(qwen3.path, "Qwen/Qwen3-0.6B-GGUF:Q4_K_M");
+    assert_eq!(qwen3.dev, None);
+    assert_eq!(qwen3.ctx, Some(crate::SizeSpec::Bytes(32 * 1024)));
+    assert_eq!(qwen3.parallel, Some(2));
+    assert_eq!(qwen3.vram, Some(crate::SizeSpec::Bytes(8u64 << 30)));
+    assert_eq!(qwen3.min_vram, Some(crate::SizeSpec::Bytes(4u64 << 30)));
+    assert_eq!(qwen3.pin, Some(true));
+    assert_eq!(qwen3.priority, 5);
+    assert_eq!(qwen3.idle_secs, 0);
+
+    let qwen35 = cfg.serve.models.get("qwen3.5").expect("qwen3.5");
+    assert_eq!(qwen35.path, "/models/qwen3.5.gguf");
+    assert_eq!(qwen35.vram, Some(crate::SizeSpec::Percent(0.5)));
+    assert_eq!(qwen35.pin, Some(true));
+    assert_eq!(qwen35.priority, -1);
+
+    // Unknown field under a model warns in TOML and is a hard error in `--set`.
+    let (_, w) = file::parse_str(
+        "[serve.models.qwen3]\npath = \"a.gguf\"\nbogus = 1\n",
+        Path::new("infr.toml"),
+    )
+    .unwrap();
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].contains("serve.models.qwen3.bogus"), "{w:?}");
+
+    let err = cli::parse_reporting(&ConfigOverrides {
+        sets: vec!["serve.models.qwen3.bogus=1".to_string()],
+        ..Default::default()
+    })
+    .unwrap_err();
+    assert!(matches!(err, ConfigError::UnknownPath { .. }), "{err:?}");
+
+    // Bad field values are rejected.
+    for bad in [
+        "serve.models.qwen3.parallel=0",
+        "serve.models.qwen3.vram=not_a_size",
+        "serve.models.qwen3.path=",
+        "serve.models=flat",
+    ] {
+        assert!(
+            cli::parse_reporting(&ConfigOverrides {
+                sets: vec![bad.to_string()],
+                ..Default::default()
+            })
+            .is_err(),
+            "expected error for {bad}"
+        );
+    }
+
+    // Validation catches missing `path` and `min_vram > vram`.
+    let missing_path = Config::load_from_layers(&[cli_layer(&["serve.models.orphan.pin=true"])]);
+    let err = missing_path.serve.models.validate().unwrap_err();
+    assert!(err.contains("orphan"), "{err}");
+
+    let bad_vram = Config::load_from_layers(&[cli_layer(&[
+        "serve.models.m.path=m.gguf",
+        "serve.models.m.vram=4G",
+        "serve.models.m.min_vram=8G",
+    ])]);
+    let err = bad_vram.serve.models.validate().unwrap_err();
+    assert!(err.contains("min_vram"), "{err}");
 }

@@ -405,12 +405,22 @@ fn linear_cases() -> Vec<Case> {
             .filter(|d| !matches!(d, DType::Turbo2 | DType::Turbo3 | DType::Turbo4)),
     );
     for dt in dts {
-        // Production F16 and Bf16 dots use AVX-512F reductions that intentionally
-        // differ from 8-lane scalar; pin their op-hash cases in reference mode so cross-tier and
+        // Production F16/Bf16 dots (AVX-512F) and x86_64 cross-block vector-accumulated Bonsai
+        // Q8x32 kernels (`Q2_0`, `Pq2_0`, `Ptq1_0`, `Q1_0`, `Pq1_0`) intentionally differ in float
+        // summation order from scalar; pin their op-hash cases in reference mode so cross-tier and
         // cross-OS bit-identity remains verified.
         for m in [1usize, 5, 19] {
             let mut c = linear(dt, m, 512, 20, false);
-            if matches!(dt, DType::F16 | DType::Bf16) {
+            if matches!(
+                dt,
+                DType::F16
+                    | DType::Bf16
+                    | DType::Q2_0
+                    | DType::Pq2_0
+                    | DType::Ptq1_0
+                    | DType::Q1_0
+                    | DType::Pq1_0
+            ) {
                 c.reference = true;
             }
             v.push(c);
@@ -1862,8 +1872,53 @@ fn elementwise_cases() -> Vec<Case> {
         dst_argmax,
         dst_entropy,
         dst_sampled,
+        dst_max: None,
+        dst_z: None,
         rows: rows as u32,
         n: n as u32,
+    }));
+
+    // Experimental sparse self-conditioning soft-embed: rows of canvas logits, a row-major f16
+    // embedding table, the kept top-k and the dropped mass.
+    let (rows, vocab, ne, k) = (3usize, 64usize, 16usize, 8usize);
+    let mut c = Case::new("ExpSparseSoft");
+    let x = c.input_f32(vec![rows, vocab], 83);
+    let table = c.weight_q(DType::F16, vocab, ne, 84);
+    let dst = c.output(vec![rows, ne], DType::F32);
+    let dst_dropped = c.output(vec![rows], DType::F32);
+    v.push(c.push(Op::ExpSparseSoft {
+        x,
+        table,
+        dst,
+        dst_dropped: Some(dst_dropped),
+        scale: 1.0,
+        scale_buf: None,
+        rows: rows as u32,
+        vocab: vocab as u32,
+        ne: ne as u32,
+        k: k as u32,
+    }));
+
+    // Fused self-conditioning softmax + projection (`Op::SoftmaxLinear`): the row statistics
+    // normalise `exp(x * scale - max) / z` before the f16 embedding projection.
+    let (rows, vocab, ne) = (3usize, 64usize, 16usize);
+    let mut c = Case::new("SoftmaxLinear");
+    let x = c.input_f32(vec![rows, vocab], 85);
+    let weight = c.weight_q(DType::F16, ne, vocab, 86);
+    let max = c.input(vec![rows], DType::F32, f32_bytes(&[0.25, 0.5, 0.75]));
+    let z = c.input(vec![rows], DType::F32, f32_bytes(&[2.0, 3.0, 4.0]));
+    let dst = c.output(vec![rows, ne], DType::F32);
+    v.push(c.push(Op::SoftmaxLinear {
+        x,
+        weight,
+        max,
+        z,
+        dst,
+        scale: 1.5,
+        scale_buf: None,
+        rows: rows as u32,
+        vocab: vocab as u32,
+        ne: ne as u32,
     }));
 
     for dt in [DType::F32, DType::Q4K, DType::Q8_0] {
@@ -2367,6 +2422,8 @@ fn op_name(op: &Op) -> &'static str {
         Op::Penalties { .. } => "Penalties",
         Op::Sample { .. } => "Sample",
         Op::EbSample { .. } => "EbSample",
+        Op::ExpSparseSoft { .. } => "ExpSparseSoft",
+        Op::SoftmaxLinear { .. } => "SoftmaxLinear",
         Op::EmbedGather { .. } => "EmbedGather",
         Op::GatherI32 { .. } => "GatherI32",
         Op::GatherRows { .. } => "GatherRows",
@@ -2386,7 +2443,7 @@ fn op_name(op: &Op) -> &'static str {
 
 /// The number of `Op` variants [`op_name`] names (keep in step with it: a variant named there
 /// but not counted here fails [`every_op_variant_has_a_case`]).
-const OP_VARIANTS: usize = 68;
+const OP_VARIANTS: usize = 70;
 
 #[test]
 fn every_op_variant_has_a_case() {
@@ -2477,21 +2534,21 @@ const EXPECTED: &[(&str, u64)] = &[
     ("Linear Tq2_0 m1 512x20", 0x93e548e9678e9779),
     ("Linear Tq2_0 m5 512x20", 0xf4ee3e6ae1636620),
     ("Linear Tq2_0 m19 512x20", 0x6545134e48179edd),
-    ("Linear Q2_0 m1 512x20", 0x8a1d67ced568fda6),
-    ("Linear Q2_0 m5 512x20", 0xbe2e8108aec4edef),
-    ("Linear Q2_0 m19 512x20", 0xdc71b213ec2ea86f),
-    ("Linear Pq2_0 m1 512x20", 0xa18785ebd062ec63),
-    ("Linear Pq2_0 m5 512x20", 0x644211a5a916898d),
-    ("Linear Pq2_0 m19 512x20", 0xdc52aad9e60389f7),
-    ("Linear Ptq1_0 m1 512x20", 0x91993d2c93b0217c),
-    ("Linear Ptq1_0 m5 512x20", 0xc31317868f447714),
-    ("Linear Ptq1_0 m19 512x20", 0x85db8c9916ec4fe1),
-    ("Linear Q1_0 m1 512x20", 0xf82369da2276e6ae),
-    ("Linear Q1_0 m5 512x20", 0xfb828665538cd7d1),
-    ("Linear Q1_0 m19 512x20", 0x25f004d676799944),
-    ("Linear Pq1_0 m1 512x20", 0x6eb565cfc8bff57a),
-    ("Linear Pq1_0 m5 512x20", 0xc5a76d1c8f0b5288),
-    ("Linear Pq1_0 m19 512x20", 0xa46a6e00e5664d17),
+    ("Linear Q2_0 m1 512x20", 0x66f5485e80bb28fe),
+    ("Linear Q2_0 m5 512x20", 0x7e503aef301d3428),
+    ("Linear Q2_0 m19 512x20", 0x45062cc4ba51d9bb),
+    ("Linear Pq2_0 m1 512x20", 0xccf0527289ef297b),
+    ("Linear Pq2_0 m5 512x20", 0x6b02629f86fbf76e),
+    ("Linear Pq2_0 m19 512x20", 0x3c170fde8439c1c9),
+    ("Linear Ptq1_0 m1 512x20", 0x01968d70614baa42),
+    ("Linear Ptq1_0 m5 512x20", 0xf5fc5bf6a52a416a),
+    ("Linear Ptq1_0 m19 512x20", 0xbf24e15720f1d47b),
+    ("Linear Q1_0 m1 512x20", 0xbdaf24e7a13112f2),
+    ("Linear Q1_0 m5 512x20", 0xf70729c964698bcc),
+    ("Linear Q1_0 m19 512x20", 0xa15c5d9d075c510f),
+    ("Linear Pq1_0 m1 512x20", 0x5d06f1a386071a78),
+    ("Linear Pq1_0 m5 512x20", 0x8197ede159a28771),
+    ("Linear Pq1_0 m19 512x20", 0x1e9e9ccca694063b),
     ("Linear Mxfp4 m1 512x20", 0x9873f84287a3a8da),
     ("Linear Mxfp4 m5 512x20", 0x8d1c47e5ba21b683),
     ("Linear Mxfp4 m19 512x20", 0x72dffb5f3abf5dd1),
@@ -2614,6 +2671,8 @@ const EXPECTED: &[(&str, u64)] = &[
     ("Argmax ArgmaxProb Sample", 0xd1d986129922ec54),
     ("Penalties", 0x47e3f7e6e5f95284),
     ("EbSample", 0x52be3df08df96efd),
+    ("ExpSparseSoft", 0x803ebce5e26729c6),
+    ("SoftmaxLinear", 0x48b873188367defe),
     ("EmbedGather F32", 0x19fc8dbe6d6a31f0),
     ("EmbedGather Q4K", 0x92c4163a7ea78169),
     ("EmbedGather Q8_0", 0xa84e5c4eb092a6b9),

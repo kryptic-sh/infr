@@ -23,11 +23,11 @@ pub(super) fn check_swiglu_clamp(
     }
 }
 
-/// Refuses every one of the fields, for the expert-parallel, tensor-parallel and pipeline
-/// backends, none of whose routes computes them.
+/// Refuses the gated-op fields that no multi-device backend implements yet (`Activation::Situ`,
+/// `ungated`, `router_ne != ne`, and invalid `swiglu_clamp`). `Activation::SwigluOai`, `router_b`,
+/// and the per-expert biases are accepted here and validated per rank/stage by
+/// [`check_moe_fields`].
 pub fn check_multi_device_fields(graph: &Graph) -> Result<()> {
-    infr_core::graph::check_unimplemented_gated_fields(graph)
-        .map_err(|e| be(format!("vulkan adapter: multi-device: {e}")))?;
     for (i, op) in graph.ops.iter().enumerate() {
         match *op {
             Op::MoeFfn {
@@ -65,6 +65,12 @@ pub fn check_multi_device_fields(graph: &Graph) -> Result<()> {
                 swiglu_clamp: clamp,
                 ..
             } => {
+                if matches!(act, Activation::Situ { .. }) {
+                    return Err(be(format!(
+                        "vulkan adapter: multi-device op {i} ({}) uses Activation::Situ, which is not yet implemented",
+                        op.kind()
+                    )));
+                }
                 check_swiglu_clamp(clamp, act, &format!("multi-device op {i} ({})", op.kind()))?;
             }
             _ => {}
@@ -103,8 +109,9 @@ fn check_bias(graph: &Graph, id: Option<TensorId>, name: &str, len: usize) -> Re
 }
 
 /// Refuses, when a one-device backend compiles `graph`, what its routes do not compute of the
-/// fields. Resident and paged experts compute them all; expert-parallel ones none, and a dense
-/// gated act no `SwigluOai`. A combination the CPU backend refuses is refused here too.
+/// fields. Resident, paged, and expert-parallel experts compute them all (under `ep_band`,
+/// `router_b` stays full `n_expert` while per-expert biases hold the rank's local band). A
+/// combination the CPU backend refuses is refused here too.
 pub(super) fn check_moe_fields(_be_: &VulkanBackend, graph: &Graph) -> Result<()> {
     for (i, op) in graph.ops.iter().enumerate() {
         let at = |why: String| be(format!("vulkan adapter: op {i} ({}) {why}", op.kind()));
@@ -156,20 +163,15 @@ pub(super) fn check_moe_fields(_be_: &VulkanBackend, graph: &Graph) -> Result<()
                     return Err(at("swiglu_clamp applies to gated activations only".into()));
                 }
                 check_swiglu_clamp(swiglu_clamp, act, &format!("op {i} ({})", op.kind()))?;
-                let scale_len = ep_band.map_or(n_expert as usize, |(_, nl)| nl as usize);
-                check_bias(graph, in_scale, "in_scale", scale_len)?;
-                check_bias(graph, down_scale, "down_scale", scale_len)?;
+                let local_n_expert = ep_band.map_or(n_expert as usize, |(_, nl)| nl as usize);
+                check_bias(graph, in_scale, "in_scale", local_n_expert)?;
+                check_bias(graph, down_scale, "down_scale", local_n_expert)?;
                 let Some(fields) = GatedFields::of(op) else {
                     continue;
                 };
                 let Some(what) = fields.first() else {
                     continue;
                 };
-                if ep_band.is_some() {
-                    return Err(at(format!(
-                        "uses {what}, which the expert-parallel route does not compute"
-                    )));
-                }
                 let gate_up_b = gate_exps_b.is_some() || up_exps_b.is_some();
                 if gate_up_b && act != Activation::SwigluOai {
                     return Err(at(format!(
@@ -193,9 +195,9 @@ pub(super) fn check_moe_fields(_be_: &VulkanBackend, graph: &Graph) -> Result<()
                 }
                 let (ne, ne_x, nff) = (ne as usize, n_expert as usize, n_ff_exp as usize);
                 check_bias(graph, router_b, "router_b", ne_x)?;
-                check_bias(graph, gate_exps_b, "gate_exps_b", ne_x * nff)?;
-                check_bias(graph, up_exps_b, "up_exps_b", ne_x * nff)?;
-                check_bias(graph, down_exps_b, "down_exps_b", ne_x * ne)?;
+                check_bias(graph, gate_exps_b, "gate_exps_b", local_n_expert * nff)?;
+                check_bias(graph, up_exps_b, "up_exps_b", local_n_expert * nff)?;
+                check_bias(graph, down_exps_b, "down_exps_b", local_n_expert * ne)?;
             }
             _ => {}
         }

@@ -187,9 +187,9 @@ fn attn_nc_fa_rows_takes_64_only_where_built_and_fitting() {
 }
 
 /// The shared memory each `attn_nc_fa` module declares, read back from its SPIR-V, is what
-/// [`nc_fa_shared_bytes`] computes, so the formula behind [`NC_FA_ROWS64_SHARED_BYTES`] cannot
-/// drift from the shader. Every build but the gated `_r64` ones stays within the 32 KB every
-/// Vulkan device guarantees.
+/// [`nc_fa_shared_bytes`] computes, so the formula behind [`NC_FA_ROWS64_SHARED_BYTES`] and
+/// [`attn_nc_fa_bidir_spv`]'s tiled tile cannot drift from the shader. Every build but the
+/// gated 64-row causal `_r64` builds stays within the 32 KB every Vulkan device guarantees.
 #[test]
 fn nc_fa_builds_fit_their_shared_memory_budget() {
     const GUARANTEED: usize = 32768; // `maxComputeSharedMemorySize` floor in the Vulkan spec
@@ -202,9 +202,11 @@ fn nc_fa_builds_fit_their_shared_memory_budget() {
                         continue;
                     };
                     let bytes = spirv_workgroup_bytes(words);
+                    // `Q_ONCE` is on for the hd=128 and hd=512 builds of this family; the hd=256
+                    // ceiling and the `_r64` builds above 128 stage a KC-dim query chunk per block.
                     assert_eq!(
                         bytes,
-                        nc_fa_shared_bytes(bm, hd.next_power_of_two().max(128)),
+                        nc_fa_shared_bytes(bm, hd.next_power_of_two().max(128), hd != 256),
                         "{name}: the module's shared memory is not the formula's"
                     );
                     // The `_r64` builds are gated by `NC_FA_ROWS64_SHARED_BYTES`, the formula's
@@ -220,6 +222,32 @@ fn nc_fa_builds_fit_their_shared_memory_budget() {
     // The loop ran over the builds there are: 6 one-head and GQA shapes per ceiling, and the
     // `_r64` ones.
     assert_eq!(seen, 6 * 3 + 8, "the build matrix changed");
+    for (hd, tiled) in [
+        (64, false),
+        (128, false),
+        (256, true),
+        (512, false),
+        (512, true),
+    ] {
+        let (name, words, bm) = attn_nc_fa_bidir_spv(hd, tiled).expect("bidir build");
+        let ceil = hd.next_power_of_two().max(128);
+        let bytes = spirv_workgroup_bytes(words);
+        // The base bidirectional builds keep `Q_ONCE`'s rule (hd <= 128 and hd = 512 stage the
+        // whole query tile); the tiled `_r32` build stages a chunk per block. The hd=256 request
+        // resolves to its base tile, whose `Q_ONCE` is off either way.
+        let q_once = name != "attn_nc_fa_bidir_hd512_r32" && (ceil == 128 || ceil == 512);
+        assert_eq!(
+            bytes,
+            nc_fa_shared_bytes(bm, ceil, q_once),
+            "{name}: the module's shared memory is not the formula's"
+        );
+        if name == "attn_nc_fa_bidir_hd512_r32" {
+            assert_eq!(bytes, NC_FA_BIDIR_R32_SHARED_BYTES as usize, "{name}");
+        }
+        assert!(bytes <= GUARANTEED, "{name} needs {bytes} bytes");
+        seen += 1;
+    }
+    assert_eq!(seen, 6 * 3 + 8 + 5, "the build matrix changed");
 }
 
 /// The `attn_nc_fa` modules read f16 K/V/Q as raw `uvec2` words, so they need neither the
@@ -253,6 +281,24 @@ fn nc_fa_builds_declare_no_f16_capability() {
         }
     }
     assert_eq!(seen, 6 * 3 + 8, "the build matrix changed");
+    for (hd, tiled) in [
+        (64, false),
+        (128, false),
+        (256, true),
+        (512, false),
+        (512, true),
+    ] {
+        let (name, words, _) = attn_nc_fa_bidir_spv(hd, tiled).expect("bidir build");
+        let caps = spirv_capabilities(words);
+        assert!(caps.contains(&SHADER), "{name}: {caps:?}");
+        assert!(!caps.contains(&FLOAT16), "{name} declares Float16");
+        assert!(
+            !caps.contains(&STORAGE_BUFFER_16BIT_ACCESS),
+            "{name} declares StorageBuffer16BitAccess"
+        );
+        seen += 1;
+    }
+    assert_eq!(seen, 6 * 3 + 8 + 5, "the build matrix changed");
 }
 
 /// [`NC_FA_ROWS64_SHARED_BYTES`] is what decides whether a device can take the 64-row
@@ -269,7 +315,7 @@ fn nc_fa_rows64_shared_matches_shader() {
         "const uint QP4 = KC / 4u + 1u;",
         "const uint QS_PITCH = uint(HD_K_MAX) / 4u;",
         "const uint QS_PITCH = QP4;",
-        "#if (HD_K_MAX == 128 || HD_K_MAX == 512) && !defined(UNEQUAL_KV)",
+        "#if (HD_K_MAX == 128 || HD_K_MAX == 512) && !defined(UNEQUAL_KV) && !defined(ROWS32)",
         "#define Q_ONCE",
         "const uint VP4 = VC / 4u;",
         "const uint SP = BN + 4u;",
@@ -308,6 +354,57 @@ fn nc_fa_rows64_shared_matches_shader() {
             }
         }
     }
+    for (hd, flags) in [(512, ["\"-DHD_MAX=512\"", "\"-DBIDIR\"", "\"-DROWS32\""])] {
+        let (name, _, _) = attn_nc_fa_bidir_spv(hd, true).expect("tiled bidir build");
+        let at = build
+            .find(&format!("\"{name}\""))
+            .unwrap_or_else(|| panic!("{name} not in build/shaders/attn.rs"));
+        let entry = &build[at..at + build[at..].find(')').expect("entry end")];
+        for want in flags {
+            assert!(entry.contains(want), "{name}: {entry} lacks {want}");
+        }
+    }
+}
+
+/// The wider Canvas tile is gated on the tuning switch, the Canvas mask, hd 257..=512, a whole
+/// tiled tile's rows and the device's shared memory, and selects the `_r32` build; a head dim
+/// without a tiled build and every other bidirectional mask keeps the base tile.
+#[test]
+fn attn_nc_fa_bidir_tiled_is_gated_on_the_canvas_tile_and_rows() {
+    let r32 = NC_FA_BIDIR_R32_SHARED_BYTES;
+    assert!(r32 <= 32768, "{r32}");
+    for (want, canvas, hd, rows, shared, tiled) in [
+        (true, true, 512, 256, 65536, true),
+        (true, true, 512, 32, r32, true),
+        // Not asked for, not Canvas, or a head dim with no tiled build.
+        (false, true, 512, 256, 65536, false),
+        (true, false, 512, 256, 65536, false),
+        (true, true, 128, 256, 65536, false),
+        (true, true, 256, 256, 65536, false),
+        (true, true, 576, 256, 65536, false),
+        // Fewer rows than a tiled tile, or shared memory below the tile.
+        (true, true, 512, 31, 65536, false),
+        (true, true, 512, 256, r32 - 1, false),
+    ] {
+        assert_eq!(
+            attn_nc_fa_bidir_tiled(want, canvas, hd, rows, shared),
+            tiled,
+            "want {want} canvas {canvas} hd {hd} rows {rows} shared {shared}"
+        );
+    }
+    for (hd, tiled, name, bm) in [
+        (64, false, "attn_nc_fa_bidir_hd128", 32),
+        (128, true, "attn_nc_fa_bidir_hd128", 32),
+        (256, false, "attn_nc_fa_bidir_hd256", 32),
+        (256, true, "attn_nc_fa_bidir_hd256", 32),
+        (512, false, "attn_nc_fa_bidir_hd512", 16),
+        (512, true, "attn_nc_fa_bidir_hd512_r32", 32),
+    ] {
+        let (got, _, bm_got) = attn_nc_fa_bidir_spv(hd, tiled).expect("bidir build");
+        assert_eq!((got, bm_got), (name, bm), "hd {hd} tiled {tiled}");
+    }
+    assert!(attn_nc_fa_bidir_spv(513, false).is_none());
+    assert!(attn_nc_fa_bidir_spv(513, true).is_none());
 }
 
 /// The shared-memory bytes the host counts for the rows-batched builds are the ones the shader
@@ -473,33 +570,36 @@ fn attn_decode_gqa_heads_takes_only_built_shapes() {
         (4, 32, 8, 64, 512, 1),
         (4, 32, 8, 96, 0, 1),
     ] {
-        let taken = attn_decode_gqa_heads(&Schedule::Fixed(want), nh, nkv, hd, window, 10, 0);
+        let taken =
+            attn_decode_gqa_heads(&Schedule::Fixed(want), nh, nkv, hd, window, 10, 0, false);
         assert_eq!(
             taken, g,
             "want {want}, nh {nh}, nkv {nkv}, hd {hd}, window {window}"
         );
         for dynac in [false, true] {
             if [64, 128, 256, 512].contains(&hd) {
-                let (name, _) = attn_decode_kernel(hd, window > 0, dynac, taken, false)
+                let (name, _) = attn_decode_kernel(hd, window > 0, dynac, taken, false, false)
                     .expect("a build for every narrowed count");
                 assert_eq!(name.contains(&format!("_g{taken}")), taken > 1, "{name}");
             }
         }
     }
     for short in [false, true] {
-        assert!(attn_decode_kernel(64, true, false, 2, short).is_none());
-        assert!(attn_decode_kernel(128, true, false, 2, short).is_none());
-        assert!(attn_decode_kernel(128, false, false, 8, short).is_none());
-        assert!(attn_decode_kernel(256, false, true, 4, short).is_none());
+        for rowsplit in [false, true] {
+            assert!(attn_decode_kernel(64, true, false, 2, short, rowsplit).is_none());
+            assert!(attn_decode_kernel(128, true, false, 2, short, rowsplit).is_none());
+            assert!(attn_decode_kernel(128, false, false, 8, short, rowsplit).is_none());
+            assert!(attn_decode_kernel(256, false, true, 4, short, rowsplit).is_none());
+        }
     }
     // Built-in auto ladder for hd == 64 starts at G=2 while KV fits LLC and steps to G=4 past 4x.
     let llc = 96 * 1024 * 1024;
     assert_eq!(
-        attn_decode_gqa_heads(&Schedule::Auto, 64, 8, 64, 0, 32 * 1024 * 1024, llc),
+        attn_decode_gqa_heads(&Schedule::Auto, 64, 8, 64, 0, 32 * 1024 * 1024, llc, false),
         2
     );
     assert_eq!(
-        attn_decode_gqa_heads(&Schedule::Auto, 64, 8, 64, 0, 4 * llc, llc),
+        attn_decode_gqa_heads(&Schedule::Auto, 64, 8, 64, 0, 4 * llc, llc, false),
         4
     );
 }
@@ -513,8 +613,8 @@ fn the_short_pipeline_changes_only_the_builds_that_have_a_twin() {
         for swa in [false, true] {
             for dynac in [false, true] {
                 for gqa in [1, 2, 4] {
-                    let full = attn_decode_kernel(hd, swa, dynac, gqa, false);
-                    let short = attn_decode_kernel(hd, swa, dynac, gqa, true);
+                    let full = attn_decode_kernel(hd, swa, dynac, gqa, false, false);
+                    let short = attn_decode_kernel(hd, swa, dynac, gqa, true, false);
                     let shape = format!("hd {hd}, swa {swa}, dynac {dynac}, gqa {gqa}");
                     let Some((full, full_spv)) = full else {
                         assert!(short.is_none(), "{shape}: a twin of no build");
@@ -535,6 +635,143 @@ fn the_short_pipeline_changes_only_the_builds_that_have_a_twin() {
     assert_eq!(twins, 6);
 }
 
+/// `attn_decode.g4_rowsplit` takes `attn_decode_g4_rowsplit{,_dynac}` for `(128, false, _, 4)`
+/// alone (whatever `short_pipeline` is set to), and leaves every other shape — including head dim
+/// 64, head dim 256, head dim 512, sliding-window layers, and 1/2/8-head groups — on its existing
+/// build.
+#[test]
+fn g4_rowsplit_changes_only_the_four_head_hd128_builds() {
+    let mut changed = 0;
+    for hd in [64usize, 128, 256, 512] {
+        for swa in [false, true] {
+            for dynac in [false, true] {
+                for gqa in [1, 2, 4, 8] {
+                    for short in [false, true] {
+                        let off = attn_decode_kernel(hd, swa, dynac, gqa, short, false);
+                        let on = attn_decode_kernel(hd, swa, dynac, gqa, short, true);
+                        let shape =
+                            format!("hd {hd}, swa {swa}, dynac {dynac}, gqa {gqa}, short {short}");
+                        let Some((off_name, off_spv)) = off else {
+                            assert!(on.is_none(), "{shape}: rowsplit matched an unbuilt shape");
+                            continue;
+                        };
+                        let (on_name, on_spv) = on.expect("a build for every served shape");
+                        if hd == 128 && !swa && gqa == 4 {
+                            let want = if dynac {
+                                "attn_decode_g4_rowsplit_dynac"
+                            } else {
+                                "attn_decode_g4_rowsplit"
+                            };
+                            assert_eq!(on_name, want, "{shape}");
+                            assert_ne!(on_spv, off_spv, "{shape}: the define changed nothing");
+                            changed += 1;
+                        } else {
+                            assert_eq!((on_name, on_spv), (off_name, off_spv), "{shape}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(changed, 4);
+}
+
+/// Both `-DG4_ROWSPLIT` builds specialize to 4 pinned 32-lane subgroups (`P_WG_X = 128`)
+/// regardless of the caller's default subgroup width, while every other `attn_decode` build keeps
+/// the caller's `(default_sg, default_warps)`.
+#[test]
+fn g4_rowsplit_dispatches_with_four_32_lane_subgroups() {
+    for dynac in [false, true] {
+        let (name, spv) =
+            attn_decode_kernel(128, false, dynac, 4, false, true).expect("rowsplit build");
+        for (default_sg, default_warps) in [(16u32, 4u32), (32, 2), (64, 1)] {
+            let params = attn_decode_kernel_params(name, default_sg, default_warps);
+            assert_eq!(
+                params,
+                crate::spec::KernelParams::multi(32, 4),
+                "{name} at default ({default_sg}, {default_warps})"
+            );
+            let constants = crate::spec::Shape::Params(params).constants(spv);
+            crate::spec::check_constants_supplied(spv, &constants).unwrap();
+            assert_eq!(
+                crate::spirv::local_size_with(spv, &constants),
+                Some([128, 1, 1]),
+                "{name} specialized local_size"
+            );
+        }
+        let (std_name, _) =
+            attn_decode_kernel(128, false, dynac, 4, false, false).expect("standard g4 build");
+        assert_eq!(
+            attn_decode_kernel_params(std_name, 32, 2),
+            crate::spec::KernelParams::multi(32, 2),
+            "{std_name}"
+        );
+        assert_eq!(
+            attn_decode_kernel_params(std_name, 16, 4),
+            crate::spec::KernelParams::multi(16, 4),
+            "{std_name} at sg 16"
+        );
+    }
+}
+
+/// `attn_decode.g4_rowsplit` raises grouped (`>= 2`) steps at head dim 128 without a sliding
+/// window to 4 query heads per workgroup where `nh / nkv` is a multiple of 4, while leaving
+/// explicit 1-head steps, 2:1 layers, windowed layers, unknown-cache ladders, and head dim 64
+/// untouched.
+#[test]
+fn g4_rowsplit_raises_grouped_hd128_to_four_and_leaves_hd64_alone() {
+    let llc = 1_000_000u64;
+    // (want, nh, nkv, hd, window, rowsplit_off, rowsplit_on)
+    for (want, nh, nkv, hd, window, off, on) in [
+        (2, 32, 8, 128, 0, 2, 4),
+        (2, 16, 8, 128, 0, 2, 2),
+        (2, 64, 8, 128, 0, 2, 4),
+        (1, 32, 8, 128, 0, 1, 1),
+        (2, 32, 8, 128, 512, 1, 1),
+        (2, 32, 8, 64, 0, 2, 2),
+        (2, 64, 8, 64, 0, 2, 2),
+        (8, 64, 8, 64, 0, 8, 8),
+    ] {
+        let sched = Schedule::Fixed(want);
+        assert_eq!(
+            attn_decode_gqa_heads(&sched, nh, nkv, hd, window, 0, 0, false),
+            off,
+            "off: want {want}, nh {nh}, nkv {nkv}, hd {hd}, window {window}"
+        );
+        assert_eq!(
+            attn_decode_gqa_heads(&sched, nh, nkv, hd, window, 0, 0, true),
+            on,
+            "on: want {want}, nh {nh}, nkv {nkv}, hd {hd}, window {window}"
+        );
+    }
+    // Ladder at hd 128: the 1-head band stays 1, the 2-head band rises to 4 on 4:1 layers,
+    // and an unknown cache never groups.
+    let ladder = Schedule::parse("1@0;2@1;4@4").unwrap();
+    for (bytes, llc_in, want) in [
+        (0, llc, 1),
+        (llc - 1, llc, 1),
+        (llc, llc, 4),
+        (4 * llc - 1, llc, 4),
+        (4 * llc, llc, 4),
+        (100 * llc, 0, 1),
+    ] {
+        assert_eq!(
+            attn_decode_gqa_heads(&ladder, 32, 8, 128, 0, bytes, llc_in, true),
+            want,
+            "hd 128 ladder: bytes {bytes}, llc {llc_in}"
+        );
+    }
+    // Built-in auto ladder at hd 64 is unaffected by g4_rowsplit.
+    assert_eq!(
+        attn_decode_gqa_heads(&Schedule::Auto, 64, 8, 64, 0, llc, llc, true),
+        2
+    );
+    assert_eq!(
+        attn_decode_gqa_heads(&Schedule::Auto, 64, 8, 64, 0, 4 * llc, llc, true),
+        4
+    );
+}
+
 /// The built-in ladder groups a layer by how far its K and V together have outgrown the
 /// device's last-level cache, and never past one step of the heads per kv head.
 #[test]
@@ -545,7 +782,7 @@ fn the_auto_ladder_groups_by_how_far_the_kv_outgrows_the_cache() {
         "the documented G=4 threshold (4x the cache)"
     );
     let gqa = |schedule: &Schedule, nh, nkv, hd, window, bytes| {
-        attn_decode_gqa_heads(schedule, nh, nkv, hd, window, bytes, llc)
+        attn_decode_gqa_heads(schedule, nh, nkv, hd, window, bytes, llc, false)
     };
     // Four query heads a kv head (Qwen3-8B's 32 over 8): one head while the K/V fits, then
     // two from one cache's worth and four from four.
@@ -583,23 +820,23 @@ fn a_schedule_overrides_the_auto_ladder() {
     for want in [1usize, 2, 4] {
         let fixed = Schedule::Fixed(want as u64);
         assert_eq!(
-            attn_decode_gqa_heads(&fixed, 32, 8, 128, 0, 0, 0),
+            attn_decode_gqa_heads(&fixed, 32, 8, 128, 0, 0, 0, false),
             want,
             "a fixed {want} at an unknown cache"
         );
         assert_eq!(
-            attn_decode_gqa_heads(&fixed, 32, 8, 128, 0, 0, 1),
+            attn_decode_gqa_heads(&fixed, 32, 8, 128, 0, 0, 1, false),
             want,
             "a fixed {want} at a shallow depth"
         );
         assert_eq!(
-            attn_decode_gqa_heads(&fixed, 32, 8, 128, 0, 100 * llc, llc),
+            attn_decode_gqa_heads(&fixed, 32, 8, 128, 0, 100 * llc, llc, false),
             want,
             "a fixed {want} at depth"
         );
     }
     assert_eq!(
-        attn_decode_gqa_heads(&Schedule::Auto, 32, 8, 128, 0, 1 << 30, 0),
+        attn_decode_gqa_heads(&Schedule::Auto, 32, 8, 128, 0, 1 << 30, 0, false),
         1,
         "auto grouped against an unknown cache"
     );
@@ -612,18 +849,19 @@ fn a_schedule_overrides_the_auto_ladder() {
             0,
             100 * llc,
             0,
+            false,
         ),
         1,
         "a user ladder at an unknown cache"
     );
     let row = Schedule::parse("1@0;2@2").unwrap();
     assert_eq!(
-        attn_decode_gqa_heads(&row, 32, 8, 128, 0, 1, 1_000_000),
+        attn_decode_gqa_heads(&row, 32, 8, 128, 0, 1, 1_000_000, false),
         1,
         "the row's ladder, not the built-in one"
     );
     assert_eq!(
-        attn_decode_gqa_heads(&row, 32, 8, 128, 0, 2_000_000, 1_000_000),
+        attn_decode_gqa_heads(&row, 32, 8, 128, 0, 2_000_000, 1_000_000, false),
         2,
     );
 }
@@ -795,7 +1033,7 @@ fn mmq_wide_shared_matches_shader() {
     let decls = [
         "shared uvec4 As4[BM * (BK_BLKS * 2u)];",
         "shared uvec4 As2_4[BM * (BK_BLKS * 2u)];",
-        "shared uint Bs[16u * BN];",
+        "shared uint Bs[(BK_BLKS * WPB) * BN];",
         "shared float Ad[BK_BLKS * BM];",
         "shared float Asum[BK_BLKS * BM];",
         "shared float Alo[BK_BLKS * BM];",
@@ -821,127 +1059,158 @@ fn mmq_wide_shared_matches_shader() {
         "native_gemm_mmq_wide.comp declares unexpected shared memory"
     );
     use infr_core::DType::{
-        Iq4Nl, Iq4Xs, Mxfp4, Pq1_0, Pq2_0, Ptq1_0, Q1_0, Q2_0, Q4_0, Q4K, Q5_0, Q5_1, Q6K, Q8_0,
-        Tq1_0,
+        Iq4Nl, Iq4Xs, Mxfp4, Pq1_0, Pq2_0, Ptq1_0, Q1_0, Q2_0, Q4_0, Q4K, Q5_0, Q5_1, Q5K, Q6K,
+        Q8_0, Tq1_0,
     };
     for dt in [
-        Q4K, Q6K, Q5_0, Q5_1, Q8_0, Q4_0, Iq4Nl, Iq4Xs, Mxfp4, Q2_0, Pq2_0, Q1_0, Pq1_0, Tq1_0,
-        Ptq1_0,
+        Q4K, Q5K, Q6K, Q5_0, Q5_1, Q8_0, Q4_0, Iq4Nl, Iq4Xs, Mxfp4, Q2_0, Pq2_0, Q1_0, Pq1_0,
+        Tq1_0, Ptq1_0,
     ] {
-        assert_eq!(mmq_wide_shared_bytes(dt, MmqWideTile::Off, false), 0);
+        assert_eq!(mmq_wide_shared_bytes(dt, MmqWideTile::Off, None), 0);
         for tile in [MmqWideTile::Tile128x64, MmqWideTile::Tile128x128] {
-            for lo in [false, true] {
+            for lo in [None, Some(LoForm::Split)] {
                 assert!(native_gemm_mmq_wide_spv(dt, tile, lo).is_some());
                 let bytes = mmq_wide_shared_bytes(dt, tile, lo);
                 assert!(
                     bytes > 0 && bytes < 32 * 1024,
-                    "{dt:?} {tile:?} lo={lo}: {bytes} B exceeds 32 KB"
+                    "{dt:?} {tile:?} lo={lo:?}: {bytes} B exceeds 32 KB"
                 );
             }
         }
     }
-    for dt in [Q4K, Q5_1] {
+    for dt in [Q4K, Q5K, Q5_1] {
         assert_eq!(
-            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, false),
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, None),
             15_360
         );
         assert_eq!(
-            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, true),
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, Some(LoForm::Split)),
             24_576
         );
         assert_eq!(
-            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, false),
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, None),
             20_480
         );
         assert_eq!(
-            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, true),
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, Some(LoForm::Split)),
             29_696
         );
     }
     assert_eq!(
-        mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x64, false),
+        mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x64, None),
         14_336
     );
     assert_eq!(
-        mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x64, true),
+        mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x64, Some(LoForm::Split)),
         22_528
     );
     assert_eq!(
-        mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x128, false),
+        mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x128, None),
         19_456
     );
     assert_eq!(
-        mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x128, true),
+        mmq_wide_shared_bytes(Q6K, MmqWideTile::Tile128x128, Some(LoForm::Split)),
         27_648
     );
     for dt in [Q5_0, Q8_0, Q4_0, Q2_0, Pq2_0, Q1_0, Pq1_0, Tq1_0, Ptq1_0] {
         assert_eq!(
-            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, false),
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, None),
             13_824
         );
         assert_eq!(
-            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, true),
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, Some(LoForm::Split)),
             22_016
         );
         assert_eq!(
-            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, false),
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, None),
             18_432
         );
         assert_eq!(
-            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, true),
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, Some(LoForm::Split)),
             26_624
         );
     }
     for dt in [Iq4Nl, Iq4Xs, Mxfp4] {
         assert_eq!(
-            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, false),
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, None),
             14_848
         );
         assert_eq!(
-            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, true),
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x64, Some(LoForm::Split)),
             23_040
         );
         assert_eq!(
-            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, false),
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, None),
             19_456
         );
         assert_eq!(
-            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, true),
+            mmq_wide_shared_bytes(dt, MmqWideTile::Tile128x128, Some(LoForm::Split)),
             27_648
         );
     }
     assert_eq!(
-        mmq_wide_shared_bytes(infr_core::DType::Iq2S, MmqWideTile::Tile128x64, false),
+        mmq_wide_shared_bytes(infr_core::DType::Iq2S, MmqWideTile::Tile128x64, None),
         22_528
     );
     assert_eq!(
-        mmq_wide_shared_bytes(infr_core::DType::Iq2S, MmqWideTile::Tile128x64, true),
+        mmq_wide_shared_bytes(
+            infr_core::DType::Iq2S,
+            MmqWideTile::Tile128x64,
+            Some(LoForm::Split)
+        ),
         30_720
     );
     assert_eq!(
-        mmq_wide_shared_bytes(infr_core::DType::Iq2S, MmqWideTile::Tile128x128, false),
+        mmq_wide_shared_bytes(infr_core::DType::Iq2S, MmqWideTile::Tile128x128, None),
         27_648
     );
     assert_eq!(
-        mmq_wide_shared_bytes(infr_core::DType::Iq2S, MmqWideTile::Tile128x128, true),
+        mmq_wide_shared_bytes(
+            infr_core::DType::Iq2S,
+            MmqWideTile::Tile128x128,
+            Some(LoForm::Split)
+        ),
         35_840
     );
     assert_eq!(
-        mmq_wide_shared_bytes(infr_core::DType::Iq3S, MmqWideTile::Tile128x64, false),
+        mmq_wide_shared_bytes(infr_core::DType::Iq3S, MmqWideTile::Tile128x64, None),
         15_872
     );
     assert_eq!(
-        mmq_wide_shared_bytes(infr_core::DType::Iq3S, MmqWideTile::Tile128x64, true),
+        mmq_wide_shared_bytes(
+            infr_core::DType::Iq3S,
+            MmqWideTile::Tile128x64,
+            Some(LoForm::Split)
+        ),
         24_064
     );
     assert_eq!(
-        mmq_wide_shared_bytes(infr_core::DType::Iq3S, MmqWideTile::Tile128x128, false),
+        mmq_wide_shared_bytes(infr_core::DType::Iq3S, MmqWideTile::Tile128x128, None),
         20_480
     );
     assert_eq!(
-        mmq_wide_shared_bytes(infr_core::DType::Iq3S, MmqWideTile::Tile128x128, true),
+        mmq_wide_shared_bytes(
+            infr_core::DType::Iq3S,
+            MmqWideTile::Tile128x128,
+            Some(LoForm::Split)
+        ),
         28_672
     );
+    // The joint builds stage one block, `BK_BLKS = 1`, in half the memory.
+    for want in ["const uint BK_BLKS = 1u;", "const uint BK_BLKS = 2u;"] {
+        assert_eq!(src.matches(want).count(), 1, "{want}");
+    }
+    for (dt, bytes) in [
+        (Q4K, 11_776),
+        (Q5_1, 11_776),
+        (Q6K, 11_264),
+        (Q5_0, 11_008),
+        (Q8_0, 11_008),
+    ] {
+        let (tile, lo) = (MmqWideTile::Tile128x64, Some(LoForm::Joint));
+        assert!(native_gemm_mmq_wide_spv(dt, tile, lo).is_some(), "{dt:?}");
+        assert_eq!(mmq_wide_shared_bytes(dt, tile, lo), bytes, "{dt:?}");
+    }
 }
 
 /// [`DP4A_KQ_TILE`] is what the recorder sizes the grid and the adapter gates shapes by; the
@@ -1179,22 +1448,32 @@ fn attn_decode_reduction_is_not_clustered() {
     for hd in [128usize, 256, 512] {
         for swa in [false, true] {
             for dynac in [false, true] {
-                family.push(attn_decode_kernel(hd, swa, dynac, 1, false).expect("family member"));
+                family.push(
+                    attn_decode_kernel(hd, swa, dynac, 1, false, false).expect("family member"),
+                );
             }
         }
     }
     for gqa in [2, 4] {
         for dynac in [false, true] {
-            family.push(attn_decode_kernel(128, false, dynac, gqa, false).expect("GQA member"));
+            family.push(
+                attn_decode_kernel(128, false, dynac, gqa, false, false).expect("GQA member"),
+            );
         }
     }
     for dynac in [false, true] {
-        family.push(attn_decode_kernel(128, false, dynac, 2, true).expect("short GQA member"));
+        family.push(
+            attn_decode_kernel(128, false, dynac, 4, false, true).expect("rowsplit GQA member"),
+        );
+        family
+            .push(attn_decode_kernel(128, false, dynac, 2, true, false).expect("short GQA member"));
         for swa in [false, true] {
-            family.push(attn_decode_kernel(256, swa, dynac, 1, true).expect("short hd-256 member"));
+            family.push(
+                attn_decode_kernel(256, swa, dynac, 1, true, false).expect("short hd-256 member"),
+            );
         }
     }
-    assert_eq!(family.len(), 22, "the attn_decode family lost a member");
+    assert_eq!(family.len(), 24, "the attn_decode family lost a member");
     // The kernels being matched, so the invariant is pinned to a real reference rather
     // than to a remembered fact about them.
     family.push(("attn_partial_bda", attn_partial_bda_spv()));
@@ -1614,7 +1893,7 @@ fn attn_flash_cm2_hd_and_mla_gates_and_spvs() {
 
 #[test]
 fn coopmat2_gemm_and_moe_gates_and_spvs() {
-    use infr_core::DType::{Q4K, Q6K, Q8_0};
+    use infr_core::DType::{Mxfp4, Q4K, Q6K, Q8_0};
     let mut caps = infr_core::backend::Capabilities::default();
     let mut tuning = crate::tuning::Tuning::default();
     caps.coopmat2 = true;
@@ -1655,8 +1934,10 @@ fn coopmat2_gemm_and_moe_gates_and_spvs() {
     assert!(native_gemm_i8cm_cm2_kq_spv(Q8_0, false).is_none());
 
     tuning.moe_coopmat_experts = true;
+    tuning.moe_coopmat_mxfp4 = true;
     assert!(moe_i8cm_kq_coopmat2_ok(&caps, &tuning, Q4K));
     assert!(moe_i8cm_kq_coopmat2_ok(&caps, &tuning, Q6K));
+    assert!(!moe_i8cm_kq_coopmat2_ok(&caps, &tuning, Mxfp4));
     assert!(!moe_i8cm_kq_coopmat2_ok(&caps, &tuning, Q8_0));
     for dt in [Q4K, Q6K] {
         for bm32 in [false, true] {
@@ -1937,5 +2218,68 @@ fn coopmat_gemm_bench() {
             dt * 1e3,
             flops / dt / 1e9
         );
+    }
+}
+
+/// The `attn_flash_cm8` builds: one per head dim and head count, none for another shape, and each
+/// within the 32 KiB of shared memory that lets four workgroups share a DG2 core.
+#[test]
+fn the_cm8_flash_builds_cover_their_shapes_within_32_kib() {
+    for (hd, rows) in [(128, 64), (256, 32)] {
+        let shared = flash_cm8_shared_bytes(hd).expect("a build");
+        assert!(shared <= 32 * 1024, "hd {hd}: {shared} bytes");
+        for g in [1, 2, 4] {
+            let (name, spv, bm) = attn_flash_cm8_spv(hd, g).expect("a build");
+            let suffix = if g > 1 {
+                format!("_g{g}")
+            } else {
+                String::new()
+            };
+            assert_eq!(name, format!("attn_flash_cm8_hd{hd}{suffix}"));
+            assert_eq!(bm, rows, "{name}");
+            assert_eq!(spirv_workgroup_bytes(spv), shared as usize, "{name}");
+        }
+    }
+    for (hd, g) in [(64, 1), (192, 2), (512, 1), (128, 8), (256, 0)] {
+        assert!(attn_flash_cm8_spv(hd, g).is_none(), "hd {hd}, {g} heads");
+    }
+}
+
+/// The scaled score, the subtraction from it and the running sum carry `NoContraction` in every
+/// `attn_flash_cm8` build: a driver that fused them in one `GQA_G` build and not in another would
+/// break their bit identity. The only undecorated float multiplies are by 2^15 and 2^-15, exact.
+#[test]
+fn the_cm8_flash_builds_forbid_contraction_where_bits_must_agree() {
+    const OP_DECORATE: u32 = 71;
+    const NO_CONTRACTION: u32 = 42;
+    const OP_FADD: u32 = 129;
+    const OP_FSUB: u32 = 131;
+    const OP_FMUL: u32 = 133;
+    for hd in [128, 256] {
+        for g in [1, 2, 4] {
+            let (name, spv, _) = attn_flash_cm8_spv(hd, g).expect("a build");
+            let mut fixed = std::collections::HashSet::new();
+            let (mut loose_sums, mut fixed_products) = (0, 0);
+            let mut at = 5;
+            while at < spv.len() {
+                let (words, op) = ((spv[at] >> 16) as usize, spv[at] & 0xffff);
+                if op == OP_DECORATE && spv[at + 2] == NO_CONTRACTION {
+                    fixed.insert(spv[at + 1]);
+                }
+                let held = words > 2 && fixed.contains(&spv[at + 2]);
+                if matches!(op, OP_FADD | OP_FSUB) && !held {
+                    loose_sums += 1;
+                }
+                if op == OP_FMUL && held {
+                    fixed_products += 1;
+                }
+                at += words;
+            }
+            assert_eq!(loose_sums, 0, "{name}: an add or subtract may be fused");
+            assert_eq!(
+                fixed_products, 9,
+                "{name}: eight scores and the running sum"
+            );
+        }
     }
 }

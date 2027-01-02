@@ -9,7 +9,7 @@ use super::recurrent_ckpt::{MtpDeltaCkpt, invalidate_delta, restore_delta, snaps
 use super::session_state::SeamKv;
 use crate::Config;
 use anyhow::{Result as AResult, anyhow};
-use infr_core::backend::{Backend, Buffer, BufferUsage};
+use infr_core::backend::{Backend, Buffer};
 
 /// How one bench cell brings its slot back to `depth` rows.
 pub(super) struct BenchDepth {
@@ -39,6 +39,14 @@ enum RingBuffer {
     /// One of a DeepSeek V4 layer's compressor state rings. Its compressed block caches are not
     /// rings: a rep writes only the blocks it completes, past the ones the depth holds.
     Compressor { layer: usize, index: usize },
+}
+
+impl RingBuffer {
+    fn layer(self) -> usize {
+        match self {
+            Self::K(l) | Self::V(l) | Self::Compressor { layer: l, .. } => l,
+        }
+    }
 }
 
 /// The state at the depth that a rep overwrites, and the slot's record of it.
@@ -274,7 +282,7 @@ impl SeamKv {
             .map(|at| {
                 let src = self.ring_buffer(at);
                 let dst = be
-                    .alloc(src.len_bytes(), BufferUsage::KvCache)
+                    .alloc_kv(src.len_bytes(), at.layer())
                     .map_err(|e| anyhow!("{e}"))?;
                 be.copy_buffer(src, dst.as_ref(), src.len_bytes())
                     .map_err(|e| anyhow!("{e}"))?;

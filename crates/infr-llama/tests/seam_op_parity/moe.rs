@@ -389,7 +389,7 @@ fn moe_softmax_weight_bias_parity() {
 
 /// Vulkan GPU parity for `MoeGating::SoftmaxWeight` (`Op::MoeFfn` with and without `exp_probs_b`,
 /// plus `Op::MoeRoute`), verifying exact expert selection and top-k-only softmax weights on GPU.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn moe_softmax_weight_vulkan_parity() {
@@ -1229,11 +1229,11 @@ fn moe_post_act_clamp_parity() {
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     check_moe_post_act_clamp_batched_vulkan(&cpu);
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn check_moe_post_act_clamp_batched_vulkan(cpu: &infr_cpu::CpuBackend) {
     // 2. Batched + -DQ8 + Paged (Q8_0 weights, ne=64, nff=64, rows=16).
     if let Some(vk) = gpu() {
@@ -1463,7 +1463,7 @@ fn check_moe_post_act_clamp_batched_vulkan(cpu: &infr_cpu::CpuBackend) {
 
 /// Paged `Op::MoeFfn` with hash routing (`expert_ids`) and `SwigluClamp::PreAct` on both small-M
 /// (`rows = 1`) and batched (`rows = 16`, `-DQ8`) routes against CPU.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 fn paged_moe_hash_routing_and_preact_clamp_parity() {
     use infr_core::graph::{Activation, MoeGating, SwigluClamp};
@@ -1667,7 +1667,7 @@ fn paged_moe_hash_routing_and_preact_clamp_parity() {
 /// Ungated ReLU² LatentMoE (`ungated: true`, `router_ne != ne`, `act: Activation::ReluSquared`,
 /// sigmoid gating + `exp_probs_b` + `norm_w` + `scale`) across small-M (`rows = 1, 4`), batched
 /// (`rows = 16`, Q8_0 with fused `relu_squared_q8`), and paged Vulkan routes against CPU.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn moe_ungated_latent_relu2_parity() {
@@ -1939,7 +1939,7 @@ fn moe_ungated_latent_relu2_parity() {
 
 /// `Op::MoeFfn` with `Activation::Situ` and LatentMoE (`router_ne != ne`) across small-M,
 /// batched (`-DQ8` fused, split and fused gate|up), and paged Vulkan routes against CPU.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn moe_situ_latent_parity() {
@@ -2236,7 +2236,7 @@ fn moe_situ_latent_parity() {
 /// expert `dtype`. Uses `ne = n_ff_exp = 256` (divisible by every quant's superblock size and
 /// `BN = 64`), `n_expert = 4`, `n_used = 2`, and `infr_testkit::synth_weight` so every format
 /// runs through the real adapter lowering.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn moe_quant_resident_parity(vk: &infr_vulkan::VulkanBackend, dt: DType, rows: usize) {
     let cpu = infr_cpu::CpuBackend::new();
     let (ne, n_expert, n_used, n_ff_exp) = (256usize, 4usize, 2usize, 256usize);
@@ -2337,8 +2337,9 @@ fn moe_quant_resident_parity(vk: &infr_vulkan::VulkanBackend, dt: DType, rows: u
 }
 
 /// Small-M (`rows = 4`, within `moe.small_m = 8`) resident `Op::MoeFfn` parity across every
-/// format enabled by `small_m_int8_dtype_ok` (`Q4_K`, `MXFP4`, `Q6_K`, `Q8_0`, `Q4_0`, `IQ4_NL`).
-#[cfg(not(target_os = "macos"))]
+/// format enabled by `small_m_int8_dtype_ok` (`Q4_K`, `Q5_K`, `MXFP4`, `Q6_K`, `Q8_0`, `Q4_0`,
+/// `IQ4_NL`).
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn moe_small_m_int8_formats_parity() {
@@ -2347,6 +2348,7 @@ fn moe_small_m_int8_formats_parity() {
     };
     for dt in [
         DType::Q4K,
+        DType::Q5K,
         DType::Mxfp4,
         DType::Q6K,
         DType::Q8_0,
@@ -2361,7 +2363,7 @@ fn moe_small_m_int8_formats_parity() {
 /// resident `Op::MoeFfn` parity across all 11 `EXPERT_GRID` `mmq` formats that gained `live`
 /// row masking (`Q8_0`, `Q4_0`, `Q4_1`, `Q5_0`, `Q5_1`, `Q5_K`, `Q2_0`, `Q2_K`, `Q3_K`, `MXFP4`,
 /// `NVFP4`).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn moe_batched_live_mask_formats_parity() {

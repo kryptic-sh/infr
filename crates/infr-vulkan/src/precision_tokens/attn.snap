@@ -36,6 +36,8 @@ attn_decode_g2_dynac_short
 attn_decode_g2_short
 attn_decode_g4
 attn_decode_g4_dynac
+attn_decode_g4_rowsplit
+attn_decode_g4_rowsplit_dynac
 attn_decode_hd256
 attn_decode_hd256_dynac
 attn_decode_hd256_dynac_short
@@ -117,6 +119,34 @@ attn_flash_cm2_hd576_512
   14 coopmat float
   7 coopmat float16_t
   3 type float16_t
+
+attn_flash_cm8_hd128
+attn_flash_cm8_hd128_g2
+attn_flash_cm8_hd128_g4
+  1 const BM=64u
+  1 const BN=32u
+  1 const C=128u
+  1 const HD=128u
+  1 const NSG=32u
+  1 const SG=8u
+  4 coopmat float
+  4 coopmat float16_t
+  4 ctor f16vec2
+  2 qual precise
+
+attn_flash_cm8_hd256
+attn_flash_cm8_hd256_g2
+attn_flash_cm8_hd256_g4
+  1 const BM=32u
+  1 const BN=64u
+  1 const C=64u
+  1 const HD=256u
+  1 const NSG=32u
+  1 const SG=8u
+  4 coopmat float
+  4 coopmat float16_t
+  4 ctor f16vec2
+  2 qual precise
 
 attn_flash_own
 attn_flash_own_fold
@@ -837,6 +867,7 @@ attn_kv_vq8_sinks_bda
 
 attn_nc_fa_bidir_hd128
 attn_nc_fa_bidir_hd256
+attn_nc_fa_bidir_hd512_r32
 attn_nc_fa_hd128
 attn_nc_fa_hd128_g2
 attn_nc_fa_hd128_g4

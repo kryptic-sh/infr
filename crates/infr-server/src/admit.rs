@@ -160,6 +160,7 @@ pub async fn admit<P: Prompt>(
         // wall-clock budget and nothing reaches for the config from inside a blocking task.
         // `None` (the default) = no deadline.
         deadline: request_timeout(&state.cfg).and_then(RequestDeadline::arm),
+        queue_deadline: queue_timeout(&state.cfg).and_then(RequestDeadline::arm),
         keep_alive: sse_keep_alive(&state.cfg),
         stream: asked.stream,
         include_usage: asked.stream_options.is_some_and(|o| o.include_usage),
@@ -175,7 +176,7 @@ pub async fn admit<P: Prompt>(
     // Prepare the request before queueing for a slot and before a stream's `200`: the arrival
     // line gets the real prompt count, and an over-long or unservable request is refused here
     // instead of after it waited for a slot (or, streamed, as an error frame after a `200`).
-    let (prompt, params, counted) = match entry.engine.clone() {
+    let (prompt, params, counted) = match entry.resident_engine() {
         None => (prompt, params, Ok(None)),
         Some(engine) => {
             prepare_bounded(&entry, &ctx, move || {

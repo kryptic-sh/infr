@@ -38,10 +38,22 @@ pub enum Marker {
     Return,
     /// Harmony's `<|call|>`: the reply is over, its last message a call to make.
     Call,
+    /// Cohere2MoE's `<|START_THINKING|>`: reasoning follows.
+    ThinkingStart,
+    /// Cohere2MoE's `<|END_THINKING|>`: the reasoning is over.
+    ThinkingEnd,
+    /// Cohere2MoE's `<|START_TEXT|>`: the answer follows.
+    TextStart,
+    /// Cohere2MoE's `<|END_TEXT|>`: the answer is over.
+    TextEnd,
+    /// Cohere2MoE's `<|START_ACTION|>`: the calls' array follows.
+    ActionStart,
+    /// Cohere2MoE's `<|END_ACTION|>`: the calls' array is over.
+    ActionEnd,
 }
 
 impl Marker {
-    const ALL: [Self; 12] = [
+    const ALL: [Self; 18] = [
         Self::ToolCalls,
         Self::Args,
         Self::CallId,
@@ -54,6 +66,12 @@ impl Marker {
         Self::Constrain,
         Self::Return,
         Self::Call,
+        Self::ThinkingStart,
+        Self::ThinkingEnd,
+        Self::TextStart,
+        Self::TextEnd,
+        Self::ActionStart,
+        Self::ActionEnd,
     ];
 
     /// The token's spelling in the vocabulary.
@@ -71,6 +89,12 @@ impl Marker {
             Self::Constrain => "<|constrain|>",
             Self::Return => "<|return|>",
             Self::Call => "<|call|>",
+            Self::ThinkingStart => "<|START_THINKING|>",
+            Self::ThinkingEnd => "<|END_THINKING|>",
+            Self::TextStart => "<|START_TEXT|>",
+            Self::TextEnd => "<|END_TEXT|>",
+            Self::ActionStart => "<|START_ACTION|>",
+            Self::ActionEnd => "<|END_ACTION|>",
         }
     }
 
@@ -89,6 +113,12 @@ impl Marker {
             Self::Constrain => "\u{FDD9}",
             Self::Return => "\u{FDDA}",
             Self::Call => "\u{FDDB}",
+            Self::ThinkingStart => "\u{FDDC}",
+            Self::ThinkingEnd => "\u{FDDD}",
+            Self::TextStart => "\u{FDDE}",
+            Self::TextEnd => "\u{FDDF}",
+            Self::ActionStart => "\u{FDE0}",
+            Self::ActionEnd => "\u{FDE1}",
         }
     }
 
@@ -106,6 +136,17 @@ impl Marker {
     }
 }
 
+/// The markers a Cohere2MoE vocabulary must have for [`MarkerIds::of`] to keep any, and for
+/// [`crate::OutputFormat::Cohere2Moe`] to be detected.
+pub const COHERE_MARKERS: [Marker; 6] = [
+    Marker::ThinkingStart,
+    Marker::ThinkingEnd,
+    Marker::TextStart,
+    Marker::TextEnd,
+    Marker::ActionStart,
+    Marker::ActionEnd,
+];
+
 /// The ids of a vocabulary's markers.
 #[derive(Debug)]
 pub struct MarkerIds(Vec<(u32, Marker)>);
@@ -113,12 +154,15 @@ pub struct MarkerIds(Vec<(u32, Marker)>);
 impl MarkerIds {
     /// The markers `tokenizer` has, or `None` for a vocabulary whose markers are not kept: it must
     /// have both `[TOOL_CALLS]` and `[ARGS]` as tokens, or all of harmony's `<|start|>`,
-    /// `<|channel|>` and `<|message|>`.
+    /// `<|channel|>` and `<|message|>`, or all of Cohere2MoE's `<|START_THINKING|>`,
+    /// `<|END_THINKING|>`, `<|START_TEXT|>`, `<|END_TEXT|>`, `<|START_ACTION|>` and
+    /// `<|END_ACTION|>`.
     pub fn of(tokenizer: &Tokenizer) -> Option<Self> {
         let id = |m: Marker| tokenizer.token_to_id(m.token_text()).map(TokenId::as_u32);
         let has_all = |markers: &[Marker]| markers.iter().all(|&m| id(m).is_some());
         if !has_all(&[Marker::ToolCalls, Marker::Args])
             && !has_all(&[Marker::Start, Marker::Channel, Marker::Message])
+            && !has_all(&COHERE_MARKERS)
         {
             return None;
         }

@@ -117,6 +117,73 @@ impl VulkanBackend {
         v
     }
 
+    /// Names of every compute kernel this backend has requested since creation or the last
+    /// [`Self::reset_run_state`], sorted. On a fresh backend this equals
+    /// [`Self::built_kernel_names`]; on a reused resident backend it reports only the current
+    /// run's kernels rather than pipelines cached by earlier runs.
+    pub fn used_kernel_names(&self) -> Vec<&'static str> {
+        let mut v: Vec<&'static str> = self
+            .shared
+            .used_kernels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .copied()
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// Reset per-run counters, kernel usage tracking, precision log and KV spill reserve so a
+    /// reused resident backend starts its next run isolated from earlier runs. Compiled pipelines,
+    /// bound weight buffers and device/tuning state are preserved.
+    pub fn reset_run_state(&self) {
+        self.shared
+            .used_kernels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+        self.shared.precision.reset();
+        self.shared.decode_recordings.store(0, Ordering::Relaxed);
+        self.shared.chains_unpaced.store(0, Ordering::Relaxed);
+        *self
+            .shared
+            .decode_refusal
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        self.shared
+            .replay_rebound_logged
+            .store(false, Ordering::Relaxed);
+        let live = self.shared.act_live.load(Ordering::Relaxed);
+        self.shared.act_peak.store(live, Ordering::Relaxed);
+        self.shared.kv_spill_reserve.store(0, Ordering::Relaxed);
+        self.shared.kv_spill.reset();
+        self.shared.static_executes.store(0, Ordering::Relaxed);
+        for c in &self.shared.i8cm_kq_counts {
+            c.store(0, Ordering::Relaxed);
+        }
+        for c in &self.shared.linear_tier_counts {
+            c.store(0, Ordering::Relaxed);
+        }
+        for c in &self.shared.paged_handoff {
+            c.store(0, Ordering::Relaxed);
+        }
+        self.shared.arena_barriers.store(0, Ordering::Relaxed);
+        self.shared.work_splits.store(0, Ordering::Relaxed);
+        self.shared.work_split_ranges.store(0, Ordering::Relaxed);
+        self.shared
+            .last_forward_dispatches
+            .store(0, Ordering::Relaxed);
+        self.shared.work_estimated_ns.store(0, Ordering::Relaxed);
+        self.shared.dense_epoch_move_in.store(0, Ordering::Relaxed);
+    }
+
+    /// Whether a failed or timed-out GPU wait has poisoned this backend (`gpu_wait.rs`).
+    /// A poisoned backend must never be reused.
+    pub fn is_poisoned(&self) -> bool {
+        self.shared.poisoned()
+    }
+
     /// The parameters in the cache key of each cached `name` pipeline, for a test to check which
     /// build a route dispatched.
     #[cfg(test)]
@@ -179,6 +246,13 @@ impl VulkanBackend {
             .decode_refusal
             .lock()
             .expect("decode refusal poisoned") = refusal;
+    }
+
+    /// How many chained decodes this backend declined because the KV cache's pace allowed no two
+    /// steps in one submit: a new cache, a jump in depth, or a slow step. Each cost one step run
+    /// alone.
+    pub fn chains_unpaced(&self) -> u64 {
+        self.shared.chains_unpaced.load(Ordering::Relaxed)
     }
 
     /// Test hook: move the dense streaming session's placement epoch

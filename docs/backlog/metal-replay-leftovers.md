@@ -18,11 +18,6 @@ contributor's M3 Pro (`docs/backends/metal.md`, "Runs on Apple hardware"). Left:
   `written_end` overstated, costing a qwen35 re-prefill.
 - **`replay_fp` now hashes `MetalBuffer::uid`** instead of wrapper addresses; no
   test, because address reuse cannot be forced.
-- **`x_stride`:** CPU and Metal `QkNorm` and `Rope` refuse a non-zero one.
-  Vulkan refuses it on those ops and, on `QkNormRope`, together with
-  `freq_factors`; `QkNormRope` uses a `2*hd` head offset on CPU and Vulkan and
-  `x_stride/n_head` on Metal, which agree for the only emitter.
-- [metal-parity-through-ci](../plan/metal-parity-through-ci.md) S11 (a DeepSeek
-  MoE layer on Metal) could be written blind, since a no-model CPU parity test
-  would check it in the macOS job, but it is a router-shader feature and was not
-  started.
+- **`x_stride` support differs by backend:** `Op::QkNorm` takes one on Metal
+  only; CPU and Vulkan refuse it. No emitter asks for it. `QkNormRope` reads
+  `x_head_stride` on all three.

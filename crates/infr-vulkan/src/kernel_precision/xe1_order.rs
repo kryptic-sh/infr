@@ -9,23 +9,27 @@ const STEM: &str = "native_gemm_warp_q8_0_cm8";
 /// Rows, output columns and the rows whose every output is compared.
 const SHAPE: (usize, usize, usize) = (64, 128, 8);
 
-/// The elements and the bytes of a Q8_0 block: an f16 scale, then one code an element.
-const Q8_0_BLOCK: (usize, usize) = (32, 34);
+/// The elements of a Q8_0 block.
+const Q8_0_BLOCK_K: usize = 32;
+
+/// The bytes of a Q8_0 block: an f16 scale, then one code an element.
+const Q8_0_BLOCK_BYTES: usize = 2 + Q8_0_BLOCK_K;
 
 /// Activations rounded to f16 and the bytes of a Q8_0 weight, `m × k` and `n × k`, by the name of
-/// the set. Their magnitudes span four decades but for the sets that say otherwise.
-fn operands(name: &str, k: usize) -> (Vec<f32>, Vec<u8>) {
+/// the set. Their magnitudes span four decades but for the sets that say otherwise. `set` is its
+/// place among the sets, so that no two draw the same numbers.
+fn operands(set: usize, name: &str, k: usize) -> (Vec<f32>, Vec<u8>) {
     let (m, n, _) = SHAPE;
-    let mut rng = Lcg::new(0x0e1_0000 ^ (k * 31 + name.len()) as u64);
+    let mut rng = Lcg::new(0x0e1_0000 ^ (k * 31 + set) as u64);
     let decades = match name {
         "narrow" => 0.5,
         "wide" => 7.0,
         _ => X_DECADES,
     };
     let mut x: Vec<f32> = (0..m * k).map(|_| rng.value(false, decades)).collect();
-    let mut blocks: Vec<[u8; 34]> = (0..n * k / Q8_0_BLOCK.0)
+    let mut blocks: Vec<[u8; Q8_0_BLOCK_BYTES]> = (0..n * k / Q8_0_BLOCK_K)
         .map(|_| {
-            let mut block = [0u8; 34];
+            let mut block = [0u8; Q8_0_BLOCK_BYTES];
             // The codes reach 127, so the scale is centred on 1/64.
             let scale = f16::from_f32(rng.value(false, decades) / 64.0);
             block[..2].copy_from_slice(&scale.to_le_bytes());
@@ -42,8 +46,8 @@ fn operands(name: &str, k: usize) -> (Vec<f32>, Vec<u8>) {
             for row in x.chunks_mut(k) {
                 row.copy_within(..half, half);
             }
-            for row in blocks.chunks_mut(k / Q8_0_BLOCK.0) {
-                let (first, second) = row.split_at_mut(half / Q8_0_BLOCK.0);
+            for row in blocks.chunks_mut(k / Q8_0_BLOCK_K) {
+                let (first, second) = row.split_at_mut(half / Q8_0_BLOCK_K);
                 for (a, b) in first.iter().zip(second) {
                     *b = *a;
                     for (i, code) in b[2..].iter_mut().enumerate() {
@@ -67,7 +71,7 @@ fn operands(name: &str, k: usize) -> (Vec<f32>, Vec<u8>) {
         // alone: a subnormal or a zero beside a large partner. Counting the subnormal at f16's
         // least normal exponent, or the zero at all, would cut the low bits of the first sum.
         "subnormal factor" | "zero activation" | "zero weight" => {
-            let step = Q8_0_BLOCK.0;
+            let step = Q8_0_BLOCK_K;
             for (i, row) in x.chunks_mut(k).enumerate() {
                 row[1..].fill(0.0);
                 row[0] = (1.0 + (i * 2 + 1) as f32 / 1024.0) * 2f32.powi(-6);
@@ -98,6 +102,49 @@ fn operands(name: &str, k: usize) -> (Vec<f32>, Vec<u8>) {
     (x, blocks.concat())
 }
 
+/// What a run's first rows are against the model.
+pub(super) struct Compared {
+    /// Outputs equal to the modelled sum, bit for bit.
+    pub(super) same: usize,
+    /// Outputs equal to a plain f32 sum in K order.
+    pub(super) sequential: usize,
+    /// The first output that is not the modelled sum: its row, its column, the card's, the model's.
+    pub(super) first: Option<(usize, usize, f32, f32)>,
+}
+
+/// The first `rows` rows of `run`, over activations `x` and weights `w` that are already rounded,
+/// `k` a row and `n` weight rows, against [`Order::CoopmatXe1`].
+pub(super) fn compare_with_the_model(
+    run: &Run,
+    x: &[f32],
+    w: &[f32],
+    (rows, k, n): (usize, usize, usize),
+) -> Compared {
+    let order = Order::CoopmatXe1 {
+        splits: 1,
+        fresh_bk: None,
+    };
+    let mut out = Compared {
+        same: 0,
+        sequential: 0,
+        first: None,
+    };
+    for row in 0..rows {
+        for o in 0..n {
+            let (xs, ws) = (&x[row * k..(row + 1) * k], &w[o * k..(o + 1) * k]);
+            let (got, want) = (run.got[row * n + o], dot_in_order(order, xs, ws));
+            let plain = dot_in_order(Order::Sequential, xs, ws);
+            out.sequential += usize::from(got.to_bits() == plain.to_bits());
+            if got.to_bits() == want.to_bits() {
+                out.same += 1;
+            } else {
+                out.first.get_or_insert((row, o, got, want));
+            }
+        }
+    }
+    out
+}
+
 /// Every compared output is the modelled sum, on sets that spread, cancel, start large and start
 /// small, and hold zeros and f16 subnormals, also beside a partner that is large by its exponent;
 /// and a plain f32 sum in K order is not a model of the unit: it matches less than half of them.
@@ -106,10 +153,6 @@ fn operands(name: &str, k: usize) -> (Vec<f32>, Vec<u8>) {
 #[ignore = "requires a Vulkan GPU"]
 fn the_xe1_matrix_unit_adds_in_the_modelled_order() {
     let (m, n, rows) = SHAPE;
-    let order = Order::CoopmatXe1 {
-        splits: 1,
-        fresh_bk: None,
-    };
     let sets = [
         ("spread", 512),
         ("spread", LONG_K),
@@ -125,8 +168,8 @@ fn the_xe1_matrix_unit_adds_in_the_modelled_order() {
         ("zero weight", 512),
     ];
     let (mut plain, mut compared) = (0, 0);
-    for (name, k) in sets {
-        let (x, w_bytes) = operands(name, k);
+    for (set, (name, k)) in sets.into_iter().enumerate() {
+        let (x, w_bytes) = operands(set, name, k);
         let op = LinearRun {
             dtype: DType::Q8_0,
             m,
@@ -152,20 +195,12 @@ fn the_xe1_matrix_unit_adds_in_the_modelled_order() {
             .into_iter()
             .map(|v| emulate::round(Round::F16, v))
             .collect();
-        let (mut same, mut first) = (0, None);
-        for row in 0..rows {
-            for o in 0..n {
-                let (xs, ws) = (&x[row * k..(row + 1) * k], &w[o * k..(o + 1) * k]);
-                let (got, want) = (r.got[row * n + o], dot_in_order(order, xs, ws));
-                let sequential = dot_in_order(Order::Sequential, xs, ws);
-                plain += usize::from(got.to_bits() == sequential.to_bits());
-                if got.to_bits() == want.to_bits() {
-                    same += 1;
-                } else {
-                    first.get_or_insert((row, o, got, want));
-                }
-            }
-        }
+        let Compared {
+            same,
+            sequential,
+            first,
+        } = compare_with_the_model(&r, &x, &w, (rows, k, n));
+        plain += sequential;
         compared += rows * n;
         say!("ORDER {name} k={k}: {same} of {} equal the model", rows * n);
         assert_eq!(

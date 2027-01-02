@@ -33,15 +33,16 @@ impl ModelBench {
         })
     }
 
-    /// Run `infr bench` and read the `mtp_ts` field `bench_mtp_tg`'s JSON output adds for
-    /// MTP-capable models — `args` should include `-n <N>` matching the
-    /// baseline `infr` call this is compared against (the sweep's/compare's tg128 shape).
+    /// Run `infr bench --json` and read the `mtp_ts` field `bench_mtp_tg`'s JSON output adds when
+    /// the bench ran the `--mtp` arm — `args` should include `-n <N>` matching the baseline `infr`
+    /// call this is compared against (the sweep's/compare's tg128 shape) and `--mtp`, the opt-in
+    /// arm that measures the head (a plain `infr bench` matches `llama-bench` and loads no head).
     pub(super) fn infr_mtp(&self, args: &[&str]) -> anyhow::Result<f64> {
         // `mtp_ts` is the child's own mean over its MTP reps, each of which reloads the trunk and
         // the head, so none is a warm-up to drop: the child gets `-r` as given.
         self.stop.run(|| self.infr_json(self.reps, args))?[0]["mtp_ts"]
             .as_f64()
-            .context("infr bench: missing mtp_ts (model has no MTP head, or -n was 0)")
+            .context("infr bench --mtp: missing mtp_ts")
     }
 
     /// The fixed prompt both tools' MTP arm decodes from — the SAME raw sentence
@@ -147,7 +148,8 @@ pub(super) fn mtp_speedup(base: Option<&Figure>, mtp: Option<f64>) -> Option<f64
 
 /// Whether `infr compare` / `infr compare --sweep` should run the MTP speculative-decode arm for a
 /// model: requires both that MTP is enabled (`infr_llama::mtp::mtp_enabled()`) and that the model
-/// carries an MTP (`nextn.*`) head.
+/// carries an MTP (`nextn.*`) head — the same head `infr bench --mtp` needs, so a headless model is
+/// never asked for the arm it would refuse.
 pub(super) fn should_compare_mtp(has_head: bool) -> bool {
     infr_llama::mtp::mtp_enabled() && has_head
 }

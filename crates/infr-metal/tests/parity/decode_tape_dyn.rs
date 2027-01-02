@@ -426,7 +426,10 @@ fn lightning_indexer_cand_topk_mask_and_index_pool_replay_at_live_position() {
     let nh = 2usize;
     let top_k = 4u32;
 
-    let build = |pos: u32| {
+    // `mask_len` is the mask's declared width: the capacity on the replay plan (live `kv_len`
+    // grows with the position), and the live `kv_len` itself on the CPU graph, whose top-k mask
+    // op writes exactly `rows * kv_len` slots.
+    let build = |pos: u32, mask_len: usize| {
         let mut g = Graph::new();
         let a = push_mla_anchor(&mut g, cache_rows, pos);
         let lq = g.input(TensorDesc::new(vec![1, nh, hd], DType::F32));
@@ -447,7 +450,7 @@ fn lightning_indexer_cand_topk_mask_and_index_pool_replay_at_live_position() {
             pos,
             block_ratio: 1,
         });
-        let mask = g.output(TensorDesc::new(vec![1, cache_rows], DType::F32));
+        let mask = g.output(TensorDesc::new(vec![1, mask_len], DType::F32));
         g.push(Op::TopkMask {
             idx: lidx,
             dst: mask,
@@ -551,7 +554,7 @@ fn lightning_indexer_cand_topk_mask_and_index_pool_replay_at_live_position() {
     let pool_mask_v = vec![0.0f32; 4];
 
     let (g_rec, a_rec, lq, lk, lw, mask, lidx_cs, ip_k, pool_idxs, ape, pool_mask, ips_out) =
-        build(7);
+        build(7, cache_rows);
     let mut bound = anchor_inputs(&a_rec, cache_rows, 7, 510);
     bound.push((lq, f32_bytes(&lq_v)));
     bound.push((lk, bytemuck::cast_slice(&lk_v).to_vec()));
@@ -624,7 +627,7 @@ fn lightning_indexer_cand_topk_mask_and_index_pool_replay_at_live_position() {
     let got_ips = read_f32(ips_out, cache_rows);
 
     let (g_ref, a_ref, lq_r, lk_r, lw_r, mask_r, lidx_cs_r, ip_k_r, pi_r, ape_r, pm_r, ips_r) =
-        build(13);
+        build(13, 14);
     let mut cbound = anchor_inputs(&a_ref, cache_rows, 13, 510);
     cbound.push((lq_r, f32_bytes(&lq_v)));
     cbound.push((lk_r, bytemuck::cast_slice(&lk_v).to_vec()));
@@ -643,6 +646,8 @@ fn lightning_indexer_cand_topk_mask_and_index_pool_replay_at_live_position() {
             (ips_r, cache_rows),
         ],
     );
+    // Compares only the live `kv_len = 14` span; the capacity tail the replay plan declares is
+    // not compared.
     assert_eq!(&got_mask[..14], &refs[0][..14], "TopkMask _dyn replay");
     assert_eq!(got_cs, refs[1], "LightningIndexerCand _dyn replay");
     assert_eq!(got_ips, refs[2], "IndexPool+IndexPoolSelect _dyn replay");

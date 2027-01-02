@@ -614,9 +614,49 @@ fn tensor_fields(op: &Op) -> Vec<TensorId> {
             dst_argmax,
             dst_entropy,
             dst_sampled,
+            dst_max,
+            dst_z,
             rows: _,
             n: _,
-        } => vec![x, draws, dst_argmax, dst_entropy, dst_sampled],
+        } => {
+            let mut v = vec![x, draws, dst_argmax, dst_entropy, dst_sampled];
+            v.extend(dst_max);
+            v.extend(dst_z);
+            v
+        }
+        Op::SoftmaxLinear {
+            x,
+            weight,
+            max,
+            z,
+            dst,
+            scale: _,
+            scale_buf,
+            rows: _,
+            vocab: _,
+            ne: _,
+        } => {
+            let mut v = vec![x, weight, max, z, dst];
+            v.extend(scale_buf);
+            v
+        }
+        Op::ExpSparseSoft {
+            x,
+            table,
+            dst,
+            dst_dropped,
+            scale: _,
+            scale_buf,
+            rows: _,
+            vocab: _,
+            ne: _,
+            k: _,
+        } => {
+            let mut v = vec![x, table, dst];
+            v.extend(scale_buf);
+            v.extend(dst_dropped);
+            v
+        }
         Op::EmbedGather {
             ids,
             table,
@@ -1375,8 +1415,34 @@ fn every_op() -> Vec<Op> {
             dst_argmax: t(),
             dst_entropy: t(),
             dst_sampled: t(),
+            dst_max: Some(t()),
+            dst_z: Some(t()),
             rows: 0,
             n: 0,
+        },
+        Op::SoftmaxLinear {
+            x: t(),
+            weight: t(),
+            max: t(),
+            z: t(),
+            dst: t(),
+            scale: 1.0,
+            scale_buf: Some(t()),
+            rows: 0,
+            vocab: 0,
+            ne: 0,
+        },
+        Op::ExpSparseSoft {
+            x: t(),
+            table: t(),
+            dst: t(),
+            dst_dropped: Some(t()),
+            scale: 1.0,
+            scale_buf: Some(t()),
+            rows: 0,
+            vocab: 0,
+            ne: 0,
+            k: 0,
         },
         Op::EmbedGather {
             ids: t(),
@@ -2072,26 +2138,259 @@ fn a_bad_eb_sample_geometry_is_refused() {
     let wrong = g.input(TensorDesc::new(vec![4], DType::F16));
     let out = g.output(f32d(3));
     let short_out = g.output(f32d(2));
-    let op = |draws, dst_sampled, rows, n| Op::EbSample {
+    let op = |draws, dst_sampled, max, z, rows, n| Op::EbSample {
         x,
         draws,
         dst_argmax: out,
         dst_entropy: out,
         dst_sampled,
+        dst_max: max,
+        dst_z: z,
         rows,
         n,
     };
-    assert_eq!(check_eb_sample(&g, &op(draws, out, 3, 8)), Ok(()));
+    assert_eq!(
+        check_eb_sample(&g, &op(draws, out, Some(out), Some(out), 3, 8)),
+        Ok(())
+    );
     for (bad, want) in [
-        (op(draws, out, 0, 8), "is empty"),
-        (op(draws, out, 3, 0), "is empty"),
-        (op(draws, out, 3, 9), "x holds 24 values"),
-        (op(short_draws, out, 3, 8), "draws holds 3 values"),
-        (op(draws, short_out, 3, 8), "dst_sampled holds 2 values"),
-        (op(wrong, out, 3, 8), "draws must be F32"),
-        (op(computed, out, 3, 8), "must be a graph input"),
+        (op(draws, out, None, None, 0, 8), "is empty"),
+        (op(draws, out, None, None, 3, 0), "is empty"),
+        (op(draws, out, None, None, 3, 9), "x holds 24 values"),
+        (
+            op(short_draws, out, None, None, 3, 8),
+            "draws holds 3 values",
+        ),
+        (
+            op(draws, short_out, None, None, 3, 8),
+            "dst_sampled holds 2 values",
+        ),
+        (
+            op(draws, out, Some(short_out), None, 3, 8),
+            "dst_max holds 2 values",
+        ),
+        (
+            op(draws, out, None, Some(short_out), 3, 8),
+            "dst_z holds 2 values",
+        ),
+        (op(wrong, out, None, None, 3, 8), "draws must be F32"),
+        (op(computed, out, None, None, 3, 8), "must be a graph input"),
     ] {
         let err = check_eb_sample(&g, &bad).expect_err(want);
+        assert!(err.contains(want), "{want:?} missing from: {err}");
+    }
+}
+
+/// `check_softmax_linear` takes a good geometry (with and without a `scale_buf`) and refuses
+/// each bad one by name: empty shapes, short `x`/`weight`/`max`/`z`/`dst`, and a dtype that is
+/// not the op's.
+#[test]
+fn a_bad_softmax_linear_geometry_is_refused() {
+    let mut g = Graph::new();
+    let f32d = |n| TensorDesc::new(vec![n], DType::F32);
+    let x = g.input(f32d(2 * 16));
+    let weight = g.weight(TensorDesc::new(vec![8 * 16], DType::F16));
+    let f32_weight = g.weight(f32d(8 * 16));
+    let max = g.input(f32d(2));
+    let short_max = g.input(f32d(1));
+    let z = g.input(f32d(2));
+    let short_z = g.input(f32d(1));
+    let f16_z = g.input(TensorDesc::new(vec![2], DType::F16));
+    let dst = g.output(f32d(2 * 8));
+    let short_dst = g.output(f32d(2 * 7));
+    let scale_buf = g.input(f32d(1));
+    let f16_scale = g.input(TensorDesc::new(vec![1], DType::F16));
+    let op =
+        |weight, max, z, dst, scale_buf: Option<TensorId>, rows, vocab, ne| Op::SoftmaxLinear {
+            x,
+            weight,
+            max,
+            z,
+            dst,
+            scale: 1.0,
+            scale_buf,
+            rows,
+            vocab,
+            ne,
+        };
+    let good = op(weight, max, z, dst, Some(scale_buf), 2, 16, 8);
+    assert_eq!(check_softmax_linear(&g, &good), Ok(()));
+    assert_eq!(
+        check_softmax_linear(&g, &op(weight, max, z, dst, None, 2, 16, 8)),
+        Ok(())
+    );
+    for (bad, want) in [
+        (
+            op(weight, max, z, dst, Some(scale_buf), 0, 16, 8),
+            "is empty",
+        ),
+        (
+            op(weight, max, z, dst, Some(scale_buf), 2, 0, 8),
+            "is empty",
+        ),
+        (
+            op(weight, max, z, dst, Some(scale_buf), 2, 16, 0),
+            "is empty",
+        ),
+        (
+            op(weight, max, z, dst, Some(scale_buf), 3, 16, 8),
+            "x holds 32 elements",
+        ),
+        (
+            op(f32_weight, max, z, dst, Some(scale_buf), 2, 16, 8),
+            "weight must be F16",
+        ),
+        (
+            op(weight, max, z, dst, Some(scale_buf), 2, 16, 9),
+            "weight holds 128 elements",
+        ),
+        (
+            op(weight, short_max, z, dst, Some(scale_buf), 2, 16, 8),
+            "max holds 1 elements",
+        ),
+        (
+            op(weight, max, short_z, dst, Some(scale_buf), 2, 16, 8),
+            "z holds 1 elements",
+        ),
+        (
+            op(weight, max, f16_z, dst, Some(scale_buf), 2, 16, 8),
+            "z must be F32",
+        ),
+        (
+            op(weight, max, z, short_dst, Some(scale_buf), 2, 16, 8),
+            "dst holds 14 elements",
+        ),
+        (
+            op(weight, max, z, dst, Some(f16_scale), 2, 16, 8),
+            "scale_buf must be F32",
+        ),
+    ] {
+        let err = check_softmax_linear(&g, &bad).expect_err(want);
+        assert!(err.contains(want), "{want:?} missing from: {err}");
+    }
+}
+
+/// `check_embed_transpose` takes the geometries `embed_transpose` writes and refuses each bad one
+/// by name: an `ne` off the kernel's 32-element sub-block grid (`F32` included — its arm is tiled
+/// the same way), a quantized `ne` short of a whole dtype block, a table or destination too
+/// small, a destination that is not f16, and a dtype with no block layout (`Exl3`'s `(0, 0)`
+/// sentinel).
+#[test]
+fn a_bad_embed_transpose_geometry_is_refused() {
+    let check = |dtype, table_numel, dst_dtype, dst_numel, ne, vocab| {
+        check_embed_transpose(dtype, table_numel, dst_dtype, dst_numel, ne, vocab)
+    };
+    let ok = |dtype, ne, vocab| check(dtype, vocab * ne, DType::F16, vocab * ne, ne, vocab);
+    assert_eq!(ok(DType::F16, 64, 5), Ok(()));
+    assert_eq!(ok(DType::F32, 32, 3), Ok(()));
+    assert_eq!(ok(DType::Q6K, 256, 3), Ok(()));
+    for (bad, want) in [
+        (
+            check(DType::F32, 300, DType::F16, 300, 100, 3),
+            "not a nonzero multiple of 32",
+        ),
+        (
+            check(DType::F16, 96, DType::F16, 96, 48, 2),
+            "not a nonzero multiple of 32",
+        ),
+        (
+            check(DType::Q6K, 96, DType::F16, 96, 32, 3),
+            "not a whole number of Q6K blocks (256)",
+        ),
+        (check(DType::F16, 0, DType::F16, 0, 0, 4), "is empty"),
+        (check(DType::F16, 0, DType::F16, 0, 32, 0), "is empty"),
+        (
+            check(DType::F16, 127, DType::F16, 128, 32, 4),
+            "table holds 127 elements, short of",
+        ),
+        (
+            check(DType::F16, 128, DType::F32, 128, 32, 4),
+            "dst must be F16",
+        ),
+        (
+            check(DType::F16, 128, DType::F16, 127, 32, 4),
+            "dst holds 127 elements, short of",
+        ),
+        (
+            check(DType::Exl3, 128, DType::F16, 128, 32, 4),
+            "has no element block layout",
+        ),
+    ] {
+        let err = bad.expect_err(want);
+        assert!(err.contains(want), "{want:?} missing from: {err}");
+    }
+}
+
+/// `check_exp_sparse_soft` takes a good geometry and refuses each bad one by name: bad shapes or
+/// dtypes, an odd f16 table, a `k` outside `1..=min(vocab, EXP_SPARSE_SC_K)`.
+#[test]
+fn a_bad_exp_sparse_soft_geometry_is_refused() {
+    let mut g = Graph::new();
+    let f32d = |n| TensorDesc::new(vec![n], DType::F32);
+    let x = g.input(f32d(2 * 16));
+    let table = g.weight(TensorDesc::new(vec![16 * 8], DType::F16));
+    let odd_table = g.weight(TensorDesc::new(vec![16 * 9], DType::F16));
+    let f32_table = g.weight(f32d(16 * 8));
+    let dst = g.output(f32d(2 * 8));
+    let short_dst = g.output(f32d(2 * 7));
+    let dropped = g.output(f32d(2));
+    let short_dropped = g.output(f32d(1));
+    let scale_buf = g.input(f32d(1));
+    let scale_wrong = g.input(TensorDesc::new(vec![1], DType::F16));
+    let op = |table, dst, dst_dropped, scale_buf, rows, vocab, ne, k| Op::ExpSparseSoft {
+        x,
+        table,
+        dst,
+        dst_dropped: Some(dst_dropped),
+        scale: 1.0,
+        scale_buf: Some(scale_buf),
+        rows,
+        vocab,
+        ne,
+        k,
+    };
+    assert_eq!(
+        check_exp_sparse_soft(&g, &op(table, dst, dropped, scale_buf, 2, 16, 8, 4)),
+        Ok(())
+    );
+    for (bad, want) in [
+        (op(table, dst, dropped, scale_buf, 0, 16, 8, 4), "is empty"),
+        (op(table, dst, dropped, scale_buf, 2, 0, 8, 4), "is empty"),
+        (op(table, dst, dropped, scale_buf, 2, 16, 0, 4), "is empty"),
+        (
+            op(table, dst, dropped, scale_buf, 2, 16, 8, 0),
+            "k 0 is not in 1..=min(16, 64)",
+        ),
+        (
+            op(table, dst, dropped, scale_buf, 2, 16, 8, 17),
+            "k 17 is not in 1..=min(16, 64)",
+        ),
+        (
+            op(odd_table, dst, dropped, scale_buf, 1, 15, 9, 4),
+            "is odd",
+        ),
+        (
+            op(table, dst, dropped, scale_buf, 3, 16, 8, 4),
+            "x holds 32 elements",
+        ),
+        (
+            op(f32_table, dst, dropped, scale_buf, 2, 16, 8, 4),
+            "table must be F16",
+        ),
+        (
+            op(table, short_dst, dropped, scale_buf, 2, 16, 8, 4),
+            "dst holds 14 elements",
+        ),
+        (
+            op(table, dst, short_dropped, scale_buf, 2, 16, 8, 4),
+            "dst_dropped holds 1 elements",
+        ),
+        (
+            op(table, dst, dropped, scale_wrong, 2, 16, 8, 4),
+            "scale_buf must be F32",
+        ),
+    ] {
+        let err = check_exp_sparse_soft(&g, &bad).expect_err(want);
         assert!(err.contains(want), "{want:?} missing from: {err}");
     }
 }

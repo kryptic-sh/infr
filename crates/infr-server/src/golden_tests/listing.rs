@@ -116,7 +116,7 @@ async fn status_reports_each_model_with_its_device_and_slots() {
     let reply = reply.replace(&format!("{marker}{uptime}"), &format!("{marker}0"));
     let model = |id: &str, total: usize| {
         format!(
-            r#"{{"id":"{id}","slots":{{"total":{total},"busy":0}},"stats":{{"requests":{{"running":0,"waiting":0,"ok":0,"error":0,"cancelled":0}},"tokens":{{"prompt":0,"cached_prompt":0,"generation":0}},"prefill_seconds":0.0,"decode_seconds":0.0}},"backend":"vulkan","device":"dev-{id}","ctx_per_slot":4096,"memory":{{"total_bytes":8589934592,"available_bytes":6442450944,"device_total_bytes":8589934592,"limit_bytes":null,"live":true,"unified":false}}}}"#
+            r#"{{"id":"{id}","state":"resident","pinned":true,"share_bytes":null,"charged_bytes":0,"last_used_secs_ago":null,"loads":0,"last_load_seconds":null,"last_error":null,"slots":{{"total":{total},"busy":0}},"stats":{{"requests":{{"running":0,"waiting":0,"ok":0,"error":0,"cancelled":0}},"tokens":{{"prompt":0,"cached_prompt":0,"generation":0}},"prefill_seconds":0.0,"decode_seconds":0.0}},"backend":"vulkan","device":"dev-{id}","ctx_per_slot":4096,"memory":{{"total_bytes":8589934592,"available_bytes":6442450944,"device_total_bytes":8589934592,"limit_bytes":null,"live":true,"unified":false}}}}"#
         )
     };
     assert_eq!(
@@ -124,6 +124,8 @@ async fn status_reports_each_model_with_its_device_and_slots() {
         format!(
             "200\ncontent-length: LEN\ncontent-type: application/json\n\n\
              {{\"version\":\"{}\",{marker}0,\"requests\":{{\"running\":0,\"waiting\":0}},\
+             \"devices\":{{\"default\":{{\"suspect\":false,\"budget_bytes\":null,\
+             \"charged_bytes\":0,\"leaked_bytes\":0}}}},\
              \"models\":[{},{}]}}",
             env!("CARGO_PKG_VERSION"),
             model("alpha", 2),
@@ -183,7 +185,7 @@ async fn multi_model_metrics_and_status_track_concurrent_and_sequential_requests
     })
     .await;
 
-    let slots_alpha = &state.models[0].slots;
+    let slots_alpha = &state.manager.models()[0].slots;
     let handles = Arc::strong_count(slots_alpha) + 2;
     let req_alpha_2 = tokio::spawn(Reply::read(router.clone(), post(CHAT, alpha_body)));
     until("alpha 2 never queued for slot", || {

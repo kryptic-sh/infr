@@ -1,6 +1,8 @@
 //! When a forward is cut into submissions.
 
 use super::*;
+use infr_core::graph::{Graph, Op};
+use infr_core::{DType, TensorDesc};
 
 /// `submit.initial_dispatches` overrides the measured initial submit cap, `0` meaning "never
 /// split"; unset keeps `initial_submit_dispatch_cap(integrated, slow)`. An explicit `0` is also
@@ -14,7 +16,15 @@ fn explicit_submit_initial_dispatches_zero_is_never_armed() {
         .tune
         .pin("submit.initial_dispatches", "0");
     let be = VulkanBackend::new_with(Arc::new(cfg)).expect("VulkanBackend::new_with");
-    be.observe_forward(3 * infr_core::SUBMIT_DANGER_NS, 750);
+    let slow = 3 * infr_core::SUBMIT_DANGER_NS;
+    be.observe_forward(slow, 750, Phase::Prefill);
+    be.observe_forward(slow, 750, Phase::Decode);
+    be.observe_replay(std::time::Duration::from_nanos(slow), 1, 750);
+    assert_eq!(
+        be.decode_submit_cap(),
+        0,
+        "submit.initial_dispatches=0 re-armed decode"
+    );
     assert_eq!(
         be.submit_dispatch_cap(),
         0,
@@ -67,6 +77,131 @@ fn next_submit_cap_arms_only_on_long_gpu_forwards() {
     assert_eq!(next_submit_cap(0, 3 * danger, 750, true), 0);
 }
 
+/// Decode has a cap of its own only where the cap starts at the derived default of no split.
+#[test]
+fn only_a_device_that_never_splits_by_default_gives_decode_its_own_cap() {
+    let derived = |integrated, slow| {
+        let cap = infr_core::initial_submit_dispatch_cap(integrated, slow);
+        separate_decode_cap(true, cap)
+    };
+    assert!(derived(false, false));
+    // Integrated and slow-class devices keep the rules they have.
+    assert!(!derived(true, false) && !derived(false, true) && !derived(true, true));
+    // A cap somebody chose, the kill switch included, holds for every forward.
+    assert!(!separate_decode_cap(false, 0));
+    assert!(!separate_decode_cap(false, 64));
+}
+
+/// A replay arms decode by the splitter's rule and lowers an armed cap only when its step is
+/// itself past the danger threshold.
+#[test]
+fn a_replay_lowers_an_armed_cap_only_past_the_danger_threshold() {
+    let danger = infr_core::SUBMIT_DANGER_NS;
+    assert_eq!(next_replay_cap(0, danger - 1, 750, false), 0);
+    let armed = next_replay_cap(0, 2 * danger, 750, false);
+    assert_eq!(armed, next_submit_cap(0, 2 * danger, 750, false));
+    assert!(armed > 0);
+    // `next_submit_cap` alone would lower the cap here: 0.9 s over few dispatches.
+    let hiccup = danger / 10 * 9;
+    assert!(next_submit_cap(armed, hiccup, 100, false) < armed);
+    assert_eq!(next_replay_cap(armed, hiccup, 100, false), armed);
+    assert!(next_replay_cap(armed, 8 * danger, 750, false) < armed);
+    assert_eq!(next_replay_cap(0, 2 * danger, 750, true), 0);
+}
+
+/// A chain holds what fits in half the danger time at its cache's pace, and none runs where no
+/// pace speaks for the depth.
+#[test]
+fn a_chain_is_as_long_as_its_caches_pace_allows() {
+    let pace = |ms: u64, depth| {
+        Some(Pace {
+            step_ns: ms * 1_000_000,
+            depth,
+        })
+    };
+    assert_eq!(chain_steps(None, 0), 0, "a new cache");
+    assert_eq!(chain_steps(pace(40, 100), 100), 12);
+    assert_eq!(chain_steps(pace(62, 100), 100), 8);
+    assert_eq!(chain_steps(pace(130, 100), 100), 3);
+    // A card this slow must never open with a chain of 8, 2.4 s in one submit.
+    assert_eq!(chain_steps(pace(300, 100), 100), 1);
+    assert_eq!(chain_steps(pace(1200, 100), 100), 0);
+    // Trusted up to twice the depth it was measured at, and a shallow one up to twice 1,024.
+    assert_eq!(chain_steps(pace(40, 5000), 10_000), 12);
+    assert_eq!(chain_steps(pace(40, 5000), 10_001), 0);
+    assert_eq!(chain_steps(pace(40, 1), 2048), 12);
+    assert_eq!(chain_steps(pace(40, 1), 2049), 0);
+    assert_eq!(chain_steps(pace(40, 5000), 1), 12, "shallower is faster");
+    assert_eq!(
+        chain_steps(pace(0, 1), 1),
+        500_000_000,
+        "no division by zero"
+    );
+}
+
+/// What `execute_static` files a forward's time under: decode while every `Linear` takes one row,
+/// prefill as soon as one takes more, wherever it stands.
+#[test]
+fn a_forward_with_a_linear_of_several_rows_is_a_prefill() {
+    let of = |rows: &[usize]| {
+        let mut g = Graph::new();
+        for &m in rows {
+            let x = g.input(TensorDesc::new(vec![m, 32], DType::F32));
+            let weight = g.weight(TensorDesc::new(vec![32, 32], DType::F32));
+            let dst = g.output(TensorDesc::new(vec![m, 32], DType::F32));
+            g.push(Op::Linear {
+                x,
+                weight,
+                dst,
+                m: m as u32,
+                in_f: 32,
+                out_f: 32,
+                w_off: 0,
+            });
+        }
+        Phase::of(&g)
+    };
+    assert_eq!(of(&[1, 1]), Phase::Decode);
+    assert_eq!(of(&[2]), Phase::Prefill);
+    assert_eq!(of(&[1, 2]), Phase::Prefill);
+    assert_eq!(of(&[2, 1]), Phase::Prefill);
+}
+
+/// A slow prefill leaves decode whole, and a slow decode step leaves prefill whole.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn each_phase_arms_only_its_own_cap() {
+    let slow = 3 * infr_core::SUBMIT_DANGER_NS;
+    let build = || VulkanBackend::new_with(Arc::new(test_config())).expect("a backend");
+    let be = build();
+    if !be.shared.separate_decode_cap {
+        infr_testkit::note_skip(&"this device keeps one submit cap for every forward");
+        return;
+    }
+    be.observe_forward(slow, 750, Phase::Prefill);
+    assert!(be.submit_dispatch_cap() > 0);
+    assert_eq!(be.decode_submit_cap(), 0, "a slow prefill armed decode");
+    assert_eq!(be.max_decode_chain(), usize::MAX, "it ended chained decode");
+    let armed = next_submit_cap(0, slow, 750, false);
+    let be = build();
+    be.observe_forward(slow, 750, Phase::Decode);
+    assert_eq!(
+        (be.submit_dispatch_cap(), be.decode_submit_cap()),
+        (0, armed)
+    );
+    assert_eq!(be.max_decode_chain(), 1);
+    // A chain is judged by one of its steps.
+    let be = build();
+    let step = std::time::Duration::from_nanos(slow);
+    be.observe_replay(step / 8, 8, 750);
+    assert_eq!(be.decode_submit_cap(), 0);
+    be.observe_replay(step * 8, 8, 750);
+    assert_eq!(
+        (be.submit_dispatch_cap(), be.decode_submit_cap()),
+        (0, armed)
+    );
+}
+
 /// The splitter judges a forward by its GPU time: host time inside the forward — what a paged
 /// model's cold page-in is — must not arm it. One "forward" of two segments with a host sleep
 /// past the danger threshold between them, judged through the same `ForwardClock` that
@@ -96,7 +231,7 @@ fn host_time_in_a_forward_does_not_arm_the_splitter() {
         busy < infr_core::SUBMIT_DANGER_NS / 10,
         "judged {busy} ns for two tiny segments"
     );
-    clock.observe(&be, 2);
+    clock.observe(&be, 2, Phase::Prefill);
     assert_eq!(
         be.submit_dispatch_cap(),
         before,

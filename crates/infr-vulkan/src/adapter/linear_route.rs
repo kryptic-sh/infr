@@ -7,6 +7,7 @@ use super::*;
 mod coopmat_gemm;
 mod f32_prefill;
 mod float;
+mod float_cm8;
 mod kq_fma;
 mod mrow;
 mod nc_gemm;
@@ -34,6 +35,10 @@ pub(super) struct LinearCall<'a, 'r, W> {
     pub(super) out_f: usize,
     pub(super) rec: &'a Recorder<'r>,
     pub(super) memo_prev: Option<MmvMemo>,
+    /// The cap of an absorbed in-place `Op::Softcap` to fold into the matmul epilogue
+    /// (`FusionCfg::softcap`), or `None`. Only the A_GLOBAL n128 warp-tile route has the
+    /// `-DSOFTCAP` build; every other route ignores it and the caller records the standalone op.
+    pub(super) softcap: Option<f32>,
 }
 
 impl<'a, 'r, W> LinearCall<'a, 'r, W> {
@@ -53,6 +58,7 @@ impl<'a, 'r, W> LinearCall<'a, 'r, W> {
             out_f,
             rec,
             memo_prev,
+            softcap,
             w: _,
         } = self;
         LinearCall {
@@ -70,22 +76,29 @@ impl<'a, 'r, W> LinearCall<'a, 'r, W> {
             out_f,
             rec,
             memo_prev,
+            softcap,
         }
     }
 }
 
 pub(super) use coopmat_gemm::{cm8_gemm_ok, coopmat_gemm_fused};
 pub(super) use f32_prefill::mrow_tier_of;
+pub use float::sc_softmax_linear_plan;
 pub(super) use float::{
     f16_fused_add_native_ok, f16_native_gemv_choice, f32_small_mrow_ok, float_linear,
 };
+pub(super) use float_cm8::float_cm8_ok;
 pub(super) use kq_fma::{KqFmaFill, fma_wide_plan};
-pub(super) use mrow::{MrowArm, moe_verify_keep_float, mrow_arm, untiled_int8_chunk};
+pub(super) use mrow::{
+    MrowArm, moe_verify_keep_float, mrow_arm, untiled_int8_chunk, untiled_int8_two_code,
+};
+#[cfg(test)]
+pub(super) use nc_gemm::lo_form;
 pub(super) use nc_gemm::{dp4a_kq_ok, mmq_wide_ok, nc_prefill_gemm};
 pub(super) use nc_tier::{NcGemm, NcTier, gemm_route_caps, nc_gemm_choice};
 pub(super) use q8::{
-    Q8_TAGS_DECODE, Q8_TAGS_MMQ, Q8_TAGS_VERIFY, Q8Act, alloc_q8_lo_pooled, alloc_q8_pooled,
-    quant_q8_pooled,
+    Q8_LO_TAGS_VERIFY, Q8_TAGS_DECODE, Q8_TAGS_MMQ, Q8_TAGS_VERIFY, Q8Act, alloc_q8_lo_pooled,
+    alloc_q8_pooled, quant_q8_pooled,
 };
 pub(super) use quantized::{
     Q8Consumer, QuantWeight, decode_linear_uses_q8_memo, decode_linear_uses_q8_memo_for,
@@ -94,6 +107,7 @@ pub(super) use quantized::{
 pub(super) use recurrent::{
     DeltaNetRoute, KdaRoute, deltanet_q8_kernel_ok, deltanet_route, kda_route,
 };
+pub(in crate::adapter) use tiled::with_padded_dst;
 
 #[cfg(test)]
 pub(super) use f32_prefill::{kq_f32_prefill, moe_prefill_runs_int8, prefill_is_f32_only};

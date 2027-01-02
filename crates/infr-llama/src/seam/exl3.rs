@@ -644,7 +644,7 @@ mod tests {
     /// of a row; the bound leaves room for that, for the rounded products, for the rotations'
     /// butterfly stages and for the host's own sums. It is an estimate of that kind, not the
     /// worst case of every error falling one way.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     #[test]
     #[ignore = "requires a Vulkan-capable GPU"]
     fn the_native_route_runs_the_kernels_its_row_count_names() {

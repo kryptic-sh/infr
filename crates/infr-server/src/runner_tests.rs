@@ -260,6 +260,134 @@ async fn queued_request_times_out_while_waiting_for_a_slot() {
     }
 }
 
+/// `ReqCtx::effective_queue_deadline` selects whichever of `deadline` and `queue_deadline` expires
+/// first, falling back to whichever single one is set.
+#[test]
+fn effective_queue_deadline_picks_the_earlier_of_request_and_queue_deadlines() {
+    let base = test_ctx(None, false);
+    assert!(base.effective_queue_deadline().is_none());
+
+    let short = RequestDeadline::arm(Duration::from_secs(5)).unwrap();
+    let long = RequestDeadline::arm(Duration::from_secs(60)).unwrap();
+
+    let only_req = ReqCtx {
+        deadline: Some(long),
+        queue_deadline: None,
+        ..base.clone()
+    };
+    assert_eq!(only_req.effective_queue_deadline().unwrap().at, long.at);
+
+    let only_queue = ReqCtx {
+        deadline: None,
+        queue_deadline: Some(short),
+        ..base.clone()
+    };
+    assert_eq!(only_queue.effective_queue_deadline().unwrap().at, short.at);
+
+    let tighter_queue = ReqCtx {
+        deadline: Some(long),
+        queue_deadline: Some(short),
+        ..base.clone()
+    };
+    assert_eq!(
+        tighter_queue.effective_queue_deadline().unwrap().at,
+        short.at
+    );
+
+    let tighter_req = ReqCtx {
+        deadline: Some(short),
+        queue_deadline: Some(long),
+        ..base
+    };
+    assert_eq!(tighter_req.effective_queue_deadline().unwrap().at, short.at);
+}
+
+/// A tighter `queue_deadline` (`serve.queue_timeout_secs`) times out a request stuck waiting for
+/// a slot (`504`), but does not truncate generation once the slot is acquired.
+#[tokio::test]
+async fn queue_deadline_times_out_slot_wait_without_cutting_short_generation() {
+    struct SlowFinishGen(Duration);
+    impl ChatGenerator for SlowFinishGen {
+        fn status(&self) -> GeneratorStatus {
+            cpu_status()
+        }
+        fn vocab_size(&self) -> usize {
+            TEST_VOCAB
+        }
+        fn chat(
+            &self,
+            _messages: &[ChatMessage],
+            _tools: Option<&serde_json::Value>,
+            _tool_choice: Option<&ToolChoice>,
+            _params: &GenParams,
+            cancel: &Arc<AtomicBool>,
+            on_delta: &mut dyn FnMut(Delta),
+        ) -> anyhow::Result<ChatOutcome> {
+            std::thread::sleep(self.0);
+            assert!(
+                !cancel.load(Ordering::Relaxed),
+                "queue_deadline must not cancel generation after the slot is acquired"
+            );
+            on_delta(Delta::Content("finished".into()));
+            Ok(ChatOutcome {
+                finish: Finish::Stop,
+                prompt_tokens: 3,
+                completion_tokens: 1,
+                cached_tokens: 0,
+                ..Default::default()
+            })
+        }
+    }
+
+    // 1. Slot held: tighter queue_deadline (50ms) times out the slot wait with 504 even though
+    //    the overall request deadline is None.
+    let entry = deadline_entry(Arc::new(SlowFinishGen(Duration::from_millis(150))));
+    let held = entry.slots.clone().acquire_owned().await.unwrap();
+    let ctx_queued = ReqCtx {
+        deadline: None,
+        queue_deadline: RequestDeadline::arm(Duration::from_millis(50)),
+        ..test_ctx(None, false)
+    };
+    let resp = tokio::time::timeout(
+        Duration::from_secs(2),
+        non_streaming(
+            entry.clone(),
+            None,
+            user_msg(),
+            None,
+            None,
+            GenParams::default(),
+            ctx_queued,
+        ),
+    )
+    .await
+    .expect("queue_deadline must bound the slot wait");
+    assert_eq!(resp.status(), StatusCode::GATEWAY_TIMEOUT);
+
+    // 2. Slot free: generation runs for 150ms (> 50ms queue_deadline) and finishes cleanly with
+    //    `stop` because `deadline` is None.
+    drop(held);
+    let ctx_running = ReqCtx {
+        deadline: None,
+        queue_deadline: RequestDeadline::arm(Duration::from_millis(50)),
+        ..test_ctx(None, false)
+    };
+    let resp = non_streaming(
+        entry,
+        None,
+        user_msg(),
+        None,
+        None,
+        GenParams::default(),
+        ctx_running,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let v = body_json(resp).await;
+    assert_eq!(v["choices"][0]["finish_reason"], "stop");
+    assert_eq!(v["choices"][0]["message"]["content"], "finished");
+}
+
 /// Waiting to prepare shares the same per-request deadline: a request stuck behind an occupied
 /// preparation permit returns `504 Gateway Timeout` and folds a failure.
 #[tokio::test]
@@ -769,7 +897,12 @@ async fn an_over_long_prompt_is_refused_before_it_takes_a_slot() {
         ..Default::default()
     });
     let state = AppState::new(long.clone(), "m", 1, Arc::new(Config::default()));
-    let held = state.models[0].slots.clone().acquire_owned().await.unwrap();
+    let held = state.manager.models()[0]
+        .slots
+        .clone()
+        .acquire_owned()
+        .await
+        .unwrap();
     let router = build_router(state);
     for stream in [false, true] {
         let body = format!(
@@ -1082,7 +1215,7 @@ async fn completion_preparations_share_the_chat_bound() {
 async fn an_abandoned_wait_for_preparation_is_cancelled() {
     let g = Arc::new(SlowPrepare::default());
     let state = AppState::new(g.clone(), "m", 1, Arc::new(Config::default()));
-    let prepares = state.models[0].prepares.clone();
+    let prepares = state.manager.models()[0].prepares.clone();
     let held = prepares.clone().acquire_owned().await.unwrap();
     let waited = tokio::time::timeout(
         Duration::from_millis(200),

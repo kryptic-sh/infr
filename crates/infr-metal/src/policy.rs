@@ -11,7 +11,7 @@ pub const DELTANET_KPL: [usize; 4] = [1, 2, 4, 8];
 
 /// Index into [`DELTANET_KPL`] of the DeltaNet kernel instantiation for key-head width `kd`, or
 /// `None` when no instantiation fits it and the op must take the host path. A wider instantiation
-/// is never a fallback: its lanes would walk `lane * KPL + j` past `kd`, into the next head's
+/// is never a fallback: its lanes would walk `j * 32 + lane` past `kd`, into the next head's
 /// state.
 pub fn deltanet_kpl_index(kd: usize) -> Option<usize> {
     DELTANET_KPL.iter().position(|&kpl| kpl * 32 == kd)
@@ -22,7 +22,7 @@ pub fn deltanet_kpl_index(kd: usize) -> Option<usize> {
 pub enum FlashKernel {
     /// `attnflash_f16kv`: one simdgroup per 8-query tile, two 8-row score fragments per step.
     Single,
-    /// `attnflash2_f16kv_*` / `attnflash2_c128_*`: cooperative, 8-row KV fragments.
+    /// `attnflash2_f16kv_*` / `attnflash2_c128_*` / `attnflash2_gqa_*`: cooperative, 8-row KV fragments.
     Coop,
 }
 
@@ -58,6 +58,36 @@ pub fn flash_kv_reads_fit(kernel: FlashKernel, pos: usize, rows: usize, cap_rows
     flash_kv_rows_read(kernel, pos, rows) <= cap_rows
 }
 
+/// Can a causal cooperative flash kernel with KV block width `kv_block` (`64` or `128`) run
+/// `rows` queries at `pos` over a buffer holding `buf_rows` rows with logical ring capacity
+/// `cap_rows` (`0` when unwrapped)?
+///
+/// Unwrapped calls (`cap_rows == 0 || cap_rows >= pos + rows`) delegate to
+/// [`flash_kv_reads_fit`]. Wrapped calls require a sliding window (`window > 0`), a non-zero
+/// `kv_block` dividing `cap_rows` (so every `kv_block`-row chunk starting at `ic % cap_rows`
+/// stays contiguous in `[0, cap_rows)` without splitting across the ring wrap), `cap_rows` rows
+/// present in the bound buffer, and `cap_rows` wide enough to hold the entire live key span of
+/// the call without overwriting a live key.
+pub fn flash_coop_ring_fits(
+    pos: usize,
+    rows: usize,
+    window: usize,
+    kv_block: usize,
+    cap_rows: usize,
+    buf_rows: usize,
+) -> bool {
+    let end = pos + rows;
+    if cap_rows == 0 || cap_rows >= end {
+        return flash_kv_reads_fit(FlashKernel::Coop, pos, rows, buf_rows);
+    }
+    if window == 0 || kv_block == 0 || cap_rows > buf_rows || !cap_rows.is_multiple_of(kv_block) {
+        return false;
+    }
+    let lo_call = (pos + 1).saturating_sub(window);
+    let live_span = end.saturating_sub(lo_call);
+    live_span <= cap_rows
+}
+
 /// The EXL3 weight mode [`MetalBackend::capabilities`](crate::MetalBackend) advertises: dense
 /// unpadded F16 weights dequantized once at load by `seam/exl3.rs` and run on Metal's native F16
 /// linear kernels.
@@ -73,6 +103,8 @@ pub const KV_ROW_ALIGN: usize = 16;
 /// this; the executor maps each family to its kernel name for the head size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttnKernel {
+    /// GQA-packed, split-KV cooperative flash (hd 64/128/256) with `n_splits` KV partitions.
+    Flash2Gqa { n_splits: usize },
     /// Cooperative flash at 128 KV positions per step (the 4-row, many-head, hd 128 shape).
     Flash2C128,
     /// Cooperative flash, per head-size instantiation (hd 64/128/256).
@@ -93,6 +125,8 @@ pub enum AttnKernel {
 /// width its kernel needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttnPipe {
+    Flash2Gqa,
+    Flash2Reduce,
     Flash2C128,
     Flash2,
     Vec,
@@ -107,47 +141,128 @@ pub struct AttnShape {
     pub(crate) f16: bool,
     pub(crate) rows: usize,
     pub(crate) n_head: usize,
+    pub(crate) n_kv: usize,
     pub(crate) kv_len: usize,
     pub(crate) head_dim: usize,
     /// Position of the first query row.
     pub(crate) pos: usize,
+    /// Sliding-window size (`0` for full causal attention).
+    pub(crate) window: usize,
+    /// Logical ring capacity in rows (`0` when unwrapped or unbounded).
+    pub(crate) cap_rows: usize,
     /// Rows the bound K and V buffers both hold.
     pub(crate) kv_cap_rows: usize,
 }
 
+/// Matches `QT` in `attnflash2_gqa_f16kv_t` (`shaders/attention.metal`).
+pub const ATTN_GQA_QT: usize = 8;
+/// Matches `C` in `attnflash2_gqa_f16kv_t` (`shaders/attention.metal`).
+pub const ATTN_GQA_KV_BLOCK: usize = 32;
+/// Matches `ATTN_GQA_MAX_SPLITS` in `attnflash2_gqa_reduce_f32` (`shaders/attention.metal`).
+pub const ATTN_GQA_MAX_SPLITS: usize = 32;
+/// Minimum active causal depth (`pos + rows`) for [`AttnKernel::Flash2Gqa`]. Below 4,096 keys
+/// on M3 Pro, split-KV partial writes and the reduction pass lose to single-dispatch
+/// `attnflash2_f16kv` / `attnvec_f16kv`.
+pub const ATTN_GQA_MIN_CAUSAL_END: usize = 4096;
+/// Higher active causal depth floor for shapes where existing kernels beat split-KV at 4,096 keys
+/// on M3 Pro: wide 9..=16-row `hd <= 128` launches (`rows * n_head >= 128`), and narrow 2..=3-row
+/// `hd == 256` launches.
+pub const ATTN_GQA_DEEP_MIN_CAUSAL_END: usize = 8192;
+
+/// Choose the KV split count for [`AttnKernel::Flash2Gqa`], targeting enough threadgroups to
+/// saturate the GPU while keeping at least `MIN_BLKS_PER_SPLIT` blocks of `ATTN_GQA_KV_BLOCK`
+/// positions per split. The targets
+/// (144 for `hd <= 128`, 72 for `hd == 256`) were tuned on Apple M3 Pro (18 GPU cores); `hd = 256`
+/// uses a lower target so split partial buffers and the reduction pass stay small.
+pub fn attn_gqa_splits(s: &AttnShape) -> usize {
+    const MIN_BLKS_PER_SPLIT: usize = 4;
+
+    if s.n_kv == 0 || !s.n_head.is_multiple_of(s.n_kv) || s.rows == 0 {
+        return 1;
+    }
+    let target_tgs = if s.head_dim == 256 { 72 } else { 144 };
+    let gqa = s.n_head / s.n_kv;
+    let ntq = (s.rows * gqa).div_ceil(ATTN_GQA_QT);
+    let base_tiles = s.n_kv * ntq;
+    if base_tiles >= target_tgs {
+        return 1;
+    }
+    let abs_max = s.pos + s.rows - 1;
+    let n_blks = abs_max / ATTN_GQA_KV_BLOCK + 1;
+    let max_splits = (n_blks / MIN_BLKS_PER_SPLIT).clamp(1, ATTN_GQA_MAX_SPLITS);
+    target_tgs.div_ceil(base_tiles.max(1)).clamp(1, max_splits)
+}
+
 /// The attention kernel family for `s`. `usable` answers whether a pipeline can run; it is asked
-/// in routing order. The four-row cooperative pipeline is asked about only once its shape
-/// conditions hold; the standard cooperative one is asked about for every head size it is
-/// instantiated for, whatever the launch.
+/// in routing order. The four-row cooperative pipeline runs below 4,096 active keys, for
+/// sliding-window launches on a plain cache (a wrapped ring needs `rows * n_head >= 256`), or
+/// when the GQA pipeline is unavailable, and is asked about only once its shape and
+/// ring/read-fit conditions hold; the standard cooperative one is asked about for every head size
+/// it is instantiated for whose ring/read-fit conditions hold, whatever the launch.
 ///
-/// Wide launches on an f16 cache take flash: cooperative where its head size is instantiated and
-/// its pipeline fits, else single-simdgroup (which tops out at hd 128) — each only when the bound
-/// buffers hold every row it reads ([`flash_kv_reads_fit`]). Otherwise the split-KV family serves
-/// short-launch or long-context shapes (vector flash first on f16, then 32-way, then 8-way, each
-/// gated on its pipeline) and the plain kernel the rest.
+/// Small-batch causal f16 launches (`window == 0`, `rows in 2..=16`, `pos + rows >= 4096`, or
+/// `>= 8192` for wide 9..=16-row `hd <= 128` launches with `rows * n_head >= 128` and narrow
+/// 2..=3-row `hd == 256` launches) take GQA-packed split-KV cooperative flash when its pipeline
+/// fits and the bound buffers hold every row it reads. Wide launches on an f16 cache take flash:
+/// cooperative where its head size is
+/// instantiated, its ring/read-fit check passes ([`flash_coop_ring_fits`]), and its pipeline fits,
+/// else single-simdgroup (which tops out at hd 128) — only when unwrapped and the bound buffers
+/// hold every row it reads ([`flash_kv_reads_fit`]). Wrapped sliding-window rings require
+/// `rows * n_head >= 256` (including 4-row launches) because narrower wrapped launches under-fill
+/// the GPU and pay extra `cast_f32_f16` dispatches instead of reading `f32` `Q` directly in the
+/// vector kernel. Otherwise the split-KV family serves short-launch or long-context shapes (vector
+/// flash first on f16, then 32-way, then 8-way, each gated on its pipeline) and the plain kernel
+/// the rest.
 pub fn select_attention<E>(
     s: &AttnShape,
     mut usable: impl FnMut(AttnPipe) -> Result<bool, E>,
 ) -> Result<AttnKernel, E> {
     let (rows, nh, kv_len, hd) = (s.rows, s.n_head, s.kv_len, s.head_dim);
     let fits = |k| flash_kv_reads_fit(k, s.pos, rows, s.kv_cap_rows);
+    let coop_fits = |c| flash_coop_ring_fits(s.pos, rows, s.window, c, s.cap_rows, s.kv_cap_rows);
     let instantiated = matches!(hd, 64 | 128 | 256);
+    let causal_end = s.pos + rows;
+    let min_causal_end = if (hd <= 128 && rows > 8 && rows * nh >= 128) || (hd == 256 && rows < 4) {
+        ATTN_GQA_DEEP_MIN_CAUSAL_END
+    } else {
+        ATTN_GQA_MIN_CAUSAL_END
+    };
+    let prefer_gqa = s.f16
+        && s.window == 0
+        && instantiated
+        && s.n_kv > 0
+        && nh.is_multiple_of(s.n_kv)
+        && (2..=16).contains(&rows)
+        && causal_end >= min_causal_end
+        && (s.cap_rows == 0 || s.cap_rows >= kv_len.max(causal_end))
+        && fits(FlashKernel::Coop);
+    if prefer_gqa && usable(AttnPipe::Flash2Gqa)? {
+        let mut n_splits = attn_gqa_splits(s);
+        if n_splits > 1 && !usable(AttnPipe::Flash2Reduce)? {
+            n_splits = 1;
+        }
+        return Ok(AttnKernel::Flash2Gqa { n_splits });
+    }
     let flash2 = if s.f16
         && rows == 4
         && nh >= 16
         && kv_len >= 64
         && hd == 128
+        && coop_fits(128)
         && usable(AttnPipe::Flash2C128)?
     {
         Some(AttnKernel::Flash2C128)
-    } else if instantiated && usable(AttnPipe::Flash2)? {
+    } else if instantiated && coop_fits(64) && usable(AttnPipe::Flash2)? {
         Some(AttnKernel::Flash2)
     } else {
         None
     };
-    let flash2 = flash2.filter(|_| fits(FlashKernel::Coop));
-    let launch_wide = rows * nh >= 128;
-    let launch_four = rows == 4 && rows * nh >= 64 && flash2.is_some();
+    let wrapped = s.cap_rows > 0 && s.cap_rows < s.pos + rows;
+    // Below 256 rows*heads on a wrapped ring, cooperative flash launches fewer than 32
+    // threadgroups and pays extra `cast_f32_f16` dispatches while `attnvec_f16kv_*` reads f32 Q
+    // directly.
+    let launch_wide = rows * nh >= if wrapped { 256 } else { 128 };
+    let launch_four = !wrapped && rows == 4 && rows * nh >= 64 && flash2.is_some();
     let prefer_flash = s.f16
         && (launch_wide || launch_four)
         && kv_len >= 64
@@ -168,10 +283,124 @@ pub fn select_attention<E>(
     if split && kv_len >= 128 && hd <= 128 && usable(AttnPipe::Split32)? {
         return Ok(AttnKernel::Split32);
     }
-    if split && hd <= 256 && usable(AttnPipe::Split)? {
+    if split && hd <= 512 && usable(AttnPipe::Split)? {
         return Ok(AttnKernel::Split);
     }
     Ok(AttnKernel::Plain)
+}
+
+/// Shortest sliding window admitted by the multi-threadgroup `hd = 256` decode split-KV kernels
+/// (`attnvec_split_f16kv_hd256` / `attnvec_dyn_split_f16kv_hd256`). Shorter windows stay on the
+/// single-threadgroup `attnvec` kernel, whose cache slice is small enough that launching extra
+/// split threadgroups plus the reduction pass costs more than it saves.
+pub const DECODE_SPLIT_MIN_WINDOW: usize = 2048;
+
+/// Target threadgroup count (`n_head * n_splits`) for the `hd = 256` decode split-KV kernels.
+pub const DECODE_SPLIT_TARGET_TGS: usize = 32;
+
+/// Number of KV splits for a decode launch routed to `attnvec_split_f16kv_hd256` /
+/// `attnvec_dyn_split_f16kv_hd256`, or `None` when the launch stays on the single-threadgroup
+/// vector kernel.
+///
+/// Only under-subscribed single-row `f16` `head_dim = 256` launches (`1 <= n_head <= 8`) with
+/// full causal context (`window == 0`) or a long sliding window (`window >= 2048`) split.
+/// Returns `n_splits` in `2..=32` (at least 2 splits so the reduction kernel always pays for an
+/// actual split).
+pub fn decode_split_splits(
+    f16: bool,
+    rows: usize,
+    n_head: usize,
+    head_dim: usize,
+    window: usize,
+) -> Option<usize> {
+    if !f16
+        || rows != 1
+        || head_dim != 256
+        || !(1..=8).contains(&n_head)
+        || (window > 0 && window < DECODE_SPLIT_MIN_WINDOW)
+    {
+        return None;
+    }
+    Some((DECODE_SPLIT_TARGET_TGS / n_head).clamp(2, 32))
+}
+
+/// Minimum `kv_len` for the 4-query-row tiled bidirectional `hd > 256` kernel
+/// (`attention_canvas_hd512_q4_f16kv`). Below this length, the f16 K/V cache is already
+/// L2-resident (~138 KiB at `kv_len = 135`, `n_kv = 1`, `hd = 512`), so the 8-way split kernel
+/// (`attention_canvas_hd512_f16kv`) beats `q4`'s 3 barriers/tile + 2 KV splits.
+pub const CANVAS_HD512_Q4_MIN_KV_LEN: usize = 512;
+
+/// Whether a bidirectional attention launch should prefer `attention_canvas_hd512_q4_f16kv`
+/// (subject to its 256-thread pipeline cap).
+pub fn prefer_canvas_hd512_q4(f16: bool, hd: usize, rows: usize, kv_len: usize) -> bool {
+    f16 && hd > 256 && rows >= 4 && kv_len >= CANVAS_HD512_Q4_MIN_KV_LEN
+}
+
+/// Minimum `rows * n_head` for the bidirectional cooperative flash kernel
+/// (`attnflash2_canvas_f16kv_hd256`): the wide-launch bar the causal flash routing uses, below
+/// which the 8-way split kernel keeps more threadgroups in flight.
+pub const CANVAS_FLASH2_MIN_QUERY_HEADS: usize = 128;
+
+/// Minimum `kv_len` for the bidirectional cooperative flash kernel: one 64-position KV block,
+/// as on the causal flash routing.
+pub const CANVAS_FLASH2_MIN_KV_LEN: usize = 64;
+
+/// Whether a bidirectional attention launch should take the cooperative flash kernel
+/// `attnflash2_canvas_f16kv_hd256` (subject to its 128-thread pipeline cap): an f16 K/V view at
+/// `head_dim = 256` (the only instantiation), a wide launch over at least one KV block, and K/V
+/// buffers holding `kv_cap_rows` rows, enough for every row the kernel reads. Its 8-row K
+/// fragments end at the 8-row boundary past the last key, `kv_len - 1`: what the causal
+/// cooperative kernel reads for `kv_len` queries from position 0.
+pub fn prefer_canvas_flash2(
+    f16: bool,
+    hd: usize,
+    rows: usize,
+    n_head: usize,
+    kv_len: usize,
+    kv_cap_rows: usize,
+) -> bool {
+    f16 && hd == 256
+        && rows * n_head >= CANVAS_FLASH2_MIN_QUERY_HEADS
+        && kv_len >= CANVAS_FLASH2_MIN_KV_LEN
+        && flash_kv_reads_fit(FlashKernel::Coop, 0, kv_len, kv_cap_rows)
+}
+
+/// Upper bound on pooled buffer reuse for small `dev_dst` requests: requests smaller than half
+/// this size may still reuse any pooled buffer up to this ceiling, while larger buffers (such as
+/// 134 MiB logits/softmax buffers) remain reserved for matching large requests.
+pub const POOL_SMALL_REQUEST_MAX_BYTES: usize = 4096;
+
+/// Maximum number of forwards an unused `dev_dst` pool entry may remain cached before eviction.
+/// Covers interleaved graphs (such as DiffusionGemma alternating the denoise graph with a
+/// single-`Op::EbSample` graph, whose outputs are all direct-bound and use no pooled
+/// internals) while bounding pool growth on monotonically growing intermediates (such as MLA
+/// `TopkMask`) to at most `POOL_IDLE_FORWARDS_MAX + 1` working sets.
+pub const POOL_IDLE_FORWARDS_MAX: u64 = 4;
+
+/// Whether a pooled buffer last used on forward `last_used_gen` should be retained after
+/// completing forward `current_gen`.
+pub fn pool_entry_survives(last_used_gen: u64, current_gen: u64) -> bool {
+    current_gen.saturating_sub(last_used_gen) <= POOL_IDLE_FORWARDS_MAX
+}
+
+/// Pick the best-fit pooled device buffer for a `dev_dst` request of `need_bytes` bytes: the
+/// smallest buffer whose length is at least `need_bytes` and at most
+/// `need_bytes.saturating_mul(2).max(POOL_SMALL_REQUEST_MAX_BYTES)` (so a small activation never
+/// steals a 134 MiB logits/softmax buffer and forces a second 134 MiB allocation later in the same
+/// forward).
+pub fn pick_pooled_buf_index(
+    lengths: impl IntoIterator<Item = usize>,
+    need_bytes: usize,
+) -> Option<usize> {
+    let max_bytes = need_bytes
+        .saturating_mul(2)
+        .max(POOL_SMALL_REQUEST_MAX_BYTES);
+    lengths
+        .into_iter()
+        .enumerate()
+        .filter(|&(_, len)| len >= need_bytes && len <= max_bytes)
+        .min_by_key(|&(_, len)| len)
+        .map(|(idx, _)| idx)
 }
 
 /// The capacity, in elements, to allocate for a pooled scratch buffer that holds `have` elements
@@ -360,10 +589,12 @@ pub fn static_walk_live_positions(
             | Op::Hadamard { .. }
             | Op::HadamardPerm { .. }
             | Op::Softcap { .. }
+            | Op::SoftmaxLinear { .. }
             | Op::Argmax { .. }
             | Op::ArgmaxProb { .. }
             | Op::Sample { .. }
             | Op::EbSample { .. }
+            | Op::ExpSparseSoft { .. }
             | Op::EmbedGather { .. }
             | Op::GatherI32 { .. }
             | Op::Copy { .. }
@@ -767,6 +998,15 @@ pub fn check_implemented_fields(_op: &infr_core::graph::Op) -> Result<(), String
 pub fn check_supported_graph(g: &infr_core::graph::Graph) -> Result<(), String> {
     use infr_core::graph::{AttnMask, GatedFields, Op};
     for (i, op) in g.ops.iter().enumerate() {
+        // The fused self-conditioning softmax-and-projection has no Metal kernel yet: the runner
+        // only builds it where the backend fuses it (`Backend::sc_softmax_linear`), so a Metal
+        // graph that holds one was built for another backend.
+        if matches!(op, Op::SoftmaxLinear { .. }) {
+            return Err(format!(
+                "op {i} (SoftmaxLinear) is not implemented on Metal: the runner keeps the separate \
+                 Op::Softmax and Op::Linear on a backend that does not fuse them"
+            ));
+        }
         // `Op::MoeFfn` and `Op::MoeRoute` support `router_b` and per-expert biases on both the
         // device and host paths.
         if !matches!(op, Op::MoeFfn { .. } | Op::MoeRoute { .. })
@@ -891,6 +1131,38 @@ impl BackendId {
         }
         Err("metal backend: the buffer belongs to another MetalBackend".into())
     }
+}
+
+/// Choose `(ksplit, kchunk)` for quantized split-K cooperative GEMM (`linear_*_cmm_ks` +
+/// `cmm_ks_reduce`) at small and mid row counts (`m <= 64`) where the plain 32x64 tile underfills
+/// the GPU.
+///
+/// Returns `Some((ksplit, kchunk))` with `ksplit >= 2`, `kchunk % 32 == 0`,
+/// `ksplit * kchunk >= in_f`, and each split covering at least 4 K-steps (`128` elements) on
+/// average (the last split may cover fewer, or none, when `kchunk` rounds up). The target grid
+/// cap `ksplit * nto * ntm <= TARGET_TGS` (`160`) bounds the partial plane scratch to at most
+/// `160 * 32 * 64 * 4 = 1.25 MiB`; returns `None` otherwise so the caller stays on single-pass
+/// `linear_*_cmm`.
+pub fn quant_cmm_ksplit(m: usize, in_f: usize, out_f: usize) -> Option<(usize, usize)> {
+    const MAX_M: usize = 64;
+    const TARGET_TGS: usize = 160;
+    const MAX_SPLITS: usize = 8;
+    const MIN_K_STEPS: usize = 4;
+
+    if m == 0 || m > MAX_M || out_f == 0 || !in_f.is_multiple_of(32) || !out_f.is_multiple_of(64) {
+        return None;
+    }
+    let nto = out_f / 64;
+    let ntm = m.div_ceil(32);
+    let base_tgs = nto.checked_mul(ntm)?;
+    let ksplit = (TARGET_TGS / base_tgs)
+        .min(MAX_SPLITS)
+        .min(in_f / 32 / MIN_K_STEPS);
+    if ksplit < 2 {
+        return None;
+    }
+    let kchunk = (in_f / 32).div_ceil(ksplit) * 32;
+    Some((ksplit, kchunk))
 }
 
 #[cfg(test)]

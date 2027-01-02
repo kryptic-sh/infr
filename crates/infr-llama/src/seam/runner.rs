@@ -23,6 +23,8 @@ use anyhow::{Result as AResult, anyhow};
 use build::BuildCx;
 use decode::{Drive, drive};
 pub(super) use denoise::canvas_in_graph;
+pub(super) use denoise::device_step_loop;
+pub(super) use denoise::prepare_denoise;
 use denoise::{DenoiseCtx, denoise_forward};
 pub(super) use drafter::scatter_d2t_logits;
 
@@ -64,6 +66,7 @@ use refusals::{refuse_dsv4_compressed_on_gpu, refuse_dsv4_shapes};
 pub use refusals::{refuse_unimplemented_arch, refuse_unimplemented_arch_on};
 use session_init::{InitCtx, init_session, session_stable};
 use setup::{HostFeed, ModelDims, Sampling, host_feed, model_dims, reply_room, settle_sampling};
+#[cfg(vulkan_backend)]
 pub(super) use setup::{
     gpu_embed_active, gpu_embed_active_tensors, gpu_ple_active, gpu_ple_active_tensors,
 };
@@ -80,6 +83,7 @@ mod build;
 mod decode;
 mod deltanet;
 mod denoise;
+mod denoise_sc;
 mod drafter;
 mod dsv4;
 mod embed;
@@ -591,7 +595,7 @@ pub fn generate_dense_backend_bound(
     // anything below sizes a cache or a chunk. The multi-device wrappers, named otherwise, get it
     // from their chunk scope (`run_dense_oneshot`).
     if be.name() == "vulkan" {
-        crate::seam::pin_model_chunk_cap(c, be);
+        crate::seam::pin_model_chunk_cap(c, g, be);
     }
     let ModelDims {
         ne,
@@ -740,34 +744,37 @@ pub fn generate_dense_backend_bound(
         engram_valid_buf,
         logits: host_logits,
         max_ctx,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
             kv_committed: _,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
             room_after_weights: _,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
             reclaimable_after_weights: _,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
             staging_ring: _,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
             room_after_load: _,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
             reclaimable_after_load: _,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
             heaps_after_load: _,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
             heaps_before_kv: _,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
             heaps_after_kv: _,
         cached,
         written_end,
         denoise_cache,
+        #[cfg(test)]
+        denoise_plan_builds,
         self_cond_w,
         sc_embt,
+        sc_sparse_emb,
         sc_ping,
         sc_ping_write,
         sc_ping_valid,
         sc_temp_inv_buf,
-        eb_plan,
+        eb_bufs,
         mtp_delta_ckpt,
         delta_snapshot_refused,
         // The env-derived local `kv_ring` above is this same value on every call (stable env),
@@ -947,6 +954,7 @@ pub fn generate_dense_backend_bound(
             ec,
             g,
             token_embd,
+            token_table: crate::seam::sc::resident_token_table(weights),
             req,
             route,
             denoise_p,
@@ -955,13 +963,16 @@ pub fn generate_dense_backend_bound(
             bufs,
             written_end,
             denoise_cache,
+            #[cfg(test)]
+            denoise_plan_builds,
             self_cond_w,
             sc_embt,
+            sc_sparse_emb,
             sc_ping,
             sc_ping_write,
             sc_ping_valid,
             sc_temp_inv_buf,
-            eb_plan,
+            eb_bufs,
             build: &build,
         });
     }
@@ -1015,7 +1026,10 @@ pub fn generate_dense_backend_bound(
     // [m, vocab] logits (the distribution after each suffix token) and generates nothing.
     // The suffix-prefill contract doubles as the accept/rollback mechanism: the caller
     // truncates its committed token list and the next call's prefix diff overwrites the
-    // stale KV rows. Dense non-E2B models only (mirrors the batched-prefill guard).
+    // stale KV rows. Non-E2B models only (mirrors the batched-prefill guard), and MoE only for a
+    // `qwen35moe` trunk: those layers verify through the same `Op::MoeFfn` prefill dispatches, up
+    // to the placement scope's small-m expert row cap (`seam::moe_chunk_cap` — a taller batch is
+    // refused, not chunked).
     if let Some(out_logits) = verify {
         return verify_forward(VerifyCtx {
             be,
@@ -1190,6 +1204,25 @@ fn attn_temp_op(
             // `deepseek2.cpp`'s and `mistral3.cpp`'s `f_attn_temp_offset`.
             offset: 0,
         })
+}
+
+/// The scalar attention-temperature factor for a single-row (`batch == 1`) non-replay MLA step
+/// at or past `attn_temp_floor_scale`: every element of the single query row sees the same
+/// position `start_pos`, so multiplying `Op::Mla`'s score `scale` by this factor matches running
+/// `Op::AttnTemp` on the query without an extra dispatch. Returns `None` for multi-row batches,
+/// replay plans, models without a temperature, or positions before `attn_temp_floor_scale` (whose
+/// factor is `1.0`).
+fn attn_temp_scalar(c: &Config, start_pos: usize, batch: usize, replay_only: bool) -> Option<f32> {
+    if replay_only
+        || batch != 1
+        || c.attn_temp_scale == 0.0
+        || c.attn_temp_floor_scale == 0
+        || start_pos < c.attn_temp_floor_scale as usize
+    {
+        return None;
+    }
+    let k = (start_pos as u64 / u64::from(c.attn_temp_floor_scale)) as f32;
+    Some((f64::from(infr_core::math::ln(k + 1.0)) * f64::from(c.attn_temp_scale) + 1.0) as f32)
 }
 
 /// Test hook: lets `generate_dense_backend` build a replay plan its mirror gate would skip

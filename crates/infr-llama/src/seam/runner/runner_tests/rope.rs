@@ -351,7 +351,7 @@ fn a_context_past_the_rope_angle_limit_is_refused_at_session_sizing() {
 /// The Vulkan forms of the llama rope with `rope_freqs.weight` — the f16 q/k write, the fused
 /// K-cache write, and the record-once decode's `rope_f16_dyn_ff` — must score like the CPU
 /// reference, at prompt lengths that put the last token through prefill and decode alike.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn llama_rope_freqs_vulkan_matches_cpu() {

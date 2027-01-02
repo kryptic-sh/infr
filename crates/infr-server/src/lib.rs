@@ -76,6 +76,7 @@ mod generator;
 mod host;
 mod limits;
 mod logprobs;
+mod manager;
 mod metrics;
 mod models;
 mod oai;
@@ -92,6 +93,11 @@ mod unsupported;
 
 pub use infr_chat::ToolChoice;
 pub use logprobs::{ChatLogprobs, ChatTokenLogprob, ChatTokenLogprobAlt, LogprobStops, TokenText};
+pub use manager::{
+    DeviceStatusSnapshot, LoadedModel, ManagedModel, ManagerPolicy, ModelLoader, ModelManager,
+    ModelPolicy, ModelResidencySnapshot, ModelState, ModelStateSnapshot, ParkReason,
+    PlacementFingerprint, ReplicaGroup, ResidentEngine, WaitModelError, idle_sweeper,
+};
 pub use oai::{
     AssistantMessage, ChatCompletionChunk, ChatCompletionResponse, ChatMessageDto, ChunkChoice,
     CompletionChoice, CompletionTokensDetails, DeltaPayload, ModelCard, ModelsResponse,
@@ -121,7 +127,10 @@ pub use generator::{
 use generator::{complete, generate};
 #[cfg(test)]
 use limits::{DEFAULT_MAX_REPLY_TOKENS, MAX_SSE_KEEPALIVE};
-use limits::{clamp_max_tokens, max_body_bytes, max_reply_tokens, request_timeout, sse_keep_alive};
+use limits::{
+    clamp_max_tokens, max_body_bytes, max_reply_tokens, queue_timeout, request_timeout,
+    sse_keep_alive,
+};
 use oai::{CHAT_INPUT, dto_to_engine, make_id, tool_call_id, unix_ts};
 use refusal::{log_unprepared, refuse, refuse_body};
 use request::{
@@ -283,9 +292,11 @@ pub async fn serve_listener_with_shutdown(
     .await
 }
 
-/// Start the server hosting SEVERAL models at once, each routed by its `model_id` and admitted with
-/// its own `n_parallel` slot count (`entries[0]` is the default route). This is the multi-device
-/// host (`infr multi`): each generator can be pinned to a different physical GPU, and the server
+/// Start the server hosting SEVERAL models (or multiple replicas of the same model) at once, each
+/// routed by its `model_id` and admitted with its own `n_parallel` slot count (the first distinct
+/// `model_id` is the default route). Entries sharing a `model_id` are load-balanced across their
+/// replicas (least-loaded first, round-robin on ties). This is the multi-device host
+/// (`infr multi`): each generator can be pinned to a different physical GPU, and the server
 /// dispatches a request to the generator for the model it names. Graceful shutdown drains EVERY
 /// model's in-flight requests before any backend drops (the axum layer stops accepting, then each
 /// generation returns at its next abort poll — see `shutdown_latched`); when `serve_multi`
@@ -306,9 +317,23 @@ pub async fn serve_multi(
     serve_state(AppState::multi(entries, cfg), addr).await
 }
 
-/// Validate the `serve.*` settings for a server on `addr`. [`serve`], [`serve_listener`] and
-/// [`serve_multi`] run this before they accept; a caller with a model to load can run it first,
-/// and one that serves [`build_router`] itself must.
+/// Start the server over a pre-built [`ModelManager`] (supporting pinned resident models,
+/// lazy on-demand declared models, and idle parking).
+///
+/// # Errors
+///
+/// As [`serve`].
+pub async fn serve_manager(
+    manager: ModelManager,
+    addr: SocketAddr,
+    cfg: Arc<Config>,
+) -> anyhow::Result<()> {
+    serve_state(AppState::from_manager(manager, cfg), addr).await
+}
+
+/// Validate the `serve.*` settings for a server on `addr`. [`serve`], [`serve_listener`],
+/// [`serve_multi`] and [`serve_manager`] run this before they accept; a caller with a model to
+/// load can run it first, and one that serves [`build_router`] itself must.
 ///
 /// # Errors
 /// A setting that cannot be honoured, or a non-loopback `addr` with neither an API key nor
@@ -317,6 +342,23 @@ pub fn check_serve_config(cfg: &Config, addr: SocketAddr) -> anyhow::Result<()> 
     host::check_allowed_hosts(cfg)?;
     host::check_exposure(cfg, addr)?;
     check_prefix_cache_partition(cfg)?;
+    if cfg.serve.max_resident == Some(0) {
+        anyhow::bail!("serve.max_resident must be at least 1 (got 0)");
+    }
+    cfg.serve.models.validate().map_err(anyhow::Error::msg)?;
+    if !cfg.serve.models.is_empty()
+        && (cfg.multi.pipeline.is_some()
+            || cfg.multi.tensor_parallel.is_some()
+            || cfg.multi.expert_parallel.is_some())
+    {
+        let ids: Vec<&str> = cfg.serve.models.keys().collect();
+        anyhow::bail!(
+            "declared model(s) {} under `[serve.models.*]` cannot be combined with `[multi]` \
+             pipeline/tensor-parallel/expert-parallel splits; serve a multi-GPU split on its own \
+             with single-model `infr serve <MODEL>`",
+            ids.join(", ")
+        );
+    }
     Ok(())
 }
 
@@ -334,7 +376,8 @@ async fn serve_state_listener(
     listener: tokio::net::TcpListener,
     stop: impl std::future::Future<Output = ()> + Send + 'static,
 ) -> anyhow::Result<()> {
-    let n_models = state.models.len();
+    let n_models = state.manager.groups().len();
+    let n_replicas = state.manager.models().len();
     // The bound address, not the requested one: with port 0 only the listener knows the port a
     // client's `Host` will name.
     let addr = listener.local_addr()?;
@@ -345,9 +388,14 @@ async fn serve_state_listener(
     // server ends, no task is left ticking.
     let reporter = stats_interval(&state.cfg)
         .map(|period| tokio::spawn(stats_reporter(state.clone(), period)));
-    let models = state.models.clone();
+    // Background idle-park sweeper when any unpinned model has an idle timeout configured.
+    let sweeper = state
+        .manager
+        .has_idle_park_policy()
+        .then(|| tokio::spawn(idle_sweeper(state.manager.clone(), Duration::from_secs(1))));
+    let models = state.manager.models_arc();
     let router = build_router(state);
-    tracing::info!(%addr, %n_models, "infr-server listening");
+    tracing::info!(%addr, %n_models, %n_replicas, "infr-server listening");
     let stop = async move {
         tokio::select! {
             () = stop => {}
@@ -356,6 +404,9 @@ async fn serve_state_listener(
     };
     let served = drain::serve(listener, router, models, stop, drain::LIMITS).await;
     if let Some(h) = reporter {
+        h.abort();
+    }
+    if let Some(h) = sweeper {
         h.abort();
     }
     served?;

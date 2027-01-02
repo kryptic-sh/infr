@@ -1,6 +1,9 @@
 //! `run_op`'s arms for `Linear`.
 
-use super::float_shapes::{FloatShapes, float_shapes};
+use super::float_shapes::{
+    FloatLinearPath, FloatShapes, MRV_BAND, f16_cmm_ksplit, float_shapes, select_float_linear,
+};
+use super::resident::{SrowCache, native_quant_kernel};
 use super::*;
 
 pub(super) fn prefer_iq4nl_rt(kern: &str, m: usize) -> bool {
@@ -9,6 +12,31 @@ pub(super) fn prefer_iq4nl_rt(kern: &str, m: usize) -> bool {
 
 pub(super) fn prefer_q5k_rt(kern: &str, m: usize, enabled: bool) -> bool {
     enabled && kern == "linear_q5k" && m == 4
+}
+
+pub(super) const SMM_MIN_M: usize = 4;
+pub(super) const SMM_RT1_MAX_M: usize = 8;
+pub(super) const SMM_MAX_M: usize = 16;
+pub(super) const SMM_OUT_F_MAX: usize = 65535;
+
+/// Whether a quantized `Linear` takes the register-tiled `simdgroup_float8x8` small-M kernels.
+/// Starts at 4 rows because 4-row-per-simdgroup `_mrv` (`Q8_0`) still beats it at `m = 3`, keeps
+/// `out_f <= 65535` so multi-row `lm_head` stays on `cmm`, and respects the measured `_rt`
+/// exceptions (`IQ4_NL` at `m = 4`, `Q5_K` at `m = 4` when `q5k_rt` is on).
+pub(super) fn prefer_quant_smm(
+    kern: &str,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+    enabled: bool,
+    q5k_rt: bool,
+) -> bool {
+    enabled
+        && (SMM_MIN_M..=SMM_MAX_M).contains(&m)
+        && in_f.is_multiple_of(64)
+        && out_f <= SMM_OUT_F_MAX
+        && !prefer_iq4nl_rt(kern, m)
+        && !prefer_q5k_rt(kern, m, q5k_rt)
 }
 
 /// Token-parallel multi-row GEMV (`*_mrv`) kernel and rows-per-simdgroup for a quantized base.
@@ -32,16 +60,6 @@ pub(super) fn quant_mrv_kern(base: &str) -> Option<(&'static str, usize)> {
     })
 }
 
-/// Token-parallel multi-row GEMV (`*_mrv`) kernel for a native float weight dtype.
-pub(super) fn float_mrv_kern(wdt: DType) -> Option<&'static str> {
-    Some(match wdt {
-        DType::F16 => "linear_f16_mrv",
-        DType::Bf16 => "linear_bf16_mrv",
-        DType::F32 => "linear_f32_mrv",
-        _ => return None,
-    })
-}
-
 /// The cooperative / row-tiled kernel variants a factored-or-native quant `Linear` can dispatch,
 /// all derived from ONE canonical base per `QuiWeight::kern`. Every base has a real `_hmm`/`_cmm`/
 /// `_rt` shader kernel, so those derive as `base + suffix`; a base absent from this registry is a
@@ -53,6 +71,8 @@ pub(super) struct QuiLinearKerns {
     pub(super) cmm: &'static str,
     pub(super) cmm_ks: &'static str,
     pub(super) rt: &'static str,
+    pub(super) smm_rt1: &'static str,
+    pub(super) smm_rt2: &'static str,
 }
 
 pub(super) fn qui_linear_kerns(base: &str) -> Option<QuiLinearKerns> {
@@ -63,6 +83,8 @@ pub(super) fn qui_linear_kerns(base: &str) -> Option<QuiLinearKerns> {
                 cmm: concat!($b, "_cmm"),
                 cmm_ks: concat!($b, "_cmm_ks"),
                 rt: concat!($b, "_rt"),
+                smm_rt1: concat!($b, "_smm_rt1"),
+                smm_rt2: concat!($b, "_smm_rt2"),
             }
         };
     }
@@ -100,26 +122,6 @@ pub(super) fn qui_linear_kerns(base: &str) -> Option<QuiLinearKerns> {
         "linear_iq1m" => kset!("linear_iq1m"),
         _ => return None,
     })
-}
-
-/// The multi-row GEMV (`*_mrv`) band of the dense `Linear` m-ladder — the SHAPE half of the
-/// decision, in the shared [`infr_core::tier`] policy. `m = 2..=8` (one simdgroup per row pair and
-/// token, whose weight reads coalesce in the caches, where the cooperative tile is latency-bound on
-/// its serial k-loop) at any per-layer width, up to the lm_head ceiling: at
-/// `out_f >= 65536` mrv spawns `out_f/2 * m` simdgroups and loses to the cmm GEMM tile. `m == 1`
-/// keeps the exact-f32 GEMV (decode's precision contract). Which dtypes have an mrv kernel, and
-/// the `INFR_METAL_LMHEAD_MRV` hatch, stay at the `Op::Linear` arm — see the rationale written up
-/// there.
-pub(super) const MRV_BAND: infr_core::tier::MultiRowBand = infr_core::tier::MultiRowBand {
-    min_m: 2,
-    max_m: 8,
-    narrow_max_m: 8,
-    wide_out_f_max: usize::MAX,
-    out_f_max: 65535,
-};
-
-pub(super) fn counter_linear_label(enabled: bool, kern: &'static str) -> Option<&'static str> {
-    enabled.then_some(kern)
 }
 
 /// One `Linear` as both its paths read it: the input on the device, the packed dimensions and the
@@ -210,7 +212,99 @@ fn qui_offsets(qw: &QuiWeight, w_off: u32) -> Result<QuiOffsets> {
     })
 }
 
+pub(super) fn is_quant_linear_dtype(wdt: DType) -> bool {
+    infr_gguf::dequant::is_quant(wdt)
+        || matches!(
+            wdt,
+            DType::Iq4Xs
+                | DType::Iq4Nl
+                | DType::Iq2Xxs
+                | DType::Iq3Xxs
+                | DType::Iq2Xs
+                | DType::Iq2S
+                | DType::Iq3S
+                | DType::Iq1S
+                | DType::Iq1M
+                | DType::Mxfp4
+                | DType::Nvfp4
+                | DType::Q2_0
+                | DType::Pq2_0
+                | DType::Tq2_0
+                | DType::Tq1_0
+                | DType::Ptq1_0
+                | DType::Q1_0
+                | DType::Pq1_0
+        )
+}
+
+/// Whether a quantized `Op::Linear` will route through `linear_cmm` / `linear_cmm_ks` and read
+/// scratch tag 27 (`srow`). Matches the dispatch checks in `MetalBackend::linear_quant` so fused
+/// producers only run when a consumer reads the scale they write.
+pub(super) fn quant_linear_reads_srow(
+    wdt: DType,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+    w_off: u32,
+    cfg: &MetalCfg,
+) -> bool {
+    if !is_quant_linear_dtype(wdt) || m < 2 || out_f % 64 != 0 {
+        return false;
+    }
+    let kern = native_quant_kernel(wdt, cfg.kquant_native).unwrap_or("");
+    if prefer_iq4nl_rt(kern, m)
+        || prefer_q5k_rt(kern, m, cfg.q5k_rt)
+        || prefer_quant_smm(kern, m, in_f, out_f, cfg.smm, cfg.q5k_rt)
+    {
+        return false;
+    }
+    let band = infr_core::tier::MultiRowBand {
+        out_f_max: if cfg.lmhead_mrv {
+            usize::MAX
+        } else {
+            MRV_BAND.out_f_max
+        },
+        ..MRV_BAND
+    };
+    let mrv_tier = infr_core::tier::linear_tier(m, out_f, &[band]);
+    !(matches!(mrv_tier, infr_core::tier::LinearTier::MultiRow { .. })
+        && quant_mrv_kern(kern).is_some()
+        && w_off == 0)
+}
+
 impl MetalBackend {
+    pub(super) fn next_linear_reads_srow(
+        &self,
+        g: &infr_core::graph::Graph,
+        idx: usize,
+        dst: TensorId,
+        rows: usize,
+        k: usize,
+    ) -> bool {
+        matches!(
+            g.ops.get(idx + 1),
+            Some(Op::Linear {
+                x,
+                weight,
+                m,
+                in_f,
+                out_f,
+                w_off,
+                ..
+            }) if *x == dst
+                && *m as usize == rows
+                && *in_f as usize == k
+                && quant_linear_reads_srow(
+                    g.desc(*weight).dtype,
+                    *m as usize,
+                    *in_f as usize,
+                    *out_f as usize,
+                    *w_off,
+                    self.metal(),
+                )
+        )
+    }
+
     pub(super) fn linear(&self, cx: RunCtx<'_, '_>, op: &Op) -> Result<()> {
         let RunCtx {
             idx,
@@ -258,29 +352,7 @@ impl MetalBackend {
             r,
             fused_kv_write,
         };
-        if infr_gguf::dequant::is_quant(wdt)
-            || matches!(
-                wdt,
-                DType::Iq4Xs
-                    | DType::Iq4Nl
-                    | DType::Iq2Xxs
-                    | DType::Iq3Xxs
-                    | DType::Iq2Xs
-                    | DType::Iq2S
-                    | DType::Iq3S
-                    | DType::Iq1S
-                    | DType::Iq1M
-                    | DType::Mxfp4
-                    | DType::Nvfp4
-                    | DType::Q2_0
-                    | DType::Pq2_0
-                    | DType::Tq2_0
-                    | DType::Tq1_0
-                    | DType::Ptq1_0
-                    | DType::Q1_0
-                    | DType::Pq1_0
-            )
-        {
+        if is_quant_linear_dtype(wdt) {
             self.linear_quant(cx, args)
         } else {
             self.linear_float(cx, &args, wdt)
@@ -299,6 +371,7 @@ impl MetalBackend {
         } = cx;
         let LinearArgs {
             m,
+            in_f,
             out_f,
             w_off,
             weight,
@@ -335,8 +408,20 @@ impl MetalBackend {
         })?;
         let hmm_kern = kerns.hmm;
         let cmm_kern = kerns.cmm;
-        // Prefer the cooperative 32x64 threadgroup tile; per-simdgroup HGEMM covers
-        // the out_f % 64 != 0 leftovers, and both need the full 128-thread group.
+        let q5k_rt = self.metal().q5k_rt;
+        args.p.extend_from_slice(&qw.dshift.to_ne_bytes());
+        // Register-tiled small-M kernel (`m = 4..=16`, `in_f % 64 == 0`, `out_f <= 65535`),
+        // checked before `cmm`/`hmm` pipeline fetches so pure small-M runs do not build unused
+        // cooperative GEMM pipelines. Respects the measured `IQ4_NL` / `Q5_K` `m = 4` `_rt`
+        // exceptions and leaves multi-row `lm_head` on `cmm`.
+        if prefer_quant_smm(qw.kern, m, in_f, out_f, self.metal().smm, q5k_rt)
+            && self.linear_smm(r, &args, &qw, &off, &kerns)?
+        {
+            return Ok(());
+        }
+        // Prefer the cooperative 32x64 threadgroup tile when SMM is off or inapplicable (including
+        // multi-row `lm_head` above 65535); per-simdgroup HGEMM covers `out_f % 64 != 0` leftovers,
+        // and both need the full 128-thread group.
         // m >= 2 (not 16): small multi-row batches — a chat turn's short suffix
         // prefill, speculative VERIFY's k+1 candidate rows — are weight-stream
         // bound, so the cooperative tile wins even mostly empty (it reads the
@@ -348,11 +433,10 @@ impl MetalBackend {
         // across rows. Gemma 6912x1152 measured 39%/25%/8% faster; CMM wins at m=5.
         // Q5_K is another exception at exactly m=4: RT cuts the affected Qwen3.5
         // profile bucket by 22% and improves pp4 by 6.1%. Other row counts remain on
-        // their existing routes; INFR_METAL_Q5K_RT=0 restores CMM for A/B.
+        // their existing routes; INFR_METAL_Q5K_RT=0 restores SMM/CMM for A/B.
         // Fetch each candidate PSO ONCE (the cap read and the later dispatch share it),
         // preserving the original `?` propagation: `get` only runs — and can only
         // error — when the shape pre-conditions hold, exactly as before.
-        let q5k_rt = self.metal().q5k_rt;
         let cmm_pso = if m >= 2
             && !prefer_iq4nl_rt(qw.kern, m)
             && !prefer_q5k_rt(qw.kern, m, q5k_rt)
@@ -373,7 +457,6 @@ impl MetalBackend {
         let hmm_ok = hmm_pso
             .as_ref()
             .is_some_and(|pl| pl.max_total_threads_per_threadgroup() >= 128);
-        args.p.extend_from_slice(&qw.dshift.to_ne_bytes());
         let q = QuantLinear {
             args: &args,
             qw,
@@ -418,29 +501,107 @@ impl MetalBackend {
         if hmm_ok {
             // `hmm_ok` implies `hmm_pso` is `Some` (same fetch).
             let pso = hmm_pso.expect("hmm_ok implies a fetched hmm PSO");
-            return self.linear_hmm(r, &q, hmm_kern, pso);
+            return self.linear_hmm(r, &q, pso);
         }
         self.linear_gemv(r, &q, idx, &kerns)
     }
 
     /// Per-row power-of-two scale buffer for half-cast prefill GEMMs (`row_scale_f16`).
+    /// For scratch tag 27 outside tape recording, reuses a cached `srow` when `(src, m, k)` is
+    /// unchanged since its producer or last `row_scale_f16` call.
     pub(super) fn row_scale_f16(
         &self,
         r: &mut Resident,
-        src: &MtlBuffer,
+        src: &Arc<MtlBuffer>,
         m: usize,
         k: usize,
         tag: u8,
     ) -> Result<Arc<MtlBuffer>> {
+        if tag == 27
+            && r.tape.is_none()
+            && let Some(c) = &r.srow_cache
+            && c.src.as_ptr() == src.as_ptr()
+            && c.m == m
+            && c.k == k
+        {
+            return Ok(c.srow.clone());
+        }
         let srow = self.scratch_buf(m.max(1), tag)?;
         let pso = self.pipelines.get("row_scale_f16")?;
         let mut p = (m as u32).to_ne_bytes().to_vec();
         p.extend_from_slice(&(k as u32).to_ne_bytes());
-        if let Some(label) = counter_linear_label(self.counter_set.is_some(), "row_scale_f16") {
-            r.cur_op = label;
+        self.encode_tg_w(
+            r,
+            &pso,
+            &[src.as_ref(), srow.as_ref()],
+            1 << 1,
+            &p,
+            m * 32,
+            32,
+        );
+        if tag == 27 && r.tape.is_none() {
+            r.srow_cache = Some(SrowCache {
+                src: src.clone(),
+                m,
+                k,
+                srow: srow.clone(),
+            });
         }
-        self.encode_tg_w(r, &pso, &[src, srow.as_ref()], 1 << 1, &p, m * 32, 32);
         Ok(srow)
+    }
+
+    /// The register-tiled `simdgroup_float8x8` small-M kernel (`m = 4..=16`).
+    /// Returns `Ok(false)` when the pipeline allows fewer than 128 threads, letting the caller
+    /// fall through to `mrv` / `cmm` / `rt`.
+    fn linear_smm(
+        &self,
+        r: &mut Resident,
+        args: &LinearArgs,
+        qw: &QuiWeight,
+        off: &QuiOffsets,
+        kerns: &QuiLinearKerns,
+    ) -> Result<bool> {
+        let QuiOffsets {
+            codes_off,
+            scm_off,
+            dd_off,
+        } = *off;
+        let LinearArgs {
+            ref bx,
+            ref p,
+            m,
+            out_f,
+            dst,
+            ..
+        } = *args;
+        let sk = if m <= SMM_RT1_MAX_M {
+            kerns.smm_rt1
+        } else {
+            kerns.smm_rt2
+        };
+        let pso = self.pipelines.get(sk)?;
+        if pso.max_total_threads_per_threadgroup() < 128 {
+            return Ok(false);
+        }
+        let bd = self.dev_dst(r, dst, m * out_f)?;
+        let tgs = out_f.div_ceil(16);
+        self.encode_tg_off(
+            r,
+            &pso,
+            &[
+                (bx.as_ref(), 0),
+                (&qw.codes, codes_off),
+                (&qw.scm, scm_off),
+                (&qw.dd, dd_off),
+                (bd.as_ref(), 0),
+            ],
+            1 << 4,
+            p,
+            tgs * 128,
+            128,
+        );
+        r.loc[dst.0 as usize] = Loc::Device;
+        Ok(true)
     }
 
     /// The multi-row GEMV `kn`: one simdgroup per (row group of `rpg` rows, token).
@@ -472,9 +633,6 @@ impl MetalBackend {
         let pso = self.pipelines.get(kn)?;
         let bd = self.dev_dst(r, dst, m * out_f)?;
         let sgs = out_f.div_ceil(rpg) * m;
-        if let Some(label) = counter_linear_label(self.counter_set.is_some(), kn) {
-            r.cur_op = label;
-        }
         self.encode_tg_off(
             r,
             &pso,
@@ -521,37 +679,28 @@ impl MetalBackend {
             dst,
             ..
         } = *args;
-        let cmm_kern = kerns.cmm;
-        let srow = self.row_scale_f16(r, bx.as_ref(), m, in_f, 27)?;
-        // Split-K for small-m deep-k (verify rows, short suffix prefills): the
-        // plain tile's out_f/64 threadgroups underfill the GPU and serialize
-        // the whole k loop. ksplit tiles share the k-dim into an f32 partial
-        // plane, reduced in fixed order. Gated to shapes where each split
-        // still gets >= 4 K-steps.
-        let nto = out_f / 64;
-        let ntm = m.div_ceil(32);
-        let ks_split = if m < 16 {
-            (160 / (nto * ntm).max(1)).min(8).min(in_f / 32 / 4).max(1)
-        } else {
-            1
-        };
-        if ks_split > 1 {
-            let ks_kern = kerns.cmm_ks;
-            let kchunk = (in_f / 32 / ks_split).max(1) * 32;
-            // ceil to cover the tail: ksplit*kchunk must reach in_f
-            let kchunk = if kchunk * ks_split < in_f {
-                kchunk + 32
-            } else {
-                kchunk
-            };
+        let srow = self.row_scale_f16(r, bx, m, in_f, 27)?;
+        // Split-K for small/mid-m deep-k (verify rows, short prefills): the
+        // plain tile's (out_f/64) * ceil(m/32) threadgroups underfill the GPU
+        // and serialize the whole k loop. ksplit tiles share the k-dim into an
+        // f32 partial plane, reduced in fixed order (`policy::quant_cmm_ksplit`).
+        let ks = crate::policy::quant_cmm_ksplit(m, in_f, out_f);
+        let ks_psos = ks.and_then(|_| {
+            let pso = self
+                .pipelines
+                .get(kerns.cmm_ks)
+                .ok()
+                .filter(|p| p.max_total_threads_per_threadgroup() >= 128)?;
+            let rp_pso = self.pipelines.get("cmm_ks_reduce").ok()?;
+            Some((pso, rp_pso))
+        });
+        if let (Some((ks_split, kchunk)), Some((pso, rp_pso))) = (ks, ks_psos) {
+            let ntm = m.div_ceil(32);
+            let nto = out_f / 64;
             let parts = self.scratch_buf(ks_split * m * out_f, 8)?;
             let mut kp = p.clone();
             kp.extend_from_slice(&(ks_split as u32).to_ne_bytes());
             kp.extend_from_slice(&(kchunk as u32).to_ne_bytes());
-            let pso = self.pipelines.get(ks_kern)?;
-            if let Some(label) = counter_linear_label(self.counter_set.is_some(), ks_kern) {
-                r.cur_op = label;
-            }
             self.encode_tg_off(
                 r,
                 &pso,
@@ -568,14 +717,10 @@ impl MetalBackend {
                 ntm * nto * ks_split * 128,
                 128,
             );
-            let rp_pso = self.pipelines.get("cmm_ks_reduce")?;
             let bd = self.dev_dst(r, dst, m * out_f)?;
             let mut rp = ((m * out_f) as u32).to_ne_bytes().to_vec();
             rp.extend_from_slice(&(ks_split as u32).to_ne_bytes());
             rp.extend_from_slice(&(out_f as u32).to_ne_bytes());
-            if let Some(label) = counter_linear_label(self.counter_set.is_some(), "cmm_ks_reduce") {
-                r.cur_op = label;
-            }
             self.encode_w(
                 r,
                 &rp_pso,
@@ -589,9 +734,6 @@ impl MetalBackend {
         }
         // Reads f32 x directly (scales and casts to f16 while staging).
         let bd = self.dev_dst(r, dst, m * out_f)?;
-        if let Some(label) = counter_linear_label(self.counter_set.is_some(), cmm_kern) {
-            r.cur_op = label;
-        }
         self.encode_tg_off(
             r,
             &cmm_pso,
@@ -613,13 +755,7 @@ impl MetalBackend {
     }
 
     /// Row-scale and cast `x` to f16, then run the per-simdgroup half-fragment GEMM.
-    fn linear_hmm(
-        &self,
-        r: &mut Resident,
-        q: &QuantLinear<'_>,
-        hmm_kern: &'static str,
-        pso: Pso,
-    ) -> Result<()> {
+    fn linear_hmm(&self, r: &mut Resident, q: &QuantLinear<'_>, pso: Pso) -> Result<()> {
         let QuantLinear {
             args,
             ref qw,
@@ -647,9 +783,6 @@ impl MetalBackend {
         let cast = self.pipelines.get("cast_f32_f16_srow")?;
         let mut cp = (m as u32).to_ne_bytes().to_vec();
         cp.extend_from_slice(&(in_f as u32).to_ne_bytes());
-        if let Some(label) = counter_linear_label(self.counter_set.is_some(), "cast_f32_f16_srow") {
-            r.cur_op = label;
-        }
         self.encode_tg_w(
             r,
             &cast,
@@ -659,9 +792,6 @@ impl MetalBackend {
             m * 32,
             32,
         );
-        if let Some(label) = counter_linear_label(self.counter_set.is_some(), hmm_kern) {
-            r.cur_op = label;
-        }
         self.encode_tg_off(
             r,
             &pso,
@@ -774,9 +904,6 @@ impl MetalBackend {
         // Deferred past the fused check above, which returns early into `linear_gemv_add`.
         let bd = self.dev_dst(r, dst, m * out_f)?;
         let pso = self.pipelines.get(kern)?;
-        if let Some(label) = counter_linear_label(self.counter_set.is_some(), kern) {
-            r.cur_op = label;
-        }
         self.encode_tg_off(
             r,
             &pso,
@@ -842,9 +969,6 @@ impl MetalBackend {
         let bres = self.ensure_device(r, res)?;
         let bfd = self.dev_dst(r, fdst, out_f)?;
         let pso = self.pipelines.get(fk)?;
-        if let Some(label) = counter_linear_label(self.counter_set.is_some(), fk) {
-            r.cur_op = label;
-        }
         self.encode_tg_off(
             r,
             &pso,
@@ -865,6 +989,68 @@ impl MetalBackend {
         Ok(())
     }
 
+    /// Split-K cooperative F16 GEMM (`linear_f16_cmm_ks` + `cmm_ks_reduce_unscaled`) for deep-K
+    /// shapes. Activations stay in `float` (matching `linear_f16_cmm`), so no `row_scale_f16`
+    /// pass is needed. Returns `Ok(false)` when either pipeline lookup fails or the split pipeline
+    /// cap is below 128 threads, letting `linear_float` fall back cleanly to single-pass
+    /// `linear_f16_cmm` without encoding a partial pass.
+    fn linear_f16_cmm_ks(
+        &self,
+        r: &mut Resident,
+        args: &LinearArgs,
+        bw: &MtlBuffer,
+        dummy: &MtlBuffer,
+        bd: &MtlBuffer,
+        (ksplit, kchunk): (usize, usize),
+    ) -> Result<bool> {
+        let Some(ks_pso) = self
+            .pipelines
+            .get("linear_f16_cmm_ks")
+            .ok()
+            .filter(|p| p.max_total_threads_per_threadgroup() >= 128)
+        else {
+            return Ok(false);
+        };
+        let Ok(rp_pso) = self.pipelines.get("cmm_ks_reduce_unscaled") else {
+            return Ok(false);
+        };
+        let LinearArgs {
+            ref bx,
+            ref p,
+            m,
+            out_f,
+            w_off,
+            ..
+        } = *args;
+        let parts = self.scratch_buf(ksplit * m * out_f, 8)?;
+        let mut kp = p.clone();
+        kp.extend_from_slice(&0u32.to_ne_bytes());
+        kp.extend_from_slice(&(ksplit as u32).to_ne_bytes());
+        kp.extend_from_slice(&(kchunk as u32).to_ne_bytes());
+        let nto = out_f / 64;
+        let ntm = m.div_ceil(32);
+        self.encode_tg_off(
+            r,
+            &ks_pso,
+            &[
+                (bx.as_ref(), 0),
+                (bw, w_off as u64 * 2),
+                (dummy, 0),
+                (dummy, 0),
+                (parts.as_ref(), 0),
+                (dummy, 0),
+            ],
+            1 << 4,
+            &kp,
+            ntm * nto * ksplit * 128,
+            128,
+        );
+        let mut rp = ((m * out_f) as u32).to_ne_bytes().to_vec();
+        rp.extend_from_slice(&(ksplit as u32).to_ne_bytes());
+        self.encode_w(r, &rp_pso, &[parts.as_ref(), bd], 1 << 1, &rp, m * out_f);
+        Ok(true)
+    }
+
     /// A float weight: a native-read kernel where its dtype's switches allow one, else the f32
     /// device cache.
     fn linear_float(&self, cx: RunCtx<'_, '_>, args: &LinearArgs, wdt: DType) -> Result<()> {
@@ -883,6 +1069,7 @@ impl MetalBackend {
         // below writes it, none returns before it.
         let bd = self.dev_dst(r, dst, m * out_f)?;
         let mcfg = self.metal();
+        let shapes = float_shapes(wdt, m, in_f, out_f, mcfg);
         let FloatShapes {
             f16_native,
             f32_native,
@@ -890,8 +1077,8 @@ impl MetalBackend {
             f16_cmm,
             bf16_cmm,
             f32_cmm,
-            rt: native_rt,
-        } = float_shapes(wdt, m, in_f, out_f, mcfg);
+            ..
+        } = shapes;
         // Fetch each candidate cmm PSO ONCE; the cap read and the dispatch share it
         // (the three are mutually exclusive by `wdt`). `?` still only fires when the
         // shape pre-conditions hold, exactly as the old `&& get(..)?` chain did.
@@ -914,141 +1101,118 @@ impl MetalBackend {
             p.clone()
                 .filter(|pl| pl.max_total_threads_per_threadgroup() >= 128)
         };
-        let native_cmm: Option<(&'static str, Pso)> = if let Some(pl) = cap_ok(&f16_cmm_pso) {
-            Some(("linear_f16_cmm", pl))
-        } else if let Some(pl) = cap_ok(&bf16_cmm_pso) {
-            Some(("linear_bf16_cmm", pl))
-        } else if let Some(pl) = cap_ok(&f32_cmm_pso) {
-            Some(("linear_f32_cmm", pl))
-        } else {
-            None
-        };
+        let native_cmm: Option<Pso> = cap_ok(&f16_cmm_pso)
+            .or_else(|| cap_ok(&bf16_cmm_pso))
+            .or_else(|| cap_ok(&f32_cmm_pso));
         let (kern, elem_bytes) = match wdt {
             DType::F16 if f16_native => ("linear_f16", 2u64),
             DType::F32 if f32_native => ("linear_f32", 4u64),
             DType::Bf16 if bf16_native => ("linear_bf16", 2u64),
             _ => ("linear_f32", 4u64),
         };
-        let band = infr_core::tier::MultiRowBand {
-            out_f_max: if mcfg.lmhead_mrv {
-                usize::MAX
-            } else {
-                MRV_BAND.out_f_max
-            },
-            ..MRV_BAND
-        };
-        let float_mrv = (w_off == 0
-            && (f16_native || f32_native || bf16_native)
-            && matches!(
-                infr_core::tier::linear_tier(m, out_f, &[band]),
-                infr_core::tier::LinearTier::MultiRow { .. }
-            ))
-        .then(|| float_mrv_kern(wdt))
-        .flatten();
-        if let Some((cmm_kern, cmm)) = native_cmm {
-            if let Some(label) = counter_linear_label(self.counter_set.is_some(), cmm_kern) {
-                r.cur_op = label;
+        match select_float_linear(wdt, m, out_f, w_off, &shapes, mcfg, native_cmm.is_some()) {
+            FloatLinearPath::Cmm => {
+                let cmm = native_cmm.expect("FloatLinearPath::Cmm implies native_cmm");
+                let bw = metal_buf(bindings.get(weight).expect("metal backend: unbound Weight"));
+                let dummy = self.scratch_buf(1, 14)?;
+                if wdt == DType::F16
+                    && let Some(ks) = f16_cmm_ksplit(m, in_f, out_f)
+                    && self.linear_f16_cmm_ks(r, args, &bw.raw, dummy.as_ref(), bd.as_ref(), ks)?
+                {
+                    r.loc[dst.0 as usize] = Loc::Device;
+                    return Ok(());
+                }
+                let mut cp = p.clone();
+                cp.extend_from_slice(&0u32.to_ne_bytes());
+                self.encode_tg_off(
+                    r,
+                    &cmm,
+                    &[
+                        (bx.as_ref(), 0),
+                        (&bw.raw, w_off as u64 * elem_bytes),
+                        (dummy.as_ref(), 0),
+                        (dummy.as_ref(), 0),
+                        (bd.as_ref(), 0),
+                        (dummy.as_ref(), 0),
+                    ],
+                    1 << 4,
+                    &cp,
+                    m.div_ceil(32) * (out_f / 64) * 128,
+                    128,
+                );
             }
-            let bw = metal_buf(bindings.get(weight).expect("metal backend: unbound Weight"));
-            let dummy = self.scratch_buf(1, 14)?;
-            let mut cp = p.clone();
-            cp.extend_from_slice(&0u32.to_ne_bytes());
-            self.encode_tg_off(
-                r,
-                &cmm,
-                &[
-                    (bx.as_ref(), 0),
-                    (&bw.raw, w_off as u64 * elem_bytes),
-                    (dummy.as_ref(), 0),
-                    (dummy.as_ref(), 0),
-                    (bd.as_ref(), 0),
-                    (dummy.as_ref(), 0),
-                ],
-                1 << 4,
-                &cp,
-                m.div_ceil(32) * (out_f / 64) * 128,
-                128,
-            );
-        } else if let Some(mrv_kern) = float_mrv {
-            let bw = metal_buf(bindings.get(weight).expect("metal backend: unbound Weight"));
-            let pso = self.pipelines.get(mrv_kern)?;
-            if let Some(label) = counter_linear_label(self.counter_set.is_some(), mrv_kern) {
-                r.cur_op = label;
+            FloatLinearPath::Mrv(mrv_kern) => {
+                let bw = metal_buf(bindings.get(weight).expect("metal backend: unbound Weight"));
+                let pso = self.pipelines.get(mrv_kern)?;
+                self.encode_tg_off(
+                    r,
+                    &pso,
+                    &[(bx.as_ref(), 0), (&bw.raw, 0), (bd.as_ref(), 0)],
+                    1 << 2,
+                    p,
+                    m * out_f * 32,
+                    32,
+                );
             }
-            self.encode_tg_off(
-                r,
-                &pso,
-                &[(bx.as_ref(), 0), (&bw.raw, 0), (bd.as_ref(), 0)],
-                1 << 2,
-                p,
-                m * out_f * 32,
-                32,
-            );
-        } else if let Some(rt_kern) = native_rt {
-            let rt = self.pipelines.get(rt_kern)?;
-            if let Some(label) = counter_linear_label(self.counter_set.is_some(), rt_kern) {
-                r.cur_op = label;
+            FloatLinearPath::Rt(rt_kern) => {
+                let rt = self.pipelines.get(rt_kern)?;
+                let bw = metal_buf(bindings.get(weight).expect("metal backend: unbound Weight"));
+                let dummy = self.scratch_buf(1, 14)?;
+                let mut rp = p.clone();
+                rp.extend_from_slice(&0u32.to_ne_bytes());
+                self.encode_tg_off(
+                    r,
+                    &rt,
+                    &[
+                        (bx.as_ref(), 0),
+                        (&bw.raw, w_off as u64 * elem_bytes),
+                        (dummy.as_ref(), 0),
+                        (dummy.as_ref(), 0),
+                        (bd.as_ref(), 0),
+                    ],
+                    1 << 4,
+                    &rp,
+                    m.div_ceil(8) * out_f * 32,
+                    32,
+                );
             }
-            let bw = metal_buf(bindings.get(weight).expect("metal backend: unbound Weight"));
-            let dummy = self.scratch_buf(1, 14)?;
-            let mut rp = p.clone();
-            rp.extend_from_slice(&0u32.to_ne_bytes());
-            self.encode_tg_off(
-                r,
-                &rt,
-                &[
-                    (bx.as_ref(), 0),
-                    (&bw.raw, w_off as u64 * elem_bytes),
-                    (dummy.as_ref(), 0),
-                    (dummy.as_ref(), 0),
-                    (bd.as_ref(), 0),
-                ],
-                1 << 4,
-                &rp,
-                m.div_ceil(8) * out_f * 32,
-                32,
-            );
-        } else if f16_native || f32_native || bf16_native {
-            // Read uploaded float weights directly. F16 also halves the stream; both
-            // avoid a host read and redundant f32 device-cache allocation.
-            let bw = metal_buf(bindings.get(weight).expect("metal backend: unbound Weight"));
-            let pso = self.pipelines.get(kern)?;
-            if let Some(label) = counter_linear_label(self.counter_set.is_some(), kern) {
-                r.cur_op = label;
+            FloatLinearPath::Native => {
+                // Read uploaded float weights directly. F16/BF16 also halve the stream; both
+                // avoid a host read and redundant f32 device-cache allocation.
+                let bw = metal_buf(bindings.get(weight).expect("metal backend: unbound Weight"));
+                let pso = self.pipelines.get(kern)?;
+                self.encode_tg_off(
+                    r,
+                    &pso,
+                    &[
+                        (bx.as_ref(), 0),
+                        (&bw.raw, w_off as u64 * elem_bytes),
+                        (bd.as_ref(), 0),
+                    ],
+                    1 << 2,
+                    p,
+                    m * out_f * 32,
+                    32,
+                );
             }
-            self.encode_tg_off(
-                r,
-                &pso,
-                &[
-                    (bx.as_ref(), 0),
-                    (&bw.raw, w_off as u64 * elem_bytes),
-                    (bd.as_ref(), 0),
-                ],
-                1 << 2,
-                p,
-                m * out_f * 32,
-                32,
-            );
-        } else {
-            // bf16 or a forced-control float weight: dequant-to-f32 device cache.
-            let bw = self.weight_buf(weight, CacheUse::LinearFallback, g, bindings)?;
-            let pso = self.pipelines.get(kern)?;
-            if let Some(label) = counter_linear_label(self.counter_set.is_some(), kern) {
-                r.cur_op = label;
+            FloatLinearPath::FallbackF32 => {
+                // Forced-control float weight (native read disabled): dequant-to-f32 device cache.
+                let bw = self.weight_buf(weight, CacheUse::LinearFallback, g, bindings)?;
+                let pso = self.pipelines.get(kern)?;
+                self.encode_tg_off(
+                    r,
+                    &pso,
+                    &[
+                        (bx.as_ref(), 0),
+                        (bw.as_ref(), w_off as u64 * elem_bytes),
+                        (bd.as_ref(), 0),
+                    ],
+                    1 << 2,
+                    p,
+                    m * out_f * 32,
+                    32,
+                );
             }
-            self.encode_tg_off(
-                r,
-                &pso,
-                &[
-                    (bx.as_ref(), 0),
-                    (bw.as_ref(), w_off as u64 * elem_bytes),
-                    (bd.as_ref(), 0),
-                ],
-                1 << 2,
-                p,
-                m * out_f * 32,
-                32,
-            );
         }
         r.loc[dst.0 as usize] = Loc::Device;
         Ok(())

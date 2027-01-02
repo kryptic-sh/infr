@@ -73,23 +73,28 @@ fn bench_json_line_parses_and_leads_with_avg_ts() {
         backend: "Vulkan",
         driver_name: Some("MESA_RADV".into()),
         driver_version: Some("0x6803001".into()),
+        multi: None,
     };
-    for (name, line) in [
+    for (name, line, with_mtp) in [
         (
             "bare",
             bench_json_line(&samples, "llama-bench", None, None, &cpu),
+            false,
         ),
         (
             "placement",
             bench_json_line(&samples, "llama-bench", None, Some(&place), &vk_dev),
+            false,
         ),
         (
             "mtp",
             bench_json_line(&samples, "llama-bench", Some(&mtp), None, &cpu),
+            true,
         ),
         (
             "both",
             bench_json_line(&samples, "llama-bench", Some(&mtp), Some(&place), &vk_dev),
+            true,
         ),
     ] {
         assert!(
@@ -98,6 +103,23 @@ fn bench_json_line_parses_and_leads_with_avg_ts() {
         );
         let v: serde_json::Value =
             serde_json::from_str(&line).unwrap_or_else(|e| panic!("{name}: {e}: {line}"));
+        // The MTP block is all-or-nothing: a plain `infr bench` (no `--mtp`) never ran the arm, so
+        // none of its fields may appear and the line matches a headless model's byte for byte.
+        assert_eq!(
+            line.contains("mtp_"),
+            with_mtp,
+            "{name}: MTP fields only with --mtp: {line}"
+        );
+        assert_eq!(
+            v[0]["mtp_ts"].is_null(),
+            !with_mtp,
+            "{name}: mtp_ts only with --mtp: {line}"
+        );
+        assert_eq!(
+            v[0]["alpha"].is_null(),
+            !with_mtp,
+            "{name}: alpha only with --mtp: {line}"
+        );
         // Exactly what `ModelBench::infr_json` and `llama-bench -o json` readers do.
         assert_eq!(v[0]["avg_ts"].as_f64(), Some(110.0), "{name}");
         // The per-rep samples are carried, not just their mean (see docs/perf/benchmarking.md:
@@ -296,16 +318,42 @@ fn placement_note_distinguishes_unlimited_from_split() {
 fn metal_is_refused_before_the_model_is_looked_for() {
     let mut cfg = Config::default();
     cfg.device.dev = Some("metal".into());
-    let err = cmd_bench("", 1, 0, 0, None, 1, 999, false, None, 0.0, &Arc::new(cfg))
-        .expect_err("no Metal here");
+    let err = cmd_bench(
+        "",
+        1,
+        0,
+        0,
+        None,
+        1,
+        999,
+        false,
+        None,
+        0.0,
+        false,
+        &Arc::new(cfg),
+    )
+    .expect_err("no Metal here");
     assert!(err.to_string().contains("only available on macOS"), "{err}");
 }
 
 #[test]
 fn sizes_past_any_context_are_refused() {
     let cfg = Arc::new(Config::default());
-    let err = cmd_bench("", 1, 1, usize::MAX, None, 1, 0, false, None, 0.0, &cfg)
-        .expect_err("the sizes overflow");
+    let err = cmd_bench(
+        "",
+        1,
+        1,
+        usize::MAX,
+        None,
+        1,
+        0,
+        false,
+        None,
+        0.0,
+        false,
+        &cfg,
+    )
+    .expect_err("the sizes overflow");
     assert!(err.to_string().contains("more tokens"), "{err}");
 }
 
@@ -315,7 +363,7 @@ fn sizes_past_any_context_are_refused() {
 fn a_rep_pause_is_refused_where_nothing_would_wait() {
     let run = |ms: f64, ngl: usize| {
         let cfg = Arc::new(Config::default());
-        cmd_bench("", 1, 0, 0, None, 1, ngl, false, None, ms, &cfg)
+        cmd_bench("", 1, 0, 0, None, 1, ngl, false, None, ms, false, &cfg)
             .unwrap_err()
             .to_string()
     };
@@ -324,6 +372,147 @@ fn a_rep_pause_is_refused_where_nothing_would_wait() {
         run(-1.0, 0),
         "`--rep-pause-ms` takes a time of zero or more milliseconds"
     );
+}
+
+/// `--mtp` is refused by name wherever the arm cannot run — `-n 0` (nothing to decode), `--pg`
+/// (a combined turn with no MTP equivalent), the CPU reference backend (no MTP bench driver) and
+/// a `[multi]` split (the driver is single-device) — never silently skipped.
+#[test]
+fn bench_mtp_is_refused_by_name_where_the_arm_cannot_run() {
+    let cfg = Arc::new(Config::default());
+    let err = cmd_bench("", 1, 0, 0, None, 1, 999, false, None, 0.0, true, &cfg)
+        .expect_err("-n 0 + --mtp must be refused")
+        .to_string();
+    assert!(err.contains("--mtp"), "{err}");
+    assert!(err.contains("-n > 0"), "{err}");
+
+    let err = cmd_bench(
+        "",
+        0,
+        0,
+        0,
+        Some("8,8".into()),
+        1,
+        999,
+        false,
+        None,
+        0.0,
+        true,
+        &cfg,
+    )
+    .expect_err("--pg + --mtp must be refused")
+    .to_string();
+    assert!(err.contains("--mtp"), "{err}");
+    assert!(err.contains("--pg"), "{err}");
+
+    let err = cmd_bench("", 1, 16, 0, None, 1, 0, false, None, 0.0, true, &cfg)
+        .expect_err("-ngl 0 + --mtp must be refused")
+        .to_string();
+    assert!(err.contains("--mtp"), "{err}");
+    assert!(err.contains("CPU reference backend"), "{err}");
+
+    #[cfg(vulkan_backend)]
+    {
+        let mut cfg = Config::default();
+        cfg.multi.pipeline = Some(vec![0, 1]);
+        let err = cmd_bench(
+            "",
+            1,
+            16,
+            0,
+            None,
+            1,
+            999,
+            false,
+            None,
+            0.0,
+            true,
+            &Arc::new(cfg),
+        )
+        .expect_err("multi + --mtp must be refused")
+        .to_string();
+        assert!(err.contains("--mtp"), "{err}");
+        assert!(err.contains("one device"), "{err}");
+    }
+}
+
+/// `--mtp` on a model whose GGUF ships no MTP head is refused by name, before any weight loads,
+/// so a headless model never reaches `bench_mtp_tg`.
+#[cfg(any(vulkan_backend, metal_backend))]
+#[test]
+fn bench_mtp_is_refused_for_a_model_with_no_mtp_head() {
+    use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};
+    let model = SyntheticModel {
+        meta: vec![(
+            "general.architecture".to_string(),
+            Meta::Str("llama".to_string()),
+        )],
+        tensors: Vec::new(),
+    };
+    let gguf = TempGguf::write("bench-mtp-no-head", &model);
+    let mut cfg = Config::default();
+    cfg.device.dev = Some(if cfg!(vulkan_backend) {
+        "Vulkan0".to_string()
+    } else {
+        "metal".to_string()
+    });
+    let err = cmd_bench(
+        gguf.path().to_str().unwrap(),
+        1,
+        16,
+        0,
+        None,
+        1,
+        999,
+        false,
+        None,
+        0.0,
+        true,
+        &Arc::new(cfg),
+    )
+    .expect_err("a headless model has no MTP arm")
+    .to_string();
+    assert!(err.contains("--mtp"), "{err}");
+    assert!(err.contains("MTP head"), "{err}");
+}
+
+/// `--mtp` is refused on a diffusion-gemma model by name, like `--rep-pause-ms`: that path
+/// measures its own canvas decode and has no MTP arm to opt into.
+#[cfg(any(vulkan_backend, metal_backend))]
+#[test]
+fn bench_mtp_does_not_apply_to_diffusion_gemma() {
+    use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};
+    let model = SyntheticModel {
+        meta: vec![(
+            "general.architecture".to_string(),
+            Meta::Str("diffusion-gemma".to_string()),
+        )],
+        tensors: Vec::new(),
+    };
+    let gguf = TempGguf::write("bench-mtp-dg", &model);
+    let mut cfg = Config::default();
+    cfg.device.dev = Some(if cfg!(vulkan_backend) {
+        "Vulkan0".to_string()
+    } else {
+        "metal".to_string()
+    });
+    let err = cmd_bench(
+        gguf.path().to_str().unwrap(),
+        4,
+        4,
+        0,
+        None,
+        1,
+        999,
+        false,
+        None,
+        0.0,
+        true,
+        &Arc::new(cfg),
+    )
+    .expect_err("diffusion-gemma + --mtp must be refused")
+    .to_string();
+    assert_eq!(err, "`--mtp` does not apply to diffusion-gemma");
 }
 
 /// A figure taken with a pause before each rep says so, in both shapes of the result line.
@@ -356,5 +545,351 @@ fn a_rep_pause_is_on_the_result_line_and_in_its_json() {
     assert_eq!(
         rep_pause_from_ms(21.5).unwrap(),
         std::time::Duration::from_micros(21_500)
+    );
+}
+
+/// Multi-GPU bench runs serialize `"multi"` inside `"device"` while keeping `avg_ts` first and
+/// omitting `"multi"` on single-device runs.
+#[test]
+fn multi_gpu_bench_json_and_tag_report_mode_devices_and_p2p() {
+    let multi = infr_llama::BenchMulti {
+        mode: infr_llama::BenchMultiMode::TensorParallel,
+        devices: vec![0, 1],
+        p2p: false,
+    };
+    assert_eq!(
+        multi.bench_tag(),
+        " [tensor_parallel Vulkan0,Vulkan1, p2p=off]"
+    );
+    let dev = infr_llama::BenchDevice {
+        index: None,
+        name: Some("Intel Arc A770 + Intel Arc A770".into()),
+        vendor: Some("intel".into()),
+        backend: "Vulkan",
+        driver_name: Some("MESA_ANV".into()),
+        driver_version: Some("0x1".into()),
+        multi: Some(multi),
+    };
+    let line = bench_json_line(&[80.0, 90.0], "llama-bench", None, None, &dev);
+    assert!(line.starts_with("[{\"avg_ts\": "), "{line}");
+    let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(v[0]["avg_ts"].as_f64(), Some(85.0));
+    assert!(v[0]["device"]["index"].is_null());
+    assert_eq!(
+        v[0]["device"]["name"].as_str(),
+        Some("Intel Arc A770 + Intel Arc A770")
+    );
+    assert_eq!(
+        v[0]["device"]["multi"]["mode"].as_str(),
+        Some("tensor_parallel")
+    );
+    assert_eq!(
+        v[0]["device"]["multi"]["devices"],
+        serde_json::json!([0, 1])
+    );
+    assert_eq!(v[0]["device"]["multi"]["p2p"].as_bool(), Some(false));
+
+    let single = infr_llama::BenchDevice::cpu();
+    let single_line = bench_json_line(&[10.0], "llama-bench", None, None, &single);
+    let sv: serde_json::Value = serde_json::from_str(&single_line).unwrap();
+    assert!(sv[0]["device"]["multi"].is_null());
+}
+
+/// `[multi]` splits are Vulkan-only and must be refused cleanly when combined with `--dev cpu`,
+/// `-ngl 0`, or `--dev metal`, before any model file is looked for.
+#[cfg(vulkan_backend)]
+#[test]
+fn multi_gpu_is_refused_with_cpu_ngl0_or_metal() {
+    type SetMulti = fn(&mut Config);
+    let modes: [(&str, SetMulti); 3] = [
+        ("INFR_PIPELINE", |c| c.multi.pipeline = Some(vec![0, 1])),
+        ("INFR_TENSOR_PARALLEL", |c| {
+            c.multi.tensor_parallel = Some(vec![0, 1])
+        }),
+        ("INFR_EXPERT_PARALLEL", |c| {
+            c.multi.expert_parallel = Some(vec![0, 1])
+        }),
+    ];
+    for (var, set_multi) in modes {
+        // `--dev cpu`
+        let mut cfg = Config::default();
+        cfg.device.dev = Some("cpu".into());
+        set_multi(&mut cfg);
+        let err = cmd_bench(
+            "",
+            1,
+            0,
+            0,
+            None,
+            1,
+            999,
+            false,
+            None,
+            0.0,
+            false,
+            &Arc::new(cfg),
+        )
+        .expect_err("cpu + multi must be refused")
+        .to_string();
+        assert!(err.contains(var), "{var} + cpu: {err}");
+        assert!(err.contains("not compatible"), "{var} + cpu: {err}");
+
+        // `-ngl 0`
+        let mut cfg = Config::default();
+        set_multi(&mut cfg);
+        let err = cmd_bench(
+            "",
+            1,
+            0,
+            0,
+            None,
+            1,
+            0,
+            false,
+            None,
+            0.0,
+            false,
+            &Arc::new(cfg),
+        )
+        .expect_err("-ngl 0 + multi must be refused")
+        .to_string();
+        assert!(err.contains(var), "{var} + -ngl 0: {err}");
+        assert!(err.contains("not compatible"), "{var} + -ngl 0: {err}");
+
+        // `--dev metal`
+        let mut cfg = Config::default();
+        cfg.device.dev = Some("metal".into());
+        set_multi(&mut cfg);
+        let err = cmd_bench(
+            "",
+            1,
+            0,
+            0,
+            None,
+            1,
+            999,
+            false,
+            None,
+            0.0,
+            false,
+            &Arc::new(cfg),
+        )
+        .expect_err("metal + multi must be refused")
+        .to_string();
+        assert!(err.contains(var), "{var} + metal: {err}");
+        assert!(err.contains("not compatible"), "{var} + metal: {err}");
+    }
+}
+
+/// Without Vulkan (macOS or CPU-only build), `[multi]` is refused as Vulkan-unavailable before
+/// looking for a model.
+#[cfg(not(vulkan_backend))]
+#[test]
+fn multi_gpu_is_refused_without_vulkan() {
+    let mut cfg = Config::default();
+    cfg.multi.pipeline = Some(vec![0, 1]);
+    let err = cmd_bench(
+        "",
+        1,
+        0,
+        0,
+        None,
+        1,
+        999,
+        false,
+        None,
+        0.0,
+        false,
+        &Arc::new(cfg),
+    )
+    .expect_err("multi without Vulkan must be refused")
+    .to_string();
+    assert_eq!(err, vulkan_unavailable().to_string());
+}
+
+/// `[multi]` splits do not support diffusion models and must refuse them cleanly.
+#[cfg(vulkan_backend)]
+#[test]
+fn multi_gpu_is_refused_for_diffusion_gemma_model() {
+    use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};
+    let model = SyntheticModel {
+        meta: vec![(
+            "general.architecture".to_string(),
+            Meta::Str("diffusion-gemma".to_string()),
+        )],
+        tensors: Vec::new(),
+    };
+    let gguf = TempGguf::write("bench-multi-dg", &model);
+    let mut cfg = Config::default();
+    cfg.multi.pipeline = Some(vec![0, 1]);
+    let err = cmd_bench(
+        gguf.path().to_str().unwrap(),
+        4,
+        0,
+        0,
+        None,
+        1,
+        999,
+        false,
+        None,
+        0.0,
+        false,
+        &Arc::new(cfg),
+    )
+    .expect_err("diffusion + multi must be refused")
+    .to_string();
+    assert!(err.contains("INFR_PIPELINE"), "{err}");
+    assert!(err.contains("not compatible"), "{err}");
+}
+
+/// [`dg_bench_run`] reuses one persistent `DiffusionGemmaSession` across multiple reps for both
+/// prefill-only (`n_gen = 0`) and decode (`n_gen > 0`, `depth > 0`) runs.
+#[test]
+fn dg_bench_run_reuses_session_across_multiple_reps() {
+    use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
+
+    const NE: usize = 64;
+    const NFF: usize = 96;
+    const CANVAS: usize = 8;
+    const MAX_CTX: usize = 128;
+
+    // Include GPT-2 byte tokens for space ('Ġ') and printable ASCII (0x21..=0x7e) so
+    // `MTP_SENTENCE` encodes cleanly.
+    let mut tokens: Vec<String> = vec!["\u{0120}".to_string()];
+    tokens.extend((0x21u8..=0x7e).map(|b| (b as char).to_string()));
+    let vocab = tokens.len();
+
+    let k = |key: &str| format!("diffusion-gemma.{key}");
+    let u = |key: &str, v: usize| (k(key), Meta::U32(v as u32));
+    let meta = vec![
+        (
+            "general.architecture".to_string(),
+            Meta::Str("diffusion-gemma".into()),
+        ),
+        u("block_count", 1),
+        u("context_length", MAX_CTX),
+        u("embedding_length", NE),
+        u("feed_forward_length", NFF),
+        u("attention.head_count", 4),
+        u("attention.head_count_kv", 2),
+        u("attention.key_length", 32),
+        u("attention.value_length", 32),
+        u("attention.key_length_swa", 16),
+        u("attention.value_length_swa", 16),
+        u("rope.dimension_count", 32),
+        u("rope.dimension_count_swa", 16),
+        (k("rope.freq_base"), Meta::F32(1.0e6)),
+        (k("rope.freq_base_swa"), Meta::F32(1.0e4)),
+        (k("attention.layer_norm_rms_epsilon"), Meta::F32(1.0e-6)),
+        u("attention.sliding_window", 4),
+        (
+            k("attention.sliding_window_pattern"),
+            Meta::BoolArr(vec![true]),
+        ),
+        ("tokenizer.ggml.model".to_string(), Meta::Str("gpt2".into())),
+        ("tokenizer.ggml.tokens".to_string(), Meta::StrArr(tokens)),
+        (
+            "tokenizer.ggml.merges".to_string(),
+            Meta::StrArr(Vec::new()),
+        ),
+        ("tokenizer.ggml.eos_token_id".to_string(), Meta::U32(2)),
+        (
+            "diffusion.canvas_length".to_string(),
+            Meta::U32(CANVAS as u32),
+        ),
+        u("expert_count", 4),
+        u("expert_used_count", 2),
+        u("expert_feed_forward_length", 32),
+    ];
+    let t = |n: String, s: Vec<usize>, f: Fill| TensorSpec::new(n, s, f);
+    let embd = TensorSpec::new("v", vec![NE, vocab], Fill::Rand(0.5)).values();
+    let rope: Vec<f32> = (0..16).map(|p| if p < 8 { 1.0 } else { 1.0e30 }).collect();
+    let w = |name: &str| format!("blk.0.{name}.weight");
+    let mut tensors = vec![
+        t(
+            "token_embd.weight".into(),
+            vec![NE, vocab],
+            Fill::ExactF16(embd),
+        ),
+        t("output_norm.weight".into(), vec![NE], Fill::Gain),
+        t("rope_freqs.weight".into(), vec![16], Fill::Exact(rope)),
+        t("self_cond_pre_norm.weight".into(), vec![NE], Fill::Gain),
+        t(
+            "self_cond_gate.weight".into(),
+            vec![NE, NFF],
+            Fill::Rand(0.2),
+        ),
+        t("self_cond_up.weight".into(), vec![NE, NFF], Fill::Rand(0.2)),
+        t(
+            "self_cond_down.weight".into(),
+            vec![NFF, NE],
+            Fill::Rand(0.2),
+        ),
+    ];
+    for n in [
+        "attn_norm",
+        "ffn_norm",
+        "post_attention_norm",
+        "post_ffw_norm",
+        "post_ffw_norm_1",
+        "pre_ffw_norm_2",
+        "post_ffw_norm_2",
+    ] {
+        tensors.push(t(w(n), vec![NE], Fill::Gain));
+    }
+    tensors.extend([
+        t(w("attn_q"), vec![NE, 4 * 16], Fill::Rand(0.3)),
+        t(w("attn_k"), vec![NE, 2 * 16], Fill::Rand(0.3)),
+        t(w("attn_v"), vec![NE, 2 * 16], Fill::Rand(0.3)),
+        t(w("attn_q_norm"), vec![16], Fill::Gain),
+        t(w("attn_k_norm"), vec![16], Fill::Gain),
+        t(w("attn_output"), vec![4 * 16, NE], Fill::Rand(0.2)),
+        t(w("ffn_gate"), vec![NE, NFF], Fill::Rand(0.2)),
+        t(w("ffn_up"), vec![NE, NFF], Fill::Rand(0.2)),
+        t(w("ffn_down"), vec![NFF, NE], Fill::Rand(0.2)),
+        t(w("layer_output_scale"), vec![1], Fill::Exact(vec![0.5])),
+        t(w("ffn_gate_inp"), vec![NE, 4], Fill::Rand(0.3)),
+        t(w("ffn_gate_up_exps"), vec![NE, 64, 4], Fill::Rand(0.3)),
+        t(w("ffn_down_exps"), vec![32, NE, 4], Fill::Rand(0.3)),
+        t("blk.0.ffn_down_exps.scale".into(), vec![4], Fill::Gain),
+        t("blk.0.ffn_gate_inp.scale".into(), vec![NE], Fill::Gain),
+    ]);
+
+    let gguf = TempGguf::write("bench-dg-reuse", &SyntheticModel { meta, tensors });
+    let cfg = Arc::new(Config::default());
+
+    let pp_res = dg_bench_run(gguf.path(), None, 4, 0, 0, 2, None, true, false, &cfg)
+        .expect("dg_bench_run pp-only");
+    assert_eq!(pp_res.gen_ts, 0.0);
+    assert_eq!(pp_res.steps, 0.0);
+    assert_eq!(
+        pp_res.setup_secs, 0.0,
+        "-n 0 never denoises, so it has no denoise setup"
+    );
+
+    let gen_res = dg_bench_run(gguf.path(), None, 4, 4, 2, 2, None, true, false, &cfg)
+        .expect("dg_bench_run decode with depth");
+    assert!(gen_res.gen_ts > 0.0);
+    assert!(gen_res.parallel_ts > 0.0);
+    assert!(gen_res.steps >= 1.0);
+
+    // A one-rep run times the same per-rep step count and also reports a measured setup: the
+    // setup is assigned once before the rep loop (`dg_bench_run`), and the rates are averages
+    // over reps either way. The "paid once per session" property itself is structural and its
+    // no-rebuild observable is covered by the `denoise_plan_builds` counter tests in infr-llama;
+    // a wall-clock comparison across rep counts would be both vacuous and flaky on this tiny
+    // model.
+    let one = dg_bench_run(gguf.path(), None, 4, 4, 2, 1, None, true, false, &cfg)
+        .expect("dg_bench_run decode, one rep");
+    assert!(one.gen_ts > 0.0 && one.parallel_ts > 0.0);
+    assert_eq!(
+        one.steps, gen_res.steps,
+        "step count is per rep, not per run"
+    );
+    assert!(
+        one.setup_secs > 0.0 && gen_res.setup_secs > 0.0,
+        "both runs report their measured setup (1 rep {}s, 2 reps {}s)",
+        one.setup_secs,
+        gen_res.setup_secs
     );
 }

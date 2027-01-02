@@ -108,6 +108,39 @@ the 0.8B, `-r 5` for `pp2048@d0`, `-r 3` at depth; 1-minute load 5.7 falling to
 Every logit of Qwen3 0.6B Q4_K_M over three prompts (12, 34 and 180 tokens) and
 their forced decode is bit-identical between the two arms.
 
+### Ping-ponging `hidden` across fused residuals: declined
+
+Alternating between two row-padded `hidden` buffers so each fused `Linear+Add`
+residual could write directly without `with_padded_dst`'s `copy_buffer` back to
+`hidden` was considered and declined (2026-12-30). Because
+`ScratchPool::take_padded` already reuses one pooled padded buffer per size
+across the forward, a second row-padded `hidden` buffer saves no memory (and
+`lm_head` still uses `with_padded_dst` for `Output` logits), while the copies
+themselves are negligible.
+
+Measured 2026-12-30 on the RX 7900 XTX (`INFR_DEV=Vulkan0`, RADV, Mesa 26.3.3,
+Linux 7.3.11-arch1-2, commit `599b19541`) with
+`INFR_PROF_OPS=1 infr bench <model> -p P -n 0 [-u 1024] -r 3 --ctx C` under
+`gatr perf` (totals across the 3 counted reps, warmup excluded):
+
+| Model, quant               | Shape            | Copies | `copy_buffer` | Prefill GPU | Share |
+| -------------------------- | ---------------- | -----: | ------------: | ----------: | ----: |
+| Qwen3-8B Q4_K_M            | `pp512`          |    216 |      568.1 us |    368.9 ms | 0.15% |
+| Qwen3-8B Q4_K_M            | `pp1024 -u 1024` |    216 |        1.6 ms |    751.2 ms | 0.21% |
+| Qwen3-1.7B Q4_K_M          | `pp512`          |    168 |      449.5 us |     92.3 ms | 0.49% |
+| Qwen3-1.7B Q4_K_M          | `pp1024 -u 1024` |    168 |      828.0 us |    168.8 ms | 0.49% |
+| Llama-3.2-1B-Instruct Q8_0 | `pp512`          |     96 |      189.2 us |     62.6 ms | 0.30% |
+| Llama-3.2-1B-Instruct Q8_0 | `pp1024 -u 1024` |     96 |      361.0 us |    113.0 ms | 0.32% |
+| Qwen3-0.6B Q8_0            | `pp1024 -u 1024` |    168 |      273.1 us |     69.6 ms | 0.39% |
+| Qwen3-0.6B Q4_K_M          | `pp512`          |      0 |          0 us |     41.3 ms | 0.00% |
+| Qwen3-0.6B Q4_K_M          | `pp1024 -u 1024` |    168 |      419.3 us |     71.3 ms | 0.59% |
+| Qwen3-0.6B Q4_K_M          | `pp2048 -u 1024` |    336 |      830.2 us |    156.7 ms | 0.53% |
+
+On Qwen3-8B at 1,024 rows (72 copies of 16 MiB per forward, 7.4 us/copy), all 72
+copies sum to 0.53 ms out of a 250.4 ms forward (0.21%). Even on the smallest
+model (`Qwen3-0.6B Q4_K_M` at `pp1024`), they are 0.14 ms per forward (0.59%),
+and at `pp512` split-K runs unfused (`0` copies).
+
 ## Retention under RADV
 
 On the RX 7900 XTX (`Vulkan0`, RADV, Mesa 26.3.1), Qwen3-30B-A3B streamed
@@ -154,6 +187,29 @@ for a whole KV allocation, wait included, is from the RX 7900 XTX (`4b290dd5`;
 command and driver not recorded), which never takes this spill path. The cost on
 unified memory is open in
 [`unified-spill-release-wait`](../backlog/unified-spill-release-wait.md).
+
+## The resident weight arena's price
+
+Resident weights go up into blocks of `BDA_BLOCK_MIN` or the tensor's own size,
+placed first-fit over every open block
+(`crates/infr-vulkan/src/alloc/bda_arena.rs`). A block no later tensor fits in
+keeps its tail, so what the arena commits depends on the sizes and their order,
+not their sum. On a hybrid such as Qwen3.8-27B, whose recurrent layers each
+upload tensors near half a block and more, the tails are a multiple of the
+`memory.weight_overhead_bp` share.
+
+A fit therefore prices a load at the larger of that share over the arena floor
+and the placement rule replayed over the upload units in the file's tensor order
+(`weight_arena_price`, `WeightLoadCost::arena_bytes`; the allocation uses the
+same rule). The file order is the upload order layer by layer; a file in another
+order is priced approximately, and never below the floor and share.
+
+Measured 2026-12-28 on an RX 9060 XT (RADV), Qwen3.8-27B `Q4_K_M` streamed, with
+`INFR_PROF_VRAM=1 infr run <model> --ctx N --max-new 1 --temp 0 "hi"` on
+`402687803`: the resident blocks held 8114.3 MiB at every context, which the
+replayed rule gives to the byte, against 7819.6 MiB for the floor and 2%. The
+heap's usage by memory type matched the driver's within 0.6 MiB and no block was
+held empty, so the difference was block tails.
 
 ## Decisions
 

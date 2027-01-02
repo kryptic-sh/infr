@@ -313,6 +313,43 @@ pub enum Op {
         /// prior behavior: `scale` is a plain compile-time constant, unmodified.
         scale_buf: Option<TensorId>,
     },
+    /// Row-softmax then projection, fused into one op: DiffusionGemma's in-graph
+    /// self-conditioning softmax folded into its `sc_embT` GEMM. For each row `r` over
+    /// `z[v] = x[r, v] * t`, where `t` is the temperature divisor (`scale`, or read from
+    /// `scale_buf`'s bound buffer at dispatch time like [`Op::Softmax::scale_buf`]):
+    ///
+    /// ```text
+    /// p[r, v] = exp(z[v] - max[r]) / z[r]
+    /// dst[r, :] = Σ_v p[r, v] · weight[:, v]
+    /// ```
+    ///
+    /// `max` and `z` are the row's `m = max_v z[v]` and `Z = Σ_v exp(z[v] - m)` — the previous
+    /// denoise step's [`Op::EbSample`] `dst_max`/`dst_z` for the same logits at the same
+    /// temperature (`denoise_block` runs the next step's self-conditioning softmax at this step's
+    /// sampler temperature). Supplying them lets a backend apply the normalising transform to the
+    /// matrix operand as its GEMM loads it, so neither the `[rows, vocab]` probability matrix nor
+    /// an `Op::Softmax` pass over it exists. `weight` is the f16 `[ne, vocab]` soft-embedding
+    /// weight (`Op::Linear`'s `weight: [out_f, in_f]` convention, transposed embeddings).
+    /// [`check_softmax_linear`](super::check_softmax_linear) checks the geometry on the host.
+    SoftmaxLinear {
+        /// `[rows, vocab]` f32 raw logits.
+        x: TensorId,
+        /// f16 `[ne, vocab]` embedding weight (row `e` = embedding dim `e` across the vocab).
+        weight: TensorId,
+        /// `[rows]` f32 per-row `max_v (x[r, v] · t)`.
+        max: TensorId,
+        /// `[rows]` f32 per-row `Σ_v exp(x[r, v] · t − max[r])`.
+        z: TensorId,
+        /// `[rows, ne]` f32 output.
+        dst: TensorId,
+        /// Temperature divisor baked into the plan; ignored when `scale_buf` is `Some`.
+        scale: f32,
+        /// Per-dispatch temperature divisor read from a 1-element device buffer.
+        scale_buf: Option<TensorId>,
+        rows: u32,
+        vocab: u32,
+        ne: u32,
+    },
     /// Per-head RMSNorm of `x` (`rows × n_head × head_dim`) with a per-`head_dim` `weight`
     /// (Qwen3 / Gemma Q-norm and K-norm). In place when `dst == x`.
     QkNorm {
@@ -1492,7 +1529,9 @@ pub enum Op {
     ///   `u[r] * Z`, or `n - 1` if rounding leaves none.
     ///
     /// `dst_argmax` and `dst_sampled` are `[rows]` u32 ids as bit patterns in f32 slots
-    /// ([`Op::Argmax`]'s carrier); `dst_entropy` is `[rows]` f32. The CPU backend computes this in
+    /// ([`Op::Argmax`]'s carrier); `dst_entropy` is `[rows]` f32. `dst_max` and `dst_z`, when
+    /// `Some`, also receive `[rows]` f32: the row's `m` and `Z` (kept for a later op that reuses
+    /// the sampler's own max and normaliser). The CPU backend computes this in
     /// f32 in index order ([`crate::sampling::eb_sample_row`]) and is the reference. A GPU sums in
     /// another order, and may compute the entropy as `ln Z - sum(e * (z - m)) / Z`, so its bits
     /// differ. [`check_eb_sample`](super::check_eb_sample) checks the geometry on the host.
@@ -1502,8 +1541,44 @@ pub enum Op {
         dst_argmax: TensorId,
         dst_entropy: TensorId,
         dst_sampled: TensorId,
+        dst_max: Option<TensorId>,
+        dst_z: Option<TensorId>,
         rows: u32,
         n: u32,
+    },
+    /// EXPERIMENTAL sparse self-conditioning soft-embedding (`kernels.exp_sparse_sc`, off by
+    /// default; DiffusionGemma): a fused per-row pass over `x` (`[rows, vocab]` f32 canvas logits)
+    /// that keeps the row's `k` largest probabilities under `softmax(x * temp_inv)` and gathers
+    /// those `k` embedding rows. For each row `r`, over `z[v] = x[r, v] * temp_inv`:
+    ///
+    /// - `m = max_v z[v]`, `Z = Σ_v exp(z[v] - m)`, `p[v] = exp(z[v] - m) / Z`;
+    /// - the kept set is the `k` largest `z` (ties may resolve in any order; equal `z` give equal
+    ///   `p`, so the kept probability multiset is the same);
+    /// - `dst[r, :] = Σ_k p[idx_k] · table[idx_k, :]` (`table` is the row-major f16 `[vocab, ne]`
+    ///   embedding Weight, row `v` = token `v`'s embedding);
+    /// - `dst_dropped[r] = max(0, 1 - Σ_k p[idx_k])`, the kept-out mass.
+    ///
+    /// Replaces the dense `[rows, vocab]` softmax + `[ne, vocab]` GEMM of the in-graph
+    /// self-conditioning. Not what the reference computes: `||dst - dense_dst|| ≤ dst_dropped ·
+    /// max_v ||table[v]||` for any norm, which the caller reports per step. The CPU backend is
+    /// the reference (f32 index order, ties to the lower index,
+    /// [`crate::sparse_sc::exp_sparse_sc_row`] then the rank-ordered weighted sum). `scale_buf`,
+    /// when `Some`, is the temperature divisor read from that tensor's bound buffer at dispatch
+    /// time instead of the baked `scale`, exactly like [`Op::Softmax::scale_buf`]. `k` must be
+    /// in `1..=min(vocab, EXP_SPARSE_SC_K)`; [`check_exp_sparse_soft`](super::check_exp_sparse_soft)
+    /// checks the geometry on the host.
+    ExpSparseSoft {
+        x: TensorId,
+        /// Row-major f16 `[vocab, ne]` embedding Weight.
+        table: TensorId,
+        dst: TensorId,
+        dst_dropped: Option<TensorId>,
+        scale: f32,
+        scale_buf: Option<TensorId>,
+        rows: u32,
+        vocab: u32,
+        ne: u32,
+        k: u32,
     },
     /// Gather + dequantize embedding rows: `dst[r, :] = table[ids[r], :] * scale` for `rows`
     /// rows of `ne` elements. `ids` is an I32 input holding token ids; `table` is the (quantized)
@@ -2000,6 +2075,7 @@ impl Op {
             Self::RmsNormAdd { .. } => "RmsNormAdd",
             Self::LayerNorm { .. } => "LayerNorm",
             Self::Softmax { .. } => "Softmax",
+            Self::SoftmaxLinear { .. } => "SoftmaxLinear",
             Self::Linear { .. } => "Linear",
             Self::QkNorm { .. } => "QkNorm",
             Self::GatedRmsNorm { .. } => "GatedRmsNorm",
@@ -2048,6 +2124,7 @@ impl Op {
             Self::Penalties { .. } => "Penalties",
             Self::Sample { .. } => "Sample",
             Self::EbSample { .. } => "EbSample",
+            Self::ExpSparseSoft { .. } => "ExpSparseSoft",
             Self::EmbedGather { .. } => "EmbedGather",
             Self::GatherI32 { .. } => "GatherI32",
             Self::GatherRows { .. } => "GatherRows",
@@ -2102,6 +2179,24 @@ impl Op {
                 x, dst, scale_buf, ..
             } => {
                 on_read(x);
+                if let Some(t) = scale_buf {
+                    on_read(t);
+                }
+                on_write(dst);
+            }
+            Self::SoftmaxLinear {
+                x,
+                weight,
+                max,
+                z,
+                dst,
+                scale_buf,
+                ..
+            } => {
+                on_read(x);
+                on_read(weight);
+                on_read(max);
+                on_read(z);
                 if let Some(t) = scale_buf {
                     on_read(t);
                 }
@@ -2526,6 +2621,8 @@ impl Op {
                 dst_argmax,
                 dst_entropy,
                 dst_sampled,
+                dst_max,
+                dst_z,
                 ..
             } => {
                 on_read(x);
@@ -2533,6 +2630,12 @@ impl Op {
                 on_write(dst_argmax);
                 on_write(dst_entropy);
                 on_write(dst_sampled);
+                if let Some(t) = dst_max {
+                    on_write(t);
+                }
+                if let Some(t) = dst_z {
+                    on_write(t);
+                }
             }
             Self::EmbedGather {
                 ids, table, dst, ..
@@ -2540,6 +2643,24 @@ impl Op {
                 on_read(ids);
                 on_read(table);
                 on_write(dst);
+            }
+            Self::ExpSparseSoft {
+                x,
+                table,
+                dst,
+                dst_dropped,
+                scale_buf,
+                ..
+            } => {
+                on_read(x);
+                on_read(table);
+                if let Some(t) = scale_buf {
+                    on_read(t);
+                }
+                on_write(dst);
+                if let Some(t) = dst_dropped {
+                    on_write(t);
+                }
             }
             Self::GatherI32 {
                 ids, table, dst, ..
@@ -2833,6 +2954,22 @@ impl Op {
                 x, dst, scale_buf, ..
             } => {
                 r(x);
+                r_opt(scale_buf);
+                w(dst);
+            }
+            Self::SoftmaxLinear {
+                x,
+                weight,
+                max,
+                z,
+                dst,
+                scale_buf,
+                ..
+            } => {
+                r(x);
+                r(weight);
+                r(max);
+                r(z);
                 r_opt(scale_buf);
                 w(dst);
             }
@@ -3224,6 +3361,8 @@ impl Op {
                 dst_argmax,
                 dst_entropy,
                 dst_sampled,
+                dst_max,
+                dst_z,
                 ..
             } => {
                 r(x);
@@ -3231,6 +3370,8 @@ impl Op {
                 w(dst_argmax);
                 w(dst_entropy);
                 w(dst_sampled);
+                w_opt(dst_max);
+                w_opt(dst_z);
             }
             Self::EmbedGather {
                 ids, table, dst, ..
@@ -3238,6 +3379,20 @@ impl Op {
                 r(ids);
                 r(table);
                 w(dst);
+            }
+            Self::ExpSparseSoft {
+                x,
+                table,
+                dst,
+                dst_dropped,
+                scale_buf,
+                ..
+            } => {
+                r(x);
+                r(table);
+                r_opt(scale_buf);
+                w(dst);
+                w_opt(dst_dropped);
             }
             Self::GatherI32 {
                 ids, table, dst, ..

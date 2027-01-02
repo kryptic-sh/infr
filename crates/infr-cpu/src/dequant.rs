@@ -33,6 +33,70 @@ pub fn bytes_to_f32(bytes: &[u8], dtype: DType) -> Vec<f32> {
     }
 }
 
+/// Whether the host reference can transpose an embedding table of `dtype` into DiffusionGemma's
+/// f16 `sc_embT` weight: a dtype the host dequant reads (not an integer tensor) with a geometry
+/// [`check_embed_transpose`](infr_core::graph::check_embed_transpose) accepts.
+pub fn sc_embt_supported(dtype: DType, ne: usize, vocab: usize) -> bool {
+    let elems = vocab.saturating_mul(ne);
+    !matches!(dtype, DType::I32 | DType::U32 | DType::I64)
+        && infr_core::graph::check_embed_transpose(dtype, elems, DType::F16, elems, ne, vocab)
+            .is_ok()
+}
+
+/// The transposed f16 bytes of an embedding table — `dst[e * vocab + v] = f16(table[v * ne + e])`
+/// — the host reference of the `embed_transpose` kernel ([`Backend::build_sc_embt`] on the CPU).
+/// `bytes` is the table's `[vocab, ne]` raw data at `dtype`; the cast to f16 rounds as
+/// `half::f16::from_f32` does (round to nearest even), like the host `build_sc_embt` and the
+/// card's kernel.
+///
+/// [`Backend::build_sc_embt`]: infr_core::backend::Backend::build_sc_embt
+pub fn sc_embt_from_bytes(
+    bytes: &[u8],
+    dtype: DType,
+    ne: usize,
+    vocab: usize,
+) -> infr_core::Result<Vec<u8>> {
+    let refuse = |m: String| infr_core::Error::Backend(m);
+    let (block_elems, block_bytes) = infr_gguf::block_layout(dtype);
+    let row_bytes = (ne / block_elems)
+        .checked_mul(block_bytes)
+        .ok_or_else(|| refuse(format!("sc_embt: ne {ne} row size overflows")))?;
+    let need_bytes = vocab
+        .checked_mul(row_bytes)
+        .ok_or_else(|| refuse(format!("sc_embt: {vocab}×{ne} table overflows")))?;
+    if bytes.len() < need_bytes {
+        return Err(refuse(format!(
+            "sc_embt: the {dtype:?} table holds {} bytes, short of {vocab}×{ne} = {need_bytes}",
+            bytes.len()
+        )));
+    }
+    infr_core::graph::check_embed_transpose(
+        dtype,
+        (bytes.len() / block_bytes) * block_elems,
+        DType::F16,
+        vocab.saturating_mul(ne),
+        ne,
+        vocab,
+    )
+    .map_err(refuse)?;
+    let mut out = vec![0u8; vocab * ne * 2];
+    for v in 0..vocab {
+        let row = dequant_block(dtype, &bytes[v * row_bytes..(v + 1) * row_bytes])
+            .map_err(|e| refuse(format!("sc_embt: row {v}: {e}")))?;
+        if row.len() < ne {
+            return Err(refuse(format!(
+                "sc_embt: row {v} decoded to {} elements, short of {ne}",
+                row.len()
+            )));
+        }
+        for (e, &x) in row[..ne].iter().enumerate() {
+            let at = (e * vocab + v) * 2;
+            out[at..at + 2].copy_from_slice(&half::f16::from_f32(x).to_le_bytes());
+        }
+    }
+    Ok(out)
+}
+
 /// The bytes of `buf` to decode as `desc`'s tensor. An empty tensor's buffer still has the
 /// backend's minimum size: a block format holds nothing in it, and the decode would refuse it as
 /// a partial block. A plain dtype reads it as whole elements, which the write-back of an empty

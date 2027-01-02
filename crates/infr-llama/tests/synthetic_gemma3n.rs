@@ -557,7 +557,7 @@ fn synthetic_gemma3n_ablations_move_logits() {
 
 #[test]
 fn synthetic_gemma3n_cpu_rows_give_the_same_bits_in_any_chunks() {
-    for (label, mut model) in [
+    for (label, model) in [
         (
             "synthetic gemma3n 12l split quantized",
             gemma3n_model(Gemma3nOpts {
@@ -577,11 +577,6 @@ fn synthetic_gemma3n_cpu_rows_give_the_same_bits_in_any_chunks() {
             }),
         ),
     ] {
-        for (k, v) in &mut model.meta {
-            if k == "tokenizer.ggml.eos_token_id" {
-                *v = Meta::U32(VOCAB as u32);
-            }
-        }
         let tmp = TempGguf::write(label, &model);
         let load = |cfg| {
             infr_llama::SeamModel::load_with(tmp.path(), None, cfg).expect("synthetic model load")
@@ -597,7 +592,7 @@ fn synthetic_gemma3n_cpu_rows_give_the_same_bits_in_any_chunks() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_gemma3n_vulkan_matches_cpu() {

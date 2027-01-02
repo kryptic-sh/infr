@@ -42,8 +42,9 @@ pooled descriptor fallback via `INFR_PUSH_DESC=0`), `VK_EXT_memory_budget`,
 `VK_EXT_external_memory_host`, and `VK_EXT_device_fault`.
 
 - **Subgroups (`SubgroupMode`):** Wave32-capable devices pin subgroup size 32
-  via `VK_EXT_subgroup_size_control` (`device.sg_pref`); Intel `_cm8` builds pin
-  16 (`pins_16`); wave64-only devices (AMD GCN) run
+  via `VK_EXT_subgroup_size_control` (`device.sg_pref`); the Intel
+  `native_gemm_warp` `_cm8` builds pin 16 (`pins_16`), the `_cm8_sg8` ones and
+  `attn_flash_cm8` 8; wave64-only devices (AMD GCN) run
   `SubgroupMode::Native { width: 64, .. }` with cooperative matrix off (testable
   on RDNA via `kernels.vulkan.force_wave64` / `INFR_FORCE_WAVE64=1`).
   Subgroups-using shaders include `params.glsl` and specialize `P_SG` /
@@ -51,10 +52,11 @@ pooled descriptor fallback via `INFR_PUSH_DESC=0`), `VK_EXT_memory_budget`,
 - **Cooperative-matrix trust (`CoopmatTrust`):** 16×16×16 F16 cooperative
   matrices (`Enumerated`) are enabled by default on trusted drivers (AMD RDNA3+,
   NVIDIA Turing+, Intel Xe2+); Intel Xe1/Alchemist refuses 16×16×16
-  (`Tile8Only`, with 8×8×16 XMX behind opt-in `gemm.cm8`); non-coopmat parts
-  (RDNA2 iGPUs, GCN, NVIDIA Pre-Turing such as MX550, and Xe1 defaults) take the
-  `gemm.mmq` / `dp4a` and non-coopmat flash attention (`attn_nc_fa` /
-  `attn_mrows`) tiers.
+  (`Tile8Only`: 8×8×16 XMX is opt-in through `gemm.cm8` and `gemm.float_cm8`,
+  and `attn_flash.cm8` is on by default on discrete Xe1 via
+  `intel-xe1-discrete-attn-flash-cm8`); non-coopmat parts (RDNA2 iGPUs, GCN,
+  NVIDIA Pre-Turing such as MX550, and Xe1 iGPUs) take the `gemm.mmq` / `dp4a`
+  and non-coopmat flash attention (`attn_nc_fa` / `attn_mrows`) tiers.
 
 ## Memory architecture, BDA arenas, and UMA vs. discrete
 
@@ -159,6 +161,26 @@ Every weight format in `ALL_DTYPES` (`linear.rs`) has a native kernel on Vulkan
   (`attn_decode` with cache-ratio `attn_split.decode_gqa_heads` ladders),
   bidirectional `attn_canvas` (DiffusionGemma), `mla` (DeepSeek), and `deltanet`
   / `deltanet_seq` (Qwen3.5).
+- **Ops of the newer families**, each a variant of an existing body where there
+  was one, and each with a decode-replay form:
+  - **DeltaNet with grouped heads** (`qwen3next`): `deltanet*_grouped` builds,
+    the key head from `deltanet_head.glsl`.
+  - **`Op::Kda`** (Kimi): the DeltaNet tiers again, as `kda_decode`, `kda_seq`
+    with `kda_gates_seq`, `kda_chunked` up to a key dimension of 128, and the
+    serial `kda`.
+  - **`Op::Mamba2`** (Nemotron-H and the hybrids): `mamba2_d128` for a state of
+    128, `mamba2` for any other.
+  - **MLA** takes sinks and no rope (`mla_sg_sinks`, `mla_sg_norope`), and every
+    attention combine and flash build has a `-DSINKS` form, so sinks no longer
+    force the scalar kernel.
+  - **Sparse attention:** `lightning_indexer` with the top-k mask fused in
+    (`lightning_indexer_mask`, block-sparse included) or over candidate blocks
+    (`lightning_indexer_cand_*`), `msa_indexer` with `msa_attention`, and
+    `index_pool` with `index_pool_select`.
+  - **Elementwise and residual:** `ssmax`, `ple_gate`, `hyper_*`, `attn_res`,
+    `relu_squared`, and the post-activation clamp and Situ builds of `silu_mul`.
+    The gates keep their fused int8 quantization (`-DQ8`).
+  - **MoE** runs hash-routed, ungated and latent experts resident and paged.
 - **Shader rules:** All shaders under `crates/infr-vulkan/shaders/` follow the
   eight rules in
   [`internals/shader-guidelines.md`](../internals/shader-guidelines.md)
@@ -185,9 +207,49 @@ Every weight format in `ALL_DTYPES` (`linear.rs`) has a native kernel on Vulkan
 - **Multi-GPU (`pipeline.rs`, `tp.rs`, `ep.rs`):** Supports pipeline parallel
   (`PipelineBackend`), dense tensor parallel (`TensorParallelBackend`), and MoE
   expert parallel (`ExpertParallelBackend`). Cross-GPU transfers use
-  `VK_KHR_external_memory_fd` + `VK_EXT_external_memory_dma_buf` and opaque-fd
-  timeline semaphores (`tp_sem.rs`) when ranks share driver/extensions
-  (`use_p2p`), falling back to host bounce and host fences otherwise.
+  `VK_KHR_external_memory_fd` + `VK_EXT_external_memory_dma_buf` when ranks
+  share driver and extensions (`use_p2p`), and a host bounce otherwise. What the
+  three share, or differ in on purpose:
+  - **Ranks run a segment at the same time** (`multi::run_ranks_parallel`), then
+    meet in the all-reduce, which records a rank's gather copies and its sum in
+    one submission (`tp_gather_and_reduce`).
+  - **The all-reduce orders ranks on the host**: it waits for every rank's
+    publish fence in short slices, with a bound, before it submits a gather. No
+    GPU wait on another device is ever pending, so a lost rank cannot hang the
+    healthy ones. The opaque-fd timeline semaphores in `tp_sem.rs` would save
+    that round trip, and nothing selects them
+    ([`bounded-all-reduce-wait`](../backlog/bounded-all-reduce-wait.md)).
+  - **Decode replay, GPU sampling and argmax stay on**, one step per chain. The
+    embedding gather is on in tensor and expert parallel only: a tied LM head
+    puts `token_embd` on the pipeline's last device. The GPU penalties are on in
+    the pipeline only: in the other two the LM head's segment has no rope or
+    attention to drive them under replay.
+  - **Tensor parallel shards the fused QKV and gate+up weights**, each rank
+    holding its slice of every part.
+  - **The wire type is `multi.allreduce_dtype`**: `f16` and `bf16` halve the
+    traffic and still sum in `f32`. `f32` is the default until the others are
+    measured and held to the tolerance gate.
+  - **Speed:** timed by a reporter only
+    ([#219](https://github.com/kryptic-sh/infr/issues/219), `84be4fb5`, 2x Arc
+    A770, Mesa 26.2.4, `-r 3`, t/s; an empty cell was not measured). The two
+    cards shared a dma-buf in system memory; with the host bounce tensor
+    parallel `pp512` was 524.7 (`994ec6e`). On a model that fits one card,
+    tensor parallel is slower than the single card. What is left to measure is
+    in [`multi-gpu-speed-unmeasured`](../backlog/multi-gpu-speed-unmeasured.md).
+
+| Model, mode                                  | `pp512` `f32` | `pp512` `f16` | `tg128` `f32` | `tg128` `f16` |
+| -------------------------------------------- | ------------- | ------------- | ------------- | ------------- |
+| Qwen3-1.7B `Q4_K_M`, one card (`994ec6e`)    | 2,908.9       |               | 162.5         |               |
+| Qwen3-1.7B `Q4_K_M`, `tensor_parallel`       | 1,547.1       | 1,745.6       | 21.6          | 19.2          |
+| Qwen3-1.7B `Q4_K_M`, `pipeline`              |               |               | 127.0         |               |
+| gemma-4-26B-A4B `Q4_K_XL`, `expert_parallel` | 898.2         | 951.3         | 22.5          | 21.7          |
+
+One A770 alone gave 668.7 `pp512` on the same MoE model, at micro-batch 128
+instead of the table's 1024, so the two do not compare directly.
+
+One A770 with an integrated Vega 7 (7 CUs), the same MoE model, the host bounce
+(`ep_p2p = false`), micro-batch 64, `-r 2`: equal expert bands 43.2 `pp512` and
+7.1 `tg128`, `[112, 16]` 54.0 and 7.1, primary offload (`"auto"`) 94.4 and 9.5.
 
 ## Testing and verification
 

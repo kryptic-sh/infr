@@ -4,7 +4,7 @@ use super::common_prefix_len;
 use super::recurrent_ckpt::{
     MtpDeltaCkpt, delta_snapshot_len, invalidate_delta, restore_delta, snapshot_delta,
 };
-use super::sc::{DenoiseCache, SelfCondWeights};
+use super::sc::{DenoiseCache, ScSparseEmb, SelfCondWeights};
 use super::weights::{BoundWeights, SeamWeights};
 use crate::Config;
 use anyhow::{Result as AResult, anyhow};
@@ -151,7 +151,7 @@ pub struct SeamKv {
     /// every other process's allocations; `heaps_after_kv` is the process's own. `None` on a
     /// backend that reports no room, and on a fork. Kept for the tests that read it; a run sees
     /// the same figure on the `KV cache allocated` debug line.
-    #[cfg(test)]
+    #[cfg(all(test, vulkan_backend))]
     pub(super) kv_committed: Option<u64>,
     /// `DeviceMemory::alloc_room` once the weights were resident, the re-clamp ran and the
     /// backend had given back what it holds (`DeviceMemory::release_reclaimable`, where the cache
@@ -159,45 +159,45 @@ pub struct SeamKv {
     /// (`room + reclaimable`) it is the first reading of `kv_committed`. `None` as for
     /// `kv_committed`. Kept for the tests that price the spill from it. The tests that compare the
     /// fit with what the load took read `room_after_load`, taken before the release.
-    #[cfg(test)]
+    #[cfg(all(test, vulkan_backend))]
     pub(super) room_after_weights: Option<u64>,
     /// `DeviceMemory::reclaimable` beside `room_after_weights`, so after the release: what the
     /// backend still holds that the placement may give back, zero where the release returned it
     /// all. `None` as for `room_after_weights`.
-    #[cfg(test)]
+    #[cfg(all(test, vulkan_backend))]
     pub(super) reclaimable_after_weights: Option<u64>,
     /// The bytes of the weight-upload staging ring alive on this slot's device after the cold
     /// init's last weight upload, and when its re-clamp read the room
     /// (`infr_vulkan::staging_ring_bytes`). `None` off single-device Vulkan, and on a fork. Kept
     /// for the test that the fit reads the room with the ring already freed.
-    #[cfg(test)]
+    #[cfg(all(test, vulkan_backend))]
     pub(super) staging_ring: Option<(u64, u64)>,
     /// `DeviceMemory::alloc_room` where the load ended, BEFORE the re-clamp (whose spill rung
     /// releases) and the runner's release that precede `room_after_weights`, with
     /// `reclaimable_after_load` beside it. The end of the load's span: a difference from the room
     /// read when the session opened (plus what it held then) has no release in it. `None` as for
     /// `kv_committed`.
-    #[cfg(test)]
+    #[cfg(all(test, vulkan_backend))]
     pub(super) room_after_load: Option<u64>,
     /// `DeviceMemory::reclaimable` beside `room_after_load`, before the release.
-    #[cfg(test)]
+    #[cfg(all(test, vulkan_backend))]
     pub(super) reclaimable_after_load: Option<u64>,
     /// Each heap's `(size, device-local, heapBudget, heapUsage)` where the load ended, before the
     /// re-clamp and the release (`infr_vulkan::heap_readings_of`): the end of the span whose usage
     /// delta from the readings at the open is what the load committed, which the load check and
     /// the weight overhead probe assert on. `None` off single-device Vulkan, and on a fork.
-    #[cfg(test)]
+    #[cfg(all(test, vulkan_backend))]
     pub(super) heaps_after_load: Option<Vec<(u64, bool, u64, u64)>>,
     /// The same readings after the release, beside `room_after_weights`: the start of the KV
     /// span. `None` as for `heaps_after_load`.
-    #[cfg(test)]
+    #[cfg(all(test, vulkan_backend))]
     pub(super) heaps_before_kv: Option<Vec<(u64, bool, u64, u64)>>,
     /// The same readings once the KV buffers are allocated, so the usage delta from
     /// `heaps_before_kv` is what this process's KV allocation committed, whatever other
     /// processes do to the device's budget meanwhile (on a unified-memory device the budget is
     /// system-wide, and `kv_committed` moves with it). Read through the first K buffer, so `None`
     /// where there is none or the backend is not single-device Vulkan, and on a fork.
-    #[cfg(test)]
+    #[cfg(all(test, vulkan_backend))]
     pub(super) heaps_after_kv: Option<Vec<(u64, bool, u64, u64)>>,
     /// Whether this session's SWA layers were allocated as window-sized RINGS (see
     /// `crate::seam::kv_rows_at`): fork must size its buffers identically, and seed must respect
@@ -219,10 +219,15 @@ pub struct SeamKv {
     /// `p` only while nothing at or past `p + rows` has been written, and qwen35's recurrent state
     /// has consumed exactly this many tokens, so it matches `cached` only when the two are equal.
     pub(super) written_end: usize,
-    /// DiffusionGemma canvas-denoise plan + staging buffers, `None` for every non-diffusion-gemma
-    /// caller (never populated). Reset to `None` whenever the (cc, p) key changes (see
-    /// `DenoiseCache`).
+    /// DiffusionGemma canvas-denoise plans + staging buffers for the current `(cc, p, route)`
+    /// shape (`DenoiseCache`), `None` for every non-diffusion-gemma caller (never populated).
+    /// Replaced whenever that shape changes (a block boundary or a resized canvas); both
+    /// in-graph SC shapes stay cached inside it.
     pub(super) denoise_cache: Option<DenoiseCache>,
+    /// How many DiffusionGemma denoise graphs this slot has compiled, for tests to observe that
+    /// a prepared session builds none inside a timed run.
+    #[cfg(test)]
+    pub(super) denoise_plan_builds: usize,
     /// DiffusionGemma self-conditioning MLP weights, dequantized lazily on the first denoise call
     /// with self-conditioning ON. `Arc` so `fork()` shares it with forked conversation slots for
     /// free (a pure function of the model, not per-conversation state).
@@ -234,6 +239,10 @@ pub struct SeamKv {
     /// every non-diffusion-gemma caller. `Arc` so `fork()` shares it with forked
     /// conversation slots for free — mirrors `self_cond_w`.
     pub(super) sc_embt: Option<std::sync::Arc<dyn Buffer>>,
+    /// The sparse self-conditioning gather table (`kernels.exp_sparse_sc`): row-major f16
+    /// `[n_vocab, n_embd]` plus the largest embedding-row norm, built instead of `sc_embt` when
+    /// the knob is on. `Arc` so `fork()` shares it like `sc_embt`.
+    pub(super) sc_sparse_emb: Option<std::sync::Arc<ScSparseEmb>>,
     /// Vulkan, and a CPU backend that asked for the canvas in its graph
     /// (`docs/models/diffusion-gemma.md`): a ping-pong pair of persistent `[cc*vocab]`
     /// device buffers backing the denoise loop's canvas logits, so the previous step's raw output
@@ -241,8 +250,7 @@ pub struct SeamKv {
     /// download+reupload. Kept across `denoise_cache` rebuilds (block boundaries, the sc off→on
     /// plan-shape transition) and reallocated only when the canvas length changes
     /// (`sc::ensure_sc_ping`). `None` until the first such denoise call; stays `None` forever on
-    /// Metal and a plain CPU run (they keep the per-plan-owned
-    /// `DenoiseCache::logits_buf`, and Metal its `sc_logits_buf`).
+    /// a plain CPU run (which keeps the per-plan-owned `DenoiseCache::logits_buf`).
     pub(super) sc_ping: Option<[Box<dyn Buffer>; 2]>,
     /// Which `sc_ping` slot the NEXT denoise call's LM-head output lands in (flips every call —
     /// the OTHER slot holds the value to read as that call's self-conditioning input, already
@@ -252,9 +260,12 @@ pub struct SeamKv {
     /// output. Cleared when `sc_ping` is allocated, when the slot is reset/rewound, and at the
     /// start of every denoise step before execution; set only at the flip after a step succeeds.
     pub(super) sc_ping_valid: bool,
-    /// The entropy-bound sampler's plan, built by the first denoise call that asks for the reduced
-    /// outcome and rebuilt only when the canvas length changes. `None` forever on Metal/CPU.
-    pub(super) eb_plan: Option<super::sc::EbPlan>,
+    /// The entropy-bound sampler's per-session buffers (the per-step draws upload and the small
+    /// argmax/entropy/sampled readbacks, plus the row max/Z outputs the Vulkan denoise graph
+    /// writes for the fused-softmax op). Kept across `denoise_cache` rebuilds and
+    /// reallocated only when the canvas length changes (`sc::ensure_eb_bufs`). `None` until the
+    /// first denoise call that reduces on device; stays `None` forever on a plain CPU run.
+    pub(super) eb_bufs: Option<super::sc::EbBufs>,
     /// 4-byte device scalar holding the CURRENT call's self-conditioning `temp_inv`, read by the
     /// dynamic-scale softmax (`Op::Softmax::scale_buf`) instead of a per-step host premultiply of
     /// the whole `[cc, vocab]` logits buffer. Lazily allocated alongside `sc_ping`.
@@ -294,10 +305,7 @@ pub(super) fn alloc_dsv4_comp_bufs(
         .map(|l| {
             crate::seam::dsv4_comp_bufs(cfg, l, max_ctx, k_fmt)
                 .iter()
-                .map(|b| {
-                    be.alloc(b.bytes(), BufferUsage::KvCache)
-                        .map_err(|e| anyhow!("{e}"))
-                })
+                .map(|b| be.alloc_kv(b.bytes(), l).map_err(|e| anyhow!("{e}")))
                 .collect()
         })
         .collect()
@@ -324,11 +332,12 @@ impl SeamKv {
     /// re-prefills from position 0 into the same session. Bench reps use this so each rep
     /// measures a full prefill while weights/pipelines/repack caches stay warm.
     /// (cfg-gated with its only caller, the Metal bench session — dead code on other targets.)
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub(crate) fn reset_tokens(&mut self) {
         self.cached.clear();
         self.written_end = 0;
         self.sc_ping_valid = false;
+        self.clear_eb_stats();
         invalidate_delta(&mut self.mtp_delta_ckpt);
     }
 
@@ -383,6 +392,7 @@ impl SeamKv {
         self.cached.clear();
         self.written_end = 0;
         self.sc_ping_valid = false;
+        self.clear_eb_stats();
         invalidate_delta(&mut self.mtp_delta_ckpt);
     }
 
@@ -401,7 +411,18 @@ impl SeamKv {
         self.cached.truncate(depth);
         self.written_end = self.written_end.min(depth);
         self.sc_ping_valid = false;
+        self.clear_eb_stats();
         invalidate_delta(&mut self.mtp_delta_ckpt);
+    }
+
+    /// Forget which step's sampler statistics `eb_bufs` holds (`SeamKv::sc_ping_valid`'s twin for
+    /// the fused self-conditioning softmax, whose statistics belong to the same previous step as
+    /// the kept logits): the next self-conditioning step then refuses them rather than reading
+    /// another step's row max and Z.
+    pub(crate) fn clear_eb_stats(&mut self) {
+        if let Some(b) = self.eb_bufs.as_mut() {
+            b.stats_temp_inv = None;
+        }
     }
 
     /// The prefix position a turn over `prompt` would reuse on this slot, without mutating it.
@@ -459,6 +480,7 @@ impl SeamKv {
     }
 
     /// Fork a fresh conversation slot: same (Arc-shared) weights, its own zero KV + IO buffers.
+    #[cfg(any(vulkan_backend, metal_backend, test))]
     pub(crate) fn fork(&self, be: &dyn Backend, cfg: &Config) -> AResult<Self> {
         let fork = self.fork_sized(be, cfg, self.max_ctx)?;
         // A fork is only usable if its buffers have the SAME geometry as the slot it forked from,
@@ -542,14 +564,8 @@ impl SeamKv {
                 self.k_fmt,
                 self.v_fmt,
             );
-            kbufs.push(
-                be.alloc(k_bytes, BufferUsage::KvCache)
-                    .map_err(|e| anyhow!("{e}"))?,
-            );
-            vbufs.push(
-                be.alloc(v_bytes, BufferUsage::KvCache)
-                    .map_err(|e| anyhow!("{e}"))?,
-            );
+            kbufs.push(be.alloc_kv(k_bytes, l).map_err(|e| anyhow!("{e}"))?);
+            vbufs.push(be.alloc_kv(v_bytes, l).map_err(|e| anyhow!("{e}"))?);
         }
         let cbufs = alloc_dsv4_comp_bufs(be, cfg, max_ctx, self.k_fmt)?;
         let q4_ple_buf = if cfg.qwen4_ple.is_some() {
@@ -560,12 +576,11 @@ impl SeamKv {
         } else {
             None
         };
-        let q4_ple_state = match crate::seam::q4_ple_state_bytes(cfg) {
-            Some(bytes) => Some(
-                be.alloc(bytes, BufferUsage::KvCache)
-                    .map_err(|e| anyhow!("{e}"))?,
-            ),
-            None => None,
+        let q4_ple_state = match (cfg.qwen4_ple.as_ref(), crate::seam::q4_ple_state_bytes(cfg)) {
+            (Some(ple), Some(bytes)) => {
+                Some(be.alloc_kv(bytes, ple.layer).map_err(|e| anyhow!("{e}"))?)
+            }
+            _ => None,
         };
         let dsv41_engram_buf = match cfg.dsv41_engram.as_ref() {
             Some(engram) => Some(
@@ -613,23 +628,23 @@ impl SeamKv {
             engram_valid_buf,
             logits,
             max_ctx,
-            #[cfg(test)]
+            #[cfg(all(test, vulkan_backend))]
             kv_committed: None,
-            #[cfg(test)]
+            #[cfg(all(test, vulkan_backend))]
             room_after_weights: None,
-            #[cfg(test)]
+            #[cfg(all(test, vulkan_backend))]
             reclaimable_after_weights: None,
-            #[cfg(test)]
+            #[cfg(all(test, vulkan_backend))]
             staging_ring: None,
-            #[cfg(test)]
+            #[cfg(all(test, vulkan_backend))]
             room_after_load: None,
-            #[cfg(test)]
+            #[cfg(all(test, vulkan_backend))]
             reclaimable_after_load: None,
-            #[cfg(test)]
+            #[cfg(all(test, vulkan_backend))]
             heaps_after_load: None,
-            #[cfg(test)]
+            #[cfg(all(test, vulkan_backend))]
             heaps_before_kv: None,
-            #[cfg(test)]
+            #[cfg(all(test, vulkan_backend))]
             heaps_after_kv: None,
             kv_ring: self.kv_ring,
             ubatch: self.ubatch,
@@ -641,8 +656,11 @@ impl SeamKv {
             // buffer-derived, and `sc_embt` lives on the SAME shared backend/device as `self`), so
             // they DO carry over (cheap Arc clone, skips a redundant dequant/rebuild).
             denoise_cache: None,
+            #[cfg(test)]
+            denoise_plan_builds: 0,
             self_cond_w: self.self_cond_w.clone(),
             sc_embt: self.sc_embt.clone(),
+            sc_sparse_emb: self.sc_sparse_emb.clone(),
             // `sc_ping`'s buffers are per-slot device state (bound in the forked slot's own
             // graph executions), unlike the model-derived `self_cond_w`/`sc_embt` above — rebuild
             // lazily on this slot's first Vulkan denoise call, exactly like `denoise_cache`.
@@ -650,7 +668,7 @@ impl SeamKv {
             sc_ping_write: 0,
             sc_ping_valid: false,
             sc_temp_inv_buf: None,
-            eb_plan: None,
+            eb_bufs: None,
             mtp_delta_ckpt: None,
             delta_snapshot_refused: false,
             // Promotion is a property of the shared backend, so a fork carries its source's state.

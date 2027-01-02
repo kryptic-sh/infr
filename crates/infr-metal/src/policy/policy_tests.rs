@@ -123,9 +123,12 @@ fn shape(f16: bool, rows: usize, nh: usize, kv_len: usize, hd: usize) -> AttnSha
         f16,
         rows,
         n_head: nh,
+        n_kv: nh,
         kv_len,
         head_dim: hd,
         pos: kv_len - rows,
+        window: 0,
+        cap_rows: 0,
         kv_cap_rows: kv_len.next_multiple_of(KV_ROW_ALIGN),
     }
 }
@@ -193,18 +196,161 @@ fn flash_needs_the_rows_it_reads() {
 }
 
 #[test]
-fn four_row_launches_take_the_c128_flash_only_where_it_runs() {
+fn wrapped_swa_ring_takes_cooperative_flash_when_aligned_and_wide_enough() {
+    let wrapped = |rows, nh, hd, pos, window, cap_rows| AttnShape {
+        f16: true,
+        rows,
+        n_head: nh,
+        n_kv: nh,
+        kv_len: pos + rows,
+        head_dim: hd,
+        pos,
+        window,
+        cap_rows,
+        kv_cap_rows: cap_rows,
+    };
+    // Aligned to 64 and wide enough for the live key span (512 + 512 - 1 = 1023 <= 1024).
+    for hd in [64, 128, 256] {
+        assert_eq!(
+            pick(wrapped(512, 4, hd, 16384, 512, 1024), any),
+            AttnKernel::Flash2,
+            "hd {hd}"
+        );
+    }
+    // C128 four-row prefill requires rows * n_head >= 256 on wrapped rings; it takes Flash2C128
+    // when aligned to 128, and falls back to Flash2 (C=64) when aligned only to 64.
     assert_eq!(
-        pick(shape(true, 4, 16, 4096, 128), any),
+        pick(wrapped(4, 64, 128, 16384, 512, 1024), any),
         AttnKernel::Flash2C128
     );
-    let no_c128 = |p| p != AttnPipe::Flash2C128;
+    assert_eq!(
+        pick(wrapped(4, 64, 128, 16384, 512, 576), any),
+        AttnKernel::Flash2
+    );
+    // Wrapped 4-row launches below 256 rows*heads stay on Vec across all head sizes.
+    for hd in [64, 128, 256] {
+        assert_eq!(
+            pick(wrapped(4, 16, hd, 16384, 512, 1024), any),
+            AttnKernel::Vec,
+            "wrapped 4x16 hd {hd}"
+        );
+    }
+    // Exact-capacity slot reuse: lo_call = 162, live_span = 289 - 162 = 127 <= 128.
+    assert_eq!(
+        pick(wrapped(32, 8, 256, 257, 96, 128), any),
+        AttnKernel::Flash2
+    );
+    // Wrapped rings require rows * n_head >= 256; narrower wrapped launches stay on Vec while
+    // the same shape unwrapped still takes Flash2. Use cap_rows=1024 so live_span fits for both.
+    assert!(flash_coop_ring_fits(4096, 32, 512, 64, 1024, 1024));
+    assert_eq!(
+        pick(wrapped(32, 4, 256, 4096, 512, 1024), any),
+        AttnKernel::Vec
+    );
+    assert_eq!(
+        pick(wrapped(64, 4, 256, 4096, 512, 1024), any),
+        AttnKernel::Flash2
+    );
+    assert_eq!(
+        pick(wrapped(32, 4, 256, 64, 512, 1024), any),
+        AttnKernel::Flash2
+    );
+    // Non-cooperative head dim (72) never uses a wrapped ring on single-simdgroup flash.
+    assert_eq!(
+        pick(wrapped(32, 8, 72, 16384, 512, 1024), any),
+        AttnKernel::Split32
+    );
+}
+
+#[test]
+fn wrapped_ring_refuses_flash_when_causal_unaligned_or_too_small() {
+    let wrapped = |rows, nh, hd, pos, window, cap_rows, buf_rows| AttnShape {
+        f16: true,
+        rows,
+        n_head: nh,
+        n_kv: nh,
+        kv_len: pos + rows,
+        head_dim: hd,
+        pos,
+        window,
+        cap_rows,
+        kv_cap_rows: buf_rows,
+    };
+    // Full causal (window = 0): live_span > cap_rows.
+    assert_eq!(
+        pick(wrapped(17, 16, 256, 520, 0, 256, 256), any),
+        AttnKernel::Vec
+    );
+    // Unaligned capacity (200 % 64 != 0).
+    assert_eq!(
+        pick(wrapped(17, 16, 256, 520, 64, 200, 200), any),
+        AttnKernel::Vec
+    );
+    // Too small for live key span: lo_call = 258 - 96 = 162, live_span = 291 - 162 = 129 > 128.
+    assert_eq!(
+        pick(wrapped(34, 8, 256, 257, 96, 128, 128), any),
+        AttnKernel::Vec
+    );
+    // Bound buffer smaller than logical ring capacity.
+    assert_eq!(
+        pick(wrapped(32, 8, 256, 257, 96, 128, 127), any),
+        AttnKernel::Vec
+    );
+    // Direct helper check for zero kv_block.
+    assert!(!flash_coop_ring_fits(520, 17, 64, 0, 256, 256));
+}
+
+#[test]
+fn wrapped_swa_ring_never_takes_gqa_split_flash_and_plain_causal_cache_does() {
+    let wrapped_swa = AttnShape {
+        f16: true,
+        rows: 8,
+        n_head: 32,
+        n_kv: 8,
+        kv_len: 4104,
+        head_dim: 64,
+        pos: 4096,
+        window: 512,
+        cap_rows: 1024,
+        kv_cap_rows: 1024,
+    };
+    assert_eq!(pick(wrapped_swa, any), AttnKernel::Flash2);
+
+    let plain_causal = AttnShape {
+        f16: true,
+        rows: 8,
+        n_head: 32,
+        n_kv: 8,
+        kv_len: 4104,
+        head_dim: 64,
+        pos: 4096,
+        window: 0,
+        cap_rows: 0,
+        kv_cap_rows: 4104,
+    };
+    assert_eq!(
+        pick(plain_causal, any),
+        AttnKernel::Flash2Gqa {
+            n_splits: attn_gqa_splits(&plain_causal)
+        }
+    );
+}
+
+#[test]
+fn four_row_launches_take_the_c128_flash_only_where_it_runs() {
+    let no_gqa = |p| p != AttnPipe::Flash2Gqa;
+    assert_eq!(
+        pick(shape(true, 4, 16, 4096, 128), no_gqa),
+        AttnKernel::Flash2C128
+    );
+    let no_c128 = |p| p != AttnPipe::Flash2Gqa && p != AttnPipe::Flash2C128;
     assert_eq!(
         pick(shape(true, 4, 16, 4096, 128), no_c128),
         AttnKernel::Flash2
     );
     // No cooperative pipeline at all: 64 head-rows is not a wide launch, so no flash.
-    let no_flash2 = |p| p != AttnPipe::Flash2 && p != AttnPipe::Flash2C128;
+    let no_flash2 =
+        |p| p != AttnPipe::Flash2Gqa && p != AttnPipe::Flash2 && p != AttnPipe::Flash2C128;
     assert_eq!(
         pick(shape(true, 4, 16, 4096, 128), no_flash2),
         AttnKernel::Vec
@@ -213,7 +359,7 @@ fn four_row_launches_take_the_c128_flash_only_where_it_runs() {
     let asked = std::cell::Cell::new(false);
     let k = pick(shape(true, 8, 16, 4096, 128), |p| {
         asked.set(asked.get() || p == AttnPipe::Flash2C128);
-        true
+        p != AttnPipe::Flash2Gqa
     });
     assert_eq!(k, AttnKernel::Flash2);
     assert!(
@@ -223,9 +369,157 @@ fn four_row_launches_take_the_c128_flash_only_where_it_runs() {
 }
 
 #[test]
+fn small_batch_long_kv_f16_takes_gqa_split_flash_and_degrades_cleanly() {
+    let gqa_shape =
+        |rows: usize, nh: usize, nkv: usize, kv_len: usize, hd: usize, window: usize| AttnShape {
+            f16: true,
+            rows,
+            n_head: nh,
+            n_kv: nkv,
+            kv_len,
+            head_dim: hd,
+            pos: kv_len - rows,
+            window,
+            cap_rows: 0,
+            kv_cap_rows: kv_len.next_multiple_of(KV_ROW_ALIGN),
+        };
+    let s = gqa_shape(4, 32, 8, 32768, 64, 0);
+    assert_eq!(
+        pick(s, any),
+        AttnKernel::Flash2Gqa {
+            n_splits: attn_gqa_splits(&s)
+        }
+    );
+    assert!(attn_gqa_splits(&s) > 1);
+    // Without the reduce pipeline, GQA flash runs unsplit rather than dropping back.
+    assert_eq!(
+        pick(s, |p| p != AttnPipe::Flash2Reduce),
+        AttnKernel::Flash2Gqa { n_splits: 1 }
+    );
+    // Without the GQA pipeline, routing falls back to the standard cooperative flash.
+    assert_eq!(pick(s, |p| p != AttnPipe::Flash2Gqa), AttnKernel::Flash2);
+    // Sliding-window launches (`window > 0`) decline GQA flash, even above 4,096 keys.
+    assert_eq!(
+        pick(gqa_shape(4, 16, 8, 454, 128, 300), any),
+        AttnKernel::Flash2C128
+    );
+    // Non-divisible GQA head count (`n_head % n_kv != 0`) declines GQA flash.
+    assert_eq!(
+        pick(gqa_shape(4, 10, 3, 16384, 128, 0), any),
+        AttnKernel::Vec
+    );
+    assert_eq!(
+        pick(gqa_shape(4, 16, 8, 4096, 128, 1024), any),
+        AttnKernel::Flash2C128
+    );
+    assert_eq!(
+        pick(gqa_shape(4, 4, 1, 16384, 256, 512), any),
+        AttnKernel::Vec
+    );
+    assert_eq!(
+        pick(gqa_shape(4, 4, 1, 16384, 256, 1024), any),
+        AttnKernel::Vec
+    );
+    // Causal context shorter than 4,096 (`pos + rows < 4096`) declines GQA flash; 4,096 accepts.
+    for short_len in [516, 1024, 2048, 4095] {
+        assert_eq!(
+            pick(gqa_shape(4, 16, 8, short_len, 128, 0), any),
+            AttnKernel::Flash2C128
+        );
+    }
+    assert_eq!(
+        pick(gqa_shape(4, 16, 8, 4096, 128, 0), any),
+        AttnKernel::Flash2Gqa {
+            n_splits: attn_gqa_splits(&gqa_shape(4, 16, 8, 4096, 128, 0))
+        }
+    );
+    assert_eq!(pick(gqa_shape(4, 4, 2, 200, 256, 0), any), AttnKernel::Vec);
+    // Split count respects the exported shader constants and targets 144 TGs for hd <= 128,
+    // 72 TGs for hd == 256.
+    assert_eq!(ATTN_GQA_QT, 8);
+    assert_eq!(ATTN_GQA_KV_BLOCK, 32);
+    assert_eq!(ATTN_GQA_MAX_SPLITS, 32);
+    assert_eq!(ATTN_GQA_MIN_CAUSAL_END, 4096);
+    assert_eq!(ATTN_GQA_DEEP_MIN_CAUSAL_END, 8192);
+    // Wide 9..=16-row hd<=128 (rows * nh >= 128) and narrow 2..=3-row hd==256 launches require
+    // causal_end >= 8192; 4..=8-row launches and 4..=16-row hd==256 stay at 4096.
+    assert_eq!(
+        pick(gqa_shape(16, 16, 8, 4096 + 16, 128, 0), any),
+        AttnKernel::Flash2
+    );
+    assert_eq!(
+        pick(gqa_shape(16, 16, 8, 8192 - 1, 128, 0), any),
+        AttnKernel::Flash2
+    );
+    assert!(matches!(
+        pick(gqa_shape(16, 16, 8, 8192 + 16, 128, 0), any),
+        AttnKernel::Flash2Gqa { .. }
+    ));
+    assert!(matches!(
+        pick(gqa_shape(8, 16, 8, 4096 + 8, 128, 0), any),
+        AttnKernel::Flash2Gqa { .. }
+    ));
+    assert!(matches!(
+        pick(gqa_shape(16, 4, 1, 4096 + 16, 256, 0), any),
+        AttnKernel::Flash2Gqa { .. }
+    ));
+    for narrow_rows in [2, 3] {
+        assert!(!matches!(
+            pick(
+                gqa_shape(narrow_rows, 4, 1, 4096 + narrow_rows, 256, 0),
+                any
+            ),
+            AttnKernel::Flash2Gqa { .. }
+        ));
+        assert!(!matches!(
+            pick(gqa_shape(narrow_rows, 4, 1, 8192 - 1, 256, 0), any),
+            AttnKernel::Flash2Gqa { .. }
+        ));
+        assert!(matches!(
+            pick(
+                gqa_shape(narrow_rows, 4, 1, 8192 + narrow_rows, 256, 0),
+                any
+            ),
+            AttnKernel::Flash2Gqa { .. }
+        ));
+    }
+    assert!(matches!(
+        pick(gqa_shape(4, 4, 1, 4096 + 4, 256, 0), any),
+        AttnKernel::Flash2Gqa { .. }
+    ));
+    let s128 = gqa_shape(8, 16, 8, 16384, 128, 0);
+    assert_eq!(attn_gqa_splits(&s128), 9); // 16 base tiles -> ceil(144 / 16) = 9
+    let s256 = gqa_shape(4, 8, 2, 32768, 256, 0);
+    assert_eq!(attn_gqa_splits(&s256), 18); // 4 base tiles -> ceil(72 / 4) = 18
+    // Odd and high GQA ratios are admitted when n_head % n_kv == 0.
+    let gqa3 = gqa_shape(4, 9, 3, 4096, 64, 0);
+    assert!(matches!(pick(gqa3, any), AttnKernel::Flash2Gqa { .. }));
+    let gqa16 = gqa_shape(4, 32, 2, 4096, 64, 0);
+    assert!(matches!(pick(gqa16, any), AttnKernel::Flash2Gqa { .. }));
+    assert!(attn_gqa_splits(&gqa_shape(2, 1, 1, 65536, 128, 0)) <= ATTN_GQA_MAX_SPLITS);
+    // Enough base tiles already -> unsplit (n_splits == 1).
+    let unsplit = gqa_shape(16, 64, 16, 4096, 256, 0);
+    assert_eq!(attn_gqa_splits(&unsplit), 1);
+    assert_eq!(pick(unsplit, any), AttnKernel::Flash2Gqa { n_splits: 1 });
+    // Wrapped / exact-sized buffers that fail the cooperative read-fit or wrap gate decline GQA.
+    let mut exact = gqa_shape(3, 32, 8, 4097, 64, 0);
+    exact.kv_cap_rows = 4097;
+    assert_eq!(pick(exact, any), AttnKernel::Vec);
+    let mut wrapped_causal = gqa_shape(4, 32, 8, 4096, 64, 0);
+    wrapped_causal.cap_rows = 2048;
+    assert!(!matches!(
+        pick(wrapped_causal, any),
+        AttnKernel::Flash2Gqa { .. }
+    ));
+    // Single-row decode stays on Vec.
+    assert_eq!(pick(gqa_shape(1, 32, 8, 4096, 64, 0), any), AttnKernel::Vec);
+}
+
+#[test]
 fn narrow_short_or_f32_launches_never_take_flash() {
-    // Three rows x 16 heads, one row x 64 heads: not wide.
-    assert_eq!(pick(shape(true, 3, 16, 4096, 128), any), AttnKernel::Vec);
+    // Three rows x 16 heads (with GQA unavailable), one row x 64 heads: not wide.
+    let no_gqa = |p| p != AttnPipe::Flash2Gqa;
+    assert_eq!(pick(shape(true, 3, 16, 4096, 128), no_gqa), AttnKernel::Vec);
     assert_eq!(pick(shape(true, 1, 64, 4096, 128), any), AttnKernel::Vec);
     // Short context: the plain kernel (no split either, at a wide launch).
     assert_eq!(pick(shape(true, 32, 16, 63, 128), any), AttnKernel::Plain);
@@ -238,10 +532,17 @@ fn narrow_short_or_f32_launches_never_take_flash() {
         pick(shape(false, 512, 32, 512, 256), any),
         AttnKernel::Split
     );
-    // Heads wider than 256 (e.g. DeepSeek V4 / V4.1 hd=512) must not select split-KV kernels
-    // whose threadgroup accumulators cap at 256.
-    assert_eq!(pick(shape(true, 1, 64, 512, 512), any), AttnKernel::Plain);
-    assert_eq!(pick(shape(false, 8, 64, 512, 512), any), AttnKernel::Plain);
+    // Heads up to 512 (Gemma 4 global layers, DeepSeek V4 / V4.1) take the 8-way hd512 split-KV
+    // kernel when usable, and degrade to Plain when its pipeline does not fit; widths past 512
+    // never take split-KV (and are refused by the executor's MAX_HD cap).
+    assert_eq!(pick(shape(true, 1, 64, 512, 512), any), AttnKernel::Split);
+    assert_eq!(pick(shape(false, 8, 64, 512, 512), any), AttnKernel::Split);
+    assert_eq!(
+        pick(shape(true, 1, 64, 512, 512), |p| p != AttnPipe::Split),
+        AttnKernel::Plain
+    );
+    assert_eq!(pick(shape(true, 32, 16, 63, 512), any), AttnKernel::Plain);
+    assert_eq!(pick(shape(true, 1, 64, 512, 544), any), AttnKernel::Plain);
 }
 
 /// Decode degrades through the split family as pipelines go missing.
@@ -274,9 +575,12 @@ fn an_ordinary_prefill_runs_on_flash_with_the_padding() {
                     f16: true,
                     rows: p,
                     n_head: 32,
+                    n_kv: 32,
                     kv_len: p,
                     head_dim: hd,
                     pos: 0,
+                    window: 0,
+                    cap_rows: 0,
                     kv_cap_rows: (p + max_new + 1).next_multiple_of(KV_ROW_ALIGN),
                 };
                 assert_eq!(pick(s, any), want, "prompt {p}, max_new {max_new}, hd {hd}");
@@ -334,6 +638,65 @@ fn a_per_token_growing_request_reallocates_logarithmically() {
     assert_eq!(allocs, 4096usize.ilog2() as usize + 1);
     let cap = cap.unwrap();
     assert!(cap >= 4096 * row && cap < 2 * 4096 * row);
+}
+
+#[test]
+fn canvas_hd512_q4_is_gated_to_kv_len_at_least_512() {
+    assert!(!prefer_canvas_hd512_q4(true, 512, 128, 135));
+    assert!(!prefer_canvas_hd512_q4(true, 512, 4, 511));
+    assert!(prefer_canvas_hd512_q4(true, 512, 4, 512));
+    assert!(prefer_canvas_hd512_q4(true, 512, 128, 1024));
+    assert!(!prefer_canvas_hd512_q4(true, 512, 3, 512));
+    assert!(!prefer_canvas_hd512_q4(true, 256, 4, 512));
+    assert!(!prefer_canvas_hd512_q4(false, 512, 4, 512));
+}
+
+#[test]
+fn canvas_flash2_takes_wide_f16_hd256_launches_whose_buffers_hold_its_reads() {
+    // DiffusionGemma's canvas shape: 128 rows, kv_len 135 over a cache padded to 144 rows.
+    assert!(prefer_canvas_flash2(true, 256, 128, 16, 135, 144));
+    // The K fragments read to the 8-row boundary past the last key.
+    assert!(prefer_canvas_flash2(true, 256, 128, 16, 135, 136));
+    assert!(!prefer_canvas_flash2(true, 256, 128, 16, 135, 135));
+    assert!(prefer_canvas_flash2(true, 256, 32, 4, 64, 64));
+    // Narrow launches and shallow contexts keep the split kernel.
+    assert!(!prefer_canvas_flash2(true, 256, 31, 4, 200, 208));
+    assert!(!prefer_canvas_flash2(true, 256, 128, 16, 63, 64));
+    // Only the f16 hd 256 instantiation exists.
+    assert!(!prefer_canvas_flash2(false, 256, 128, 16, 135, 144));
+    assert!(!prefer_canvas_flash2(true, 128, 128, 16, 135, 144));
+    assert!(!prefer_canvas_flash2(true, 512, 128, 16, 135, 144));
+}
+
+#[test]
+fn pooled_dev_dst_picks_best_fit_without_stealing_oversized_buffers() {
+    const BIG_BYTES: usize = 128 * 262_144 * 4;
+    let small_cap = POOL_SMALL_REQUEST_MAX_BYTES;
+    assert_eq!(pick_pooled_buf_index([], small_cap), None);
+    // A small request must not steal a 134 MiB buffer.
+    assert_eq!(pick_pooled_buf_index([BIG_BYTES], small_cap), None);
+    // A 134 MiB request picks the exact match over a larger one.
+    assert_eq!(
+        pick_pooled_buf_index([small_cap, BIG_BYTES + small_cap, BIG_BYTES], BIG_BYTES),
+        Some(2)
+    );
+    // Small requests reuse buffers up to `POOL_SMALL_REQUEST_MAX_BYTES`.
+    assert_eq!(
+        pick_pooled_buf_index([small_cap, 256, BIG_BYTES], 16),
+        Some(1)
+    );
+    assert_eq!(pick_pooled_buf_index([small_cap * 2, BIG_BYTES], 16), None);
+}
+
+#[test]
+fn pool_entry_survives_up_to_idle_forward_limit() {
+    for idle in 0..=POOL_IDLE_FORWARDS_MAX {
+        assert!(
+            pool_entry_survives(1, 1 + idle),
+            "entry idle for {idle} forwards must survive"
+        );
+    }
+    assert!(!pool_entry_survives(1, 1 + POOL_IDLE_FORWARDS_MAX + 1));
 }
 
 /// The static walk's live-position decision (`static_walk_live_positions`) on graphs shaped
@@ -1106,4 +1469,67 @@ mod buffer_owner {
         let why = mine.check_owns(theirs).unwrap_err();
         assert!(why.contains("another MetalBackend"), "{why}");
     }
+}
+
+#[test]
+fn decode_split_admits_only_undersubscribed_hd256_long_window_f16_decode() {
+    assert_eq!(decode_split_splits(true, 1, 1, 256, 0), Some(32));
+    assert_eq!(decode_split_splits(true, 1, 2, 256, 0), Some(16));
+    assert_eq!(decode_split_splits(true, 1, 4, 256, 0), Some(8));
+    assert_eq!(decode_split_splits(true, 1, 4, 256, 2048), Some(8));
+    assert_eq!(decode_split_splits(true, 1, 8, 256, 0), Some(4));
+    assert_eq!(decode_split_splits(true, 1, 8, 256, 4096), Some(4));
+
+    assert_eq!(decode_split_splits(false, 1, 4, 256, 0), None);
+    for rows in [0, 2, 4] {
+        assert_eq!(decode_split_splits(true, rows, 4, 256, 0), None);
+    }
+    for nh in [0, 9, 16, 32] {
+        assert_eq!(decode_split_splits(true, 1, nh, 256, 0), None);
+    }
+    for hd in [64, 128, 512] {
+        assert_eq!(decode_split_splits(true, 1, 4, hd, 0), None);
+    }
+    for window in [1, 50, 512, 2047] {
+        assert_eq!(decode_split_splits(true, 1, 4, 256, window), None);
+    }
+}
+
+#[test]
+fn quant_cmm_ksplit_splits_only_mid_m_within_scratch_budget() {
+    const MAX_PARTIAL_BYTES: usize = 160 * 32 * 64 * 4; // 1.25 MiB bound from TARGET_TGS=160
+    // Small/mid M with underfilled grid splits along K up to 8 ways.
+    for m in [2, 12, 16, 17, 24, 32, 48, 64] {
+        let (ks, kc) = quant_cmm_ksplit(m, 2048, 1024).expect("should split");
+        assert!((2..=8).contains(&ks), "m={m} ks={ks}");
+        assert_eq!(kc % 32, 0);
+        assert!(ks * kc >= 2048);
+        assert!(ks * m * 1024 * 4 <= MAX_PARTIAL_BYTES);
+    }
+    assert_eq!(quant_cmm_ksplit(12, 2048, 256), Some((8, 256)));
+    assert_eq!(quant_cmm_ksplit(16, 2048, 256), Some((8, 256)));
+    assert_eq!(quant_cmm_ksplit(17, 2048, 256), Some((8, 256)));
+    assert_eq!(quant_cmm_ksplit(32, 256, 256), Some((2, 128)));
+    // Non-divisible K rounds kchunk up so ksplit * kchunk still covers in_f; the last split may
+    // cover fewer than 4 K-steps (or none).
+    let (ks, kc) = quant_cmm_ksplit(24, 1536, 1280).expect("should split");
+    assert_eq!(kc % 32, 0);
+    assert!(ks * kc >= 1536);
+    assert_eq!(quant_cmm_ksplit(32, 1152, 1152), Some((8, 160)));
+    let (ks, kc) = quant_cmm_ksplit(32, 1056, 1024).expect("should split");
+    assert_eq!(kc % 32, 0);
+    assert!(ks * kc >= 1056);
+
+    // Out-of-band M, zero dims, non-aligned shapes, and short K (< 8 steps = 256) stay on cmm.
+    assert_eq!(quant_cmm_ksplit(0, 2048, 256), None);
+    assert_eq!(quant_cmm_ksplit(65, 2048, 256), None);
+    assert_eq!(quant_cmm_ksplit(32, 2048, 0), None);
+    assert_eq!(quant_cmm_ksplit(32, 2047, 256), None);
+    assert_eq!(quant_cmm_ksplit(32, 2048, 120), None);
+    assert_eq!(quant_cmm_ksplit(32, 224, 256), None);
+    assert_eq!(quant_cmm_ksplit(32, 128, 256), None);
+
+    // Large out_f fills the 160-TG target without splitting.
+    assert_eq!(quant_cmm_ksplit(64, 2048, 131_072), None);
+    assert_eq!(quant_cmm_ksplit(64, 2048, 128_256), None);
 }

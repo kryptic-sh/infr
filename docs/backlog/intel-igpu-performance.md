@@ -73,10 +73,14 @@ rule in AGENTS.md: output unchanged or no further from the CPU reference.
   `VK_EXT_external_memory_host` with a 4 KiB `minImportedHostPointerAlignment`.
   On a unified-memory part, importing the GGUF mmap pages could replace the
   upload copy for page-aligned tensors: no second copy of the weights in system
-  RAM, and a faster load. That needs a correctness story for the file changing
-  under the mapping ([`weight-watch-gaps`](weight-watch-gaps.md)) and measuring
-  against the copy. `docs/backends/igpu.md` covers the AMD iGPU's unified-memory
-  work; the Intel heap layout (one 11.48 GiB heap) differs and was not studied.
+  RAM, and a faster load. The import exists (`Backend::import_weight`,
+  `memory.placement = system`) but that setting does nothing on a device with
+  one heap, which this is, and ANV loses the device on a read-only mapping
+  ([known issue](../known-issues.md#anv-loses-the-device-after-importing-a-read-only-file-mapping)).
+  That needs a correctness story for the file changing under the mapping
+  ([`weight-watch-gaps`](weight-watch-gaps.md)) and measuring against the copy.
+  `docs/backends/igpu.md` covers the AMD iGPU's unified-memory work; the Intel
+  heap layout (one 11.48 GiB heap) differs and was not studied.
 - **The watchdog rule's numbers.** The integrated-GPU default (128-row prefill
   chunks, a forward split every 128 dispatches) was set on the AMD iGPU's
   timeout. The i915/xe kernel driver has its own preemption and reset timeouts.

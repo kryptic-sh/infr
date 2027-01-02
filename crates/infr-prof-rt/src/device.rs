@@ -18,8 +18,8 @@ pub static GPU_NONFINITE: AtomicU64 = AtomicU64::new(0);
 /// report (idempotent) so a default build with only the runtime knob set still prints the
 /// aggregate.
 ///
-/// Call this through `infr_core::prof::OpProf::flush`, not directly — that is what keeps every
-/// backend's label grammar, sort order and units consistent.
+/// Call this through `infr_core::prof::OpProf::flush` or `infr_core::prof::fold_segment`, not
+/// directly — those are what keep every backend's label grammar, sort order and units consistent.
 ///
 /// A non-finite `us` (a bad timestamp delta) is dropped, with its `count`, and tallied instead:
 /// one NaN in the total would turn every row's `gpu%` into nonsense and put a bare `NaN` in the
@@ -38,6 +38,12 @@ pub fn gpu_add(label: &str, us: f64, count: u64) {
         }
         None => g.push((label.to_string(), us, count)),
     }
+}
+
+/// A snapshot of the process-wide device aggregate: `(label, total µs, dispatch count)` per op, in
+/// the order the rows were first added. The exit report's device section is rendered from this.
+pub fn gpu_rows() -> Vec<(String, f64, u64)> {
+    GPU.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 /// Which backend's decode replay tape produced an untimed forward.
@@ -75,6 +81,12 @@ pub fn gpu_reset() {
 /// Set once per-op profiling has been asked for (see [`arm_device_report`]), so an exit report
 /// with no device rows can say why instead of printing nothing.
 pub static DEVICE_REPORT_ARMED: AtomicBool = AtomicBool::new(false);
+
+/// Whether per-op profiling has been armed for the device report ([`arm_device_report`]): what
+/// makes an exit report with no device rows print why its device section is empty.
+pub fn device_report_armed() -> bool {
+    DEVICE_REPORT_ARMED.load(Relaxed)
+}
 
 /// Forwards replayed from a recorded decode tape while profiling was on, since the last
 /// [`gpu_reset`], indexed by [`UntimedReplayKind::index`]: decode steps (a chain of `n` counts

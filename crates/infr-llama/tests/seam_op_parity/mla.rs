@@ -603,7 +603,7 @@ fn mla_key_bias_removes_the_masked_keys() {
 /// `Op::Mla` with `-DSINKS` (`sinks: Some(_)`) and `-DNO_ROPE` (`theta == 0.0`), both separately
 /// and together (plus with `key_bias`), across prefill (`rows = 4`) and decode (`rows = 1`), on
 /// both the subgroup single-pass tier (`mla_sg*`) and the scalar two-pass tier (`mla*`).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 fn mla_sinks_and_norope_match_cpu_across_prefill_and_decode() {
     let Some(vk_sg) = gpu() else {

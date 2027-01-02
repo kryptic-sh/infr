@@ -56,10 +56,12 @@ fn ubatch_value_and_presence_are_separate_readers() {
 /// the small-m expert path, so its chunk is capped at
 /// [`infr_core::tensor::MOE_SMALL_M_CHUNK_MAX_ROWS`]: the default, a placement pin and an explicit
 /// `INFR_UBATCH` alike, and through every candidate height the fit sweeps price. An aligned
-/// model, fused or split, keeps the default on a backend with the packed int8 dot, and is
-/// capped on one without it, which takes the small-m path for every chunk.
+/// model, fused or split, keeps the default when a batched expert GEMM covers it, and is capped
+/// when only the small-m path serves its chunks ([`MoeExpertArm::SmallM`]); the arm a device
+/// actually serves is [`super::moe_expert_arm`]'s call and is tested in the `moe_banks` module.
 #[test]
 fn a_width_failing_moe_model_gets_the_capped_chunk() {
+    use infr_core::graph::Activation;
     use infr_core::tensor::{MOE_EXPERT_GEMM_TILE_N, MOE_SMALL_M_CHUNK_MAX_ROWS};
     let moe = |n_ff_exp| crate::MoeConfig {
         n_expert: 16,
@@ -78,6 +80,7 @@ fn a_width_failing_moe_model_gets_the_capped_chunk() {
         n_embd,
         moe: Some(moe(n_ff_exp)),
         gemma4_moe: fused,
+        ffn_act: Some(Activation::Silu),
         ..Default::default()
     };
     let aligned = [
@@ -121,24 +124,24 @@ fn a_width_failing_moe_model_gets_the_capped_chunk() {
     );
     for cfg in aligned.iter().chain([&dense]) {
         assert_eq!(
-            super::moe_small_m_chunk_cap(cfg, true),
+            super::moe_small_m_chunk_cap(cfg, MoeExpertArm::Batched),
             None,
             "{:?}",
             cfg.moe
         );
-        let pins = PlacementPins::for_model(&dot, cfg, true);
+        let pins = PlacementPins::for_model(&dot, cfg, MoeExpertArm::Batched);
         let _scope = PlacementScope::enter(std::sync::Arc::new(pins));
         assert_eq!(super::ubatch_rows(&unset), default_rows, "{:?}", cfg.moe);
         assert_eq!(super::ubatch_rows(&explicit), 512, "{:?}", cfg.moe);
     }
     for cfg in &failing {
         assert_eq!(
-            super::moe_small_m_chunk_cap(cfg, true),
+            super::moe_small_m_chunk_cap(cfg, MoeExpertArm::Batched),
             Some(MOE_SMALL_M_CHUNK_MAX_ROWS),
             "{:?}",
             cfg.moe
         );
-        let pins = PlacementPins::for_model(&dot, cfg, true);
+        let pins = PlacementPins::for_model(&dot, cfg, MoeExpertArm::Batched);
         let _scope = PlacementScope::enter(std::sync::Arc::new(pins));
         assert_eq!(super::ubatch_rows(&unset), MOE_SMALL_M_CHUNK_MAX_ROWS);
         assert_eq!(super::ubatch_rows(&explicit), MOE_SMALL_M_CHUNK_MAX_ROWS);
@@ -151,28 +154,30 @@ fn a_width_failing_moe_model_gets_the_capped_chunk() {
             "a fit sweep would price a chunk past the cap"
         );
     }
-    // Without the packed int8 dot the batched expert GEMMs are out whatever the widths, so an
-    // aligned MoE model is capped too; a dense model is not.
-    let no_dot = infr_core::backend::Capabilities::default();
-    assert!(!no_dot.i8_dot);
+    // With no batched arm covering the model (the small-m path serves every chunk), an aligned
+    // MoE model is capped too; a dense model is not.
     for cfg in &aligned {
         assert_eq!(
-            super::moe_small_m_chunk_cap(cfg, false),
+            super::moe_small_m_chunk_cap(cfg, MoeExpertArm::SmallM),
             Some(MOE_SMALL_M_CHUNK_MAX_ROWS),
             "{:?}",
             cfg.moe
         );
-        let pins = PlacementPins::for_model(&no_dot, cfg, false);
+        let pins = PlacementPins::for_model(&dot, cfg, MoeExpertArm::SmallM);
         let _scope = PlacementScope::enter(std::sync::Arc::new(pins));
         assert_eq!(super::ubatch_rows(&unset), MOE_SMALL_M_CHUNK_MAX_ROWS);
         assert_eq!(super::ubatch_rows(&explicit), MOE_SMALL_M_CHUNK_MAX_ROWS);
     }
-    assert_eq!(super::moe_small_m_chunk_cap(&dense, false), None);
-    // The scope a one-shot Vulkan entry point enters for a model carries the cap too, over a
-    // scope the caller made without it.
+    assert_eq!(
+        super::moe_small_m_chunk_cap(&dense, MoeExpertArm::SmallM),
+        None
+    );
+    // The scope a one-shot entry point enters for a model carries the cap too, over a scope the
+    // caller made without it: the CPU has neither the int8 dot nor a batched fp32 K-quant arm.
+    let (_tmp, g) = moe_bank_gguf("cap-entry-scope", 1);
     let _outer = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
     let cpu = infr_cpu::CpuBackend::new();
-    let inner = super::enter_model_scope(&cpu, &failing[0]);
+    let inner = super::enter_model_scope(&cpu, &failing[0], &g);
     assert!(inner.is_none(), "an active scope is reused");
     assert_eq!(super::ubatch_rows(&unset), MOE_SMALL_M_CHUNK_MAX_ROWS);
     // A backend with no tuning layer reports no `moe.int8_experts` switch, and the CPU has no
@@ -563,7 +568,7 @@ fn dense_ubatch_ladder_is_the_only_one() {
 /// The start-up VRAM wait stops at the FIRST reading whose placement decision improves, and
 /// returns THAT reading — not the stale first one and not the last read. Three reads, two
 /// sleeps: the bound is up to a second away and must not be waited out.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 fn a_settling_vram_read_stops_at_the_first_improving_reading() {
     let stale = xtx(XTX_FREE - (16 << 30));
@@ -592,7 +597,7 @@ fn a_settling_vram_read_stops_at_the_first_improving_reading() {
 /// With nothing improving, the wait ends at exactly the bound's read count and hands back the
 /// LAST reading: the run then pages (or refuses) on what the device actually has, exactly as it
 /// would without the wait.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 fn a_settling_vram_read_gives_up_at_the_bound_with_the_last_reading() {
     let mut reads_made = 0usize;
@@ -618,7 +623,7 @@ fn a_settling_vram_read_gives_up_at_the_bound_with_the_last_reading() {
 
 /// A reading that already decides the placement costs exactly one read and no sleep — the
 /// reason arming the wait only on a short reading is acceptable.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 fn a_healthy_vram_reading_costs_one_read_and_no_sleep() {
     let mut reads = 0usize;
@@ -923,35 +928,163 @@ fn a_device_without_the_score_tile_is_not_charged_for_it() {
     );
 }
 
-/// A head-128 no-window model is charged the part of a short turn's split-K partials (63 rows
-/// over the adaptive grid's 33 chunks) beyond its `nonfa_pv` room below the 256-row rung; at 256
-/// rows and up the price does not change, and at 40960 keys the 128-row price stays no larger than
-/// the 256-row one.
+/// A head-128 no-window model is charged the part of a short turn's split-K partials beyond its
+/// `nonfa_pv` room whenever the bound exceeds `nonfa_pv`; at 512 rows and up at 4096 keys the
+/// price does not change, and at 40960 keys the 128-row price stays no larger than the 256-row one.
 #[test]
-fn a_head128_model_without_a_window_prices_short_turn_split_below_256_rows() {
+fn a_head128_model_without_a_window_prices_short_turn_split_shortfall() {
     let cfg = qwen3_14b();
     let ctx = 4096usize;
-    let rows = 128u64;
     let split = 63u64 * 40 * 33 * (128 + 2) * 4;
-    let pv_extra = rows * 40 * (32 * 128 + 64);
-    let shortfall = split - pv_extra;
     for arena in [false, true] {
+        for rows in [128u64, 256] {
+            let pv_extra = rows * 40 * (32 * 128 + 64);
+            let shortfall = split - pv_extra;
+            assert_eq!(
+                reserve_pricing_tile(&cfg, ctx, rows as usize, false, arena)
+                    - reserve_pricing_tile(&cfg, ctx, rows as usize, true, arena),
+                shortfall,
+                "arena {arena}: short turn at {rows} rows"
+            );
+        }
         assert_eq!(
-            reserve_pricing_tile(&cfg, ctx, 128, false, arena)
-                - reserve_pricing_tile(&cfg, ctx, 128, true, arena),
-            shortfall,
-            "arena {arena}: short turn below 256 rows"
-        );
-        assert_eq!(
-            reserve_pricing_tile(&cfg, ctx, 256, false, arena),
-            reserve_pricing_tile(&cfg, ctx, 256, true, arena),
-            "arena {arena}: 256-row rung must be unchanged"
+            reserve_pricing_tile(&cfg, ctx, 512, false, arena),
+            reserve_pricing_tile(&cfg, ctx, 512, true, arena),
+            "arena {arena}: 512-row rung must be unchanged at 4096 keys"
         );
         assert!(
             reserve_pricing_tile(&cfg, 40_960, 128, false, arena)
                 <= reserve_pricing_tile(&cfg, 40_960, 256, false, arena),
             "arena {arena}: the 128-row price must not exceed the 256-row price at 40960 keys"
         );
+    }
+}
+
+/// A head-128 no-window shape with one KV head (8 and 16 Q heads, 32768 keys, 23-row turn below
+/// `attn_nc_fa.min_head_rows = 24`) covers the 12.25 MB / 24.49 MB rows-batched split-K partials
+/// (`23 * n_head * 128 * 130 * 4` bytes) across turn and placement chunk heights.
+#[test]
+fn a_head128_no_window_one_kv_head_covers_rows_batched_partials() {
+    let ctx = 32_768usize;
+    let turn = 23usize;
+    let batched_chunks = 128u64; // 32768 / 256
+    for (n_head, expected_partials) in [(8usize, 12_247_040u64), (16usize, 24_494_080u64)] {
+        assert_eq!(
+            expected_partials,
+            turn as u64 * n_head as u64 * batched_chunks * (128 + 2) * 4
+        );
+        let cfg = Config {
+            n_layer: 1,
+            n_head,
+            n_kv: 1,
+            head_dim: 128,
+            vocab: 151_936,
+            ..Default::default()
+        };
+        assert_eq!(
+            super::head128_split_bound(&cfg, ctx, turn),
+            expected_partials
+        );
+        assert_eq!(
+            super::head128_split_bound(&cfg, ctx, 128),
+            expected_partials
+        );
+        for arena in [false, true] {
+            for ub in [turn, 128, 256, 512, 1024] {
+                let reserve = reserve_pricing_tile(&cfg, ctx, ub, false, arena);
+                assert!(
+                    reserve >= expected_partials,
+                    "n_head={n_head} arena={arena} ub={ub}: reserve {reserve} < partials {expected_partials}"
+                );
+            }
+        }
+    }
+}
+
+/// A head-128 no-window shape with two KV heads (16 Q heads, 131072 keys, 11-row turn below
+/// `attn_nc_fa.min_head_rows = 24`) covers the 46.86 MB rows-batched split-K partials
+/// (`11 * 16 * 512 * 130 * 4` bytes) and never falls as `ubatch` grows.
+#[test]
+fn a_head128_no_window_two_kv_heads_covers_rows_batched_partials_at_depth() {
+    let ctx = 131_072usize;
+    let turn = 11usize;
+    let batched_chunks = 512u64; // 131072 / 256
+    let expected_partials = turn as u64 * 16 * batched_chunks * (128 + 2) * 4;
+    assert_eq!(expected_partials, 46_858_240);
+    let cfg = Config {
+        n_layer: 1,
+        n_head: 16,
+        n_kv: 2,
+        head_dim: 128,
+        vocab: 151_936,
+        ..Default::default()
+    };
+    assert_eq!(
+        super::head128_split_bound(&cfg, ctx, turn),
+        expected_partials
+    );
+    assert_eq!(
+        super::head128_split_bound(&cfg, ctx, 128),
+        expected_partials
+    );
+    for arena in [false, true] {
+        let mut prev = 0u64;
+        for ub in [turn, 128, 256, 512, 1024] {
+            let reserve = reserve_pricing_tile(&cfg, ctx, ub, false, arena);
+            assert!(
+                reserve >= expected_partials,
+                "arena={arena} ub={ub}: reserve {reserve} < partials {expected_partials}"
+            );
+            assert!(
+                reserve >= prev,
+                "arena={arena} ub={ub}: reserve {reserve} fell below previous {prev}"
+            );
+            prev = reserve;
+        }
+    }
+}
+
+/// A head-128 no-window model with a quantized KV cache prices `kvdeq_k`/`kvdeq_v` (33.55 MB for
+/// 16 heads, 2 KV heads at 32768 keys) independently of whether `Backend::attn_score_tile` is on.
+#[test]
+fn a_head128_no_window_prices_kvdeq_independently_of_score_tile() {
+    let cfg = Config {
+        n_layer: 2,
+        n_head: 16,
+        n_kv: 2,
+        head_dim: 128,
+        vocab: 151_936,
+        ..Default::default()
+    };
+    let ctx = 32_768usize;
+    let expected_kvdeq = (ctx * cfg.n_kv * cfg.head_dim * 2 * 2) as u64;
+    assert_eq!(expected_kvdeq, 33_554_432);
+    for score_tile in [false, true] {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(
+            PlacementPins::default().with_score_tile(score_tile),
+        ));
+        for arena in [false, true] {
+            for ub in [128usize, 1024] {
+                let f16_res = super::dense_act_reserve_for_kv(
+                    &cfg,
+                    ctx,
+                    ub,
+                    arena,
+                    false,
+                    DType::F16,
+                    DType::F16,
+                );
+                for dt in [DType::Q8_0, DType::Q4_0, DType::Bf16, DType::Turbo3] {
+                    let quant_res =
+                        super::dense_act_reserve_for_kv(&cfg, ctx, ub, arena, false, dt, dt);
+                    assert_eq!(
+                        quant_res - f16_res,
+                        expected_kvdeq,
+                        "score_tile={score_tile} arena={arena} ub={ub} dt={dt:?}: kvdeq delta mismatch"
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -1332,4 +1465,111 @@ fn act_reserve_prices_swa_ring_and_shared_kv_for_kvdeq() {
         super::dense_act_reserve_for_kv(&mla, ctx, ubatch, true, false, DType::Q8_0, DType::Q8_0),
         super::dense_act_reserve_for(&mla, ctx, ubatch, true)
     );
+}
+
+/// Causal non-SWA `head_dim == 256` models skip the `nonfa_s` score tile when the backend runs
+/// `attn_flash.hd256`, and under `act_arena = true` MoE routing and DeltaNet split-scan scratch
+/// are priced once inside their layer phase instead of stacked across layers; SWA, indexer,
+/// canvas, and non-causal shapes keep the score tile even when `flash_hd256` is active.
+#[test]
+fn hd256_flash_no_window_skips_score_tile_and_act_arena_keeps_one_layer_of_op_scratch() {
+    const MIB: u64 = 1 << 20;
+    let qwen36 = Config {
+        n_layer: 40,
+        n_head: 16,
+        n_kv: 2,
+        n_kv_swa: 2,
+        head_dim: 256,
+        head_dim_swa: 256,
+        n_embd: 2048,
+        n_ff: 6144,
+        vocab: 248_320,
+        qwen35: true,
+        full_attn_interval: 4,
+        ssm_d_conv: 4,
+        ssm_d_inner: 4096,
+        ssm_d_state: 128,
+        ssm_n_group: 16,
+        ssm_dt_rank: 32,
+        moe: Some(test_moe(256, 8, 512)),
+        ..Default::default()
+    };
+    let reserve_with = |cfg: &Config, ctx: usize, ub: usize, flash_hd256: bool| {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(
+            PlacementPins::default()
+                .with_act_arena(true)
+                .with_flash_hd256(flash_hd256),
+        ));
+        super::dense_act_reserve_for(cfg, ctx, ub, true)
+    };
+
+    let without_flash = reserve_with(&qwen36, 33_536, 1024, false);
+    let with_flash = reserve_with(&qwen36, 33_536, 1024, true);
+    assert!(
+        without_flash > 2000 * MIB,
+        "without flash_hd256 the 32k score tile dominates: {without_flash}"
+    );
+    assert!(
+        with_flash < 260 * MIB,
+        "with flash_hd256 and 1-layer arena op scratch, Qwen3.6 reserve must stay under 260 MiB: \
+         got {with_flash}"
+    );
+    // At 1024 rows `attn_pv_extra` (135.3 MB) exceeds `split_shortfall` through 270k context, so
+    // the reserve does not grow with depth across 4k..33k.
+    assert_eq!(
+        reserve_with(&qwen36, 33_536, 1024, true),
+        reserve_with(&qwen36, 4096, 1024, true)
+    );
+    // Below 64 rows at deep context, `fold_bound` covers 32 splits x 64 padded rows of
+    // `(flash_po, flash_pm, flash_pl)` (`head_dim + 2` floats per head), surpassing both
+    // `hd256_split_bound` and `attn_pv_extra`.
+    let fold_with_pm_pl = 32u64 * 64 * qwen36.n_head as u64 * (qwen36.head_dim as u64 + 2) * 4;
+    let pv_64 = 64u64 * (32 * qwen36.n_head as u64 * qwen36.head_dim as u64 + 64 * 16);
+    assert_eq!(
+        reserve_with(&qwen36, 8192, 32, true) - reserve_with(&qwen36, 64, 32, true),
+        fold_with_pm_pl - pv_64
+    );
+    // At 128 rows and 33k context, `hd256_split_bound`'s sub-deep floor (63 rows x 33 chunks)
+    // beats `fold_bound`, adding its exact shortfall above `attn_pv_extra`.
+    let split_128 = 63u64 * 33 * qwen36.n_head as u64 * (qwen36.head_dim as u64 + 2) * 4;
+    let pv_128 = 128u64 * (32 * qwen36.n_head as u64 * qwen36.head_dim as u64 + 64 * 16);
+    assert_eq!(
+        reserve_with(&qwen36, 33_536, 128, true) - reserve_with(&qwen36, 128, 128, true),
+        split_128 - pv_128
+    );
+    // Past 262,144 keys (`ATTN_MROWS_CHUNK * ATTN_MAX_CHUNKS`), `hd256_split_bound` uses
+    // `attn_flash.min_head_rows = 64` (up to 31 rows when `n_kv = 2`) with no batched cap,
+    // beating both `head128_split_bound` and 1024-row `attn_pv_extra`.
+    let deep_split_512k = 31u64 * 512 * qwen36.n_head as u64 * (qwen36.head_dim as u64 + 2) * 4;
+    let pv_1024 = 1024u64 * (32 * qwen36.n_head as u64 * qwen36.head_dim as u64 + 64 * 16);
+    assert_eq!(
+        reserve_with(&qwen36, 524_288, 1024, true) - with_flash,
+        deep_split_512k - pv_1024
+    );
+
+    // SWA, indexer, canvas, and non-causal models still price the score tile under `flash_hd256`.
+    let swa = gemma3_12b();
+    assert_eq!(
+        reserve_with(&swa, 32_768, 1024, true),
+        reserve_with(&swa, 32_768, 1024, false)
+    );
+    for blocked in [
+        Config {
+            indexer_top_k: 2048,
+            ..qwen36.clone()
+        },
+        Config {
+            canvas_length: 256,
+            ..qwen36.clone()
+        },
+        Config {
+            non_causal: true,
+            ..qwen36.clone()
+        },
+    ] {
+        assert_eq!(
+            reserve_with(&blocked, 33_536, 1024, true),
+            reserve_with(&blocked, 33_536, 1024, false)
+        );
+    }
 }

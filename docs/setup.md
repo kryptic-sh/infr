@@ -176,6 +176,16 @@ several hundred `glslc` runs, spread across all cores. Later builds recompile
 shaders only when something under `crates/infr-vulkan/shaders/` changes. On
 macOS, `infr-vulkan` is compiled out and no shaders are compiled at build time.
 
+To build a pure CPU-only `infr` binary without Vulkan, `glslc`, or Metal on any
+OS, pass `--no-default-features`:
+
+```bash
+cargo build --release -p infr-cli --no-default-features
+```
+
+See [feature-gates.md](feature-gates.md) for all workspace Cargo features and
+CPU-only command behaviour.
+
 Models are cached where `huggingface_hub` and llama.cpp put them:
 `~/.cache/huggingface/hub` (on Windows `%USERPROFILE%\.cache\huggingface\hub`),
 unless `HF_HUB_CACHE`, `HF_HOME` or `XDG_CACHE_HOME` says otherwise. It is not
@@ -231,6 +241,128 @@ checks this with a known-answer dispatch when it opens a device and, where the
 driver truncates, declares round-to-nearest-even on every kernel that uses f16
 (`infr_vulkan::spirv`); the log says so. The same driver reports 32 KB of
 compute shared memory where Mesa RADV reports 64 KB on the same hardware.
+
+## Diagnostics and multi-GPU P2P (`infr doctor`)
+
+Run `infr doctor` to inspect host, backend, GPU, and multi-GPU PCIe P2P health
+in one command, or `infr doctor --json` for a machine-readable report to attach
+to support issues:
+
+```bash
+infr doctor
+infr doctor --json
+```
+
+`infr doctor` reports:
+
+- **Build & Host:** `infr` version, git revision, OS/arch, compiled backends
+  (`cpu`, `vulkan`, `metal`), CPU SIMD tier, core counts, and total/available
+  host RAM.
+- **GPUs:** enumerated Vulkan devices (index, vendor/driver, discrete vs
+  integrated, VRAM total/free and whether `VK_EXT_memory_budget` is live,
+  subgroup range, `f16`/`i8_dot`/`coopmat`/`bda`/`external_memory_fd`/
+  `dma_buf`/`external_semaphore_fd`), Metal device info on macOS, or a clear
+  note on CPU-only builds (`--no-default-features`).
+- **Multi-GPU P2P Matrix:** when two or more Vulkan GPUs are present, every
+  ordered `(src, dst)` pair runs a live 64 KiB `dma-buf` export/import probe
+  (`p2p_export_and_import_pair`) and reports one of three tiers:
+  - `direct P2P` — direct VRAM-to-VRAM `dma-buf` (`DEVICE_LOCAL`);
+  - `shared sysmem dma-buf` — shared host-visible, non-`DEVICE_LOCAL` system
+    memory `dma-buf` (both GPUs DMA to/from the same system-RAM pages with no
+    CPU copy) when direct VRAM `dma-buf` import is rejected;
+  - `host-bounce (<exact error>)` — full CPU staging fallback when both
+    `dma-buf` tiers are rejected.
+- **Linux PCIe / IOMMU / ReBAR Hints:** read-only inspection of
+  `/proc/sys/kernel/osrelease`, `/proc/cmdline` (`iommu=pt`, `intel_iommu=`,
+  `amd_iommu=`), and `/sys/class/drm/card*/device/{driver,iommu_group,resource}`
+  (kernel driver `xe`/`i915`/`amdgpu`/`nvidia`, IOMMU group count, and whether
+  any memory BAR is ≥ 1 GiB as a Resizable BAR indicator).
+
+### Linux PCIe P2P checklist
+
+When `infr doctor` reports `shared sysmem dma-buf` or `host-bounce` on Linux,
+check:
+
+1. **Driver support:** Mesa RADV (`amdgpu`) supports cross-device VRAM `dma-buf`
+   import on cards that can reach each other over PCIe. Mesa ANV on Linux `xe`
+   currently rejects cross-device VRAM `dma-buf` import with
+   `ERROR_INVALID_EXTERNAL_HANDLE`
+   ([`anv-dmabuf-p2p-import-rejected`](backlog/anv-dmabuf-p2p-import-rejected.md));
+   `infr` first attempts the zero-CPU-copy shared system-memory `dma-buf` tier
+   and falls back to CPU host-bounce if that is also rejected.
+2. **Resizable BAR (ReBAR):** enable Resizable BAR and Above 4G Decoding in BIOS
+   so GPU VRAM BARs are ≥ 1 GiB (`rebar=yes` in `infr doctor`).
+3. **PCIe topology:** GPUs should share a PCIe switch or report
+   `pci_p2pdma_distance >= 0`; direct CPU root-port routing often prevents P2P
+   DMA.
+4. **IOMMU / ACS:** test `iommu=pt` on the kernel command line and verify PCIe
+   ACS is not forcing peer traffic up through the root complex.
+
+### Choosing a multi-GPU mode without direct P2P
+
+When direct VRAM P2P falls back to `shared sysmem dma-buf` (which avoids CPU
+copies, though transfers still cross system RAM over PCIe) or `host-bounce`,
+pick the multi-GPU layout that minimizes cross-GPU transfers:
+
+- **Models that fit on one GPU:** use `infr multi model@Vulkan0 model@Vulkan1`
+  to serve load-balanced independent replicas — zero inter-GPU traffic and
+  roughly 2× aggregate throughput for concurrent requests.
+- **Models larger than one GPU:** prefer `pipeline` (one handoff per stage
+  boundary) or `expert_parallel` (for MoE models) over `tensor_parallel` (which
+  performs two all-reduces per layer).
+
+## dGPU + iGPU MoE offload (asymmetric expert parallel)
+
+On a system pairing a discrete GPU (`Vulkan0`) with a unified-memory integrated
+GPU (`Vulkan1`), asymmetric expert parallelism keeps hot inference on the dGPU
+and runs only overflow MoE experts on the iGPU instead of paging expert weights
+over PCIe every layer:
+
+```toml
+# infr.toml (or INFR_EXPERT_PARALLEL=Vulkan0,Vulkan1 INFR_MULTI_EP_SPLIT=auto)
+[multi]
+expert_parallel = [0, 1]
+expert_parallel_split = "auto"
+```
+
+Or from the command line:
+
+```bash
+infr run model.gguf "hello" \
+  --set multi.expert_parallel=0,1 \
+  --set multi.expert_parallel_split=auto
+```
+
+With `expert_parallel_split = "auto"`, a discrete rank 0 and an integrated rank
+1 automatically enter **primary-offload mode** when any expert spills to the
+iGPU:
+
+- **Rank 0 (dGPU)** holds the KV cache and executes embeddings, attention,
+  norms, dense layers, router GEMV/top-k, and the LM head, plus as many routed
+  experts as fit in its remaining free VRAM.
+- **Rank 1+ (iGPU)** allocates **zero KV cache**, skips all dense/attention/LM
+  head work, and executes only its overflow MoE expert band in place against UMA
+  system RAM. Ranks exchange only the small `[m, hidden]` activation tensors per
+  MoE layer.
+
+When the discrete ranks' headroom covers every expert, `"auto"` splits all
+experts across the discrete ranks alone and gives each integrated rank 0
+experts, dropping it from the EP world entirely (`infr` logs the `Vulkan<idx>`
+it dropped). The expert all-reduce then stays among the discrete ranks, so a
+slow cross-driver iGPU joins only when experts overflow onto it.
+
+**Hardware trade-off (`<= 4` CU caveat):** iGPU MoE offload is most effective on
+12–40 CU APUs (such as Ryzen AI Strix Point 12–16 CU or Strix Halo 40 CU, or
+Radeon 780M/890M) paired with a dGPU. On desktop CPUs with a 2-CU display iGPU
+(e.g., Ryzen 9 9950X3D's Raphael iGPU), CPU AVX-512/VNNI paged offload may
+outperform the 2-CU iGPU on DDR5; `infr` logs a startup warning whenever a
+primary-offload rank reports `1..=4` compute units while still honoring your
+explicit configuration.
+
+Before relying on multi-GPU offload, run `infr doctor` to verify the
+`Vulkan0 -> Vulkan1` and `Vulkan1 -> Vulkan0` rows in the **Multi-GPU P2P
+Matrix** (`direct P2P` is fastest, followed by `shared sysmem dma-buf`;
+`host-bounce` stages through the CPU).
 
 ## Tests
 

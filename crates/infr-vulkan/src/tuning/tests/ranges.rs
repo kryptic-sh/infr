@@ -239,3 +239,65 @@ fn attn_mrows_subgroup_16_falls_back_where_it_cannot_be_pinned() {
         "wave64: {src}"
     );
 }
+
+/// `attn_decode.g4_rowsplit` requires 4 pinned 32-lane subgroups in 128 invocations, so a device
+/// that cannot pin 32 (range excluding 32, no subgroup range, or the wave64 path which pins 64
+/// for every pipeline) resolves `g4_rowsplit = true` back to `false` with the reason.
+#[test]
+fn attn_decode_g4_rowsplit_falls_back_where_32_cannot_be_pinned() {
+    let ask = |facts: &DeviceFacts| {
+        resolve_with(
+            facts,
+            &env_cfg(&[("INFR_TUNE", "attn_decode.g4_rowsplit=true")]),
+            &[],
+            None,
+        )
+        .unwrap()
+    };
+    for (id, want) in [
+        ("intel-arc-a750-anv", true),
+        ("intel-arc-a770-anv", true),
+        ("intel-rplu-igpu-anv", true),
+        ("rx7900xtx-radv", true),
+        ("rx9060xt-radv", true),
+        ("raphael-igpu-radv", true),
+        ("mx550-nvidia", true),
+        ("nvidia-rtx2080ti", true),
+        ("unknown", true),
+        ("rx580-gcn-radv", false),
+    ] {
+        let r = ask(&fixture(id));
+        assert_eq!(r.tuning.attn_decode_g4_rowsplit, want, "{id}");
+        let (v, src) = value_of(&r, "attn_decode.g4_rowsplit");
+        assert_eq!(v, want.to_string(), "{id}");
+        assert_eq!(src.contains("cannot pin 32"), !want, "{id}: {src}");
+    }
+    let mut no_range = fixture("intel-arc-a770-anv");
+    no_range.subgroup_min = 0;
+    no_range.subgroup_max = 0;
+    let r = ask(&no_range);
+    assert!(!r.tuning.attn_decode_g4_rowsplit, "no subgroup range");
+    let (v, src) = value_of(&r, "attn_decode.g4_rowsplit");
+    assert_eq!(v, "false");
+    assert!(src.contains("[0, 0] cannot pin 32"), "no range: {src}");
+
+    let mut narrow = fixture("intel-arc-a770-anv");
+    narrow.subgroup_min = 8;
+    narrow.subgroup_max = 16;
+    let r = ask(&narrow);
+    assert!(!r.tuning.attn_decode_g4_rowsplit, "max subgroup 16");
+    let (v, src) = value_of(&r, "attn_decode.g4_rowsplit");
+    assert_eq!(v, "false");
+    assert!(src.contains("[8, 16] cannot pin 32"), "narrow: {src}");
+
+    let mut wave64 = fixture("intel-arc-a770-anv");
+    wave64.wave64 = true;
+    let r = ask(&wave64);
+    assert!(!r.tuning.attn_decode_g4_rowsplit, "wave64");
+    let (v, src) = value_of(&r, "attn_decode.g4_rowsplit");
+    assert_eq!(v, "false");
+    assert!(
+        src.contains("native wave64") && src.contains("cannot pin 32"),
+        "wave64: {src}"
+    );
+}

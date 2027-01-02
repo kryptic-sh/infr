@@ -44,10 +44,16 @@ each flag to its config key and `INFR_*` variable. `--set <config.path>=V`
   `--ctx` is a share of that fit, divided the same way, and a token count is per
   slot. Routes and request fields are in [`docs/server.md`](../server.md).
 - `infr bench <model> -p 512 -n 0` (prefill) or `-p 0 -n 128` (decode), with
-  `-d <depth>`, `-r <reps>`, `--ctx`, `--pg P,G`, `--json`. The default workload
-  is random ids, as `llama-bench` feeds, so figures compare; `--workload text`
-  is the opt-in real-text mode. A short run can measure clock ramping, so use
-  pp2048 and more reps ([`docs/perf/benchmarking.md`](../perf/benchmarking.md)).
+  `-d <depth>`, `-r <reps>`, `--ctx`, `--pg P,G`, `--json`, `--mtp`. The default
+  workload is random ids, as `llama-bench` feeds, so figures compare;
+  `--workload text` is the opt-in real-text mode. A short run can measure clock
+  ramping, so use pp2048 and more reps
+  ([`docs/perf/benchmarking.md`](../perf/benchmarking.md)). Plain `infr bench`
+  matches `llama-bench` and never loads an MTP head; `--mtp` adds the MTP
+  self-speculative decode arm (`mtp<n>` line, `mtp_ts` and friends in `--json`)
+  beside the baseline, and needs a dense qwen35 model whose MTP head infr can
+  load, `-n > 0`, no `--pg`, and one Vulkan or Metal device
+  ([`docs/models/mtp.md`](../models/mtp.md)).
 - `infr compare <model> --ctx 16384,32768 --gen 256 --turn 2048,256`: infr
   against llama.cpp at depth (these are the defaults; `--ctx` is the depth list,
   16384 prints as `16k`). `--sweep <models...>` prints the gap matrix over
@@ -80,12 +86,14 @@ each flag to its config key and `INFR_*` variable. `--set <config.path>=V`
   is one shape per flag; repeat it for several (`--turn 8192,512` adds the large
   turn). Record both tools' `t/s`.
 - Per-op profiler: `INFR_PROF_OPS=1` prints per-kernel device time at exit
-  (`INFR_PROF_OP_SHAPES=1` itemizes by shape). Decode replays an untimed
-  recording, so add `INFR_SEAM_REPLAY=0` for decode op times.
-  `INFR_PROF_STAGES=1` prints host-side stage timing; `INFR_PROF_VRAM=1` logs
-  VRAM checkpoints, each costing a budget query and a mutex, with the live
-  `VkDeviceMemory` count (P2P and UMA-probe imports included) on every
-  checkpoint line and a
+  (`INFR_PROF_OP_SHAPES=1` itemizes by shape); every submit folds into one
+  `[prof:<backend>]` table printed once at exit, so an expert-parallel run (many
+  submits per forward) still prints one table, though each submit's timestamp
+  readback is still paid. Decode replays an untimed recording, so add
+  `INFR_SEAM_REPLAY=0` for decode op times. `INFR_PROF_STAGES=1` prints
+  host-side stage timing; `INFR_PROF_VRAM=1` logs VRAM checkpoints, each costing
+  a budget query and a mutex, with the live `VkDeviceMemory` count (P2P and
+  UMA-probe imports included) on every checkpoint line and a
   `vram forward N on <dev>: live memory objects BEFORE -> AFTER, opened K, empty kept X MiB`
   line per forward, taken around the backend's `execute` call only (each count
   takes the pool lock to sum its block counters): K is the blocks the pool made

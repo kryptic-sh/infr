@@ -112,8 +112,7 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
             // weights take (`-DFRESH_ACC`, suffix `_fa`, picked by `gemm.coopmat_fresh_acc`
             // through `native_gemm_fresh_acc_name` / the f16 projection `_fa` getters): each BK
             // k-tile accumulates from zero and is added into the running accumulators in f32. The
-            // default builds stay byte-identical. `_cm8` and `_bf16cm` (resident-only, opt-in
-            // tiles) get none.
+            // default builds stay byte-identical. `_cm8` and `_bf16cm` (opt-in tiles) get none.
             const FRESH_ACC_FORMATS: &[&str] = &[
                 "-DFMT_F16",
                 "-DFMT_BF16",
@@ -128,7 +127,8 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
                 "-DFMT_TQ1_0",
             ];
             let fresh_acc = match src_stem {
-                "native_gemm_f16" | "native_gemm_warp_f16" => !f.iter().any(|d| d == "-DUSE_CM2"),
+                "native_gemm_f16" => !f.iter().any(|d| d == "-DUSE_CM2"),
+                "native_gemm_warp_f16" => !f.iter().any(|d| d == "-DUSE_CM2" || d == "-DCM8"),
                 "native_gemm_warp" => {
                     f.iter().any(|d| FRESH_ACC_FORMATS.contains(&d.as_str()))
                         && !f.iter().any(|d| d == "-DBF16CM" || d == "-DCM_M=8")
@@ -140,17 +140,54 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
                 fa.push("-DFRESH_ACC".to_string());
                 out.push((family, (base.0.clone(), format!("{}_fa", base.1), fa)));
             }
+            // Softcap-epilogue twin (`-DSOFTCAP`, suffix `_softcap`) of the plain BM=64 A_GLOBAL
+            // n128 warp tile (and its `_fa` twin; the `_srow` block below clones these too): the
+            // fused `Linear(dst) → Softcap(dst)` epilogue (`native_gemm_warp_*_n128_ag_softcap`),
+            // which is the LM-head prefill route of the final-logit-softcap models. The BM=16/32
+            // row tiles, `_direct`, split-K and the other tile families keep the split op; the
+            // opt-in ternary formats (Q2_0/PQ2_0) keep it too (their coopmat cases stay plain).
+            if src_stem == "native_gemm_warp" {
+                let twins: Vec<_> = out
+                    .iter()
+                    .filter_map(|(family, (src, dst, defines))| {
+                        let has = |flag: &str| defines.iter().any(|d| d == flag);
+                        if !has("-DNARROW_N")
+                            || !has("-DA_GLOBAL")
+                            || has("-DFMT_Q2_0")
+                            || has("-DSPLIT_K")
+                            || has("-DA_DIRECT")
+                            || has("-DUSE_RES")
+                            || has("-DSOFTCAP")
+                            || has("-DBM32")
+                            || has("-DBM16")
+                            || has("-DNARROW_N64")
+                            || has("-DCM_M=8")
+                            || has("-DBF16CM")
+                            || has("-DBATCHED_HEADS")
+                        {
+                            return None;
+                        }
+                        let mut sc = defines.clone();
+                        sc.push("-DSOFTCAP".to_string());
+                        Some((*family, (src.clone(), format!("{dst}_softcap"), sc)))
+                    })
+                    .collect();
+                out.extend(twins);
+            }
             // Row-scaled activation twin (`-DACT_SCALE`, suffix `_srow`) for the staged 64x64
             // `native_gemm` and float-weight `native_gemm_f16` / `native_gemm_warp_f16` builds
-            // (including `_fa` twins): scales activations by `2^-e` in the staging loop and
-            // multiplies scaled output rows by `srow[row]` in the epilogue.
+            // (including `_fa` twins, but not the opt-in `-DCM8` ones): scales activations by
+            // `2^-e` in the staging loop and multiplies scaled output rows by `srow[row]` in the
+            // epilogue.
             if matches!(
                 src_stem,
                 "native_gemm" | "native_gemm_f16" | "native_gemm_warp_f16"
             ) {
                 let srow_twins: Vec<_> = out
                     .iter()
-                    .filter(|(_, (_, _, defines))| !defines.iter().any(|d| d == "-DACT_SCALE"))
+                    .filter(|(_, (_, _, defines))| {
+                        !defines.iter().any(|d| d == "-DACT_SCALE" || d == "-DCM8")
+                    })
                     .map(|(family, (src, dst, defines))| {
                         let mut as_defines = defines.clone();
                         as_defines.push("-DACT_SCALE".to_string());
@@ -169,6 +206,7 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
                     .filter_map(|(family, (src, dst, defines))| {
                         if defines.iter().any(|d| {
                             d == "-DUSE_RES"
+                                || d == "-DSOFTCAP"
                                 || d == "-DSPLIT_K"
                                 || d == "-DBF16CM"
                                 || d == "-DBATCHED_HEADS"
@@ -226,7 +264,7 @@ fn with_twins(builds: &[(&'static str, shaders::Entry)]) -> Vec<(&'static str, B
                     .filter_map(|(family, (src, dst, defines))| {
                         if defines
                             .iter()
-                            .any(|d| d == "-DUSE_RES" || d == "-DFUSE_QUANT")
+                            .any(|d| d == "-DUSE_RES" || d == "-DFUSE_QUANT" || d == "-DROW_TILES")
                             || defines.iter().any(|d| d.contains("MMV_MROW_M4_ROWS"))
                         {
                             return None;
@@ -295,6 +333,9 @@ fn wants_streamed_twin(src_stem: &str, defines: &[String]) -> bool {
         // Token-embedding gather (Op::EmbedGather): reads the GGUF table via the shared NW()
         // chokepoint, same as native_gemv. Every format variant gets a twin.
         "embed_gather" => true,
+        // The transposed `sc_embT` build (`Backend::build_sc_embt`): reads the resident table
+        // through the same NW() chokepoint, so every format variant takes the STREAMED build.
+        "embed_transpose" => true,
         // The int8 dp4a GEMV family. Same additive reasoning as the dequant GEMVs above
         // (including -DUSE_RES: production dispatches fused-residual int8 GEMVs on resident
         // weights too — the recorder's `linear_add_mmv`/`linear_mmv_mrow`); these carry their own

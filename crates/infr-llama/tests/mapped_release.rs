@@ -12,7 +12,7 @@
 //! --run-ignored all --success-output immediate`. Self-skips on an integrated GPU, where
 //! nothing is released.
 
-#![cfg(not(target_os = "macos"))]
+#![cfg(vulkan_backend)]
 
 // Each shared with other test files, which use more of them than this one does.
 #[expect(dead_code, reason = "this program uses a part of the shared module")]

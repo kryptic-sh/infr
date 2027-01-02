@@ -13,7 +13,7 @@ summed test time. What would gain is less work:
   against 4.1 s for the one that needs no reference). An on-disk cache like the
   tolerance gate's would share it.
 - **`build_tok_env`:** each grammar test opens the GGUF, rebuilds the tokenizer
-  and serializes it again. One prepared `TokEnv` per tokenizer would do.
+  and builds the trie from it again. One prepared trie per tokenizer would do.
 - The DSV4 prefill tests open their synthetic models once per prompt length.
 
 None of these was tried.

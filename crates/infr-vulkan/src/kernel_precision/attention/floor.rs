@@ -86,6 +86,23 @@ pub(super) fn attn_order_of(stem: &str, case: &AttnCase, chunk: Option<usize>) -
             combine: Combine::None,
             norm: Norm::Div,
         },
+        // Each block sums in an accumulator of its own, then joins the rescaled output: one fma in
+        // the shader, a multiply and an add here. The row sum's parts are eight keys each; a 32-key
+        // block has four, and the other four add 0.
+        "attn_flash_cm8_hd128"
+        | "attn_flash_cm8_hd128_g2"
+        | "attn_flash_cm8_hd128_g4"
+        | "attn_flash_cm8_hd256"
+        | "attn_flash_cm8_hd256_g2"
+        | "attn_flash_cm8_hd256_g4" => AttnOrder {
+            qk: QkOrder::Coopmat,
+            tile: flash_cm8_tile(case.hd),
+            split: None,
+            rowsum: RowSum::Threads8x8,
+            pv: PvOrder::BlockSequential,
+            combine: Combine::None,
+            norm: Norm::Div,
+        },
         "attention" => AttnOrder {
             qk: QkOrder::Sequential,
             tile: 1,
@@ -97,7 +114,7 @@ pub(super) fn attn_order_of(stem: &str, case: &AttnCase, chunk: Option<usize>) -
         },
         // Latent attention's score and projection orders are its own ([`mla_floor`]); the
         // softmax is one batch of `MLA_SG_BATCH` keys at a time, or the row at once.
-        "mla_sg" => AttnOrder {
+        "mla_sg" | "mla_sg_ff" | "mla_sg_bias" | "mla_sg_ff_bias" => AttnOrder {
             qk: QkOrder::Sequential,
             tile: MLA_SG_BATCH,
             split: None,
@@ -121,11 +138,12 @@ pub(super) fn attn_order_of(stem: &str, case: &AttnCase, chunk: Option<usize>) -
 
 /// The f32 Q·K of `stem`'s shape, before the scale.
 pub(super) fn qk_f32(order: QkOrder, unit: CoopmatUnit, q: &[f32], k: &[f32]) -> f32 {
-    // RDNA4's accumulate is fitted on the GEMM tiles only (`coopmat_rdna4_dot`): an attention tile
-    // on it is floored as sequential, like an unmodelled unit.
+    // RDNA4's and Xe1's accumulates are fitted on GEMM tiles only (`coopmat_rdna4_dot`,
+    // `coopmat_xe1_dot`): an attention tile on them is floored as sequential, like an unmodelled
+    // unit.
     match (order, unit) {
         (QkOrder::Sequential, _)
-        | (QkOrder::Coopmat, CoopmatUnit::Unmodelled | CoopmatUnit::Rdna4) => {
+        | (QkOrder::Coopmat, CoopmatUnit::Unmodelled | CoopmatUnit::Rdna4 | CoopmatUnit::Xe1) => {
             q.iter().zip(k).fold(0.0f32, |acc, (a, b)| acc + a * b)
         }
         (QkOrder::Coopmat, CoopmatUnit::Rdna3) => coopmat_rdna3_dot(q, k, 1),
@@ -212,7 +230,7 @@ fn floor_row(
                                         coopmat_rdna3_step(a, [at(0), at(1)])
                                     })
                                 }
-                                CoopmatUnit::Unmodelled | CoopmatUnit::Rdna4 => {
+                                CoopmatUnit::Unmodelled | CoopmatUnit::Rdna4 | CoopmatUnit::Xe1 => {
                                     (0..pr.len()).fold(start, |a, i| a + term(i))
                                 }
                             }
@@ -357,16 +375,31 @@ pub(super) fn mla_floor(
     let key_len = MLA_LORA + MLA_ROPE;
     let qd = MLA_NOPE + MLA_ROPE;
     let scale = mla_scale() as f32;
-    let sg = case.stem == "mla_sg";
+    let sg = matches!(case.kind, Kind::Mla { sg: true, .. });
+    let freqs = infr_core::math::rope_freqs(10_000.0, MLA_ROPE);
     let mut out = Vec::with_capacity(rows.len() * case.nh * MLA_VHD);
     for &row in rows {
+        let abs_pos = (case.pos() + row) as f32;
         let n = case.pos() + row + 1;
         for h in 0..case.nh {
-            let qn = &inp.q[(row * case.nh + h) * qd..][..MLA_NOPE];
+            let qhead = &inp.q[(row * case.nh + h) * qd..][..qd];
+            let qn = &qhead[..MLA_NOPE];
+            let q_pe = &qhead[MLA_NOPE..];
             let mut sq = vec![0.0f32; key_len];
             for (lat, x) in sq.iter_mut().take(MLA_LORA).enumerate() {
                 let w = &inp.wk[(h * MLA_LORA + lat) * MLA_NOPE..][..MLA_NOPE];
                 *x = w.iter().zip(qn).fold(0.0f32, |a, (&w, &q)| a + w * q);
+            }
+            for p in 0..MLA_ROPE / 2 {
+                let (s, c) = infr_core::math::rope_sin_cos(
+                    abs_pos,
+                    freqs[p],
+                    inp.freq_factors.as_deref().map(|f| f[p]),
+                );
+                let (i0, i1) = (2 * p, 2 * p + 1);
+                let (a, b) = (q_pe[i0], q_pe[i1]);
+                sq[MLA_LORA + i0] = a * c - b * s;
+                sq[MLA_LORA + i1] = a * s + b * c;
             }
             let lane_part = |k: &[f32], tid: usize| {
                 (tid..key_len / 2).step_by(128).fold(0.0f32, |a, dp| {
@@ -384,7 +417,11 @@ pub(super) fn mla_floor(
                     } else {
                         halving_tree((0..128).map(|t| lane_part(k, t)).collect())
                     };
-                    dot * scale
+                    let mut sc = dot * scale;
+                    if let Some(kb) = &inp.key_bias {
+                        sc += kb[row * case.kv + j];
+                    }
+                    sc
                 })
                 .collect();
             let vals: Vec<&[f32]> = (0..n)

@@ -144,38 +144,58 @@ pub struct GraphShape {
     /// (Vulkan and Metal), which the CPU computes on the host unless told otherwise
     /// ([`infr_cpu::CpuBackend::with_canvas_in_graph`]).
     pub canvas_in_graph: bool,
+    /// Whether the graph-shape knob `kernels.exp_sparse_sc` was on: the in-graph
+    /// self-conditioning then holds `Op::ExpSparseSoft` instead of the dense softmax +
+    /// `sc_embT` GEMM, so an emulated reference has to build that graph too.
+    pub sparse_sc: bool,
+    /// Whether the run's backend fused the dense in-graph self-conditioning softmax into its
+    /// `sc_embT` GEMM (`Backend::sc_softmax_linear`): the graph then holds one `Op::SoftmaxLinear`
+    /// in place of `Op::Softmax` + `Op::Linear`, so an emulated reference has to build that graph.
+    pub sc_softmax_linear: bool,
+    /// Whether the run's backend builds DiffusionGemma's `sc_embT` from the resident `token_embd`
+    /// table on the device (`Backend::embed_transpose`): the canvas denoise graph then gathers the
+    /// canvas rows in the graph (`Op::EmbedGather`) and the host f32 table is never
+    /// materialized, so an emulated reference has to build that canvas graph too.
+    pub embed_transpose: bool,
     /// The prefill chunk height; `None` leaves the backend's own.
     pub ubatch: Option<usize>,
 }
 
 impl GraphShape {
-    /// The shape of the graphs a run on `be` under `ec` builds.
-    pub(crate) fn of(be: &dyn Backend, ec: &EngineConfig) -> Self {
+    /// The shape of the graphs a run on `be` over the model `cfg` under `ec` builds.
+    pub(crate) fn of(be: &dyn Backend, g: &Gguf, cfg: &Config, ec: &EngineConfig) -> Self {
         let caps = be.capabilities();
+        let token_embd = g
+            .tensors()
+            .iter()
+            .find(|t| t.name == "token_embd.weight")
+            .map(|t| t.dtype);
         Self {
             combined_gu: caps.combined_gu,
             gated_rmsnorm: caps.gated_rmsnorm && ec.kernels.gated_rmsnorm,
             canvas_in_graph: runner::canvas_in_graph(be),
+            sparse_sc: ec.kernels.exp_sparse_sc,
+            sc_softmax_linear: be.sc_softmax_linear(cfg.canvas_length, cfg.vocab, cfg.n_embd),
+            embed_transpose: token_embd
+                .is_some_and(|dt| be.embed_transpose(dt, cfg.n_embd, cfg.vocab)),
             ubatch: Some(ubatch_rows(ec)),
         }
     }
 
     /// An emulated reference of a run of this shape, and the configuration to run it under (`ec`
-    /// at the run's prefill chunk height).
+    /// at the run's prefill chunk height, with the graph-shape knobs pinned to this shape).
     pub(crate) fn emulated_reference(
         self,
         ec: &std::sync::Arc<EngineConfig>,
         emulation: std::sync::Arc<infr_cpu::emulation::Emulation>,
     ) -> (std::sync::Arc<EngineConfig>, CpuBackend) {
-        let ec = match self.ubatch {
-            Some(rows) => {
-                let mut pinned = (**ec).clone();
-                pinned.device.ubatch = Some(rows);
-                pinned.device.ubatch_specified = true;
-                std::sync::Arc::new(pinned)
-            }
-            None => ec.clone(),
-        };
+        let mut pinned = (**ec).clone();
+        if let Some(rows) = self.ubatch {
+            pinned.device.ubatch = Some(rows);
+            pinned.device.ubatch_specified = true;
+        }
+        pinned.kernels.exp_sparse_sc = self.sparse_sc;
+        let ec = std::sync::Arc::new(pinned);
         let be = CpuBackend::reference_emulating(
             ec.clone(),
             emulation,
@@ -183,6 +203,8 @@ impl GraphShape {
             self.gated_rmsnorm,
         )
         .with_canvas_in_graph(self.canvas_in_graph);
+        let be = be.with_sc_softmax_linear(self.sc_softmax_linear);
+        let be = be.with_embed_transpose(self.embed_transpose);
         (ec, be)
     }
 }
@@ -219,6 +241,51 @@ impl GraphShape {
 pub fn forced_run(
     be: &dyn Backend,
     bind_weight: &BindWeight,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    prompt: &[u32],
+    n_steps: usize,
+    head: PrefillHead,
+    route: Option<&Routing>,
+    route_scores: bool,
+    denoise: &[DenoiseStep],
+    denoise_sc: Option<&[f32]>,
+    next: impl FnMut(usize, &[f32]) -> u32,
+) -> AResult<ForcedLogits> {
+    forced_run_bound(
+        be,
+        bind_weight,
+        &mut None,
+        g,
+        cfg,
+        ec,
+        token_embd,
+        ple,
+        prompt,
+        n_steps,
+        head,
+        route,
+        route_scores,
+        denoise,
+        denoise_sc,
+        next,
+    )
+}
+
+/// [`forced_run`] with optional pre-bound weights (`bound`): reuses `bound` when `Some`, or
+/// captures the newly bound weights into `bound` after cold init so a resident backend can reuse
+/// them across runs.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
+pub fn forced_run_bound(
+    be: &dyn Backend,
+    bind_weight: &BindWeight,
+    bound: &mut Option<weights::BoundWeights>,
     g: &Gguf,
     cfg: &Config,
     ec: &EngineConfig,
@@ -279,11 +346,15 @@ pub fn forced_run(
         &mut state,
         want_ctx,
         ForwardJob {
+            prebound: bound.as_ref(),
             prefill_logits: (head != PrefillHead::Off).then_some(&mut tap),
             route: route_tap.as_mut(),
             ..Default::default()
         },
     )?;
+    if bound.is_none() {
+        *bound = state.as_ref().map(SeamKv::bound);
+    }
     let vocab = cfg.vocab;
     let prefill_rows = tap.positions.len();
     if tap.logits.len() != prefill_rows * vocab {
@@ -416,6 +487,7 @@ pub fn forced_run(
                     u: None,
                     sample_temp_inv: 1.0,
                     reduced: &mut reduced,
+                    device: None,
                 }),
                 route: step_tap.as_mut(),
                 ..Default::default()
@@ -475,8 +547,42 @@ pub fn forced_run(
         routing,
         chunk_starts,
         precision: None,
-        shape: GraphShape::of(be, ec),
+        shape: GraphShape::of(be, g, cfg, ec),
     })
+}
+
+/// [`forced_run_bound`] on an existing `CpuBackend` and its optional [`weights::BoundWeights`],
+/// releasing the CPU spin pool before returning so a resident backend leaves no idle workers
+/// behind.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
+pub fn forced_run_cpu_on(
+    be: &mut CpuBackend,
+    bound: &mut Option<weights::BoundWeights>,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    prompt: &[u32],
+    n_steps: usize,
+    head: PrefillHead,
+    route: Option<&Routing>,
+    denoise: &[DenoiseStep],
+    denoise_sc: Option<&[f32]>,
+    next: impl FnMut(usize, &[f32]) -> u32,
+) -> AResult<ForcedLogits> {
+    let out = {
+        let bind = cpu_upload_bind(be);
+        forced_run_bound(
+            be, &bind, bound, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, true,
+            denoise, denoise_sc, next,
+        )
+    };
+    be.release_pool();
+    out
 }
 
 /// [`forced_run`] on a fresh CPU backend (`reference` picks `kernels.cpu.reference`). With
@@ -505,14 +611,13 @@ pub fn forced_run_cpu(
     next: impl FnMut(usize, &[f32]) -> u32,
 ) -> AResult<ForcedLogits> {
     let Some((emulation, shape)) = emulated else {
-        let be = if reference {
+        let mut be = if reference {
             CpuBackend::reference_with(ec.clone())
         } else {
             CpuBackend::new_with(ec.clone())
         };
-        let bind = cpu_upload_bind(&be);
-        return forced_run(
-            &be, &bind, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, true, denoise,
+        return forced_run_cpu_on(
+            &mut be, &mut None, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, denoise,
             denoise_sc, next,
         );
     };
@@ -557,8 +662,8 @@ impl std::error::Error for EmulationRefused {}
 
 /// Wait for driver-reported VRAM usage on `vk` to settle before placement reads `vram()`, so
 /// async BO frees from an earlier forced/greedy run or probe backend finish first.
-#[cfg(not(target_os = "macos"))]
-fn settle_vram(vk: &infr_vulkan::VulkanBackend) {
+#[cfg(vulkan_backend)]
+pub fn settle_vram(vk: &infr_vulkan::VulkanBackend) {
     const PERIOD: std::time::Duration = std::time::Duration::from_millis(100);
     const STEADY: usize = 4;
     const SLACK_BYTES: u64 = 1 << 20;
@@ -603,16 +708,20 @@ fn settle_vram(vk: &infr_vulkan::VulkanBackend) {
     }
 }
 
-/// [`forced_run`] on a fresh Vulkan backend for `ec`'s device.
-#[cfg(not(target_os = "macos"))]
+/// [`forced_run_bound`] on an existing Vulkan backend and its optional [`weights::BoundWeights`].
+/// Resets per-run backend state before starting and reports only kernels requested during this
+/// run via `used_kernel_names`.
+#[cfg(vulkan_backend)]
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is a separate input of the run"
 )]
-pub fn forced_run_vulkan(
+pub fn forced_run_vulkan_on(
+    vk: &infr_vulkan::VulkanBackend,
+    bound: &mut Option<weights::BoundWeights>,
     g: &Gguf,
     cfg: &Config,
-    ec: &std::sync::Arc<EngineConfig>,
+    ec: &EngineConfig,
     token_embd: TokenEmbd<'_>,
     ple: Option<&PerLayerEmbd>,
     prompt: &[u32],
@@ -623,19 +732,20 @@ pub fn forced_run_vulkan(
     denoise_sc: Option<&[f32]>,
     next: impl FnMut(usize, &[f32]) -> u32,
 ) -> AResult<ForcedLogits> {
-    crate::seam::runner::refuse_unimplemented_arch_on(cfg, "vulkan")?;
-    let vk = infr_vulkan::VulkanBackend::new_with(ec.clone())
-        .map_err(|e| anyhow!("vulkan init: {e}"))?;
-    settle_vram(&vk);
+    vk.reset_run_state();
     vk.record_precision();
-    let _scope = enter_model_scope(&vk, cfg);
-    let bind = vulkan_upload_bind(&vk, g, cfg);
+    let _scope = enter_model_scope(vk, cfg, g);
+    let bind: Box<BindWeight<'_>> = if bound.is_some() {
+        warm_binder()
+    } else {
+        Box::new(vulkan_upload_bind(vk, g, cfg))
+    };
     // `moe_topk` writes a selection, not the scores it ranked by (`Op::MoeRoute::dst_scores`).
-    let mut out = forced_run(
-        &vk, &bind, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, false, denoise,
-        denoise_sc, next,
+    let mut out = forced_run_bound(
+        vk, &*bind, bound, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, false,
+        denoise, denoise_sc, next,
     )?;
-    out.kernels = vk.built_kernel_names();
+    out.kernels = vk.used_kernel_names();
     out.i8_dot = vk.capabilities().i8_dot;
     out.f16_coopmat = vk.capabilities().f16_coopmat();
     let tuned_flag = |key: &str| -> AResult<bool> {
@@ -658,9 +768,71 @@ pub fn forced_run_vulkan(
     Ok(out)
 }
 
+/// [`forced_run`] on a fresh Vulkan backend for `ec`'s device.
+#[cfg(vulkan_backend)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
+pub fn forced_run_vulkan(
+    g: &Gguf,
+    cfg: &Config,
+    ec: &std::sync::Arc<EngineConfig>,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    prompt: &[u32],
+    n_steps: usize,
+    head: PrefillHead,
+    route: Option<&Routing>,
+    denoise: &[DenoiseStep],
+    denoise_sc: Option<&[f32]>,
+    next: impl FnMut(usize, &[f32]) -> u32,
+) -> AResult<ForcedLogits> {
+    crate::seam::runner::refuse_unimplemented_arch_on(cfg, "vulkan")?;
+    let vk = infr_vulkan::VulkanBackend::new_with(ec.clone())
+        .map_err(|e| anyhow!("vulkan init: {e}"))?;
+    settle_vram(&vk);
+    forced_run_vulkan_on(
+        &vk, &mut None, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, denoise,
+        denoise_sc, next,
+    )
+}
+
+/// [`forced_run_bound`] on an existing Metal backend and its optional [`weights::BoundWeights`].
+#[cfg(metal_backend)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
+pub fn forced_run_metal_on(
+    be: &infr_metal::MetalBackend,
+    bound: &mut Option<weights::BoundWeights>,
+    g: &Gguf,
+    cfg: &Config,
+    ec: &EngineConfig,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    prompt: &[u32],
+    n_steps: usize,
+    head: PrefillHead,
+    route: Option<&Routing>,
+    denoise: &[DenoiseStep],
+    denoise_sc: Option<&[f32]>,
+    next: impl FnMut(usize, &[f32]) -> u32,
+) -> AResult<ForcedLogits> {
+    let bind = metal_upload_bind(be);
+    be.observe_dispatches(true);
+    let mut out = forced_run_bound(
+        be, &bind, bound, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, false,
+        denoise, denoise_sc, next,
+    )?;
+    out.kernels = be.dispatched_kernel_names();
+    Ok(out)
+}
+
 /// [`forced_run`] on a fresh Metal backend. It fills in the kernels the run dispatched; the
 /// precision report stays `None`, since Metal files none.
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is a separate input of the run"
@@ -682,14 +854,10 @@ pub fn forced_run_metal(
     crate::seam::runner::refuse_unimplemented_arch_on(cfg, "metal")?;
     let be =
         infr_metal::MetalBackend::new_with(ec.clone()).map_err(|e| anyhow!("metal init: {e}"))?;
-    let bind = metal_upload_bind(&be);
-    be.observe_dispatches(true);
-    let mut out = forced_run(
-        &be, &bind, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, false, denoise,
+    forced_run_metal_on(
+        &be, &mut None, g, cfg, ec, token_embd, ple, prompt, n_steps, head, route, denoise,
         denoise_sc, next,
-    )?;
-    out.kernels = be.dispatched_kernel_names();
-    Ok(out)
+    )
 }
 
 /// The KV context a forced run of a `prompt_len`-token prompt and `n_steps` forced steps asks its
@@ -705,7 +873,7 @@ pub fn forced_want_ctx(prompt_len: usize, n_steps: usize) -> usize {
 /// against the room the uploaded weights leave (`reclamp_ctx_to_live_room`) before the prompt is
 /// read, so this is the context the real run would get, learned for the cost of a model load: a
 /// caller sees that a run would not fit before it spends anything on that run's reference.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub fn forced_ctx_vulkan(
     g: &Gguf,
     cfg: &Config,
@@ -719,7 +887,7 @@ pub fn forced_ctx_vulkan(
     let vk = infr_vulkan::VulkanBackend::new_with(ec.clone())
         .map_err(|e| anyhow!("vulkan init: {e}"))?;
     settle_vram(&vk);
-    let _scope = enter_model_scope(&vk, cfg);
+    let _scope = enter_model_scope(&vk, cfg, g);
     let bind = vulkan_upload_bind(&vk, g, cfg);
     let mut state = None;
     runner::generate_dense_backend_bound(
@@ -750,13 +918,15 @@ pub struct GreedyTail {
     pub ids: Vec<u32>,
     /// How many of them came back from chained submits ([`GenStats::n_chained`]).
     pub chained: usize,
+    /// How many it took alone because the pace of its cache allowed no chain
+    /// (`VulkanBackend::chains_unpaced`).
+    pub chain_declined: u64,
     /// The longest chain the generation's backend allowed ([`GenStats::decode_chain_allowed`]):
     /// what decides whether this generation could chain, which a fresh backend for the same
     /// device cannot say, since the bound tightens as the backend measures its forwards.
     pub chain_allowed: Option<usize>,
-    /// The generation's backend's submit splitter cap after the generation (`0`: forwards are not
-    /// split; a backend seeded to split prefill only can report a cap here and still not split
-    /// decode), reported beside a chain that backend bounded.
+    /// The generation's backend's submit cap for decode after the generation (`0`: decode is not
+    /// split), reported beside a chain that backend bounded.
     pub submit_cap: usize,
     /// The record-once decode recordings the generation made: one where the whole decode replayed
     /// a single recording, none where the backend does not replay the model.
@@ -790,7 +960,7 @@ pub struct GreedyTail {
 /// token but the last, as it must after a recurrent model's chained generation that ended on an
 /// end token ([`GreedyTail::resumed_at_boundary`]). Without a chain the decode never runs past
 /// its stop, so the same resume there is a fault, not this.
-#[cfg(any(test, not(target_os = "macos")))]
+#[cfg(any(test, vulkan_backend))]
 pub(super) fn resumed_at_boundary(
     recurrent: bool,
     stats: &crate::GenStats,
@@ -805,57 +975,69 @@ pub(super) fn resumed_at_boundary(
         && (step.n_cached, step.n_prompt) == (boundary, seq_len - boundary)
 }
 
-/// Generate `n` greedy tokens after `prompt` on a fresh Vulkan backend for `ec`'s device through
-/// [`generate_dense_vulkan_session`], the function [`generate_dense_vulkan`] is (the production
-/// placement, prefill and decode: chained where `spec.decode_chain` and the device allow, else
-/// one replay of a single recording per token, else the static per-token path), then run one more
-/// per-token step on the same session and return its logits. That row is how a caller sees what
-/// the generation left in the KV cache, which the chain itself never reads back.
-///
-/// One thing differs from [`generate_dense_vulkan`]: the session is opened with room for that
-/// extra step, a context one row longer than the one-shot call asks for.
-#[cfg(not(target_os = "macos"))]
-pub fn greedy_tail_vulkan(
+/// [`greedy_tail_vulkan`] on an existing Vulkan backend and its optional
+/// [`weights::BoundWeights`]. Resets per-run backend state before starting so counters and
+/// precision logs reflect only this call.
+#[cfg(vulkan_backend)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is a separate input of the run"
+)]
+pub fn greedy_tail_vulkan_on(
+    vk: &infr_vulkan::VulkanBackend,
+    bound: &mut Option<weights::BoundWeights>,
     g: &Gguf,
     cfg: &Config,
-    ec: &std::sync::Arc<EngineConfig>,
+    ec: &EngineConfig,
     token_embd: TokenEmbd<'_>,
     ple: Option<&PerLayerEmbd>,
     prompt: &[u32],
     n: usize,
 ) -> AResult<GreedyTail> {
-    crate::seam::runner::refuse_unimplemented_arch_on(cfg, "vulkan")?;
-    let vk = infr_vulkan::VulkanBackend::new_with(ec.clone())
-        .map_err(|e| anyhow!("vulkan init: {e}"))?;
-    settle_vram(&vk);
+    vk.reset_run_state();
     vk.record_precision();
     // One scope over the generation and the step after it, which reuses its session.
-    let _scope = enter_model_scope(&vk, cfg);
+    let _scope = enter_model_scope(vk, cfg, g);
     let want_ctx = prompt.len() + n + 2;
     let mut state = None;
-    let (ids, stats) = generate_dense_vulkan_session(
-        &vk,
-        g,
-        cfg,
-        ec,
-        token_embd,
-        ple,
-        prompt,
-        n,
-        |_| {},
-        &mut state,
-        want_ctx,
-        None,
-        None,
-    )?;
-    let recordings = vk.decode_recordings();
+    let mut generate = |state: &mut _| {
+        let counts = (vk.decode_recordings(), vk.chains_unpaced());
+        generate_dense_vulkan_session_bound(
+            vk,
+            bound,
+            g,
+            cfg,
+            ec,
+            token_embd,
+            ple,
+            prompt,
+            n,
+            |_| {},
+            state,
+            want_ctx,
+            None,
+            None,
+        )
+        .map(|run| (run, counts))
+    };
+    let (mut run, mut counts) = generate(&mut state)?;
+    // A chain declined for want of a pace: the caches have one now.
+    if vk.chains_unpaced() > counts.1 {
+        if let Some(slot) = state.as_mut() {
+            slot.reset();
+        }
+        (run, counts) = generate(&mut state)?;
+    }
+    let ((ids, stats), (recorded, unpaced)) = (run, counts);
+    let recordings = vk.decode_recordings() - recorded;
     let decode_refusal = vk.decode_refusal();
-    let submit_cap = vk.submit_cap_now();
+    let submit_cap = vk.decode_submit_cap_now();
+    let chain_declined = vk.chains_unpaced() - unpaced;
     let paged_layers = vk.paged_moe_layers().len();
     let seq: Vec<u32> = prompt.iter().chain(&ids).copied().collect();
     let mut row = Vec::new();
     let (_, tail) = runner::generate_dense_backend(
-        &vk,
+        vk,
         &*warm_binder(),
         g,
         cfg,
@@ -900,6 +1082,7 @@ pub fn greedy_tail_vulkan(
     Ok(GreedyTail {
         ids,
         chained: stats.n_chained,
+        chain_declined,
         chain_allowed: stats.decode_chain_allowed,
         submit_cap,
         recordings,
@@ -910,4 +1093,34 @@ pub fn greedy_tail_vulkan(
         resumed_at_boundary,
         precision: vk.precision(),
     })
+}
+
+/// Generate `n` greedy tokens after `prompt` on a fresh Vulkan backend for `ec`'s device through
+/// [`generate_dense_vulkan_session`], the function [`generate_dense_vulkan`] is (the production
+/// placement, prefill and decode: chained where `spec.decode_chain` and the device allow, else
+/// one replay of a single recording per token, else the static per-token path), then run one more
+/// per-token step on the same session and return its logits. That row is how a caller sees what
+/// the generation left in the KV cache, which the chain itself never reads back.
+///
+/// Two things differ from [`generate_dense_vulkan`]. The session is opened with room for that
+/// extra step, a context one row longer than the one-shot call asks for. And where the backend
+/// declined a chain because its cache had no pace yet, which it does once for a new cache, the
+/// generation runs again on the same caches, emptied, and that second run is the one returned: the
+/// first took a step alone at its start, so one a step longer than its chains ended on a chain, not
+/// on the hand-off to a single replay.
+#[cfg(vulkan_backend)]
+pub fn greedy_tail_vulkan(
+    g: &Gguf,
+    cfg: &Config,
+    ec: &std::sync::Arc<EngineConfig>,
+    token_embd: TokenEmbd<'_>,
+    ple: Option<&PerLayerEmbd>,
+    prompt: &[u32],
+    n: usize,
+) -> AResult<GreedyTail> {
+    crate::seam::runner::refuse_unimplemented_arch_on(cfg, "vulkan")?;
+    let vk = infr_vulkan::VulkanBackend::new_with(ec.clone())
+        .map_err(|e| anyhow!("vulkan init: {e}"))?;
+    settle_vram(&vk);
+    greedy_tail_vulkan_on(&vk, &mut None, g, cfg, ec, token_embd, ple, prompt, n)
 }

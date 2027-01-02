@@ -1,0 +1,49 @@
+#version 460
+// Cast f32 src[0..n] -> packed 16-bit dst[0..ceil(n/2)] (2 elements per uint32):
+//   -DF16  : IEEE 754 f16 via core GLSL `packHalf2x16`.
+//   -DBF16 : bfloat16 via round-to-nearest-even of the top 16 bits of f32.
+// Two pairs (4 elements) per thread (256 elements per workgroup), matching `add.comp`.
+// Callers must size `dst` to at least `ceil(n / 2) * 4` bytes (4-byte multiple for odd `n`).
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform PC { uint n; } pc;
+layout(binding = 0) readonly buffer SB { float src[]; };
+layout(binding = 1) writeonly buffer DB { uint dst[]; };
+
+#ifdef BF16
+uint f32_to_bf16_bits(float v) {
+    uint b = floatBitsToUint(v);
+    // Preserve NaN as quiet NaN; otherwise round-to-nearest-even to top 16 bits.
+    if ((b & 0x7FFFFFFFu) > 0x7F800000u) {
+        return (b >> 16u) | 0x0040u;
+    }
+    return (b + 0x7FFFu + ((b >> 16u) & 1u)) >> 16u;
+}
+
+uint pack_pair(float lo, float hi) {
+    return f32_to_bf16_bits(lo) | (f32_to_bf16_bits(hi) << 16u);
+}
+#elif defined(F16)
+uint pack_pair(float lo, float hi) {
+    return packHalf2x16(vec2(lo, hi));
+}
+#else
+#error "cast_half.comp requires -DF16 or -DBF16"
+#endif
+
+void main() {
+    // Flat index across `Recorder::dispatch_wide`'s 2-D split of a grid wider than
+    // `maxComputeWorkGroupCount[0]`; equal to `gl_GlobalInvocationID.x` when unsplit.
+    uint idx = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * gl_WorkGroupSize.x
+        + gl_LocalInvocationID.x;
+    uint pair = idx * 2u;
+    for (uint k = 0u; k < 2u; k++) {
+        uint p = pair + k;
+        uint e = p * 2u;
+        if (e < pc.n) {
+            float lo = src[e];
+            float hi = (e + 1u < pc.n) ? src[e + 1u] : 0.0;
+            dst[p] = pack_pair(lo, hi);
+        }
+    }
+}

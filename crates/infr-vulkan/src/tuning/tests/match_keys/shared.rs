@@ -174,6 +174,12 @@ fn kernel_shape_params_default_to_the_prior_values_and_take_overrides() {
         assert!(t.moe_mmq_wide_bn_small_tile, "{id}");
         assert_eq!(t.split_k_min_k, 1024, "{id}");
         assert_eq!(t.split_k_max_splits, 8, "{id}");
+        // Off by default; `radv-rdna3-split-k-depth` sets it on the RX 7900 XTX RADV fixture.
+        assert_eq!(
+            t.split_k_min_k_per_split,
+            if id == "rx7900xtx-radv" { 1152 } else { 0 },
+            "{id}"
+        );
     }
 
     let t = fixture_tuning_env(
@@ -181,10 +187,12 @@ fn kernel_shape_params_default_to_the_prior_values_and_take_overrides() {
         &[(
             "INFR_TUNE",
             "gemm_warp.bm32_max_m=32,gemm_warp.bm16_max_m=8,gemm_warp.wide_min_grid=64,\
-             gemm_warp.wide_tile=true,gemm_warp.direct_a=true,gemm.dp4a_kq_min_rows=32,\
+             gemm_warp.wide_tile=true,gemm_warp.direct_a=true,gemm_warp.q5_0_ag=true,\
+             gemm.dp4a_kq_min_rows=32,\
              mmv_mrow.narrow_max_m=6,mmv_mrow.max_m=8,moe_mmq.bm32_max_avg_rows=16,\
              moe_mmq.wide_bn_max_k=2048,moe_mmq.wide_bn_small_tile=false,\
-             split_k.min_k=2048,split_k.max_splits=16",
+             split_k.min_k=2048,split_k.max_splits=16,\
+             split_k.min_k_per_split=2048",
         )],
     );
     assert_eq!(t.gemm_warp_bm32_max_m, 32);
@@ -192,6 +200,7 @@ fn kernel_shape_params_default_to_the_prior_values_and_take_overrides() {
     assert_eq!(t.gemm_warp_wide_min_grid, 64);
     assert!(t.gemm_warp_wide_tile);
     assert!(t.gemm_warp_direct_a);
+    assert!(t.gemm_warp_q5_0_ag);
     assert_eq!(t.gemm_dp4a_kq_min_rows, 32);
     assert_eq!(t.mmv_mrow_narrow_max_m, 6);
     assert_eq!(t.mmv_mrow_max_m, 8);
@@ -200,6 +209,7 @@ fn kernel_shape_params_default_to_the_prior_values_and_take_overrides() {
     assert!(!t.moe_mmq_wide_bn_small_tile);
     assert_eq!(t.split_k_min_k, 2048);
     assert_eq!(t.split_k_max_splits, 16);
+    assert_eq!(t.split_k_min_k_per_split, 2048);
 }
 
 /// The attention / flash / MLA parameters resolve to the behaviour each site had before they were

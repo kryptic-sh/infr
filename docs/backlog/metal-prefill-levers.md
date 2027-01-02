@@ -2,10 +2,11 @@
 
 2026-12-12.
 
-**Blocked on** a Mac, and on [`metal-perf-sweep`](metal-perf-sweep.md) for
-current numbers. In July prefill ran at 0.80 to 0.92x of llama.cpp's Metal
-backend, at a tile floor of about 53% of the f16 `simdgroup_matrix` peak
-(`docs/backends/metal.md`, "Numbers" and "Remaining levers").
+**Blocked on** a Mac for its profiles. Current standard numbers are in
+[`apple-m3-pro-metal.md`](../perf/devices/apple-m3-pro-metal.md); in July
+prefill ran at 0.80 to 0.92x of llama.cpp's Metal backend, at a tile floor of
+about 53% of the f16 `simdgroup_matrix` peak (`docs/backends/metal.md`,
+"Numbers" and "Remaining levers").
 
 1. **The GEMM tile.** Profile the `linear_*_cmm` and `_hmm` GEMMs with Xcode's
    per-line shader profiler, against llama.cpp's `mul_mm` kernels.

@@ -22,15 +22,39 @@ the status endpoints. The flags and the `[serve]` configuration keys are in
 An `infr serve` and `curl` example is in the README's
 [Serving](../README.md#serving) section.
 
+### Multi-model serving (`infr serve A B` and `[serve.models.<id>]`)
+
+Passing a single model (`infr serve model.gguf`) keeps the single-model path:
+pinned, eagerly loaded at startup, and unchanged. Passing multiple positional
+models (`infr serve model-a.gguf model-b.gguf`) or declaring
+`[serve.models.<id>]` tables in `infr.toml` runs under the model manager:
+
+- Pinned models (`pin = true`, or the sole model of a one-model config) load
+  eagerly at startup and are never parked.
+- Unpinned models start in `declared` state (resolved/pulled at startup, loaded
+  on demand when the first request arrives) and park automatically after
+  `idle_secs` unused.
+- Each hosted model resolves its own recommended sampling defaults over the
+  shared base config, with explicit user overrides still winning.
+- Positional specs may carry an optional `@VulkanN` device suffix
+  (`infr serve a.gguf@Vulkan0 b.gguf@Vulkan1`).
+- Declared models under `[serve.models.*]` cannot be combined with `[multi]`
+  pipeline/TP/EP splits; serve a multi-GPU split on its own with single-model
+  `infr serve <MODEL>`.
+
+See [config.md](config.md) for all `[serve]` and `[serve.models.<id>]` keys.
+
 ## Clients and tool calling
 
 Works as a drop-in backend for OpenAI-API clients (hrdr, opencode, etc.). Tool
-calling renders the model's own `tokenizer.chat_template` (Qwen, Llama-3.x,
-Gemma tool dialects and [Mistral's](#mistrals-format) supported). A reply is
-parsed for tool calls against the tools the request declares: a markerless JSON
-object (Llama-3.x) is a call only when its `name` is a declared tool, and a
-Qwen3.5/3.6 XML parameter the tool's schema declares a `string` stays the
-literal text instead of being read as JSON.
+calling renders the model's own `tokenizer.chat_template` (Qwen, Llama-3.x and
+Gemma tool dialects, besides the marked formats below:
+[Mistral's](#mistrals-format), [harmony's](#harmony-format) and
+[Cohere2MoE's](#cohere2moe-format)). A reply is parsed for tool calls against
+the tools the request declares: a markerless JSON object (Llama-3.x) is a call
+only when its `name` is a declared tool, and a Qwen3.5/3.6 XML parameter the
+tool's schema declares a `string` stays the literal text instead of being read
+as JSON.
 
 ### Mistral's format
 
@@ -43,13 +67,14 @@ read as before, whatever tokens its vocabulary has, a template that writes
 
 The markers are control tokens. Where a vocabulary has `[TOOL_CALLS]` and
 `[ARGS]`, streaming decodes `[TOOL_CALLS]`, `[ARGS]`, `[CALL_ID]`, `[THINK]` and
-`[/THINK]` each to a Unicode noncharacter (U+FDD0 to U+FDD4,
+`[/THINK]` each to a Unicode noncharacter (U+FDD0 to U+FDD4 for these, U+FDD5 to
+U+FDDB for harmony's and U+FDDC to U+FDE1 for Cohere2MoE's,
 `infr_chat::Marker`), which no other token can put in the stream, so a marker's
 spelling written as text is never read as a marker.
 
 What is removed from output:
 
-- U+FDD0 to U+FDD4 written as text are removed from every streamed reply, of any
+- U+FDD0 to U+FDE1 written as text are removed from every streamed reply, of any
   model, and from client `stop` sequences.
 - The marker characters themselves are left out of replies, of `/v1/completions`
   and of piped `infr run` output. Every other control token stays out of the
@@ -63,7 +88,7 @@ content.
 A forced call is primed with `[TOOL_CALLS]` and constrained to a declared name,
 `[ARGS]` and an object (with `[CALL_ID]` and nine characters before `[ARGS]`
 where the template writes one). A tool with an empty name or one holding a
-reserved noncharacter (U+FDD0 to U+FDD4), or parameters that admit no object,
+reserved noncharacter (U+FDD0 to U+FDE1), or parameters that admit no object,
 answers `400` naming `tools`. `tool_choice: "auto"` without `response_format`
 builds no grammar, so it refuses nothing for `parameters`. A `response_format`
 reply that calls tools opens each call with `[TOOL_CALLS]`. Replayed tool-call
@@ -127,6 +152,69 @@ arguments; a `response_format` primes `<|channel|>final<|message|>`, or with
 callable tools constrains a `final` message or one call. Both skip the
 `analysis` channel, as other formats skip reasoning there. A tool name that is
 empty or holds whitespace answers `400` naming `tools` where a grammar is built.
+
+### Cohere2MoE format
+
+A model is read as Cohere2MoE's (North Code) when its chat template writes
+`<|START_TEXT|>` and `<|START_ACTION|>` and its vocabulary has
+`<|START_THINKING|>`, `<|END_THINKING|>`, `<|START_TEXT|>`, `<|END_TEXT|>`,
+`<|START_ACTION|>` and `<|END_ACTION|>` (`OutputFormat::Cohere2Moe`). A reply is
+reasoning in `<|START_THINKING|>`…`<|END_THINKING|>`, then either text in
+`<|START_TEXT|>`…`<|END_TEXT|>` or calls in
+`<|START_ACTION|>[{"tool_call_id": …, "tool_name": NAME, "parameters": {…}}, …]<|END_ACTION|>`:
+
+- `<|START_THINKING|>`…`<|END_THINKING|>` is `reasoning_content`. Its end marker
+  is optional: `<|START_TEXT|>` and `<|START_ACTION|>` end the reasoning too.
+- `<|START_TEXT|>`…`<|END_TEXT|>`, and text ahead of the first marker, is
+  content.
+- An object of the `<|START_ACTION|>` array is a tool call: `tool_name` is a
+  string, naming a tool the request declared as written, or one it did not
+  declare when the name could be one (at most 256 bytes, with no whitespace or
+  `{}[]"`); `parameters` is an object, and an absent or `null` one is `{}`. A
+  `tool_call_id` the model wrote is dropped: a reply's call has no id until the
+  server assigns one.
+- An action block that is not a JSON array of such objects — malformed, an item
+  without a string `tool_name`, a `parameters` that is not an object — goes out
+  as content exactly as written between the markers. So does a block the reply
+  ends inside, unless the reply was cut before anything was written into it, and
+  one left open past 4 MiB while the reply still runs (`ACTION_BLOCK_MAX_BYTES`,
+  as Mistral's arguments are).
+- With no tools offered (or `tool_choice: "none"`) no call is read: an action
+  block's text goes out as content.
+- A reply with a text block and an action block both is read leniently: the
+  calls fire and the text is content, though the template writes one or the
+  other.
+- The markers are control tokens, decoded to U+FDDC to U+FDE1 as
+  [Mistral's](#mistrals-format) are, and no marker is part of anything sent.
+  Piped `infr run` prints the reply's text, the markers left out.
+
+A forced `tool_choice` primes `<|START_ACTION|>` and constrains what follows it:
+a JSON array of `{"tool_call_id": …, "tool_name": NAME, "parameters": {…}}`
+objects and `<|END_ACTION|>`, one alternative per declared tool, its keys in
+that order (`tool_call_id` optional, a string or a number, `parameters` the
+tool's own schema) — the shape llama.cpp's `standard_json_tools` builds for the
+format. A forced `tool_choice`, `"required"` or a named function, writes one
+call, or several when `parallel_tool_calls` allows them, since the format's
+calls are one array in one block; the `response_format` calls branch is limited
+the same way. `response_format` primes `<|START_TEXT|>` and holds the reply to
+the answer's schema alone when no tool may be called; with callable tools the
+grammar writes the markers itself and admits either
+`<|START_TEXT|>{json}<|END_TEXT|>` or the action block, the model's choice. A
+tool name that is empty or holds a reserved noncharacter, and a `parameters`
+that admits no object, answer `400` naming `tools` where a grammar is built.
+
+Each of those grammars ends where the model has written the last token of its
+block (`<|END_TEXT|>`, `<|END_ACTION|>`, or the closing brace of the answer) and
+nothing more is allowed: generation stops there on the vocabulary's
+end-of-generation token, as it does at the end of every other format's grammar.
+Neither `<|END_TEXT|>` nor `<|END_OF_TURN_TOKEN|>` is in `EOG_TOKEN_TEXTS`
+(`infr-llama/src/eog.rs`), and neither was added there (decided 2027-01-01):
+`<|END_TEXT|>` is a terminal the grammar names by token id, never an EOG — a
+constrained reply ends there and accepts nothing after it, while a free reply is
+read leniently, its text block possibly followed by an action block, so stopping
+on `<|END_TEXT|>` would truncate one — and `<|END_OF_TURN_TOKEN|>` is never
+written under a constraint. A free reply ends on the GGUF's own `eos_token_id`,
+as llama.cpp's does.
 
 ## Chat templates
 
@@ -208,12 +296,13 @@ prints `[-1, -9223372036854775808]`), infr prints the true values. The indent
 bound: `tojson(indent=2000)` renders in llama.cpp and is refused by infr
 (`TEMPLATE_WIDTH_MAX`, the guard against a template-sized allocation).
 
-**Deliberate limits against Python.** A value nested deeper than
-`tojson::NESTING_MAX` is refused where Python prints it, by `tojson` and by the
-Python-style printing of a value (`py_str`); the limit is llama.cpp's
-`JINJA_RECURSIVE_LIMIT`. Everywhere else the depth of a value has no limit of
-its own: the worker process above bounds what it may cost. minijinja itself
-refuses a string repeated past 100,000,000 bytes (`MAX_REPEATED_STRING_LEN`).
+**Deliberate limits against Python.** `infr-chat` renders through `jnjr`
+(`Environment::chat_template`), which enforces resource limits directly: a value
+nested deeper than `jnjr::limits::DEFAULT_MAX_NESTING_DEPTH` (128) is refused
+where Python prints or serializes it, and string or sequence repetition past
+100,000,000 bytes (`jnjr::limits::DEFAULT_MAX_REPEATED_BYTES`) is refused. The
+worker process above bounds total memory and wall-clock time across all
+allocations in a render.
 
 **Variables.** infr always passes `tools` (null without tools) and
 `add_generation_prompt`; llama.cpp leaves `tools` out when there are none and
@@ -222,72 +311,13 @@ refuses a string repeated past 100,000,000 bytes (`MAX_REPEATED_STRING_LEN`).
 rechecked by rendering a tool-less conversation with `tools` left out on the
 reference side through every cached template: all match.
 
-**Real templates, checked 2026-11-13.** Each cached GGUF's template
-(Qwen2.5-0.5B, Qwen3-0.6B / 1.7B / 30B-A3B, Qwen3.5-0.8B, gemma-3-1b,
-Llama-3.2-1B, SmolLM3-3B, ERNIE-4.5-0.3B), nine conversations each (plain,
-system, multi-turn with and without thinking, one and two tools, tool-call
-history with none / bool / `1e-07` / `1e+16` / `1e+22` / nested arguments and
-tool results), through the oracle and infr: all 81 match (three are refused by
-both: Llama 3.2 with two tool calls, Gemma 3 on the tool role). The plain-chat
-renders are byte-identical to infr 0.3.0's. The 74 templates in llama.cpp's
-`models/templates` (at `5676dfbe0`), nine conversations with thinking on and off
-(1332 renders, scratch-only: that directory's README gives provenance but no
-licensing, so none is copied into this repo; re-run 2026-11-14 once the
-`{% generation %}` tag was supported, `crates/infr-chat/src/generation.rs`):
-1084 match, 178 are refused by both, 36 differ, 34 are refused by Python only,
-none by infr only. Every non-match:
-
-- **`~` on a float (26 of the 36 that differ):** GigaChat3 and GigaChat3.1
-  (`' // default: ' ~ default`, `minimum` / `maximum`) and functionary v3.2
-  (`' Default=' ~ default_value`, `Maximum=`, `Minimum=`) print a float default
-  or bound with Rust's digits: Python `// default: 1e-06`, `// maximum: 1e+16`;
-  infr `// default: 0.000001`, `// maximum: 10000000000000000.0`. A list default
-  now matches (`crates/infr-chat/src/pyvalue.rs`).
-- **functionary v3.1 and Markup (the other 10):** it writes
-  `"Use the function '"|safe + name + …`. In Python a `Markup` (`|safe`) plus a
-  plain string escapes the plain one even with autoescaping off, so the
-  reference prompt reads `&lt;now&gt; &amp; &#39;later&#39; &#34;x&#34;` and the
-  whole tool JSON is entity-escaped. minijinja concatenates a safe string
-  plainly. Surprising, not fixed: no other checked template relies on it.
-- **Python refuses, infr renders (34):** Cohere command-r-plus and Hermes 2 Pro
-  / Hermes 3 tool-use iterate `tools` when it is none (Python raises; minijinja
-  loops zero times,
-  [`chat-template-python-gaps`](backlog/chat-template-python-gaps.md));
-  llama.cpp's own `llama-cpp-deepseek-r1` passes a `map` generator to `tojson`
-  (Python cannot serialize a generator; infr's `tojson` walks it).
-
-**Lexer edge cases, none copied.** Each was read in both lexers
-(`common/jinja/lexer.cpp`; minijinja 2.21.0 `src/compiler/lexer.rs`) and
-rendered through both engines. None is expected in a real chat template; every
-cached template starts with a tag and has no `\r`. Copying the first two would
-mean copying llama.cpp bugs.
-
-- **First text before the first tag.** llama.cpp's `lstrip_blocks` walk drops
-  the template's first text when it reaches offset 0 over spaces or tabs, or
-  when that text is a single character: `A{% if true %}B{% endif %}` and
-  `A  {% if true %}B{% endif %}` render `B` there, `AB` and `A  B` in minijinja;
-  `\n{% if true %}A{% endif %}` renders `A` there, `\nA` in minijinja.
-- **Unicode whitespace before a line-start tag.** minijinja strips it
-  (`char::is_whitespace`); llama.cpp does not (byte-wise `isspace`):
-  `A\n　{% if true %}B{% endif %}` renders `A\nB` in minijinja and keeps the
-  U+3000 in llama.cpp.
-- **A lone `\r` line break.** llama.cpp turns `\r\n` and `\r` in the source into
-  `\n` before lexing; minijinja keeps them and does not treat a lone `\r` as a
-  line start for `lstrip_blocks`: `A\r  {% if true %}B{% endif %}` renders
-  `A\nB` in llama.cpp and `A\r  B` in minijinja.
-- **`{%+` / `+%}`.** minijinja reads them (keep the whitespace at that tag);
-  llama.cpp's lexer has no such case, and `test-chat-template` exited with no
-  output on `{% if true +%}\nA{% endif %}` (minijinja: `\nA`).
-
 **Known limits against Python.** `KNOWN_GAPS` in
-`crates/infr-chat/tests/jinja2_text.rs` lists each one with today's output, and
-fails when one closes. They come from minijinja: `~` has no hook, there is no
-tuple or range type, and its formatter has its own rules. `striptags` decodes
-only basic XML entities (`&amp;`, `&lt;`, `&gt;`, `&quot;`) and numeric
-character references, not the full HTML5 named-entity set. `{% generation %}` is
-compiled as `{% with %}`; where that is looser than Jinja2 is in
-`crates/infr-chat/src/generation.rs`. A tag with a non-ASCII space before `%}`
-is refused, where Jinja2 accepts it.
+`crates/infr-chat/tests/jinja2_text.rs` lists every row of the 600+-case Python
+Jinja2 parity fixture where `infr` differs from Python, and fails when any row
+changes. After moving from `minijinja` to `jnjr`, all Python text, operator,
+tuple/range, formatting, and `{% generation %}` gaps are closed; only the two
+deliberate resource limits above (nesting depth > 128 and string repetition >
+100,000,000 bytes) remain in `KNOWN_GAPS`.
 
 ## Models
 
@@ -354,7 +384,9 @@ exposes per-model counters, histograms and gauges labelled by `model`
 `infr_model_time_to_first_token_seconds`, `infr_model_request_duration_seconds`,
 `infr_model_requests_running`, `infr_model_requests_waiting`); a request whose
 body fails to parse before a model is routed counts only in the server-wide
-totals. `GET /status` returns the same picture as JSON — each model's backend,
+totals. `GET /status` returns the same picture as JSON — a `devices` map keyed
+by device (`suspect`, `budget_bytes`, `charged_bytes`, `leaked_bytes` from the
+model manager's per-device ledger), and each model's residency state, backend,
 device, context per slot, slots and device memory (`total_bytes` and
 `available_bytes` for the budget in force, plus `device_total_bytes` and
 `limit_bytes` for `INFR_MAX_VRAM`, `null` when unset), plus per-model `stats`
@@ -464,16 +496,16 @@ a reply may carry several, and a value that is not a bool answers `400`.
 Generation stops once the first call is written whole, so `usage` counts only
 what was generated, and the reply ends where the generation did. That is when a
 `<tool_call>` or `<|tool_call>` block closes and parses as a call, when a call
-marked with Mistral's control tokens or a harmony call ends, or when a
-`response_format` reply finishes its one allowed call. Some replies are
-generated to their own end: a bare-JSON call, which is one only if no text
-follows it (where thinking is on, a `<think>` after it settles the call, and
-generation stops there); and a call written after an opener that never closes,
-or after a block whose end cannot be told. A reply of `<tool_call>` or
-`<|tool_call>` blocks is looked at once, at the first block that holds a call:
-it runs on where that call is none in place, or where a `<tool_call>` up to
-there, one written in the call's own arguments included, has no `</tool_call>`
-after it.
+marked with Mistral's control tokens, a harmony call or a
+[Cohere2MoE](#cohere2moe-format) action block ends, or when a `response_format`
+reply finishes its one allowed call. Some replies are generated to their own
+end: a bare-JSON call, which is one only if no text follows it (where thinking
+is on, a `<think>` after it settles the call, and generation stops there); and a
+call written after an opener that never closes, or after a block whose end
+cannot be told. A reply of `<tool_call>` or `<|tool_call>` blocks is looked at
+once, at the first block that holds a call: it runs on where that call is none
+in place, or where a `<tool_call>` up to there, one written in the call's own
+arguments included, has no `</tool_call>` after it.
 
 More can still be generated past the first complete call, in those replies or in
 the step that ended it. "First" is the first in the order written (see
@@ -636,10 +668,11 @@ were inside the reply's reasoning, the markers that open and close it left out:
 `completion_tokens_details` is left off a reply without reasoning, and off every
 `/v1/completions` reply, which is raw text. The count covers reasoning marked by
 `<think>` (a block the template opened included, and one the limit cut off), by
-Mistral's `[THINK]` tokens, by Gemma 4's channel markers and by harmony's
-`analysis` channel. A stop sequence that fires inside the reasoning is cut off
-the reply, and its tokens count; so do those of one that is itself the closing
-marker (`</think>`).
+Mistral's `[THINK]` tokens, by Gemma 4's channel markers, by harmony's
+`analysis` channel and by [Cohere2MoE's](#cohere2moe-format)
+`<|START_THINKING|>` block (one the prompt opened included). A stop sequence
+that fires inside the reasoning is cut off the reply, and its tokens count; so
+do those of one that is itself the closing marker (`</think>`).
 
 ## Control-token text in messages
 
@@ -741,11 +774,12 @@ A forced `tool_choice` is rendered with thinking off, whatever `sampling.think`,
 comes back with the call. A `response_format` reply is rendered the same way,
 because its grammar constrains the whole reply and does not model the reasoning
 markers. A forced prompt ends in the format's call opener (`<tool_call>`,
-[Mistral's](#mistrals-format) `[TOOL_CALLS]`, or [harmony's](#harmony-format)
-call header), which on a template that prefills `<think>` would sit inside an
-unclosed reasoning block. Declined: letting the model reason first and
-constraining only what follows, as llama.cpp's server does, because that needs a
-per-template reasoning parser this crate does not have.
+[Mistral's](#mistrals-format) `[TOOL_CALLS]`, [harmony's](#harmony-format) call
+header, or [Cohere2MoE's](#cohere2moe-format) `<|START_ACTION|>`), which on a
+template that prefills `<think>` would sit inside an unclosed reasoning block.
+Declined: letting the model reason first and constraining only what follows, as
+llama.cpp's server does, because that needs a per-template reasoning parser this
+crate does not have.
 
 A constrained reply whose grammar gets stuck, allowing no token while not
 accepting, is not a normal stop: a forced tool call and a `response_format`
@@ -753,29 +787,27 @@ reply both answer `500`. A schema that accepts nothing is refused when it
 compiles (`400`), and a reply cut by its budget is `finish_reason: "length"`.
 These status codes are provisional.
 
+A `%json` schema fixes the order of an object's keys: `mskr` lowers an object's
+properties in schema declaration order (`ObjectSchema::property_order`), so the
+order a JSON schema declares is the order the model must write — which is how a
+format whose template fixes a call's key order (Cohere2MoE's `tool_call_id`,
+`tool_name`, `parameters`) constrains it.
+
 Recorded 2026-11-21, when `response_format` JSON mode shipped:
 
-- **JSON mode narrows numbers.** A number the schema leaves unbounded is limited
-  (`NUMBER_MAX_MAGNITUDE`, `NUMBER_STEP` in `infr-llama/src/grammar/caps.rs`)
-  and exponent form is never produced, so `6.02e23` cannot be written. The
-  fraction limit is coarser than llama.cpp's because llguidance's `multipleOf`
-  matcher does its arithmetic in 32 bits. Strings, array lengths and nesting are
-  not bounded, as in llama.cpp, so a reply can still run to `max_tokens` inside
-  a string. Numbers in intersected subschemas (`allOf`, applicators beside
-  sibling keywords, a property that also matches a pattern property, and
-  definitions referenced from those) keep only the schema's own bounds, because
-  adding bounds there makes llguidance refuse valid schemas. A digit run there
-  can still reach `max_tokens`.
-- **The schema guard over-refuses by design** (`grammar/shape.rs`,
-  `grammar/caps.rs`). It exists because llguidance compiles recursively and a
-  stack overflow aborts the process. Refused although some could compile: any
-  `$ref` that is not a plain local pointer; `$id`, `$anchor` and the
-  dynamic/recursive keywords even where inert; a draft-04 `$schema`; a 2019-09+
-  keyword under a draft-06/07 `$schema` even as an annotation; two `multipleOf`
-  steps that would combine badly but never meet; a `multipleOf` coefficient
-  above `MAX_STEP_COEFFICIENT`, which llguidance compiles slowly or fails on at
-  the first mask. Fractional steps that llguidance's own float conversion
-  mangles (`0.0007`) are its 400, not infr's.
+- **JSON mode narrows numbers.** Unconstrained numbers are bounded via
+  `mskr::NumberBounds` (`DEFAULT_MAX_NUMBER_DIGITS = 16` integral and 16
+  fractional digits in `infr-llama/src/grammar.rs`, matching llama.cpp) applied
+  after all `allOf`, `$ref`, and sibling intersections complete without
+  contradicting explicit user bounds. Exponent form is not produced for
+  default-bounded numbers. Strings, array lengths and nesting are not bounded,
+  as in llama.cpp, so a reply can still run to `max_tokens` inside a string.
+- **The schema validator enforces iterative budgets** (`mskr::Limits`). Refused
+  with `400`: any `$ref` that is not a plain local pointer; `$id`, `$anchor` and
+  the dynamic/recursive keywords; a draft-04 `$schema`; unsupported keywords
+  (`not`, `if`/`then`/`else`, `uniqueItems`, etc.); schemas exceeding
+  `max_schema_depth`, `max_json_values`, `max_refs`, or `max_compile_fuel`; and
+  `multipleOf` divisors (or combined LCMs) exceeding `max_multiple_of_divisor`.
 
 ## Streamed tool calls
 
@@ -1247,20 +1279,32 @@ as on every route.
 
 ## Launching a coding harness
 
-`infr launch <claude|codex|hrdr|opencode> <model>` starts the server on a free
-loopback port and opens a coding harness already pointed at it:
+`infr launch <harness> <model>` starts the server on a free loopback port and
+opens a coding harness already pointed at it (`claude`, `codex`, `hrdr`,
+`opencode`, `aider`, `goose`, `qwen`, `openhands`, `hermes`, `pi`, `omp`,
+`crush`, `vibe`, or `exec`):
 
 ```bash
 infr launch claude <model> --ctx 32768
 infr launch codex <model> --ctx 32768
 infr launch hrdr <model> --ctx 32768
 infr launch opencode <model> --ctx 32768
+infr launch aider <model> --ctx 32768
+infr launch goose <model> --ctx 32768
+infr launch qwen <model> --ctx 32768
+infr launch openhands <model> --ctx 32768
+infr launch hermes <model> --ctx 32768
+infr launch pi <model> --ctx 32768
+infr launch omp <model> --ctx 32768
+infr launch crush <model> --ctx 32768
+infr launch vibe <model> --ctx 32768
+infr launch exec <model> --ctx 32768 -- my-agent --flag
 ```
 
 - It takes `infr serve`'s flags (`--ctx`, `--dev`, `--temp`, …) and passes
   anything after `--` to the harness; `--bin <PATH>` (or `INFR_LAUNCH_BIN`)
-  picks the executable (`claude`, `codex`, `hrdr`, or `opencode` on `PATH` by
-  default).
+  picks the executable (defaulting to the selected harness on `PATH`, or the
+  first argument after `--` for `exec`).
 - The port is ephemeral unless `--port` names one.
 - It serves two slots by default (`--slots N`; `--parallel`, `--np` and `-n` are
   the same flag), so a side request or delegated subagent does not evict the
@@ -1345,9 +1389,12 @@ not installed. CI does not run it.
 a temporary `XDG_CONFIG_HOME` overlay carrying `[providers.local]` (preserving
 your existing `config.toml` settings and sibling files such as `auth.json` and
 themes, because `hrdr` resolves endpoints strictly from `[providers.<name>]`).
-It sets `HRDR_MODEL=local://<model>`, passes `--model local://<model>` unless
-your trailing arguments after `--` already pass `--model`, and sets
-`HRDR_API_KEY` when `serve.api_keys` is configured.
+The overlay also sets `hrdr`'s top-level `max_tokens` from the launch
+reservation, capped by the slot context and `serve.max_reply_tokens`, unless
+your own `config.toml` already sets one, so a long reasoning reply is not cut at
+the server's default reply budget. It sets `HRDR_MODEL=local://<model>`, passes
+`--model local://<model>` unless your trailing arguments after `--` already pass
+`--model`, and sets `HRDR_API_KEY` when `serve.api_keys` is configured.
 
 ### Using opencode
 
@@ -1396,6 +1443,39 @@ wire_api = "responses"
   supported on `/v1/responses`.
 - On slow CPUs or long prefills, raise `stream_idle_timeout_ms` on the provider
   if `serve.sse_keepalive_secs` is disabled (`0`).
+
+### Other harnesses (`aider`, `goose`, `qwen`, `openhands`, `hermes`, `pi`, `omp`, `crush`, `vibe`)
+
+All remaining presets point the harness at the embedded OpenAI-compatible
+`/v1/chat/completions` endpoint, exporting the first configured `serve.api_keys`
+entry (or `"unused"` when unset):
+
+| Harness     | Configuration & arguments                                                                                                                                                                                                                                           |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `aider`     | Exports `OPENAI_API_BASE`, `OPENAI_BASE_URL`, `OPENAI_API_KEY`; passes `--model openai/<model>` unless `--model` is already in trailing args                                                                                                                        |
+| `goose`     | Exports `GOOSE_PROVIDER=openai`, `OPENAI_HOST=http://127.0.0.1:<port>`, `OPENAI_BASE_PATH=v1/chat/completions`, `OPENAI_API_KEY`, `GOOSE_MODEL=<model>`                                                                                                             |
+| `qwen`      | Exports `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL=<model>`, `QWEN_MODEL=<model>`                                                                                                                                                                           |
+| `openhands` | Exports `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL=openai/<model>`; passes `--override-with-envs`                                                                                                                                                                    |
+| `hermes`    | Writes `config.yaml` (`model.provider: custom`, `default`, `base_url`) under a temporary `HERMES_HOME`, exports `OPENAI_BASE_URL`, `OPENAI_API_KEY`, `OPENAI_MODEL`, and passes `--model <model>`                                                                   |
+| `pi`        | Writes `models.json` under a temporary `PI_CODING_AGENT_DIR` with provider `infr` (`api: "openai-completions"`, `input: ["text"]`, slot `contextWindow`), exports `INFR_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_API_KEY`, and passes `--provider infr --model <model>` |
+| `omp`       | Writes `agent/models.yml` under a temporary `PI_CONFIG_DIR` (`PI_CODING_AGENT_DIR=<temp>/agent`), exports `INFR_API_KEY`, `OPENAI_*`, `CUSTOM_OPENAI_*`, and passes `--model infr/<model>`                                                                          |
+| `crush`     | Writes `crush/crush.json` under a temporary `XDG_CONFIG_HOME` with `options.disable_provider_auto_update` / `disable_metrics` and `providers.infr` (`type: "openai-compat"`, slot `context_window` and `default_max_tokens`), exports `INFR_API_KEY` and `OPENAI_*` |
+| `vibe`      | Writes `config.toml` under a temporary `VIBE_HOME` with `active_model`, `[[providers]]` (`name = "infr"`, `api_style = "openai"`, `backend = "GENERIC"`), and `[[models]]`, exports `INFR_API_KEY` and `OPENAI_*`                                                   |
+
+All temporary config directories are removed automatically when the child exits.
+
+### Generic command (`exec`)
+
+`infr launch exec <model> -- <cmd> [args...]` (or
+`infr launch exec <model> --bin <cmd> -- [args...]`) runs any custom binary or
+script against the embedded server without writing temporary config files. It
+fails before loading the model if neither `--bin` nor a command after `--` is
+given, and exports:
+
+- OpenAI: `OPENAI_BASE_URL`, `OPENAI_API_BASE`, `OPENAI_API_KEY`, `OPENAI_MODEL`
+- Anthropic: `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`,
+  `ANTHROPIC_MODEL`
+- `infr`: `INFR_BASE_URL` (`http://127.0.0.1:<port>`), `INFR_MODEL`
 
 ## Authentication, `/health` and the prefix cache
 
@@ -1495,9 +1575,9 @@ the slot's token record back to the reused prefix before any GPU work, recurrent
 state that cannot be rewound is restored from the delta snapshot or zeroed, and
 the SWA ring is checked through `written_end`. Sampler, stop matcher,
 `ChatStream`, grammar `Constraint` and the abort latch are per-call locals. A
-schema llguidance cannot compile comes back as `GrammarRejected`, a `400`, and
-is compiled on its own large stack, so it is refused rather than crashing the
-process.
+schema `mskr` cannot compile comes back as `GrammarRejected`, a `400`, and
+compiles iteratively under bounded limits, so it is refused cleanly rather than
+crashing the process.
 
 ## Rate limiting
 

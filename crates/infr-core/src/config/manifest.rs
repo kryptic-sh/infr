@@ -162,6 +162,7 @@ knobs! {
     "INFR_SEAM_REPLAY"     => "kernels.vulkan.replay",              Switch, Error, "1";
     "INFR_GPU_POS"         => "kernels.vulkan.gpu_pos",             Switch, Error, "1";
     "INFR_FUSE_ADD"        => "kernels.vulkan.fuse_add",            Switch, Error, "1";
+    "INFR_FUSE_SOFTCAP"    => "kernels.vulkan.fuse_softcap",        Switch, Error, "1";
 
     // ── kernels.vulkan — BDA chunk caps ──────────────────────────────────────
     "INFR_BDA_CHUNK_ELEMS" => "kernels.vulkan.bda_chunk_elems", Int, Error, "1024";
@@ -187,6 +188,7 @@ knobs! {
     "INFR_METAL_F32_RT"        => "kernels.metal.f32_rt",        Switch, Error, "1";
     "INFR_METAL_KQUANT_NATIVE" => "kernels.metal.kquant_native", Switch, Error, "1";
     "INFR_METAL_Q5K_RT"        => "kernels.metal.q5k_rt",        Switch, Error, "1";
+    "INFR_METAL_SMM"           => "kernels.metal.smm",           Switch, Error, "1";
     "INFR_METAL_RMSNORM_VEC4"  => "kernels.metal.rmsnorm_vec4",  Switch, Error, "1";
     "INFR_METAL_CONV1D_PAR"    => "kernels.metal.conv1d_par",    Switch, Error, "1";
     "INFR_METAL_DN_GATE_PREP"  => "kernels.metal.dn_gate_prep",  Switch, Error, "1";
@@ -208,6 +210,8 @@ knobs! {
     // ── kernels — graph shape, `infr-llama` ──────────────────────────────────
     "INFR_QKV_FUSE"      => "kernels.qkv_fuse",      Switch, Error, "1";
     "INFR_GATED_RMSNORM" => "kernels.gated_rmsnorm", Switch, Error, "1";
+    "INFR_EXP_SPARSE_SC" => "kernels.exp_sparse_sc", Switch, Error, "0";
+    "INFR_EXP_DEVICE_STEP_LOOP" => "kernels.exp_device_step_loop", Switch, Error, "0";
 
     // ── spec ─────────────────────────────────────────────────────────────────
     "INFR_MTP"             => "spec.mtp",             Switch, Error,   "1";
@@ -228,12 +232,14 @@ knobs! {
     "INFR_GPU_EMBED"       => "spec.gpu_embed",       Switch, Error,   "1";
 
     // ── multi ────────────────────────────────────────────────────────────────
-    "INFR_PIPELINE"        => "multi.pipeline",        DeviceList, Error, "0,1";
-    "INFR_TENSOR_PARALLEL" => "multi.tensor_parallel", DeviceList, Error, "0,1";
-    "INFR_EXPERT_PARALLEL" => "multi.expert_parallel", DeviceList, Error, "0";
-    "INFR_PIPELINE_P2P"    => "multi.pipeline_p2p",    Switch,     Error, "1";
-    "INFR_TP_P2P"          => "multi.tp_p2p",          Switch,     Error, "1";
-    "INFR_EP_P2P"          => "multi.ep_p2p",          Switch,     Error, "1";
+    "INFR_PIPELINE"              => "multi.pipeline",              DeviceList, Error, "0,1";
+    "INFR_TENSOR_PARALLEL"       => "multi.tensor_parallel",       DeviceList, Error, "0,1";
+    "INFR_EXPERT_PARALLEL"       => "multi.expert_parallel",       DeviceList, Error, "0";
+    "INFR_MULTI_EP_SPLIT"        => "multi.expert_parallel_split", Text,       Error, "auto";
+    "INFR_PIPELINE_P2P"          => "multi.pipeline_p2p",          Switch,     Error, "1";
+    "INFR_TP_P2P"                => "multi.tp_p2p",                Switch,     Error, "1";
+    "INFR_EP_P2P"                => "multi.ep_p2p",                Switch,     Error, "1";
+    "INFR_MULTI_ALLREDUCE_DTYPE" => "multi.allreduce_dtype",       Text,       Error, "f16";
 
     // ── prof ─────────────────────────────────────────────────────────────────
     // One `INFR_PROF_*` prefix, and each name says what it does.
@@ -537,6 +543,10 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
         "tolerance gate: the CPU-reference cache mode, `on`, `off`, `verify`, `refresh` or `clear` (infr-llama/tests/support/forced.rs).",
     ),
     (
+        "INFR_TOL_RESIDENT",
+        "tolerance gate: model residency mode across runs, `off`, `on` or `verify` (infr-llama/tests/support/forced.rs).",
+    ),
+    (
         "INFR_TOL_STEP",
         "tolerance gate: the step of a gate split in three, `prepare`, `run` or `score`, unset for one step; read by the test harness before any configuration exists (infr-llama/tests/support/step.rs).",
     ),
@@ -602,6 +612,22 @@ pub const NOT_MIGRATED: &[(&str, &str)] = &[
         "INFR_LAUNCH_BIN",
         "CLI-only, NOT a Config field: the `infr launch --bin` flag's clap `env =` fallback \
          names the harness binary `infr launch` runs (infr-cli/src/cli.rs).",
+    ),
+    (
+        "INFR_API_KEY",
+        "exported child-harness env, NOT a Config field: `infr launch` passes the resolved API \
+         key to child harnesses (`pi`, `omp`, `crush`, `vibe`) in \
+         `infr-cli/src/cmd/launch/harnesses.rs`.",
+    ),
+    (
+        "INFR_BASE_URL",
+        "exported child-harness env, NOT a Config field: `infr launch` exports the local server \
+         base URL to `exec` child processes in `infr-cli/src/cmd/launch/harnesses.rs`.",
+    ),
+    (
+        "INFR_MODEL",
+        "exported child-harness env, NOT a Config field: `infr launch` exports the served model \
+         id to `exec` child processes in `infr-cli/src/cmd/launch/harnesses.rs`.",
     ),
 ];
 

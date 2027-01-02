@@ -147,14 +147,14 @@ fn budgets_agree_with_the_allocator_ceiling() {
         "the upload staging is held back beside the weights"
     );
     assert_eq!(
-        super::moe_expert_budget(&vram, xtx_room() - held, 0, 0, act),
+        super::moe_expert_budget(&vram, xtx_room() - held - act, 0, 0, act),
         Some(0)
     );
     assert_eq!(
-        super::moe_expert_budget(&vram, xtx_room() - held + 1, 0, 0, act),
+        super::moe_expert_budget(&vram, xtx_room() - held - act + 1, 0, 0, act),
         None,
-        "a resident half past the ceiling (staging and reserve included) is a hard error, \
-         not a 256 MiB overdraft"
+        "a resident half + activation reserve past the ceiling (staging and reserve included) is \
+         a hard error, not a 256 MiB overdraft"
     );
     assert!(
         xtx_room() < vram.available,
@@ -1499,4 +1499,870 @@ fn gemma4_e2b_falls_back_to_host_ple_on_small_card_and_stays_on_device_with_room
         ),
         "8 GiB card explicit-context placement must keep gpu_ple = true"
     );
+}
+
+fn synthetic_tensor_info(
+    name: &str,
+    dtype: DType,
+    shape: &[usize],
+    nbytes: usize,
+) -> infr_core::TensorInfo {
+    infr_core::TensorInfo {
+        name: name.to_string(),
+        shape: shape.to_vec(),
+        dtype,
+        offset: 0,
+        nbytes,
+    }
+}
+
+fn group_names(groups: &[super::DenseStreamGroup]) -> Vec<Vec<&str>> {
+    groups
+        .iter()
+        .map(|g| g.comps.iter().map(String::as_str).collect())
+        .collect()
+}
+
+/// `dense_stream_groups_of` enumerates LFM3's `shortconv.in_proj`, `shortconv.out_proj`, and
+/// attention `attn_gate` alongside attention and FFN projections while keeping `shortconv.conv`
+/// and norms resident.
+#[test]
+fn dense_stream_groups_covers_lfm3_shortconv_and_attn_gate() {
+    let cfg = Config {
+        lfm3: true,
+        n_layer: 2,
+        n_embd: 64,
+        n_ff: 96,
+        n_head: 4,
+        n_kv: 2,
+        head_dim: 16,
+        shortconv_layers: vec![true, false],
+        shortconv_l_cache: 4,
+        ..Default::default()
+    };
+    let ec = EngineConfig::default();
+    let tensors = vec![
+        synthetic_tensor_info("blk.0.attn_norm.weight", DType::F32, &[64], 256),
+        synthetic_tensor_info(
+            "blk.0.shortconv.in_proj.weight",
+            DType::F16,
+            &[64, 192],
+            24576,
+        ),
+        synthetic_tensor_info("blk.0.shortconv.conv.weight", DType::F16, &[4, 64], 512),
+        synthetic_tensor_info(
+            "blk.0.shortconv.out_proj.weight",
+            DType::F16,
+            &[64, 64],
+            8192,
+        ),
+        synthetic_tensor_info("blk.0.ffn_gate.weight", DType::F16, &[64, 96], 12288),
+        synthetic_tensor_info("blk.0.ffn_up.weight", DType::F16, &[64, 96], 12288),
+        synthetic_tensor_info("blk.0.ffn_down.weight", DType::F16, &[96, 64], 12288),
+        synthetic_tensor_info("blk.1.attn_q.weight", DType::F16, &[64, 64], 8192),
+        synthetic_tensor_info("blk.1.attn_k.weight", DType::F16, &[64, 32], 4096),
+        synthetic_tensor_info("blk.1.attn_v.weight", DType::F16, &[64, 32], 4096),
+        synthetic_tensor_info("blk.1.attn_output.weight", DType::F16, &[64, 64], 8192),
+        synthetic_tensor_info("blk.1.attn_gate.weight", DType::F16, &[64, 4], 512),
+        synthetic_tensor_info("blk.1.ffn_gate.weight", DType::F16, &[64, 96], 12288),
+        synthetic_tensor_info("blk.1.ffn_up.weight", DType::F16, &[64, 96], 12288),
+        synthetic_tensor_info("blk.1.ffn_down.weight", DType::F16, &[96, 64], 12288),
+    ];
+    let groups = super::dense_stream_groups_of(&tensors, &cfg, &ec, true);
+    assert_eq!(
+        group_names(&groups),
+        vec![
+            vec!["blk.0.shortconv.in_proj.weight"],
+            vec!["blk.0.shortconv.out_proj.weight"],
+            vec!["blk.0.ffn_gate.weight", "blk.0.ffn_up.weight"],
+            vec!["blk.0.ffn_down.weight"],
+            vec!["blk.1.attn_q.weight"],
+            vec!["blk.1.attn_k.weight"],
+            vec!["blk.1.attn_v.weight"],
+            vec!["blk.1.attn_output.weight"],
+            vec!["blk.1.attn_gate.weight"],
+            vec!["blk.1.ffn_gate.weight", "blk.1.ffn_up.weight"],
+            vec!["blk.1.ffn_down.weight"],
+        ]
+    );
+}
+
+/// `dense_stream_groups_of` enumerates Qwen3.5 DeltaNet's `attn_qkv`, `attn_gate`, `ssm_beta`,
+/// `ssm_alpha`, and `ssm_out` while skipping `ssm_conv1d`/`ssm_a`/`ssm_dt.bias`/`ssm_norm` and
+/// skipping `qwen3next`'s load-time-split `ssm_in` and `ssm_ba`.
+#[test]
+fn dense_stream_groups_covers_qwen35_deltanet_and_skips_rewritten_qwen3next() {
+    let q35_cfg = Config {
+        qwen35: true,
+        n_layer: 2,
+        full_attn_interval: 2,
+        n_embd: 64,
+        n_ff: 96,
+        n_head: 4,
+        n_kv: 2,
+        head_dim: 16,
+        ssm_d_conv: 4,
+        ssm_d_state: 8,
+        ssm_d_inner: 32,
+        ssm_n_group: 2,
+        ssm_dt_rank: 4,
+        ..Default::default()
+    };
+    let ec = EngineConfig::default();
+    let tensors = vec![
+        synthetic_tensor_info("blk.0.attn_qkv.weight", DType::Q8_0, &[64, 64], 4352),
+        synthetic_tensor_info("blk.0.attn_gate.weight", DType::Q8_0, &[64, 32], 2176),
+        synthetic_tensor_info("blk.0.ssm_conv1d.weight", DType::F32, &[4, 64], 1024),
+        synthetic_tensor_info("blk.0.ssm_alpha.weight", DType::Q8_0, &[64, 4], 272),
+        synthetic_tensor_info("blk.0.ssm_beta.weight", DType::Q8_0, &[64, 4], 272),
+        synthetic_tensor_info("blk.0.ssm_a", DType::F32, &[4], 16),
+        synthetic_tensor_info("blk.0.ssm_dt.bias", DType::F32, &[4], 16),
+        synthetic_tensor_info("blk.0.ssm_norm.weight", DType::F32, &[8], 32),
+        synthetic_tensor_info("blk.0.ssm_out.weight", DType::Q8_0, &[32, 64], 2176),
+        synthetic_tensor_info("blk.0.ffn_gate.weight", DType::Q8_0, &[64, 96], 6528),
+        synthetic_tensor_info("blk.0.ffn_up.weight", DType::Q8_0, &[64, 96], 6528),
+        synthetic_tensor_info("blk.0.ffn_down.weight", DType::Q8_0, &[96, 64], 6528),
+        synthetic_tensor_info("blk.1.attn_q.weight", DType::Q8_0, &[64, 128], 8704),
+        synthetic_tensor_info("blk.1.attn_k.weight", DType::Q8_0, &[64, 32], 2176),
+        synthetic_tensor_info("blk.1.attn_v.weight", DType::Q8_0, &[64, 32], 2176),
+        synthetic_tensor_info("blk.1.attn_output.weight", DType::Q8_0, &[64, 64], 4352),
+        synthetic_tensor_info("blk.1.ffn_gate.weight", DType::Q8_0, &[64, 96], 6528),
+        synthetic_tensor_info("blk.1.ffn_up.weight", DType::Q8_0, &[64, 96], 6528),
+        synthetic_tensor_info("blk.1.ffn_down.weight", DType::Q8_0, &[96, 64], 6528),
+    ];
+    let groups = super::dense_stream_groups_of(&tensors, &q35_cfg, &ec, true);
+    assert_eq!(
+        group_names(&groups),
+        vec![
+            vec!["blk.0.attn_qkv.weight"],
+            vec!["blk.0.attn_gate.weight"],
+            vec!["blk.0.ssm_beta.weight"],
+            vec!["blk.0.ssm_alpha.weight"],
+            vec!["blk.0.ssm_out.weight"],
+            vec!["blk.0.ffn_gate.weight", "blk.0.ffn_up.weight"],
+            vec!["blk.0.ffn_down.weight"],
+            vec!["blk.1.attn_q.weight"],
+            vec!["blk.1.attn_k.weight"],
+            vec!["blk.1.attn_v.weight"],
+            vec!["blk.1.attn_output.weight"],
+            vec!["blk.1.ffn_gate.weight", "blk.1.ffn_up.weight"],
+            vec!["blk.1.ffn_down.weight"],
+        ]
+    );
+
+    // `qwen3next` with legacy `ssm_in` + `ssm_ba` splits both at load, so both stay resident.
+    let q3next_cfg = Config {
+        qwen3next: true,
+        n_layer: 1,
+        full_attn_interval: 2,
+        n_embd: 64,
+        n_ff: 96,
+        ssm_d_conv: 4,
+        ssm_d_state: 8,
+        ssm_d_inner: 32,
+        ssm_n_group: 2,
+        ssm_dt_rank: 4,
+        ..Default::default()
+    };
+    let legacy_tensors = vec![
+        synthetic_tensor_info("blk.0.ssm_in.weight", DType::Q8_0, &[64, 96], 6528),
+        synthetic_tensor_info("blk.0.ssm_ba.weight", DType::Q8_0, &[64, 8], 544),
+        synthetic_tensor_info("blk.0.ssm_out.weight", DType::Q8_0, &[32, 64], 2176),
+    ];
+    let q3next_groups = super::dense_stream_groups_of(&legacy_tensors, &q3next_cfg, &ec, false);
+    assert_eq!(
+        group_names(&q3next_groups),
+        vec![vec!["blk.0.ssm_out.weight"]]
+    );
+}
+
+/// `dense_stream_groups_of` enumerates Gemma 4's per-layer `inp_gate` and `proj` projections
+/// while leaving `post_norm` and the model-wide `per_layer_*` tensors resident.
+#[test]
+fn dense_stream_groups_covers_gemma4_per_layer_projections() {
+    let cfg = Config {
+        gemma4: true,
+        n_layer: 2,
+        n_layer_kv_from_start: 1,
+        n_embd: 64,
+        n_embd_per_layer: 32,
+        n_ff: 96,
+        n_head: 4,
+        n_kv: 2,
+        head_dim: 16,
+        vocab: 64,
+        ..Default::default()
+    };
+    let ec = EngineConfig::default();
+    let tensors = vec![
+        synthetic_tensor_info("per_layer_token_embd.weight", DType::Q8_0, &[64, 64], 4352),
+        synthetic_tensor_info("per_layer_model_proj.weight", DType::Q8_0, &[64, 64], 4352),
+        synthetic_tensor_info("per_layer_proj_norm.weight", DType::F32, &[32], 128),
+        synthetic_tensor_info("blk.0.attn_q.weight", DType::Q8_0, &[64, 64], 4352),
+        synthetic_tensor_info("blk.0.attn_k.weight", DType::Q8_0, &[64, 32], 2176),
+        synthetic_tensor_info("blk.0.attn_output.weight", DType::Q8_0, &[64, 64], 4352),
+        synthetic_tensor_info("blk.0.ffn_gate.weight", DType::Q8_0, &[64, 96], 6528),
+        synthetic_tensor_info("blk.0.ffn_up.weight", DType::Q8_0, &[64, 96], 6528),
+        synthetic_tensor_info("blk.0.ffn_down.weight", DType::Q8_0, &[96, 64], 6528),
+        synthetic_tensor_info("blk.0.inp_gate.weight", DType::Q8_0, &[64, 32], 2176),
+        synthetic_tensor_info("blk.0.proj.weight", DType::Q8_0, &[32, 64], 2176),
+        synthetic_tensor_info("blk.0.post_norm.weight", DType::F32, &[64], 256),
+        synthetic_tensor_info("blk.1.attn_q.weight", DType::Q8_0, &[64, 64], 4352),
+        synthetic_tensor_info("blk.1.attn_output.weight", DType::Q8_0, &[64, 64], 4352),
+        synthetic_tensor_info("blk.1.ffn_gate.weight", DType::Q8_0, &[64, 96], 6528),
+        synthetic_tensor_info("blk.1.ffn_up.weight", DType::Q8_0, &[64, 96], 6528),
+        synthetic_tensor_info("blk.1.ffn_down.weight", DType::Q8_0, &[96, 64], 6528),
+        synthetic_tensor_info("blk.1.inp_gate.weight", DType::Q8_0, &[64, 32], 2176),
+        synthetic_tensor_info("blk.1.proj.weight", DType::Q8_0, &[32, 64], 2176),
+        synthetic_tensor_info("blk.1.post_norm.weight", DType::F32, &[64], 256),
+    ];
+    let groups = super::dense_stream_groups_of(&tensors, &cfg, &ec, true);
+    assert_eq!(
+        group_names(&groups),
+        vec![
+            vec!["blk.0.attn_q.weight"],
+            vec!["blk.0.attn_k.weight"],
+            vec!["blk.0.attn_output.weight"],
+            vec!["blk.0.ffn_gate.weight", "blk.0.ffn_up.weight"],
+            vec!["blk.0.ffn_down.weight"],
+            vec!["blk.0.inp_gate.weight"],
+            vec!["blk.0.proj.weight"],
+            vec!["blk.1.attn_q.weight"],
+            vec!["blk.1.attn_output.weight"],
+            vec!["blk.1.ffn_gate.weight", "blk.1.ffn_up.weight"],
+            vec!["blk.1.ffn_down.weight"],
+            vec!["blk.1.inp_gate.weight"],
+            vec!["blk.1.proj.weight"],
+        ]
+    );
+}
+
+/// `dense_stream_groups_of` enumerates MLA's `Op::Linear` projections (`attn_q_a`, `attn_q_b` /
+/// lite `attn_q`, `attn_kv_a_mqa`, `attn_output`, `attn_gate`, indexer projections) while leaving
+/// absorbed `attn_k_b`/`attn_v_b` (`Op::Mla`), `indexer_compressor_ape`, and `bailingmoe3` VL
+/// M-RoPE rewritten weights resident.
+#[test]
+fn dense_stream_groups_covers_mla_and_skips_absorbed_kv_b_and_mrope_rewrites() {
+    let mla_cfg = Config {
+        deepseek2: true,
+        deepseek32: true,
+        hy_v4_flash: true,
+        n_layer: 1,
+        n_embd: 64,
+        n_ff: 96,
+        n_head: 2,
+        n_kv: 1,
+        q_lora_rank: 32,
+        kv_lora_rank: 32,
+        qk_rope_dim: 16,
+        head_k_mla: 48,
+        v_head_dim: 48,
+        indexer_n_head: 2,
+        indexer_head_size: 32,
+        indexer_top_k: 4,
+        indexer_kpool: 4,
+        indexer_types: vec![true],
+        ..Default::default()
+    };
+    let ec = EngineConfig::default();
+    let tensors = vec![
+        synthetic_tensor_info("blk.0.attn_q_a.weight", DType::Q8_0, &[64, 32], 2176),
+        synthetic_tensor_info("blk.0.attn_q_a_norm.weight", DType::F32, &[32], 128),
+        synthetic_tensor_info("blk.0.attn_q_b.weight", DType::Q8_0, &[32, 128], 4352),
+        synthetic_tensor_info("blk.0.attn_kv_a_mqa.weight", DType::Q8_0, &[64, 48], 3264),
+        synthetic_tensor_info("blk.0.attn_kv_a_norm.weight", DType::F32, &[32], 128),
+        synthetic_tensor_info("blk.0.attn_k_b.weight", DType::Q8_0, &[48, 32, 2], 3264),
+        synthetic_tensor_info("blk.0.attn_v_b.weight", DType::Q8_0, &[32, 48, 2], 3264),
+        synthetic_tensor_info("blk.0.attn_output.weight", DType::Q8_0, &[96, 64], 6528),
+        synthetic_tensor_info("blk.0.attn_gate.weight", DType::Q8_0, &[64, 96], 6528),
+        synthetic_tensor_info(
+            "blk.0.indexer_compressor_value.weight",
+            DType::Q8_0,
+            &[32, 32],
+            1088,
+        ),
+        synthetic_tensor_info(
+            "blk.0.indexer_compressor_gate.weight",
+            DType::Q8_0,
+            &[32, 32],
+            1088,
+        ),
+        synthetic_tensor_info(
+            "blk.0.indexer_compressor_ape.weight",
+            DType::Q8_0,
+            &[32, 4],
+            136,
+        ),
+        synthetic_tensor_info("blk.0.indexer.attn_k.weight", DType::Q8_0, &[64, 32], 2176),
+        synthetic_tensor_info(
+            "blk.0.indexer.attn_q_b.weight",
+            DType::Q8_0,
+            &[32, 64],
+            2176,
+        ),
+        synthetic_tensor_info("blk.0.indexer.proj.weight", DType::Q8_0, &[64, 2], 136),
+        synthetic_tensor_info("blk.0.ffn_gate.weight", DType::Q8_0, &[64, 96], 6528),
+        synthetic_tensor_info("blk.0.ffn_up.weight", DType::Q8_0, &[64, 96], 6528),
+        synthetic_tensor_info("blk.0.ffn_down.weight", DType::Q8_0, &[96, 64], 6528),
+    ];
+    let groups = super::dense_stream_groups_of(&tensors, &mla_cfg, &ec, true);
+    assert_eq!(
+        group_names(&groups),
+        vec![
+            vec!["blk.0.attn_q_a.weight"],
+            vec!["blk.0.attn_q_b.weight"],
+            vec!["blk.0.attn_kv_a_mqa.weight"],
+            vec!["blk.0.attn_output.weight"],
+            vec!["blk.0.attn_gate.weight"],
+            vec!["blk.0.indexer_compressor_value.weight"],
+            vec!["blk.0.indexer_compressor_gate.weight"],
+            vec!["blk.0.indexer.attn_k.weight"],
+            vec!["blk.0.indexer.attn_q_b.weight"],
+            vec!["blk.0.indexer.proj.weight"],
+            vec!["blk.0.ffn_gate.weight", "blk.0.ffn_up.weight"],
+            vec!["blk.0.ffn_down.weight"],
+        ]
+    );
+
+    // `bailingmoe3` VL M-RoPE permutes `attn_q_b` (or lite `attn_q`) and `attn_kv_a_mqa` at load,
+    // so those stay resident while `attn_q_a`, `attn_output`, and `attn_gate` still stream.
+    let bm3_cfg = Config {
+        bailingmoe3: true,
+        n_layer: 1,
+        n_layer_dense_lead: 1,
+        rope_sections: [8, 8, 8, 0],
+        ..Default::default()
+    };
+    let bm3_groups = super::dense_stream_groups_of(&tensors, &bm3_cfg, &ec, true);
+    assert_eq!(
+        group_names(&bm3_groups),
+        vec![
+            vec!["blk.0.attn_q_a.weight"],
+            vec!["blk.0.attn_output.weight"],
+            vec!["blk.0.attn_gate.weight"],
+            vec!["blk.0.ffn_gate.weight", "blk.0.ffn_up.weight"],
+            vec!["blk.0.ffn_down.weight"],
+        ]
+    );
+}
+
+/// Standard llama-shaped models keep their fused/split QKV and gate_up grouping, and NEOX
+/// permutation keeps `attn_q`/`attn_k` resident while streaming `attn_v`.
+#[test]
+fn dense_stream_groups_preserves_llama_and_neox_permute_rules() {
+    let cfg = Config {
+        n_layer: 1,
+        n_embd: 64,
+        n_ff: 128,
+        n_head: 4,
+        n_kv: 2,
+        head_dim: 16,
+        ..Default::default()
+    };
+    let ec = EngineConfig::default();
+    let tensors = vec![
+        synthetic_tensor_info("blk.0.attn_q.weight", DType::Q8_0, &[64, 64], 4352),
+        synthetic_tensor_info("blk.0.attn_k.weight", DType::Q8_0, &[64, 32], 2176),
+        synthetic_tensor_info("blk.0.attn_v.weight", DType::Q8_0, &[64, 32], 2176),
+        synthetic_tensor_info("blk.0.attn_output.weight", DType::Q8_0, &[64, 64], 4352),
+        synthetic_tensor_info("blk.0.ffn_gate.weight", DType::Q8_0, &[64, 128], 8704),
+        synthetic_tensor_info("blk.0.ffn_up.weight", DType::Q8_0, &[64, 128], 8704),
+        synthetic_tensor_info("blk.0.ffn_down.weight", DType::Q8_0, &[128, 64], 8704),
+    ];
+    assert_eq!(
+        group_names(&super::dense_stream_groups_of(&tensors, &cfg, &ec, true)),
+        vec![
+            vec![
+                "blk.0.attn_q.weight",
+                "blk.0.attn_k.weight",
+                "blk.0.attn_v.weight",
+            ],
+            vec!["blk.0.attn_output.weight"],
+            vec!["blk.0.ffn_gate.weight", "blk.0.ffn_up.weight"],
+            vec!["blk.0.ffn_down.weight"],
+        ]
+    );
+    assert_eq!(
+        group_names(&super::dense_stream_groups_of(&tensors, &cfg, &ec, false)),
+        vec![
+            vec!["blk.0.attn_q.weight"],
+            vec!["blk.0.attn_k.weight"],
+            vec!["blk.0.attn_v.weight"],
+            vec!["blk.0.attn_output.weight"],
+            vec!["blk.0.ffn_gate.weight"],
+            vec!["blk.0.ffn_up.weight"],
+            vec!["blk.0.ffn_down.weight"],
+        ]
+    );
+    let neox_cfg = Config {
+        permute_qk_neox: true,
+        ..cfg
+    };
+    let mut no_fuse_qkv = ec.clone();
+    no_fuse_qkv.kernels.qkv_fuse = false;
+    assert_eq!(
+        group_names(&super::dense_stream_groups_of(
+            &tensors,
+            &neox_cfg,
+            &no_fuse_qkv,
+            true
+        )),
+        vec![
+            vec!["blk.0.attn_v.weight"],
+            vec!["blk.0.attn_output.weight"],
+            vec!["blk.0.ffn_gate.weight", "blk.0.ffn_up.weight"],
+            vec!["blk.0.ffn_down.weight"],
+        ]
+    );
+}
+
+/// On `step35`, attention layers missing `attn_q_norm.weight` or `attn_k_norm.weight` rewrite
+/// `attn_q`/`attn_k` at load (`qk_perm_spec`), so un-normed `q`/`k` stay resident under split QKV
+/// and the entire fused QKV stays resident when `fuse_qkv` is `true` (while normed layers still
+/// stream).
+#[test]
+fn dense_stream_groups_skips_rewritten_step35_unnormed_qkv() {
+    let cfg = Config {
+        step35: true,
+        n_layer: 2,
+        n_embd: 64,
+        n_ff: 128,
+        n_head: 4,
+        n_kv: 2,
+        head_dim: 16,
+        ..Default::default()
+    };
+    let ec = EngineConfig::default();
+    let mut no_fuse_qkv = ec.clone();
+    no_fuse_qkv.kernels.qkv_fuse = false;
+    // Layer 0 lacks both q/k norms (both rewritten); layer 1 carries both q/k norms (raw mmap).
+    let tensors = vec![
+        synthetic_tensor_info("blk.0.attn_q.weight", DType::Q8_0, &[64, 64], 4352),
+        synthetic_tensor_info("blk.0.attn_k.weight", DType::Q8_0, &[64, 32], 2176),
+        synthetic_tensor_info("blk.0.attn_v.weight", DType::Q8_0, &[64, 32], 2176),
+        synthetic_tensor_info("blk.0.attn_output.weight", DType::Q8_0, &[64, 64], 4352),
+        synthetic_tensor_info("blk.0.ffn_gate.weight", DType::Q8_0, &[64, 128], 8704),
+        synthetic_tensor_info("blk.0.ffn_up.weight", DType::Q8_0, &[64, 128], 8704),
+        synthetic_tensor_info("blk.0.ffn_down.weight", DType::Q8_0, &[128, 64], 8704),
+        synthetic_tensor_info("blk.1.attn_q.weight", DType::Q8_0, &[64, 64], 4352),
+        synthetic_tensor_info("blk.1.attn_k.weight", DType::Q8_0, &[64, 32], 2176),
+        synthetic_tensor_info("blk.1.attn_v.weight", DType::Q8_0, &[64, 32], 2176),
+        synthetic_tensor_info("blk.1.attn_q_norm.weight", DType::F32, &[16], 64),
+        synthetic_tensor_info("blk.1.attn_k_norm.weight", DType::F32, &[16], 64),
+        synthetic_tensor_info("blk.1.attn_output.weight", DType::Q8_0, &[64, 64], 4352),
+        synthetic_tensor_info("blk.1.ffn_gate.weight", DType::Q8_0, &[64, 128], 8704),
+        synthetic_tensor_info("blk.1.ffn_up.weight", DType::Q8_0, &[64, 128], 8704),
+        synthetic_tensor_info("blk.1.ffn_down.weight", DType::Q8_0, &[128, 64], 8704),
+    ];
+
+    assert!(runner::fuse_qkv_decision_of(true, &tensors, &cfg, &ec));
+    assert_eq!(
+        group_names(&super::dense_stream_groups_of(&tensors, &cfg, &ec, true)),
+        vec![
+            vec!["blk.0.attn_output.weight"],
+            vec!["blk.0.ffn_gate.weight", "blk.0.ffn_up.weight"],
+            vec!["blk.0.ffn_down.weight"],
+            vec![
+                "blk.1.attn_q.weight",
+                "blk.1.attn_k.weight",
+                "blk.1.attn_v.weight",
+            ],
+            vec!["blk.1.attn_output.weight"],
+            vec!["blk.1.ffn_gate.weight", "blk.1.ffn_up.weight"],
+            vec!["blk.1.ffn_down.weight"],
+        ]
+    );
+    assert_eq!(
+        group_names(&super::dense_stream_groups_of(
+            &tensors,
+            &cfg,
+            &no_fuse_qkv,
+            true
+        )),
+        vec![
+            vec!["blk.0.attn_v.weight"],
+            vec!["blk.0.attn_output.weight"],
+            vec!["blk.0.ffn_gate.weight", "blk.0.ffn_up.weight"],
+            vec!["blk.0.ffn_down.weight"],
+            vec!["blk.1.attn_q.weight"],
+            vec!["blk.1.attn_k.weight"],
+            vec!["blk.1.attn_v.weight"],
+            vec!["blk.1.attn_output.weight"],
+            vec!["blk.1.ffn_gate.weight", "blk.1.ffn_up.weight"],
+            vec!["blk.1.ffn_down.weight"],
+        ]
+    );
+}
+
+// ── a hybrid whose weights stream, and the KV cache it asks for ──────────────────────────
+//
+// Qwen3.8-27B Q4_K_M's shape: recurrent layers beside an attention layer in every fourth,
+// whose resident weights leave the arena's blocks part empty.
+
+fn hybrid_config() -> Config {
+    Config {
+        n_layer: 64,
+        n_head: 24,
+        n_kv: 4,
+        head_dim: 256,
+        n_embd: 5120,
+        n_ff: 17408,
+        vocab: 248_320,
+        n_ctx_train: 262_144,
+        qwen35: true,
+        full_attn_interval: 4,
+        ssm_d_conv: 4,
+        ssm_d_inner: 6144,
+        ssm_d_state: 128,
+        ssm_n_group: 16,
+        ssm_dt_rank: 48,
+        ..Default::default()
+    }
+}
+
+/// The bytes of a Q8_0 and of a Q4_K matrix of `a` by `b` elements.
+fn q8(a: u64, b: u64) -> u64 {
+    a * b / 32 * 34
+}
+
+fn q4k(a: u64, b: u64) -> u64 {
+    a * b / 256 * 144
+}
+
+/// The upload units of the weights that stay resident, in upload order: per layer the norms and
+/// a recurrent layer's mixer, then the model-wide weights.
+fn hybrid_resident_units() -> Vec<u64> {
+    let norm = 5120 * 4;
+    let mut units = Vec::new();
+    for l in 0..64 {
+        units.push(norm);
+        if l % 4 != 3 {
+            units.extend([
+                q8(5120, 12288),
+                q8(5120, 4096),
+                4 * 10240 * 4,
+                q8(5120, 48),
+                q8(5120, 48),
+                192,
+                192,
+                512,
+                q8(6144, 5120),
+            ]);
+        } else {
+            units.extend([1024, 1024]);
+        }
+        units.push(norm);
+    }
+    units.extend([norm, q8(5120, 248_320), q4k(5120, 248_320)]);
+    units
+}
+
+/// The per-layer groups that stream, in layer order.
+fn hybrid_groups() -> Vec<super::DenseStreamGroup> {
+    let mut groups = Vec::new();
+    for l in 0..64 {
+        let mut group = |name: &str, dtype, raw: u64| {
+            groups.push(super::DenseStreamGroup {
+                comps: vec![format!("blk.{l}.{name}")],
+                dtype,
+                raw: raw as usize,
+            });
+        };
+        if l % 4 == 3 {
+            group("attn_q.weight", DType::Q8_0, q8(5120, 12288));
+            group("attn_k.weight", DType::Q8_0, q8(5120, 1024));
+            group("attn_v.weight", DType::Q8_0, q8(5120, 1024));
+            group("attn_output.weight", DType::Q8_0, q8(6144, 5120));
+        }
+        group("ffn_gate.weight", DType::Q4K, q4k(5120, 2 * 17408));
+        group("ffn_down.weight", DType::Q4K, q4k(17408, 5120));
+    }
+    groups
+}
+
+const HYBRID_COST: infr_vulkan::WeightLoadCost = infr_vulkan::WeightLoadCost {
+    align: 256,
+    block_min: 64 << 20,
+    staging: 0,
+};
+
+/// A 16 GB card's snapshot with nothing of this process on it.
+fn hybrid_vram() -> infr_vulkan::VramInfo {
+    infr_vulkan::VramInfo {
+        total: 17_095_000_000,
+        available: 16_717_000_000,
+        live: true,
+        ..Default::default()
+    }
+}
+
+/// What the streamed default-context fit holds back for the load, as `dense_stream_load_held`
+/// prices it.
+fn hybrid_held(vram: &infr_vulkan::VramInfo) -> u64 {
+    let pools = super::dense_stream_pools(&hybrid_groups());
+    let floor = super::dense_stream_floor(&pools);
+    let max_slot = super::dense_stream_max_slot(&pools);
+    let ring = super::pager_ring_vram_over(floor, None, max_slot, u64::MAX, false);
+    super::weight_arena_price(
+        &hybrid_resident_units(),
+        HYBRID_COST,
+        vram.weight_overhead_bp,
+    ) + super::with_preload_weight_overhead(floor + ring, vram.weight_overhead_bp)
+        + vram.post_kv_reserve
+}
+
+/// The resident weights, the arenas and the ring a session of `want` tokens takes, as the load
+/// commits them: the weights by the arena's placement rule, the pools at the slots placement's
+/// budget grants.
+fn hybrid_load(ec: &EngineConfig, want: usize, resident_price: u64) -> (u64, u64, bool) {
+    let cfg = hybrid_config();
+    let vram = hybrid_vram();
+    let groups = hybrid_groups();
+    let pools = super::dense_stream_pools(&groups);
+    let params = super::DenseStreamParams {
+        vram,
+        kv_k: DType::F16,
+        kv_v: DType::F16,
+        total: 19_400_000_000,
+        stream_floor: super::dense_stream_floor(&pools),
+        max_slot: super::dense_stream_max_slot(&pools),
+        staging_vram_cap: u64::MAX,
+        staging_ring_doubled: false,
+        resident_weights: resident_price,
+        staging: 0,
+        spill_armed: true,
+    };
+    let (budget, spills) = super::decide_dense_stream_budget(
+        &cfg,
+        ec,
+        want,
+        super::KvAlign::NONE,
+        &params,
+        &groups,
+        false,
+    );
+    let budget = budget.expect("the weights do not fit, so they stream");
+    let ring = super::pager_ring_bytes(budget, None, params.max_slot);
+    let slots = super::dense_stream_pool_slots(&pools, budget.saturating_sub(ring));
+    let arenas: u64 = pools
+        .iter()
+        .zip(&slots)
+        .map(|(&(_, stride, _), &n)| (stride * n) as u64)
+        .sum();
+    let weights = HYBRID_COST.arena_bytes(hybrid_resident_units());
+    (weights + arenas + ring, arenas, spills)
+}
+
+/// The KV cache of the context asked for is charged before the block cache takes the rest, for
+/// a window the user set and for one a library caller sized for its own session: at a small, a
+/// middle and the default context, the re-clamp keeps the whole window in device memory, and
+/// the weights, the arenas, the ring and everything the run needs after them fit the device.
+#[test]
+fn a_streamed_hybrid_gives_up_blocks_before_its_kv_cache() {
+    let cfg = hybrid_config();
+    let vram = hybrid_vram();
+    let price = super::weight_arena_price(
+        &hybrid_resident_units(),
+        HYBRID_COST,
+        vram.weight_overhead_bp,
+    );
+    let default = {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        super::dense_stream_fit_ctx(
+            &cfg,
+            &EngineConfig::default(),
+            hybrid_held(&vram),
+            &vram,
+            super::KvAlign::NONE,
+            DType::F16,
+            DType::F16,
+        )
+        .expect("an attention model")
+    };
+    assert!(default > 8192, "a default of {default} tokens");
+    let mut arenas_at = Vec::new();
+    for want in [2304, 4096, 8192, default] {
+        for explicit in [true, false] {
+            let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+            let mut ec = EngineConfig::default();
+            ec.device.ctx = explicit.then_some(infr_core::SizeSpec::Bytes(want as u64));
+            let (load, arenas, spills) = hybrid_load(&ec, want, price);
+            assert!(!spills, "{want}: the streaming budget spilled the cache");
+            let room = vram.alloc_room() - load;
+            let live = super::reclamp_ctx_with_host(
+                &RoomOnly::streaming(room).armed(true),
+                &cfg,
+                &ec,
+                want,
+                DType::F16,
+                DType::F16,
+                Some(1 << 40),
+            )
+            .expect("reclamp");
+            assert_eq!(
+                (live.ctx, live.spilled),
+                (want, false),
+                "explicit {explicit}: {want} tokens in {room} bytes after the load"
+            );
+            let ub = super::ubatch_rows(&ec);
+            let run = super::kv_bytes_estimate_fmt(
+                &cfg,
+                want,
+                false,
+                ub,
+                super::KvAlign::NONE,
+                DType::F16,
+                DType::F16,
+            ) + super::kv_spill_reserve(&cfg, &ec, want, ub, true, vram.post_kv_reserve);
+            assert!(run <= room, "{want}: the run needs {run} of {room} bytes");
+            arenas_at.push(arenas);
+        }
+    }
+    assert!(
+        arenas_at.windows(2).all(|w| w[1] <= w[0]) && arenas_at[0] > arenas_at[arenas_at.len() - 1],
+        "the block cache gives way to a longer context: {arenas_at:?}"
+    );
+}
+
+/// Where giving blocks up is not enough, a window the user set still spills, and a session
+/// the device cannot serve at all is still refused.
+#[test]
+fn a_window_past_the_arena_floor_still_spills_or_is_refused() {
+    let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+    let cfg = hybrid_config();
+    let vram = hybrid_vram();
+    let want = 100_000;
+    let mut ec = EngineConfig::default();
+    ec.device.ctx = Some(infr_core::SizeSpec::Bytes(want as u64));
+    let price = super::weight_arena_price(
+        &hybrid_resident_units(),
+        HYBRID_COST,
+        vram.weight_overhead_bp,
+    );
+    let (load, _, spills) = hybrid_load(&ec, want, price);
+    assert!(spills, "the streaming budget is the spilled cache's");
+    let live = super::reclamp_ctx_with_host(
+        &RoomOnly::streaming(vram.alloc_room() - load).armed(true),
+        &cfg,
+        &ec,
+        want,
+        DType::F16,
+        DType::F16,
+        Some(1 << 40),
+    )
+    .expect("reclamp");
+    assert_eq!((live.ctx, live.spilled), (want, true));
+    let refused = super::reclamp_ctx_with_host(
+        &RoomOnly::streaming(super::POST_KV_DEVICE_RESERVE + (1 << 20)).armed(false),
+        &cfg,
+        &EngineConfig::default(),
+        2304,
+        DType::F16,
+        DType::F16,
+        Some(1 << 40),
+    )
+    .expect_err("nothing usable fits");
+    assert!(
+        format!("{refused}").contains("does not fit the device's free memory"),
+        "{refused}"
+    );
+}
+
+/// The re-clamp charges a session whose weights stream the layer-major residual its prefill
+/// holds: room for the cache and the activations alone does not serve the window there, and
+/// does where the weights are resident.
+#[test]
+fn the_reclamp_charges_a_streamed_session_its_layer_major_residual() {
+    let cfg = hybrid_config();
+    let want = 8192;
+    for explicit in [true, false] {
+        let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
+        let mut ec = EngineConfig::default();
+        ec.device.ctx = explicit.then_some(infr_core::SizeSpec::Bytes(want as u64));
+        ec.device.ubatch = Some(128);
+        let without = super::kv_bytes_estimate_fmt(
+            &cfg,
+            want,
+            false,
+            128,
+            super::KvAlign::NONE,
+            DType::F16,
+            DType::F16,
+        ) + super::dense_act_reserve_at(&cfg, want, 128)
+            + super::POST_KV_DEVICE_RESERVE;
+        let reclamp = |be: RoomOnly| {
+            super::reclamp_ctx_with_host(
+                &be.armed(false),
+                &cfg,
+                &ec,
+                want,
+                DType::F16,
+                DType::F16,
+                Some(1 << 40),
+            )
+            .expect("reclamp")
+        };
+        assert_eq!(reclamp(RoomOnly::vulkan(without)).ctx, want);
+        let streamed = reclamp(RoomOnly::streaming(without)).ctx;
+        if explicit {
+            assert_eq!(streamed, want, "a window the user set is never cut");
+        } else {
+            assert!(
+                streamed < want,
+                "{streamed} tokens served without the residual's room"
+            );
+        }
+    }
+}
+
+/// The load is priced at what the arena's placement commits where that is more than the floor
+/// and its share, and at the floor and share where it is not.
+#[test]
+fn a_weight_load_is_priced_at_no_less_than_the_arena_commits() {
+    let bp = infr_vulkan::GENERIC_WEIGHT_OVERHEAD_BP;
+    let gapped = hybrid_resident_units();
+    let shared =
+        super::with_preload_weight_overhead(super::weight_arena_floor(&gapped, HYBRID_COST), bp);
+    let committed = HYBRID_COST.arena_bytes(gapped.iter().copied());
+    assert!(committed > shared, "{committed} against {shared}");
+    assert_eq!(
+        super::weight_arena_price(&gapped, HYBRID_COST, bp),
+        committed
+    );
+    let tidy = [256u64 << 20, 128 << 20];
+    assert_eq!(
+        super::weight_arena_price(&tidy, HYBRID_COST, bp),
+        super::with_preload_weight_overhead(384 << 20, bp)
+    );
+}
+
+/// A fused unit stands where its first component does, so the units keep the file's order, on
+/// which the arena's price depends.
+#[test]
+fn a_fused_upload_unit_keeps_its_place_in_the_order() {
+    let t = |name: &str, nbytes| infr_core::TensorInfo {
+        name: name.into(),
+        shape: vec![nbytes],
+        dtype: infr_core::DType::F16,
+        offset: 0,
+        nbytes,
+    };
+    let tensors = [
+        t("blk.0.ffn_gate.weight", 1000),
+        t("blk.0.ffn_up.weight", 1000),
+        t("blk.0.ssm_out.weight", 300),
+        t("blk.1.ffn_gate.weight", 500),
+        t("blk.1.ffn_up.weight", 500),
+        t("output.weight", 72),
+    ];
+    let units = super::upload_units_of_tensors(
+        &tensors,
+        false,
+        true,
+        false,
+        infr_core::Exl3Weights::Refused,
+        |_, _, _, _| false,
+        |_| true,
+    );
+    assert_eq!(units, [2000, 300, 1000, 72]);
 }

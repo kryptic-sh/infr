@@ -358,7 +358,8 @@ fn deltanet_decode_ncol_matches_host() {
     );
 }
 
-/// `attn_decode.wg` and `attn_decode.dsw` report `kernels::ATTN_DECODE_WG` and
+/// `attn_decode.wg` and `attn_decode.dsw` report `kernels::ATTN_DECODE_WG` (the standard builds'
+/// default `P_WG_X = 64`; `-DG4_ROWSPLIT` specializes at `KernelParams::multi(32, 4)` = 128) and
 /// `kernels::ATTN_DECODE_DSW`: `attn_decode.comp` parameterizes its workgroup via `params.glsl`
 /// with `P_SG_DEFAULT = ATTN_DECODE_DSW` and `P_WG_X = P_SG * P_WARPS` defaulting to
 /// `ATTN_DECODE_WG`, its `P_SG == ATTN_DECODE_DSW` path spreads every key's dot over `DSW` lanes
@@ -412,7 +413,7 @@ fn attn_decode_shape_matches_host() {
         "attn_decode.comp reduces a key's dot over a cluster narrower than the subgroup"
     );
     for hd in [64, 128, 256, 512] {
-        let (name, spv) = crate::kernels::attn_decode_kernel(hd, false, false, 1, false)
+        let (name, spv) = crate::kernels::attn_decode_kernel(hd, false, false, 1, false, false)
             .unwrap_or_else(|| panic!("missing attn_decode build for hd={hd}"));
         assert_eq!(
             crate::spirv::local_size(spv),
@@ -429,6 +430,18 @@ fn attn_decode_shape_matches_host() {
                 "{name} specialized at sg={sg} drifted from ATTN_DECODE_WG"
             );
         }
+    }
+    for dynac in [false, true] {
+        let (name, spv) = crate::kernels::attn_decode_kernel(128, false, dynac, 4, false, true)
+            .expect("missing attn_decode_g4_rowsplit build");
+        let params = crate::spec::KernelParams::multi(32, 4);
+        let constants = crate::spec::Shape::Params(params).constants(spv);
+        crate::spec::check_constants_supplied(spv, &constants).unwrap();
+        assert_eq!(
+            crate::spirv::local_size_with(spv, &constants),
+            Some([128, 1, 1]),
+            "{name} specialized at 4x32 drifted from 128"
+        );
     }
 }
 

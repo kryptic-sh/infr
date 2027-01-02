@@ -140,10 +140,7 @@ fn kimi_linear_model_with_kda(
             ),
         ),
         ("tokenizer.ggml.merges".into(), Meta::StrArr(Vec::new())),
-        (
-            "tokenizer.ggml.eos_token_id".into(),
-            Meta::U32(VOCAB as u32),
-        ),
+        ("tokenizer.ggml.eos_token_id".into(), Meta::U32(2)),
         ("tokenizer.ggml.add_bos_token".into(), Meta::Bool(false)),
     ];
 
@@ -479,37 +476,30 @@ fn synthetic_kimi_linear_cpu_rows_give_the_same_bits_in_any_chunks() {
 }
 
 #[test]
-fn synthetic_kimi_linear_refuses_metal_and_ep_backends() {
+fn synthetic_kimi_linear_allows_metal_and_refuses_ep_backends() {
     let model = kimi_linear_model(false, DType::F32);
     let tmp = TempGguf::write("kimi-refusals", &model);
     let seam = load(&tmp, ORACLE_KV).expect("load");
-    let metal_err = seam
-        .forced_logits(
-            infr_llama::seam::ForcedOn::Metal,
-            |_| {},
-            SHORT_PROMPT,
-            0,
-            infr_llama::seam::PrefillHead::All,
-            None,
-            |_, _| 0,
-        )
-        .expect_err("Metal must refuse kimi-linear")
-        .to_string();
-    assert!(
-        metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
-        "{metal_err}"
-    );
-    let ep_err = seam
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse kimi-linear")
-        .to_string();
-    assert!(
-        ep_err.contains("kimi-linear") && ep_err.contains("not yet implemented"),
-        "{ep_err}"
-    );
+    for be in ["cpu", "vulkan", "metal"] {
+        assert!(
+            infr_llama::seam::refuse_unimplemented_arch_on(seam.config(), be).is_ok(),
+            "kimi-linear should allow {be}"
+        );
+    }
+    #[cfg(vulkan_backend)]
+    {
+        let ep_err = seam
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse kimi-linear")
+            .to_string();
+        assert!(
+            ep_err.contains("kimi-linear") && ep_err.contains("not yet implemented"),
+            "{ep_err}"
+        );
+    }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_kimi_linear_vulkan_matches_cpu() {

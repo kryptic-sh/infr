@@ -42,9 +42,9 @@ pipeline creation is worth it:
   Windows session before it is trusted there). Metal's binary archive is
   separate and out of scope.
 
-**When:** after [serve-model-manager](../plan/serve-model-manager.md)'s T0 and
-T1. T1 keeps a backend alive across test runs, which removes most repeated
-pipeline creation within a process and so changes how much this is worth; and
-before the float lineup's kernel slices
-([float-lineup](../plan/float-lineup.md), S3 on), which edit shaders in every
-slice.
+**When:** after T0. The gate now keeps a backend alive across its runs
+(`gate::check_with_residency`), which removes most repeated pipeline creation
+within a process and so changes how much this is worth.
+
+Compiling ahead of the first request is planned in
+[cold-start](../plan/cold-start.md).

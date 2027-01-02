@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use infr_core::backend::{Backend, Capabilities};
 use infr_core::error::Result;
-use infr_core::graph::{Graph, TensorKind};
+use infr_core::graph::{Graph, Op, TensorKind};
 use infr_core::tensor::TensorId;
 
 use crate::{VulkanBackend, be};
@@ -57,10 +57,38 @@ pub fn refuse_scratch_across_cuts(graph: &Graph, ends: &[usize], who: &str) -> R
     Ok(())
 }
 
+/// Whether `op` depends on the step's sequence position or KV length (so it cannot execute on a
+/// `replay_only` graph's static path without reading baked `pos = 0` / `kv_len = 1`).
+pub fn op_is_position_dependent(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::Rope { .. }
+            | Op::QkNormRope { .. }
+            | Op::WriteKv { .. }
+            | Op::Attention { .. }
+            | Op::MsaIndexer { .. }
+            | Op::MsaAttention { .. }
+            | Op::Mla { .. }
+            | Op::TopkMask { .. }
+            | Op::IndexPoolSelect { .. }
+            | Op::LightningIndexer { .. }
+            | Op::LightningIndexerCand { .. }
+            | Op::AttnTemp { .. }
+            | Op::Ssmax { .. }
+            | Op::Penalties { .. }
+    )
+}
+
 /// The plan of one segment, `ops` of `graph`: the same tensor declarations (so handles match the
-/// bindings), those ops, only the outputs they write, on the static per-execute path, and marked
-/// a part of a routed forward when `graph` runs routed experts (`Graph::part_of_routed`), so a
-/// segment without an expert layer makes the model's per-model choices as the others do.
+/// bindings), those ops, only the outputs they write, and marked a part of a routed forward when
+/// `graph` runs routed experts (`Graph::part_of_routed`), so a segment without an expert layer
+/// makes the model's per-model choices as the others do.
+///
+/// For a non-replay graph (`!graph.replay_only`) the segment stays on the static per-execute path.
+/// For a `replay_only` decode graph, segments with position-dependent ops keep `graph`'s replay
+/// flags so each rank/stage compiles and replays a persistent `DecodeReplay` tape, while purely
+/// position-independent segments (e.g. a TP FFN segment or a TP/EP LM-head tail without
+/// `Op::Penalties`) run statically with `replay_only = false`.
 pub fn segment(graph: &Graph, ops: std::ops::Range<usize>) -> Graph {
     let mut sub = graph.clone();
     sub.ops = graph.ops[ops].to_vec();
@@ -72,9 +100,62 @@ pub fn segment(graph: &Graph, ops: std::ops::Range<usize>) -> Graph {
         .copied()
         .filter(|t| written.contains(t))
         .collect();
-    sub.no_decode_replay = true;
+    if !graph.replay_only {
+        sub.no_decode_replay = true;
+    } else if !sub.ops.iter().any(op_is_position_dependent) {
+        sub.no_decode_replay = true;
+        sub.replay_only = false;
+    } else {
+        sub.no_decode_replay = graph.no_decode_replay;
+    }
     sub.part_of_routed = graph.has_routed_experts();
     sub
+}
+
+/// Run `f(r)` for every rank `r` in `0..world`, concurrently when `world > 1`.
+///
+/// - `world == 0`: no-op (`Ok(())`).
+/// - `world == 1`: runs `f(0)` inline on the calling thread with no thread-spawn overhead.
+/// - `world > 1`: spawns `world - 1` scoped worker threads for ranks `1..world` and runs rank 0
+///   on the calling thread, then joins every worker before returning.
+///
+/// Every rank finishes before this function returns. If one or more ranks return `Err`, the error
+/// from the lowest-numbered failing rank is returned.
+pub fn run_ranks_parallel<E: Send>(
+    world: usize,
+    f: impl Fn(usize) -> std::result::Result<(), E> + Sync,
+) -> std::result::Result<(), E> {
+    if world == 0 {
+        return Ok(());
+    }
+    if world == 1 {
+        return f(0);
+    }
+    let f = &f;
+    std::thread::scope(|s| {
+        let mut handles = Vec::with_capacity(world - 1);
+        for r in 1..world {
+            handles.push(s.spawn(move || f(r)));
+        }
+        let rank0 = f(0);
+        // Join every worker even if rank 0 or an earlier worker failed, so all ranks finish
+        // cleanly and we return the earliest error in rank order.
+        let mut first_err = rank0.err();
+        for h in handles {
+            match h.join() {
+                Ok(res) => {
+                    if let Err(e) = res {
+                        first_err.get_or_insert(e);
+                    }
+                }
+                Err(payload) => std::panic::resume_unwind(payload),
+            }
+        }
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
+    })
 }
 
 /// The capabilities a multi-device wrapper reports for the work the runner sizes from them: the
@@ -84,6 +165,31 @@ pub fn segment(graph: &Graph, ops: std::ops::Range<usize>) -> Graph {
 /// choices being each rank's own at compile.
 pub fn conservative_capabilities(ranks: &[VulkanBackend]) -> Capabilities {
     merge_conservative(ranks.iter().map(|b| b.capabilities()))
+}
+
+/// Capabilities for an [`ExpertParallelBackend`](crate::ExpertParallelBackend) in primary-offload
+/// mode: rank 0 owns all attention, KV cache, norms, dense layers, embeddings, and the LM head, so
+/// rank 0's capabilities (including its discrete `default_ubatch` and `integrated` class) are
+/// preserved without clamping to offload ranks. `i8_dot` is intersected across all ranks because
+/// offload ranks still execute `Op::MoeFfn`, and EXL3 remains refused across ranks.
+pub fn primary_offload_capabilities(ranks: &[VulkanBackend]) -> Capabilities {
+    sanitize_primary_offload_capabilities(ranks.iter().map(|b| b.capabilities()))
+}
+
+/// Pure helper for [`primary_offload_capabilities`], testable without opening Vulkan devices.
+pub fn sanitize_primary_offload_capabilities(
+    mut caps: impl Iterator<Item = Capabilities>,
+) -> Capabilities {
+    let mut c = caps
+        .next()
+        .expect("a multi-device backend has at least one rank");
+    for o in caps {
+        // Offload ranks still execute `Op::MoeFfn`: if any rank lacks `i8_dot`, its MoE prefill
+        // takes the small-batch expert path and bounds the world's chunk.
+        c.i8_dot &= o.i8_dot;
+    }
+    c.exl3 = infr_core::Exl3Weights::Refused;
+    c
 }
 
 /// [`conservative_capabilities`] over plain values, so the merge is testable without opening
@@ -119,6 +225,15 @@ fn merge_conservative(mut caps: impl Iterator<Item = Capabilities>) -> Capabilit
         // Without the dot, MoE prefill takes the small-batch expert path, whose chunk the runner
         // caps; one rank without it must cap the world's chunk.
         c.i8_dot &= o.i8_dot;
+        // GPU-resident fast paths require every rank to support them.
+        c.decode_replay &= o.decode_replay;
+        c.embed_gather &= o.embed_gather;
+        c.gpu_sample &= o.gpu_sample;
+        c.gpu_sample_full_vocab &= o.gpu_sample_full_vocab;
+        c.gpu_penalties &= o.gpu_penalties;
+        c.argmax_rows &= o.argmax_rows;
+        c.argmax_prob &= o.argmax_prob;
+        c.combined_gu &= o.combined_gu;
     }
     c.default_ubatch = any_explicit.then_some(min_ubatch);
     // Rank 0's dense EXL3 mode is for one device: sharding a dense EXL3 weight across ranks is
@@ -169,6 +284,7 @@ mod tests {
     fn merged_capabilities_take_the_weakest_rank() {
         let discrete = Capabilities {
             i8_dot: true,
+            combined_gu: true,
             ..caps(false, 96, 65536)
         };
         let igpu = caps(true, 2, 32768);
@@ -182,11 +298,16 @@ mod tests {
             assert_eq!(m.max_shared_memory_bytes, 32768);
             assert!(!m.unified_memory, "budget as the discrete rank does");
             assert!(!m.i8_dot, "a rank without the int8 dot caps the MoE chunk");
+            assert!(
+                !m.combined_gu,
+                "a rank without combined_gu disables fused QKV/gate+up"
+            );
         }
         let one = merge_conservative(std::iter::once(discrete.clone()));
         assert!(!one.integrated);
         assert_eq!(one.compute_units, 96);
         assert!(one.i8_dot);
+        assert!(one.combined_gu);
         assert_eq!(one.default_ubatch, None);
 
         // `default_ubatch` merges conservatively in both rank orders:
@@ -297,6 +418,45 @@ mod tests {
         assert!(segment(&routed, 0..1).has_routed_experts());
     }
 
+    #[test]
+    fn segment_preserves_replay_only_on_pos_dependent_segments_and_clears_it_on_pos_independent() {
+        let mut g = Graph::new();
+        g.replay_only = true;
+        let x = g.input(TensorDesc::new(vec![1, 8], DType::F32));
+        let pos = g.input(TensorDesc::new(vec![1], DType::I32));
+        let y = g.output(TensorDesc::new(vec![1, 8], DType::F32));
+        g.push(Op::Rope {
+            x,
+            positions: pos,
+            freq_factors: None,
+            dst: y,
+            rows: 1,
+            n_head: 1,
+            head_dim: 8,
+            rope_dim: 8,
+            theta: 10000.0,
+            neox: false,
+            backward: false,
+            x_off: 0,
+            x_stride: 0,
+            bias: None,
+        });
+        g.push(Op::Scale {
+            x: y,
+            dst: y,
+            s: 2.0,
+            n: 8,
+        });
+
+        let pos_seg = segment(&g, 0..1);
+        assert!(pos_seg.replay_only);
+        assert!(!pos_seg.no_decode_replay);
+
+        let indep_seg = segment(&g, 1..2);
+        assert!(!indep_seg.replay_only);
+        assert!(indep_seg.no_decode_replay);
+    }
+
     /// `x → [a = scale(x)] | cut | y = a + x`: `a` is scratch written before the cut and read after
     /// it. Promoted out of `Internal` (what a carrying wrapper does) it is accepted; a cut that
     /// falls elsewhere, or a later segment that rewrites `a` before reading it, is fine too.
@@ -400,5 +560,110 @@ mod tests {
         for (name, be) in wrappers {
             assert!(be.memory().is_none(), "{name}");
         }
+    }
+
+    /// `world == 0` is a no-op and `world == 1` executes rank 0 inline on the calling thread.
+    #[test]
+    fn run_ranks_parallel_handles_empty_and_single_rank_inline() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = AtomicUsize::new(0);
+        run_ranks_parallel::<&str>(0, |_| {
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+        .expect("empty world succeeds");
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+
+        let caller = std::thread::current().id();
+        run_ranks_parallel::<&str>(1, |r| {
+            assert_eq!(r, 0);
+            assert_eq!(std::thread::current().id(), caller);
+            calls.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })
+        .expect("single rank succeeds");
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+
+        let err = run_ranks_parallel(1, |r| Err(format!("rank {r} failed"))).unwrap_err();
+        assert_eq!(err, "rank 0 failed");
+    }
+
+    /// `world > 1` runs all ranks concurrently: a `Barrier::new(w)` inside the closure would
+    /// deadlock under serial execution.
+    #[test]
+    fn run_ranks_parallel_executes_multiple_ranks_concurrently() {
+        use std::sync::Barrier;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let caller = std::thread::current().id();
+        for w in [2usize, 4] {
+            let barrier = Barrier::new(w);
+            let seen: Vec<AtomicBool> = (0..w).map(|_| AtomicBool::new(false)).collect();
+            run_ranks_parallel::<()>(w, |r| {
+                if r == 0 {
+                    assert_eq!(std::thread::current().id(), caller);
+                } else {
+                    assert_ne!(std::thread::current().id(), caller);
+                }
+                barrier.wait();
+                seen[r].store(true, Ordering::Release);
+                Ok(())
+            })
+            .expect("all ranks succeed concurrently");
+            assert!(
+                seen.iter().all(|s| s.load(Ordering::Acquire)),
+                "every rank in 0..{w} must run"
+            );
+        }
+    }
+
+    /// When one or more ranks fail, every rank still finishes cleanly and the lowest-numbered
+    /// failing rank's error is returned.
+    #[test]
+    fn run_ranks_parallel_returns_earliest_error_after_all_ranks_finish() {
+        use std::sync::Barrier;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // Single non-zero rank failure: all ranks pass the barrier and finish cleanly.
+        let w = 4usize;
+        let barrier = Barrier::new(w);
+        let finished = AtomicUsize::new(0);
+        let err = run_ranks_parallel(w, |r| {
+            barrier.wait();
+            finished.fetch_add(1, Ordering::AcqRel);
+            if r == 1 {
+                Err(be("rank 1 failed"))
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap_err();
+        assert_eq!(finished.load(Ordering::Acquire), w);
+        assert!(err.to_string().contains("rank 1 failed"), "{err}");
+
+        // Multiple failing ranks (1 and 3): rank 1's error wins in rank order.
+        let barrier = Barrier::new(w);
+        let finished = AtomicUsize::new(0);
+        let err = run_ranks_parallel(w, |r| {
+            barrier.wait();
+            finished.fetch_add(1, Ordering::AcqRel);
+            if r == 1 || r == 3 { Err(r) } else { Ok(()) }
+        })
+        .unwrap_err();
+        assert_eq!(finished.load(Ordering::Acquire), w);
+        assert_eq!(err, 1);
+
+        // Rank 0 and rank 2 both fail: rank 0's error wins and all ranks still finish.
+        let barrier = Barrier::new(w);
+        let finished = AtomicUsize::new(0);
+        let err = run_ranks_parallel(w, |r| {
+            barrier.wait();
+            finished.fetch_add(1, Ordering::AcqRel);
+            if r == 0 || r == 2 { Err(r) } else { Ok(()) }
+        })
+        .unwrap_err();
+        assert_eq!(finished.load(Ordering::Acquire), w);
+        assert_eq!(err, 0);
     }
 }

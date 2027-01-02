@@ -23,12 +23,19 @@ fn buffers_overlap(a: &dyn Buffer, b: &dyn Buffer) -> bool {
 }
 
 /// Whether the 8x8x16 `_cm8` cooperative-matrix prefill tile (Intel Arc/Xe2 XMX) takes this
-/// `Op::Linear`. Requires a resident weight buffer (`resident_buf`), `caps.f16_coopmat_8x8()`
-/// (only true when the device enumerates 8x8x16 f16 AND `gemm.cm8` is on), `route_caps.is_none()`
-/// (respecting `gemm.float_coopmat` / `gemm.quant_coopmat` / `exl3_prefill_coopmat`), shape
-/// alignment (`out_f % 128 == 0 && in_f % 64 == 0`), and a compiled `_cm8` SPIR-V for `dt`.
+/// `Op::Linear`. Requires a resident weight buffer (`resident_buf`), `gemm.cm8`, which device init
+/// turned off where it cannot engage, and `caps.f16_coopmat_8x8()`. The tile in `caps` is not
+/// enough: another parameter with `_cm8` builds may have picked it. Also requires
+/// `route_caps.is_none()` (respecting `gemm.float_coopmat` / `gemm.quant_coopmat` /
+/// `exl3_prefill_coopmat`), shape alignment (`out_f % 128 == 0 && in_f % 64 == 0`), and a compiled
+/// `_cm8` SPIR-V for `dt`.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is one input of the shared predicate"
+)]
 pub(in crate::adapter) fn cm8_gemm_ok(
     caps: &infr_core::backend::Capabilities,
+    tuning: &crate::tuning::Tuning,
     route_caps: &Option<infr_core::backend::Capabilities>,
     dt: infr_core::DType,
     gemm_ok: bool,
@@ -39,6 +46,7 @@ pub(in crate::adapter) fn cm8_gemm_ok(
     gemm_ok
         && resident_buf
         && route_caps.is_none()
+        && tuning.gemm_cm8
         && caps.f16_coopmat_8x8()
         && out_f.is_multiple_of(128)
         && in_f.is_multiple_of(64)
@@ -111,10 +119,11 @@ fn gemm_eligibility(c: &QuantCall<'_, '_>) -> GemmEligibility {
 pub(super) fn coopmat_gemm(
     c: QuantCall<'_, '_>,
     cm8_ok: bool,
+    bf16_cm8_ok: bool,
     pool: &mut ScratchPool,
     mmv_memo: &mut Option<MmvMemo>,
-) -> Result<()> {
-    coopmat_gemm_inner(c, cm8_ok, None, pool, mmv_memo)
+) -> Result<bool> {
+    coopmat_gemm_inner(c, cm8_ok, bf16_cm8_ok, None, pool, mmv_memo)
 }
 
 /// Fused `Linear+Add` coopmat prefill GEMM: the selected coopmat route with its `-DUSE_RES`
@@ -151,7 +160,8 @@ pub(in crate::adapter) fn coopmat_gemm_fused(
             if out_overlaps(residual) || out_overlaps(xb) {
                 return Ok(false);
             }
-            return coopmat_gemm_inner(c, cm8_ok, Some(residual), pool, mmv_memo).map(|()| true);
+            return coopmat_gemm_inner(c, cm8_ok, false, Some(residual), pool, mmv_memo)
+                .map(|_| true);
         }
         if el.f8cm_ok || el.i8cm_ok || el.bf16cm_ok {
             return Ok(false);
@@ -170,9 +180,10 @@ pub(in crate::adapter) fn coopmat_gemm_fused(
         }
         let splits = be_.split_k_splits(m, in_f, out_f);
         let split_tile = crate::kernels::native_gemm_warp_sk_kernel_name(dt).or_else(|| {
-            crate::kernels::native_gemm_warp_on(be_.tuning(), dt)
-                .then(|| crate::kernels::native_gemm_warp_sk_ag_kernel_name(dt))
-                .flatten()
+            (crate::kernels::native_gemm_warp_on(be_.tuning(), dt)
+                && crate::kernels::native_gemm_warp_ag_on(be_.tuning(), dt))
+            .then(|| crate::kernels::native_gemm_warp_sk_ag_kernel_name(dt))
+            .flatten()
         });
         if splits > 1
             && out_f.is_multiple_of(128)
@@ -192,16 +203,17 @@ pub(in crate::adapter) fn coopmat_gemm_fused(
             return Ok(false);
         }
     }
-    coopmat_gemm_inner(c, cm8_ok, Some(residual), pool, mmv_memo).map(|()| true)
+    coopmat_gemm_inner(c, cm8_ok, false, Some(residual), pool, mmv_memo).map(|_| true)
 }
 
 fn coopmat_gemm_inner(
     c: QuantCall<'_, '_>,
     cm8_ok: bool,
+    bf16_cm8_ok: bool,
     residual: Option<&dyn Buffer>,
     pool: &mut ScratchPool,
     mmv_memo: &mut Option<MmvMemo>,
-) -> Result<()> {
+) -> Result<bool> {
     let QuantCall {
         be_,
         graph,
@@ -217,45 +229,55 @@ fn coopmat_gemm_inner(
         rec,
         ..
     } = c;
-    // GEMM writes ceil(m/64)*64 rows; `with_padded_dst` writes an Internal (row-padded)
-    // `dst` direct and any other dst via the padded temp + copy of the m real rows. Same dance
-    // as the nc tier.
+    // GEMM writes ceil(m/64)*64 rows; `with_padded_dst` writes the dst direct when its buffer
+    // holds those rows (`padded_dst_direct`: an Internal scratch, or a whole-pad Output) and
+    // otherwise via the padded temp + copy of the m real rows. Same dance as the nc tier.
     with_padded_dst(be_, graph, rec, dst, y, m, out_f, pool, |pool, out| {
         let el = gemm_eligibility(&c);
         // The tiers below that bind the weight buffer run only on a resident weight.
         let bound = |ok: bool| w.buffer.filter(|_| ok);
-        if let Some(wb) = bound(cm8_ok) {
+        if bf16_cm8_ok {
+            // The 8x8x16 bf16 tile (`gemm.float_cm8`), which reads the weight by address, so a
+            // streamed one takes it too. Like the arm below it excludes every 16x16x16 branch.
+            rec.matmul_float_cm8_at(dt, xb, w.addr, w_off, out, m, in_f, out_f);
+            Ok(false)
+        } else if let Some(wb) = bound(cm8_ok) {
             // 8x8x16 `_cm8` warptile (see the doc above `let cm8_ok` in quantized.rs).
-            // First in the chain: when it's true, `caps.f16_coopmat()` is false (the shapes are
-            // mutually exclusive), so every 16x16x16 branch below would mis-dispatch — none of
-            // their SPIR-V exists at the device's fragment shape.
+            // Ahead of the rest of the chain: when it's true, `caps.f16_coopmat()` is false (the
+            // shapes are mutually exclusive), so every 16x16x16 branch below would mis-dispatch —
+            // none of their SPIR-V exists at the device's fragment shape.
             match residual {
                 Some(r) => rec.matmul_native_cm8_res(dt, xb, wb, w_off, out, r, m, in_f, out_f),
                 None => rec.matmul_native_cm8(dt, xb, wb, w_off, out, m, in_f, out_f),
             }
+            Ok(false)
         } else if let Some(wb) = bound(el.f8cm_ok) {
             f8cm_q8_gemm(c, wb, out, pool)?;
+            Ok(false)
         } else if let Some(wb) = bound(el.i8cm_ok) {
             i8cm_q8_gemm(c, wb, out, pool)?;
+            Ok(false)
         } else if let Some(wb) = bound(el.bf16cm_ok) {
             rec.matmul_bf16cm(xb, wb, w_off, out, m, in_f, out_f);
+            Ok(false)
         } else if let Some(tile) = el.i8cm_kq_tile {
             i8cm_kq_gemm(c, tile, out, residual, pool, mmv_memo)?;
+            Ok(false)
         } else if matches!(dt, infr_core::DType::Q4K)
             && !el.warp_ok
             && be_.tuning().int8_dot_active(be_.caps())
             && be_.tuning().gemm_mmq
         {
             mmq_q4k_gemm(c, out, pool, mmv_memo)?;
+            Ok(false)
         } else {
             // A_GLOBAL f16-A cast / narrow-n split-K / direct tile (`native_warp_gemm`),
             // reading the weight by address. Occupancy note: dropping the As stage shrinks
             // LDS to Bs-only → ~1.5x on the 8B prefill shapes (o proj 29→44 TF). Pool pad
             // rows may hold stale garbage; GEMM rows are independent, and dst pad rows are
             // never read.
-            native_warp_gemm(c, out, residual, pool, mmv_memo)?;
+            native_warp_gemm(c, out, residual, pool, mmv_memo)
         }
-        Ok(())
     })
 }
 
@@ -564,7 +586,7 @@ fn native_warp_gemm(
     residual: Option<&dyn Buffer>,
     pool: &mut ScratchPool,
     mmv_memo: &mut Option<MmvMemo>,
-) -> Result<()> {
+) -> Result<bool> {
     let QuantCall {
         be_,
         dt,
@@ -579,6 +601,7 @@ fn native_warp_gemm(
         out_f,
         rec,
         memo_prev,
+        softcap,
         ..
     } = c;
     let w_addr = w.addr;
@@ -601,6 +624,7 @@ fn native_warp_gemm(
     // these: without `use_ag` they end in `matmul_native_off`'s 64x64 tile.
     let use_ag = !use_direct
         && crate::kernels::native_gemm_warp_on(be_.tuning(), dt)
+        && crate::kernels::native_gemm_warp_ag_on(be_.tuning(), dt)
         && k64
         && ((out_f.is_multiple_of(128)
             && crate::kernels::native_gemm_warp_ag_kernel_name(dt).is_some())
@@ -690,6 +714,41 @@ fn native_warp_gemm(
             None => rec.matmul_native_f32a(dt, xb, w_addr, w_off, out, m, in_f, out_f),
         }
     } else if let Some((k16, srow)) = &a16 {
+        // Fused in-place softcap epilogue (`Linear → Softcap`), only where the route is the plain
+        // BM=64 n128 A_GLOBAL tile whose `-DSOFTCAP` build exists; every other A_GLOBAL route
+        // (wide/BK32, BM=16/32, split-K, `_direct`) returns `false` and the caller records the
+        // standalone `Op::Softcap`.
+        if residual.is_none()
+            && let Some(cap) = softcap
+            && crate::recorder::gemm_warp_softcap_tile(be_.tuning(), dt, m, out_f)
+        {
+            match srow {
+                Some(sk) => rec.matmul_native_f16a_softcap_scaled(
+                    dt,
+                    pool[k16].as_ref(),
+                    pool[sk].as_ref(),
+                    w_addr,
+                    w_off,
+                    out,
+                    m,
+                    in_f,
+                    out_f,
+                    cap,
+                ),
+                None => rec.matmul_native_f16a_softcap(
+                    dt,
+                    pool[k16].as_ref(),
+                    w_addr,
+                    w_off,
+                    out,
+                    m,
+                    in_f,
+                    out_f,
+                    cap,
+                ),
+            }
+            return Ok(true);
+        }
         match (residual, srow) {
             (Some(r), Some(sk)) => {
                 rec.matmul_native_f16a_res_scaled(
@@ -770,5 +829,5 @@ fn native_warp_gemm(
             (None, None) => rec.matmul_native_off(dt, xb, w_addr, w_off, out, m, in_f, out_f),
         }
     }
-    Ok(())
+    Ok(false)
 }

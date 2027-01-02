@@ -259,7 +259,7 @@ pub fn flash_routed_build(intended: &str, shared: u32, n: usize, force_bm32: boo
     } else if intended.ends_with("_hd256") {
         // The hd=256 build exists only at BM=16, whatever the shared limit.
         intended.to_string()
-    } else if intended == "attn_flash_sg" {
+    } else if intended == "attn_flash_sg" || intended == "attn_flash_sg_hd64" {
         intended.to_string()
     } else if let Some(rest) = intended.strip_prefix("attn_flash_reg") {
         if rest.starts_with("_br64") || flash_reg_br(shared) == 128 {

@@ -67,6 +67,8 @@ fn vram_forward_lines_follow_each_execute() {
         dst_argmax: argmax,
         dst_entropy: entropy,
         dst_sampled: sampled,
+        dst_max: None,
+        dst_z: None,
         rows: 1,
         n: V as u32,
     });

@@ -22,6 +22,8 @@ impl Drop for NoSync2 {
 }
 
 // A file a `#[path]` loads looks for its modules beside itself, so each names its own.
+#[path = "recorder_tests/attention_cm8.rs"]
+mod attention_cm8;
 #[path = "recorder_tests/attention_flash.rs"]
 mod attention_flash;
 #[path = "recorder_tests/attention_kv.rs"]

@@ -56,6 +56,7 @@ mod tests {
             chained: 0,
             chain_allowed: None,
             submit_cap: 0,
+            chain_declined: 0,
             recordings,
             decode_refusal,
             paged_layers: 0,

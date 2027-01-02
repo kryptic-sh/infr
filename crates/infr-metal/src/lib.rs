@@ -18,9 +18,9 @@
 //! (`dequant_factored`) that the `linear_quik*` kernels decode inline. Neither blows a quant weight
 //! up to f32. `prof.ops` (`INFR_PROF_OPS`) prints a per-op / GPU-wall breakdown on drop;
 //! `prof.metal_device_time=flush` isolates per-op GPU wall by flushing after each op (distorts
-//! totals), and `=counters` samples stage-boundary GPU timestamps per op inside ONE command
-//! buffer, the in-context per-op GPU time (the decode tape is disabled so every token's ops are
-//! walked and attributed).
+//! totals), and `=counters` samples stage-boundary GPU timestamps around every dispatch inside ONE
+//! command buffer, the in-context GPU time of each kernel (the decode tape is disabled so every
+//! token's ops are walked and attributed).
 //!
 //! Not bit-for-bit identical to the CPU everywhere: quantized `Op::Linear` reconstructs the exact
 //! `dequant` value but dots in f32, whereas the CPU path quantizes the *activation* to Q8 and uses
@@ -42,6 +42,7 @@ use objc2_metal::{
     MTLCreateSystemDefaultDevice, MTLDevice, MTLResource, MTLResourceOptions,
 };
 
+mod counters;
 mod exec;
 mod idcache;
 mod pcache;
@@ -72,6 +73,15 @@ pub struct WorkingSet {
 /// Owned `MTLBuffer` wrapper with `Send + Sync`.
 #[derive(Clone)]
 pub(crate) struct MtlBuffer(Retained<ProtocolObject<dyn MTLBuffer>>);
+
+/// Generation-aged pool of reusable `dev_dst` buffers: `forward_gen` increments on each completed
+/// `run_graph` walk (recording or not; tape replays and failed forwards do not advance it), and
+/// each entry records the last generation that used it.
+#[derive(Default)]
+pub(crate) struct DevPool {
+    pub(crate) forward_gen: u64,
+    pub(crate) entries: Vec<(u64, Arc<MtlBuffer>)>,
+}
 
 // SAFETY: Objective-C retain/release is atomic, Apple documents `MTLBuffer` as thread-safe for
 // concurrent use, and `infr-metal` serializes all host reads/writes and GPU submits touching a
@@ -193,9 +203,9 @@ pub struct MetalBackend {
     /// This backend's identity, stamped on every buffer it allocates.
     id: BackendId,
     /// Held by each `Backend` entry point that reads or writes a buffer's contents (`upload`,
-    /// `download`, `execute`, `execute_chain`), from before its first access until the GPU work it
-    /// submitted has been waited for, so no two of them run at once. Taken only there, never
-    /// below them, and before any other lock of this backend.
+    /// `download`, `execute`, `execute_chain`, `build_sc_embt`), from before its first access
+    /// until the GPU work it submitted has been waited for, so no two of them run at once. Taken
+    /// only there, never below them, and before any other lock of this backend.
     access: std::sync::Mutex<()>,
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
@@ -222,10 +232,10 @@ pub struct MetalBackend {
     /// attribute GPU wall per op — costs the batching, so it's an analysis mode, not the fast path.
     pub(crate) profiling: bool,
     pub(crate) flush_per_op: bool,
-    /// GPU-counter profiling (`prof.metal_device_time=counters`): per-op GPU time from
-    /// stage-boundary timestamp samples — one encoder per op inside ONE command buffer, so the
-    /// numbers are in-context (no per-op flush distortion). `None` when the device lacks
-    /// stage-boundary sampling or the timestamp counter set.
+    /// GPU-counter profiling (`prof.metal_device_time=counters`): per-kernel GPU time from
+    /// stage-boundary timestamp samples — one encoder per dispatch, named for its kernel, inside
+    /// ONE command buffer, so the numbers are in-context (no per-op flush distortion). `None` when
+    /// the device lacks stage-boundary sampling or the timestamp counter set.
     pub(crate) counter_set: Option<Retained<ProtocolObject<dyn MTLCounterSet>>>,
     profile_gate: ProfileGate,
     /// One (cpu_ns, gpu_ticks) correlation taken at init — with a second one at resolve time,
@@ -246,6 +256,13 @@ pub struct MetalBackend {
     /// writes after the previous layer's reads.
     pub(crate) scratch:
         std::sync::Mutex<std::collections::HashMap<u8, (usize, std::sync::Arc<MtlBuffer>)>>,
+    /// Generation-aged pool of reusable `dev_dst` destination buffers (see [`DevPool`]). Entries
+    /// checked out during a non-recording forward are re-tagged on return after `flush`, and
+    /// entries idle for more than [`policy::POOL_IDLE_FORWARDS_MAX`] forwards are evicted. Keeps
+    /// large intermediates (e.g. DiffusionGemma's 134 MiB `[128, 262144]` Softmax output) alive
+    /// across interleaved graphs (e.g. a `denoise` step and a standalone sampler graph) while
+    /// bounding growth on monotonically growing intermediates (e.g. MLA `TopkMask`).
+    pub(crate) dev_pool: std::sync::Mutex<DevPool>,
     /// Cached host [`infr_core::math::rope_freqs`] tables in device buffers, keyed by
     /// `(theta.to_bits(), rope_dim)`. Kept for the backend's life so recorded decode-replay
     /// tapes that bind one never outlive it.
@@ -360,6 +377,7 @@ impl MetalBackend {
             replay: std::sync::Mutex::new(None),
             dispatch_log: route::DispatchLog::default(),
             scratch: std::sync::Mutex::new(std::collections::HashMap::new()),
+            dev_pool: std::sync::Mutex::new(DevPool::default()),
             rope_freq_tables: std::sync::Mutex::new(std::collections::HashMap::new()),
             cfg,
         })
@@ -432,6 +450,38 @@ impl Drop for MetalBackend {
 impl Backend for MetalBackend {
     fn name(&self) -> &str {
         "metal"
+    }
+
+    /// The Metal `dg_eb_sample` shader writes the optional `dst_max`/`dst_z` row statistics
+    /// (`m = max_v logits[v] * temp_inv` and `Z = sum_v exp(z - m)`, the
+    /// [`infr_core::sampling::eb_sample_row_stats`] definition) in the same one-read pass that
+    /// reduces argmax/entropy/sampled, and the executor's host fallback runs that function. The
+    /// runner therefore declares the statistics on Metal's denoise plan while still keeping the
+    /// split `Op::Softmax` + `Op::Linear` for self-conditioning: Metal does not fuse them
+    /// (`Backend::sc_softmax_linear` stays `false`), so the written row `max`/`Z` wait unused in
+    /// the session's sampler buffers until Metal's `Op::SoftmaxLinear` path lands.
+    fn eb_sample_stats(&self) -> bool {
+        true
+    }
+
+    fn embed_transpose(&self, dtype: infr_core::DType, ne: usize, vocab: usize) -> bool {
+        self.embed_transpose_ready(dtype, ne, vocab)
+    }
+
+    /// [`Self::embed_transpose`]'s build: one `embed_transpose_*` dispatch from the resident
+    /// table, waited on.
+    fn build_sc_embt(
+        &self,
+        table: &dyn infr_core::backend::Buffer,
+        dtype: infr_core::DType,
+        dst: &dyn infr_core::backend::Buffer,
+        ne: usize,
+        vocab: usize,
+    ) -> Result<()> {
+        let table = self.own_buf(table)?;
+        let dst = self.own_buf(dst)?;
+        let _access = self.lock_access();
+        self.transpose_embedding(table, dtype, dst, ne, vocab)
     }
 
     fn weight_progress(

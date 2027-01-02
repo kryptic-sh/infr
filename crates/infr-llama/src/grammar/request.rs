@@ -1,11 +1,12 @@
 //! The grammar a request asks for: forced tool calls ([`ToolConstrainer`]) and
 //! `response_format` replies.
 
+use super::cohere::CohereCalls;
 use super::harmony::HarmonyCalls;
-use super::{Constraint, ConstraintEnv, GrammarRejected, caps, shape};
+use super::{Constraint, ConstraintEnv, GrammarRejected, JSON_WHITESPACE};
 use anyhow::{Result, anyhow};
 use infr_chat::{GrammarSyntax, Marker, MarkerIds, OutputFormat, ToolChoice};
-use llguidance::api::TopLevelGrammar;
+use mskr::{Grammar, JsonValue, Limits, validate_schema};
 use serde_json::Value;
 use std::fmt::Write;
 use tknz::Tokenizer;
@@ -15,6 +16,83 @@ fn blame_tools(e: anyhow::Error) -> anyhow::Error {
     match e.downcast::<GrammarRejected>() {
         Ok(r) => GrammarRejected::tools(r.message),
         Err(e) => e,
+    }
+}
+
+/// Validate a JSON Schema `Value` against `mskr`'s iterative dialect, keyword, `$ref`, and depth
+/// validator before embedding or relocating its references.
+pub(super) fn validate_tool_schema(schema: &Value) -> Result<()> {
+    let raw = serde_json::to_string(schema)?;
+    let limits = Limits::new();
+    let parsed =
+        JsonValue::parse(&raw, limits).map_err(|e| GrammarRejected::tools(e.to_string()))?;
+    validate_schema(&parsed, limits).map_err(|e| GrammarRejected::tools(e.to_string()))?;
+    Ok(())
+}
+
+/// Remove the root `$schema` of a schema that passed [`validate_tool_schema`], so it can sit
+/// below the root of another document compiled as 2020-12.
+pub(super) fn drop_dialect(schema: &mut Value) {
+    if let Value::Object(obj) = schema {
+        obj.remove("$schema");
+    }
+}
+
+/// Keywords whose value is one subschema (`items` also a list of them, in older drafts).
+const SCHEMA_ONE: [&str; 12] = [
+    "additionalProperties",
+    "additionalItems",
+    "contains",
+    "contentSchema",
+    "else",
+    "if",
+    "items",
+    "not",
+    "propertyNames",
+    "then",
+    "unevaluatedItems",
+    "unevaluatedProperties",
+];
+/// Keywords whose value is a list of subschemas.
+const SCHEMA_LIST: [&str; 4] = ["allOf", "anyOf", "oneOf", "prefixItems"];
+/// Keywords whose value maps names to subschemas — the keys are names, not keywords.
+const SCHEMA_MAP: [&str; 6] = [
+    "$defs",
+    "definitions",
+    "dependentSchemas",
+    "dependencies",
+    "patternProperties",
+    "properties",
+];
+
+/// Move every local `$ref` at a schema position of `schema` from its own root to `at`, the JSON
+/// pointer where `schema` sits inside the document `mskr` compiles — so a tool's `#/$defs/…`
+/// still names the tool's own definitions once its parameters are placed inside the call schema.
+/// A `$ref` in data (a `const`, a `default`…) is data, and kept as it is.
+pub(super) fn relocate_refs(schema: &mut Value, at: &str) {
+    let mut stack = vec![schema];
+    while let Some(v) = stack.pop() {
+        let Value::Object(obj) = v else { continue };
+        if let Some(Value::String(r)) = obj.get_mut("$ref")
+            && let Some(rest) = r.strip_prefix('#')
+        {
+            *r = format!("#{at}{rest}");
+        }
+        for (k, child) in obj.iter_mut() {
+            let k = k.as_str();
+            let one = SCHEMA_ONE.contains(&k);
+            if (one && !child.is_array()) || (one && k != "items") {
+                stack.push(child);
+            } else if one || SCHEMA_LIST.contains(&k) {
+                if let Value::Array(items) = child {
+                    stack.extend(items.iter_mut());
+                }
+            } else if SCHEMA_MAP.contains(&k)
+                && let Value::Object(m) = child
+            {
+                stack.extend(m.values_mut());
+            }
+        }
     }
 }
 
@@ -41,6 +119,8 @@ impl ToolConstrainer {
 
     /// The forced tool-call constraint for one request, or `None` for `"auto"`/`"none"`/absent
     /// `tool_choice` — and when `tools` is absent, without reading `tool_choice` at all.
+    /// `single_tool_call` (`parallel_tool_calls: false`) limits the reply to one call for a format
+    /// that can write several in one block — today only Cohere2MoE, whose calls are an array.
     /// `tokenizer`, `vocab` and `eos_ids` must be the same on every call: they only shape the
     /// environment the first forced request builds.
     pub fn constraint(
@@ -50,6 +130,7 @@ impl ToolConstrainer {
         eos_ids: &[u32],
         tools: Option<&Value>,
         tool_choice: Option<&ToolChoice>,
+        single_tool_call: bool,
     ) -> Result<Option<Constraint>> {
         let Some(tools) = forced_tools(tools, tool_choice) else {
             return Ok(None);
@@ -58,11 +139,14 @@ impl ToolConstrainer {
             OutputFormat::Tagged => forced_tool_call_grammar(&tools)?,
             OutputFormat::Mistral { call_id } => {
                 let calls = MistralCalls::new(&tools, tokenizer, call_id)?;
-                TopLevelGrammar::from_lark(format!("start: call\n{}", calls.rules))
+                Grammar::lark(format!("start: call\n{}", calls.rules))
             }
             OutputFormat::Harmony => {
                 let calls = HarmonyCalls::new(&tools, tokenizer)?;
-                TopLevelGrammar::from_lark(format!("start: call\n{}", calls.rules))
+                Grammar::lark(format!("start: call\n{}", calls.rules))
+            }
+            OutputFormat::Cohere2Moe => {
+                CohereCalls::new(&tools, tokenizer, single_tool_call)?.forced()
             }
         };
         self.env(tokenizer, vocab, eos_ids)?
@@ -73,11 +157,14 @@ impl ToolConstrainer {
 
     /// The constraint for a `response_format` reply: a JSON value matching `schema`, or — when
     /// `tools` are offered and callable — calls instead, in the model's format (Hermes
-    /// `<tool_call>` blocks, Mistral's marked calls, or one harmony call), each constrained like a
-    /// forced call's. When `single_tool_call` is true, at most one call is admitted; otherwise
+    /// `<tool_call>` blocks, Mistral's marked calls, one harmony call, or Cohere2MoE's action
+    /// array), each constrained like a forced call's. A Cohere2MoE reply with callable tools is
+    /// either shape between the format's markers: the answer as `<|START_TEXT|>`…`<|END_TEXT|>`, or
+    /// the calls between its action markers; with no tool offered the answer is bare JSON.
+    /// When `single_tool_call` is true, at most one call is admitted; otherwise
     /// one or more (harmony always admits one at most). The JSON is the whole reply, so the prompt
     /// must be rendered with thinking off. Shares the forced calls' environment, under the same
-    /// once-per-model contract for `tokenizer`, `vocab` and `eos_ids`. A schema llguidance cannot
+    /// once-per-model contract for `tokenizer`, `vocab` and `eos_ids`. A schema `mskr` cannot
     /// compile fails with [`GrammarRejected`], blaming the tools when one of their schemas is the
     /// one at fault.
     pub fn response_constraint(
@@ -90,24 +177,23 @@ impl ToolConstrainer {
         single_tool_call: bool,
     ) -> Result<Constraint> {
         let env = self.env(tokenizer, vocab, eos_ids)?;
-        let reply = with_json_options(&caps::cap_numbers(schema)?);
-        // The shape check again, on exactly what llguidance will compile.
-        shape::check_shape(&reply)?;
+        let reply_str = serde_json::to_string(schema)?;
         let Some(tools) = tools else {
-            return env.constraint(TopLevelGrammar::from_json_schema(reply));
+            return env.constraint(Grammar::json_schema(reply_str));
         };
         // With the combined grammar, the calls alone as it has them.
         let (grammar, calls_alone) = match self.format {
             OutputFormat::Tagged => {
                 let call = call_schema(tools)?;
+                let call_str = serde_json::to_string(&call)?;
                 let grammar = response_format_grammar(
-                    &reply,
-                    &call,
+                    &reply_str,
+                    &call_str,
                     &env.marker("<tool_call>"),
                     &env.marker("</tool_call>"),
                     single_tool_call,
-                )?;
-                (grammar, TopLevelGrammar::from_json_schema(call))
+                );
+                (grammar, Grammar::json_schema(call_str))
             }
             OutputFormat::Mistral { call_id } => {
                 let MistralCalls { open, rules } = MistralCalls::new(tools, tokenizer, call_id)?;
@@ -117,12 +203,11 @@ impl ToolConstrainer {
                 } else {
                     format!("({open} call)+")
                 };
-                let grammar = TopLevelGrammar::from_lark(format!(
-                    "start: reply | calls\nreply: %json {reply}\ncalls: {calls}\n{rules}",
-                    reply = serde_json::to_string(&reply)?,
+                let grammar = Grammar::lark(format!(
+                    "start: reply | calls\nreply: %json {reply_str}\ncalls: {calls}\n{rules}",
                 ));
                 let alone = format!("start: {open} call\n{rules}");
-                (grammar, TopLevelGrammar::from_lark(alone))
+                (grammar, Grammar::lark(alone))
             }
             // One call at most: `<|call|>` ends the reply.
             OutputFormat::Harmony => {
@@ -132,14 +217,19 @@ impl ToolConstrainer {
                     rules,
                 } = HarmonyCalls::new(tools, tokenizer)?;
                 let open = format!("{channel} \"commentary to=functions.\"");
-                let grammar = TopLevelGrammar::from_lark(format!(
+                let grammar = Grammar::lark(format!(
                     "start: reply | calls\n\
-                     reply: {channel} \"final\" {message} %json {reply}\n\
+                     reply: {channel} \"final\" {message} %json {reply_str}\n\
                      calls: {open} call\n{rules}",
-                    reply = serde_json::to_string(&reply)?,
                 ));
                 let alone = format!("start: {open} call\n{rules}");
-                (grammar, TopLevelGrammar::from_lark(alone))
+                (grammar, Grammar::lark(alone))
+            }
+            // Both halves write their own markers: the answer inside its text markers, the calls
+            // inside theirs, and the model chooses which.
+            OutputFormat::Cohere2Moe => {
+                let calls = CohereCalls::new(tools, tokenizer, single_tool_call)?;
+                (calls.response(&reply_str), calls.alone())
             }
         };
         env.constraint(grammar).map_err(|e| {
@@ -231,27 +321,27 @@ fn has_trailing_unescaped_backslash(pattern: &str) -> bool {
     pattern.chars().rev().take_while(|&c| c == '\\').count() % 2 == 1
 }
 
-/// Build a [`TopLevelGrammar`] for a Responses API `custom` tool grammar (`lark` or `regex`).
+/// Build an `mskr` [`Grammar`] for a Responses API `custom` tool grammar (`lark` or `regex`).
 ///
 /// # Errors
 ///
 /// Empty definitions or invalid regex trailing escapes fail with [`GrammarRejected`] blamed on
 /// `tools`.
-pub fn custom_tool_grammar(syntax: GrammarSyntax, definition: &str) -> Result<TopLevelGrammar> {
+pub fn custom_tool_grammar(syntax: GrammarSyntax, definition: &str) -> Result<Grammar> {
     if definition.is_empty() {
         return Err(GrammarRejected::tools(
             "a custom tool's grammar `definition` must be a non-empty string",
         ));
     }
     match syntax {
-        GrammarSyntax::Lark => Ok(TopLevelGrammar::from_lark(definition.to_owned())),
+        GrammarSyntax::Lark => Ok(Grammar::lark(definition)),
         GrammarSyntax::Regex => {
             if has_trailing_unescaped_backslash(definition) {
                 return Err(GrammarRejected::tools(
                     "invalid regex grammar: trailing unescaped backslash",
                 ));
             }
-            Ok(TopLevelGrammar::from_regex(definition))
+            Ok(Grammar::regex(definition))
         }
     }
 }
@@ -294,9 +384,8 @@ impl MistralCalls {
                 ));
             }
             let mut params = object_schema(tool["function"].get("parameters"))?;
-            shape::drop_dialect(&mut params);
-            let params = with_json_options(&params);
-            shape::check_shape(&params).map_err(|r| GrammarRejected::tools(r.message))?;
+            drop_dialect(&mut params);
+            validate_tool_schema(&params)?;
             names.push(format!("call{i}"));
             // Writing into a `String` cannot fail.
             let _ = writeln!(
@@ -355,16 +444,15 @@ pub(super) fn object_schema(parameters: Option<&Value>) -> Result<Value> {
 /// mismatch). Used for `tool_choice: "required"` / a named tool — the model MUST emit one valid,
 /// schema-conforming call. `tools` is the OpenAI `tools` array.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn forced_tool_call_grammar(tools: &Value) -> Result<TopLevelGrammar> {
-    Ok(TopLevelGrammar::from_json_schema(call_schema(tools)?))
+pub fn forced_tool_call_grammar(tools: &Value) -> Result<Grammar> {
+    let schema = call_schema(tools)?;
+    Ok(Grammar::json_schema(serde_json::to_string(&schema)?))
 }
 
-/// The call-body schema over `tools` as llguidance compiles it — [`tool_call_schema`] with the
-/// JSON options — after the shape check has passed on exactly that JSON (a refusal blames the
-/// tools).
+/// The call-body schema over `tools` as `mskr` compiles it, validated via [`validate_tool_schema`].
 pub(super) fn call_schema(tools: &Value) -> Result<Value> {
-    let call = with_json_options(&tool_call_schema(tools)?);
-    shape::check_shape(&call).map_err(|r| GrammarRejected::tools(r.message))?;
+    let call = tool_call_schema(tools)?;
+    validate_tool_schema(&call)?;
     Ok(call)
 }
 
@@ -388,17 +476,13 @@ fn tool_call_schema(tools: &Value) -> Result<Value> {
             .get("parameters")
             .cloned()
             .unwrap_or_else(|| serde_json::json!({"type": "object"}));
-        // Refused here, for the forced path as for `response_format`: a schema llguidance would
-        // miscompile or not survive compiling (see `caps::check_schema`). Checked as the client
-        // wrote it, its references relative to the parameters themselves…
-        caps::check_schema(&params).map_err(|r| GrammarRejected::tools(r.message))?;
-        // …which is how a tool's `#/$defs/…` means them, so they are moved to where the
-        // parameters sit in this schema.
-        shape::relocate_refs(&mut params, &format!("/anyOf/{i}/properties/arguments"));
-        // A `$schema` there passed the check, so it names a dialect the shape check accepts, its
-        // rules applied; below the root of this schema it would be refused. It is dropped, and
-        // the tool compiled as 2020-12 means what it meant: see `shape::drop_dialect`.
-        shape::drop_dialect(&mut params);
+        // Validate as the client wrote it, with its own dialect and root-relative references…
+        validate_tool_schema(&params)?;
+        // …then relocate local `#/...` references to where `arguments` sits in this call schema.
+        relocate_refs(&mut params, &format!("/anyOf/{i}/properties/arguments"));
+        // Drop the root `$schema` once validated so it can sit below the root of the 2020-12
+        // call schema.
+        drop_dialect(&mut params);
         alts.push(serde_json::json!({
             "type": "object",
             "properties": {
@@ -412,27 +496,6 @@ fn tool_call_schema(tools: &Value) -> Result<Value> {
     Ok(serde_json::json!({ "anyOf": alts }))
 }
 
-/// The whitespace a JSON value under one of these grammars may put between two of its tokens: a
-/// run of at most this many characters, as llama.cpp's JSON grammars bound it. llguidance's default
-/// allows any run, and a small model under the grammar will drift into one — tabs until the budget
-/// runs out.
-const JSON_WHITESPACE: &str = r"[\x20\x0A\x0D\x09]{1,20}";
-
-/// `schema` with the llguidance JSON options every grammar here compiles with: whitespace bounded
-/// to [`JSON_WHITESPACE`], and `oneOf` read as `anyOf`, as llama.cpp's `json-schema-to-grammar`
-/// reads it — exclusivity is a property a generating grammar cannot check, and llguidance refuses
-/// a `oneOf` whose branches it cannot prove disjoint. A schema that sets its own options
-/// (`x-guidance`) keeps them.
-pub(super) fn with_json_options(schema: &Value) -> Value {
-    let mut schema = schema.clone();
-    if let Some(obj) = schema.as_object_mut() {
-        obj.entry("x-guidance").or_insert_with(
-            || serde_json::json!({ "whitespace_pattern": JSON_WHITESPACE, "coerce_one_of": true }),
-        );
-    }
-    schema
-}
-
 /// The grammar for a `response_format` reply that may also be tool calls: one JSON value matching
 /// `reply`, or — `tools` offered, and callable (`tool_choice` `"auto"` or absent), as OpenAI
 /// allows — Hermes `<tool_call>` blocks (at most one when `single_tool_call` is true, else one or
@@ -444,16 +507,15 @@ pub(super) fn with_json_options(schema: &Value) -> Value {
 /// the prompt with thinking off: a thinking model's `<think>` markers are its own special tokens,
 /// and a grammar that let the model reason first would have to know each template's markers.
 fn response_format_grammar(
-    reply: &Value,
-    call: &Value,
+    reply: &str,
+    call: &str,
     open: &str,
     close: &str,
     single_tool_call: bool,
-) -> Result<TopLevelGrammar> {
-    // `%json` takes the schema as JSON text, so serialising it is the whole embedding. When
-    // `single_tool_call` is true, one call closes the reply with no trailing whitespace so
-    // generation stops at `</tool_call>`; otherwise whitespace between call blocks, and after the
-    // last one, is bounded like the JSON's own.
+) -> Grammar {
+    // `%json` takes the schema as JSON text. When `single_tool_call` is true, one call closes the
+    // reply with no trailing whitespace so generation stops at `</tool_call>`; otherwise
+    // whitespace between call blocks, and after the last one, is bounded like the JSON's own.
     let calls = if single_tool_call {
         "call"
     } else {
@@ -466,10 +528,29 @@ fn response_format_grammar(
          call: {open} WS? %json {call} WS? {close}\n\
          WS: /{ws}/\n",
         ws = JSON_WHITESPACE,
-        reply = serde_json::to_string(reply)?,
-        call = serde_json::to_string(call)?,
     );
-    Ok(TopLevelGrammar::from_lark(lark))
+    Grammar::lark(lark)
+}
+
+#[cfg(test)]
+mod ref_tests {
+    use super::*;
+
+    /// The relocation rewrites references at schema positions only: a `$ref` in a constant keeps
+    /// its value.
+    #[test]
+    fn relocation_leaves_data_alone() {
+        let mut s = serde_json::json!({"properties": {
+            "a": {"$ref": "#/$defs/A"},
+            "c": {"const": {"$ref": "#"}},
+            "d": {"default": {"$ref": "#"}}
+        }, "$defs": {"A": {"items": {"$ref": "#"}}}});
+        relocate_refs(&mut s, "/x");
+        assert_eq!(s["properties"]["a"]["$ref"], "#/x/$defs/A");
+        assert_eq!(s["$defs"]["A"]["items"]["$ref"], "#/x");
+        assert_eq!(s["properties"]["c"]["const"]["$ref"], "#");
+        assert_eq!(s["properties"]["d"]["default"]["$ref"], "#");
+    }
 }
 
 #[cfg(test)]

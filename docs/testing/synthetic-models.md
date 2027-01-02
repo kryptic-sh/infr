@@ -222,7 +222,7 @@ These are the concrete build items, not vague gaps:
    512-expert model would have caught that bug** — the `moe_topk.comp`
    out-of-bounds shared-memory access, since fixed — and it is still the only
    way to run routing above 256 experts at all
-   ([`moe-above-256-experts`](../backlog/moe-above-256-experts.md)).
+   ([`qwen38-flash-next-verification`](../backlog/qwen38-flash-next-verification.md)).
 6. **One fixture per architecture, sized to run in the fast job.** The budget is
    the current `cargo test` job's 3m38s, not the goldens job's half hour.
 

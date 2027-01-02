@@ -5,7 +5,7 @@
 //! DSA lightning indexer on `!is_swa` layers (`attention.indexer.types`), leading dense SiLU
 //! blocks + routed MoE (`exp_probs_b.bias`, `expert_gating_func`, `expert_weights_norm`/`scale`) +
 //! ungated shared expert, optional tied `output.weight`, skipped trailing NextN/MTP blocks,
-//! chunked prefill bit-identity, and explicit refusals on non-CPU backends.
+//! chunked prefill bit-identity, and refusal on expert parallelism.
 //!
 //! ```text
 //! cargo test -p infr-llama --test synthetic_dots3note --locked
@@ -278,10 +278,7 @@ fn dots3note_model(opts: Dots3Opts) -> SyntheticModel {
             ),
         ),
         ("tokenizer.ggml.merges".into(), Meta::StrArr(Vec::new())),
-        (
-            "tokenizer.ggml.eos_token_id".into(),
-            Meta::U32(VOCAB as u32),
-        ),
+        ("tokenizer.ggml.eos_token_id".into(), Meta::U32(2)),
         ("tokenizer.ggml.add_bos_token".into(), Meta::Bool(false)),
     ];
     if opts.dense_lead > 0 {
@@ -690,7 +687,7 @@ fn synthetic_dots3note_cpu_rows_give_the_same_bits_in_any_chunks() {
 }
 
 #[test]
-fn synthetic_dots3note_refuses_metal_and_ep() {
+fn synthetic_dots3note_allows_metal_and_refuses_ep() {
     let model = dots3note_model(Dots3Opts::default());
     let tmp = TempGguf::write("dots3-refusals", &model);
 
@@ -702,17 +699,20 @@ fn synthetic_dots3note_refuses_metal_and_ep() {
         );
     }
 
-    let ep_err = seam
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse dots3note")
-        .to_string();
-    assert!(
-        ep_err.contains("dots3note") && ep_err.contains("not yet implemented"),
-        "{ep_err}"
-    );
+    #[cfg(vulkan_backend)]
+    {
+        let ep_err = seam
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse dots3note")
+            .to_string();
+        assert!(
+            ep_err.contains("dots3note") && ep_err.contains("not yet implemented"),
+            "{ep_err}"
+        );
+    }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_dots3note_vulkan_matches_cpu() {

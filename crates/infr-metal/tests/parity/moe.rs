@@ -1,5 +1,6 @@
 //! Mixture of experts.
 
+use super::linear::f16_row_rounded;
 use super::quant_synth::{synth_q4k, synth_q6k};
 use super::*;
 
@@ -270,10 +271,82 @@ fn moe_ffn_softmax_bias_device_parity() {
     moe_softmax_bias_test(DType::Q4K, synth_q4k, 120);
 }
 
+/// Reference for the grouped MoE path (`linear_*_cmm_id` + `*_cmm_id_w`): the router and top-k
+/// stay f32; each expert's dequantized weights and every stage's activation row round to f16 —
+/// after the kernel's power-of-two row scale (`f16_row_rounded`), so a loud row is rounded at
+/// its own exponent instead of to infinity — with f32 accumulation, mirroring `MOE_CMM_KERNEL`
+/// and `gatedact_f32`. `down_scale` is the per-expert scale the weighted down kernel folds into
+/// its scatter.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one argument per part of the grouped MoE parity case"
+)]
+fn grouped_moe_reference(
+    act: infr_core::graph::Activation,
+    xs: &[f32],
+    rw: &[f32],
+    gate_w: &[f32],
+    up_w: &[f32],
+    down_w: &[f32],
+    down_scale: Option<&[f32]>,
+    (rows, ne, nff, n_expert, n_used): (usize, usize, usize, usize, usize),
+) -> Vec<f32> {
+    use infr_core::graph::Activation;
+    let r16 =
+        |v: &[f32]| -> Vec<f32> { v.iter().map(|&x| half::f16::from_f32(x).to_f32()).collect() };
+    let gw = r16(gate_w);
+    let uw = r16(up_w);
+    let dw = r16(down_w);
+    let mut reference = vec![0f32; rows * ne];
+    for row in 0..rows {
+        let x = &xs[row * ne..(row + 1) * ne];
+        let logits: Vec<f32> = (0..n_expert)
+            .map(|e| (0..ne).map(|i| rw[e * ne + i] * x[i]).sum::<f32>())
+            .collect();
+        let maxl = logits.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+        let probs: Vec<f32> = logits.iter().map(|&v| (v - maxl).exp()).collect();
+        let psum: f32 = probs.iter().sum();
+        let mut idx: Vec<usize> = (0..n_expert).collect();
+        idx.sort_by(|&a, &b| probs[b].partial_cmp(&probs[a]).unwrap());
+        idx.truncate(n_used);
+        let wsum: f32 = idx.iter().map(|&e| probs[e] / psum).sum::<f32>().max(1e-20);
+        let x16 = f16_row_rounded(x, 1, ne);
+        for &e in &idx {
+            let gs = &gw[e * nff * ne..(e + 1) * nff * ne];
+            let us = &uw[e * nff * ne..(e + 1) * nff * ne];
+            let ds = &dw[e * ne * nff..(e + 1) * ne * nff];
+            let gate: Vec<f32> = (0..nff)
+                .map(|o| (0..ne).map(|i| gs[o * ne + i] * x16[i]).sum::<f32>())
+                .collect();
+            let up: Vec<f32> = (0..nff)
+                .map(|o| (0..ne).map(|i| us[o * ne + i] * x16[i]).sum::<f32>())
+                .collect();
+            let act_row: Vec<f32> = (0..nff)
+                .map(|i| {
+                    let g = gate[i];
+                    let gated = match act {
+                        Activation::Silu => g / (1.0 + (-g).exp()),
+                        Activation::Gelu => infr_core::math::gelu_tanh(g),
+                        Activation::ReluSquared => g.max(0.0) * g.max(0.0),
+                        other => panic!("no reference here for {other:?}"),
+                    };
+                    gated * up[i]
+                })
+                .collect();
+            let a16 = f16_row_rounded(&act_row, 1, nff);
+            let w_e = (probs[e] / psum) / wsum * down_scale.map_or(1.0, |scales| scales[e]);
+            for o in 0..ne {
+                let y: f32 = (0..nff).map(|i| ds[o * nff + i] * a16[i]).sum();
+                reference[row * ne + o] += w_e * y;
+            }
+        }
+    }
+    reference
+}
+
 // Batched rows through the device MoE path (rows spanning two 256-row chunks): every row routes
 // independently; parity vs the CPU reference's per-row loop.
 fn moe_batched_rows_test(act: infr_core::graph::Activation) {
-    use infr_core::graph::Activation;
     let (rows, ne, n_expert, n_used, nff) = (300usize, 256usize, 8usize, 3usize, 256usize);
     let mut g = Graph::new();
     let x = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
@@ -317,75 +390,40 @@ fn moe_batched_rows_test(act: infr_core::graph::Activation) {
     });
     // x scaled down: the ~50x-real synthetic weights would push gate/up activations past f16
     // range (the kernels' operand precision) with unit-scale inputs — real hidden states don't.
-    let xs_small: Vec<f32> = rand_f32(rows * ne, 95).iter().map(|v| v * 0.02).collect();
+    let xs: Vec<f32> = rand_f32(rows * ne, 95).iter().map(|v| v * 0.02).collect();
+    let rw = rand_f32(n_expert * ne, 96);
+    let (gb, ub, db) = (
+        synth_q4k(n_expert * nff * ne, 97),
+        synth_q4k(n_expert * nff * ne, 98),
+        synth_q4k(n_expert * ne * nff, 99),
+    );
     let bound = vec![
-        (x, f32_bytes(&xs_small)),
-        (router, f32_bytes(&rand_f32(n_expert * ne, 96))),
-        (gate, synth_q4k(n_expert * nff * ne, 97)),
-        (up, synth_q4k(n_expert * nff * ne, 98)),
-        (down, synth_q4k(n_expert * ne * nff, 99)),
+        (x, f32_bytes(&xs)),
+        (router, f32_bytes(&rw)),
+        (gate, gb.clone()),
+        (up, ub.clone()),
+        (down, db.clone()),
     ];
     // Reference mirrors the grouped-GEMM path's numerics (same policy as the dense GEMM parity
     // tests): expert weights and stage inputs round to f16 (the kernels' operand precision, f32
     // accumulate), router/top-k stay f32. Residual tolerance covers reassociation over the
     // ~50x-real-magnitude synthetic weights' cancellation tail.
-    let r16 =
-        |v: &[f32]| -> Vec<f32> { v.iter().map(|&x| half::f16::from_f32(x).to_f32()).collect() };
-    let xs: Vec<f32> = {
-        let (_, b) = &bound[0];
-        bytemuck::cast_slice::<u8, f32>(b).to_vec()
-    };
-    let rw: Vec<f32> = {
-        let (_, b) = &bound[1];
-        bytemuck::cast_slice::<u8, f32>(b).to_vec()
-    };
     use infr_gguf::dequant::dequant_block;
-    let gw = r16(&dequant_block(DType::Q4K, &bound[2].1).unwrap());
-    let uw = r16(&dequant_block(DType::Q4K, &bound[3].1).unwrap());
-    let dw = r16(&dequant_block(DType::Q4K, &bound[4].1).unwrap());
-    let mut reference = vec![0f32; rows * ne];
-    for row in 0..rows {
-        let x = &xs[row * ne..(row + 1) * ne];
-        let logits: Vec<f32> = (0..n_expert)
-            .map(|e| (0..ne).map(|i| rw[e * ne + i] * x[i]).sum::<f32>())
-            .collect();
-        let maxl = logits.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-        let probs: Vec<f32> = logits.iter().map(|&v| (v - maxl).exp()).collect();
-        let psum: f32 = probs.iter().sum();
-        let mut idx: Vec<usize> = (0..n_expert).collect();
-        idx.sort_by(|&a, &b| probs[b].partial_cmp(&probs[a]).unwrap());
-        idx.truncate(n_used);
-        let wsum: f32 = idx.iter().map(|&e| probs[e] / psum).sum::<f32>().max(1e-20);
-        let x16 = r16(x);
-        for &e in &idx {
-            let gs = &gw[e * nff * ne..(e + 1) * nff * ne];
-            let us = &uw[e * nff * ne..(e + 1) * nff * ne];
-            let ds = &dw[e * ne * nff..(e + 1) * ne * nff];
-            let gate: Vec<f32> = (0..nff)
-                .map(|o| (0..ne).map(|i| gs[o * ne + i] * x16[i]).sum::<f32>())
-                .collect();
-            let up: Vec<f32> = (0..nff)
-                .map(|o| (0..ne).map(|i| us[o * ne + i] * x16[i]).sum::<f32>())
-                .collect();
-            let act: Vec<f32> = (0..nff)
-                .map(|i| {
-                    let g = gate[i];
-                    let gated = match act {
-                        Activation::Silu => g / (1.0 + (-g).exp()),
-                        Activation::ReluSquared => g.max(0.0) * g.max(0.0),
-                        other => panic!("no reference here for {other:?}"),
-                    };
-                    gated * up[i]
-                })
-                .collect();
-            let a16 = r16(&act);
-            let w_e = (probs[e] / psum) / wsum;
-            for o in 0..ne {
-                let y: f32 = (0..nff).map(|i| ds[o * nff + i] * a16[i]).sum();
-                reference[row * ne + o] += w_e * y;
-            }
-        }
-    }
+    let (gw, uw, dw) = (
+        dequant_block(DType::Q4K, &gb).unwrap(),
+        dequant_block(DType::Q4K, &ub).unwrap(),
+        dequant_block(DType::Q4K, &db).unwrap(),
+    );
+    let reference = grouped_moe_reference(
+        act,
+        &xs,
+        &rw,
+        &gw,
+        &uw,
+        &dw,
+        None,
+        (rows, ne, nff, n_expert, n_used),
+    );
     let mtl = run(
         &MetalBackend::new().expect("metal backend"),
         &g,
@@ -552,6 +590,7 @@ fn assert_moe_device_parity(
 ) {
     let cpu = run(&CpuBackend::reference(), g, bound, dst, out_n);
     let be = MetalBackend::new().expect("metal backend");
+    be.observe_dispatches(true);
     let mtl = run(&be, g, bound, dst, out_n);
     let names = be.dispatched_kernel_names();
     for &k in expect_kerns {
@@ -1026,7 +1065,9 @@ fn moe_ffn_f32_biases_host_parity() {
 
 /// Grouped MoE prefill (`linear_q4k_cmm_id` + `linear_q4k_cmm_id_w`) with loud activation rows
 /// (`> 65504.0`): `row_scale_f16` prevents `half` staging overflow on both gate/up and down
-/// projections so every output stays finite and matches the CPU reference.
+/// projections so every output stays finite and matches the reference. The reference mirrors the
+/// grouped path's operand rounding (f16 on each stage's row-scaled activations and the dequantized
+/// expert weights, f32 accumulate); the bound activation stays the raw loud values.
 #[test]
 #[ignore = "requires a Metal GPU"]
 fn moe_ffn_large_activations_grouped_cmm_parity() {
@@ -1085,15 +1126,36 @@ fn moe_ffn_large_activations_grouped_cmm_parity() {
     for v in &mut rwf {
         *v *= 1.0e-5;
     }
+    let (gb, ub, db) = (
+        synth_q4k(n_expert * nff * ne, 1092),
+        synth_q4k(n_expert * nff * ne, 1093),
+        synth_q4k(n_expert * ne * nff, 1094),
+    );
     let bound = vec![
         (x, f32_bytes(&xs)),
         (router, f32_bytes(&rwf)),
-        (gate, synth_q4k(n_expert * nff * ne, 1092)),
-        (up, synth_q4k(n_expert * nff * ne, 1093)),
-        (down, synth_q4k(n_expert * ne * nff, 1094)),
+        (gate, gb.clone()),
+        (up, ub.clone()),
+        (down, db.clone()),
     ];
-    let cpu = run(&CpuBackend::reference(), &g, &bound, dst, rows * ne);
+    use infr_gguf::dequant::dequant_block;
+    let (gw, uw, dw) = (
+        dequant_block(DType::Q4K, &gb).unwrap(),
+        dequant_block(DType::Q4K, &ub).unwrap(),
+        dequant_block(DType::Q4K, &db).unwrap(),
+    );
+    let reference = grouped_moe_reference(
+        infr_core::graph::Activation::Silu,
+        &xs,
+        &rwf,
+        &gw,
+        &uw,
+        &dw,
+        None,
+        (rows, ne, nff, n_expert, n_used),
+    );
     let be = MetalBackend::new().expect("metal backend");
+    be.observe_dispatches(true);
     let mtl = run(&be, &g, &bound, dst, rows * ne);
     let names = be.dispatched_kernel_names();
     for &k in &["row_scale_f16", "linear_q4k_cmm_id", "linear_q4k_cmm_id_w"] {
@@ -1102,13 +1164,158 @@ fn moe_ffn_large_activations_grouped_cmm_parity() {
             "expected Metal kernel `{k}` to dispatch; saw {names:?}"
         );
     }
-    for (i, (&r, &mm)) in cpu.iter().zip(mtl.iter()).enumerate() {
+    for (i, (&r, &mm)) in reference.iter().zip(mtl.iter()).enumerate() {
         assert!(
             mm.is_finite(),
             "moe elem {i}: non-finite metal={mm} ref={r}"
         );
         let err = (r - mm).abs() / r.abs().max(1.0);
         assert!(err <= 5e-3, "moe elem {i}: ref={r} metal={mm} err={err}");
+    }
+}
+
+/// Grouped MoE prefill (`*_cmm_id` + `*_cmm_id_w`) with `fused_gate_up = true` and
+/// `down_scale = Some(...)` across `Q4_K`, `Q6_K`, `Q8_0`, `Q5_0`, `Q5_K`, and `Q4_0`
+/// (including mixed bank dtypes and non-256-multiple `nff` on 32-block down banks).
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn moe_ffn_fused_gate_up_down_scale_grouped_cmm_parity() {
+    use super::quant_synth::{quantize_q4_0, quantize_q8_0, synth_q5_0, synth_q5k};
+
+    let make_bank = |dt: DType, n_elem: usize, seed: u32| -> Vec<u8> {
+        match dt {
+            DType::Q4K => synth_q4k(n_elem, seed),
+            DType::Q6K => synth_q6k(n_elem, seed),
+            DType::Q5K => synth_q5k(n_elem, seed),
+            DType::Q8_0 => quantize_q8_0(&rand_f32(n_elem, seed as u64)),
+            DType::Q5_0 => synth_q5_0(n_elem, seed),
+            DType::Q4_0 => quantize_q4_0(&rand_f32(n_elem, seed as u64)),
+            other => panic!("unexpected dtype {other:?}"),
+        }
+    };
+
+    let cases = [
+        (
+            DType::Q4K,
+            DType::Q6K,
+            256usize,
+            256usize,
+            "linear_q4k_cmm_id",
+            "linear_q6k_cmm_id_w",
+            1100u32,
+        ),
+        (
+            DType::Q5K,
+            DType::Q8_0,
+            256,
+            128,
+            "linear_q5k_cmm_id",
+            "linear_q8_0_cmm_id_w",
+            1110,
+        ),
+        (
+            DType::Q5_0,
+            DType::Q4_0,
+            128,
+            128,
+            "linear_q5_0_cmm_id",
+            "linear_q4_0_cmm_id_w",
+            1120,
+        ),
+    ];
+
+    let (rows, n_expert, n_used) = (20usize, 6usize, 2usize);
+    let ds_vals = [-1.5f32, 0.25, 2.0, -0.75, 1.25, 0.5];
+
+    for (gdt, ddt, ne, nff, gate_kern, down_kern, seed) in cases {
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+        let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::F32));
+        let gate_up = g.weight(TensorDesc::new(vec![n_expert, 2 * nff, ne], gdt));
+        let down = g.weight(TensorDesc::new(vec![n_expert, ne, nff], ddt));
+        let down_scale = g.weight(TensorDesc::new(vec![n_expert], DType::F32));
+        let dst = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+        g.push(Op::MoeFfn {
+            x,
+            router_x: x,
+            router,
+            gate_exps: gate_up,
+            up_exps: gate_up,
+            down_exps: down,
+            in_scale: None,
+            down_scale: Some(down_scale),
+            fused_gate_up: true,
+            ungated: false,
+            router_ne: 0,
+            dst,
+            ne: ne as u32,
+            n_expert: n_expert as u32,
+            n_used: n_used as u32,
+            n_ff_exp: nff as u32,
+            scale: 1.0,
+            act: infr_core::graph::Activation::Gelu,
+            gating: infr_core::graph::MoeGating::Softmax,
+            norm_w: true,
+            weight_before: false,
+            ep_band: None,
+            exp_probs_b: None,
+            router_b: None,
+            gate_exps_b: None,
+            up_exps_b: None,
+            down_exps_b: None,
+            n_expert_groups: 0,
+            n_expert_groups_used: 0,
+            swiglu_clamp: None,
+            expert_ids: None,
+        });
+        let xs: Vec<f32> = rand_f32(rows * ne, seed as u64)
+            .into_iter()
+            .map(|v| v * 0.05)
+            .collect();
+        let router_w = rand_f32(n_expert * ne, seed as u64 + 1);
+        let gate_b = make_bank(gdt, n_expert * 2 * nff * ne, seed + 2);
+        let down_b = make_bank(ddt, n_expert * ne * nff, seed + 3);
+        let bound = vec![
+            (x, f32_bytes(&xs)),
+            (router, f32_bytes(&router_w)),
+            (gate_up, gate_b.clone()),
+            (down, down_b.clone()),
+            (down_scale, f32_bytes(&ds_vals)),
+        ];
+        // The grouped `*_cmm_id` path rounds each stage's operands to f16 after the row scale
+        // (`row_scale_f16` + the half-fragment MMA tiles), so the expected values come from the
+        // f16-rounded reference, not the pure-f32 CPU backend.
+        use infr_gguf::dequant::dequant_block;
+        let gu = dequant_block(gdt, &gate_b).unwrap();
+        let mut gw = Vec::with_capacity(n_expert * nff * ne);
+        let mut uw = Vec::with_capacity(n_expert * nff * ne);
+        for e in 0..n_expert {
+            let base = e * 2 * nff * ne;
+            gw.extend_from_slice(&gu[base..base + nff * ne]);
+            uw.extend_from_slice(&gu[base + nff * ne..base + 2 * nff * ne]);
+        }
+        let dw = dequant_block(ddt, &down_b).unwrap();
+        let reference = grouped_moe_reference(
+            infr_core::graph::Activation::Gelu,
+            &xs,
+            &router_w,
+            &gw,
+            &uw,
+            &dw,
+            Some(&ds_vals[..]),
+            (rows, ne, nff, n_expert, n_used),
+        );
+        let be = MetalBackend::new().expect("metal backend");
+        be.observe_dispatches(true);
+        let mtl = run(&be, &g, &bound, dst, rows * ne);
+        let names = be.dispatched_kernel_names();
+        for &k in &["row_scale_f16", "gatedact_f32", gate_kern, down_kern] {
+            assert!(
+                names.contains(&k),
+                "expected Metal kernel `{k}` to dispatch; saw {names:?}"
+            );
+        }
+        assert_close(&reference, &mtl, 5e-3, "moe device");
     }
 }
 
@@ -1175,6 +1382,7 @@ fn moe_route_matches_cpu_across_gating_bias_and_groups() {
         }
 
         let cpu = run_multi(&cpu_be, &g, &bound, &reads);
+        mtl_be.observe_dispatches(true);
         let mtl = run_multi(&mtl_be, &g, &bound, &reads);
         let names = mtl_be.dispatched_kernel_names();
         assert!(

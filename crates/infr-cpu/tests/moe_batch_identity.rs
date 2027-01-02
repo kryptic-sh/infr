@@ -38,7 +38,7 @@ use infr_core::backend::{Backend, Bindings, BufferUsage};
 use infr_core::config::Config;
 use infr_core::graph::{Activation, Graph, MoeGating, Op};
 use infr_core::simd::{self, SimdTier};
-use infr_core::tensor::{DType, TensorDesc};
+use infr_core::tensor::{DType, TensorDesc, TensorId};
 use infr_cpu::CpuBackend;
 
 /// Experts, experts per row, and the row counts a batch runs at: a pair, a few rows (every
@@ -398,4 +398,313 @@ bank_tests! {
 fn every_bank_has_one_test() {
     let names: Vec<&str> = banks().iter().map(|b| b.name).collect();
     assert_eq!(BANK_TESTS, names);
+}
+
+#[derive(Clone, Copy)]
+enum SharedExpertMode {
+    None,
+    Ungated,
+    Gated,
+}
+
+impl SharedExpertMode {
+    const ALL: [Self; 3] = [Self::None, Self::Ungated, Self::Gated];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::None => "gated MoeFfn",
+            Self::Ungated => "gated MoeFfn + MoeSharedExpertAdd (ungated)",
+            Self::Gated => "gated MoeFfn + MoeSharedExpertAdd (gated)",
+        }
+    }
+}
+
+/// Build and run `Op::MoeFfn` (optionally followed by a shared-expert `Op::Linear` and
+/// `Op::MoeSharedExpertAdd` with or without a sigmoid gate) over `rows` rows on `be`.
+fn run_moe_and_shared(
+    be: &CpuBackend,
+    bank: &Bank,
+    mode: SharedExpertMode,
+    x: &[f32],
+    rows: usize,
+) -> Vec<f32> {
+    let (ne, nff) = (bank.ne, bank.nff);
+    let mut g = Graph::new();
+    let xin = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+    let router = g.weight(TensorDesc::new(vec![N_EXPERT, ne], bank.router));
+    let gu_rows = if bank.fused { 2 * nff } else { nff };
+    let gate = g.weight(TensorDesc::new(vec![N_EXPERT, gu_rows, ne], bank.dt));
+    let up = g.weight(TensorDesc::new(vec![N_EXPERT, nff, ne], bank.dt));
+    let down = g.weight(TensorDesc::new(vec![N_EXPERT, ne, nff], bank.dt));
+    let moe_dst = match mode {
+        SharedExpertMode::None => g.output(TensorDesc::new(vec![rows, ne], DType::F32)),
+        SharedExpertMode::Ungated | SharedExpertMode::Gated => {
+            g.internal(TensorDesc::new(vec![rows, ne], DType::F32))
+        }
+    };
+    g.push(Op::MoeFfn {
+        x: xin,
+        router_x: xin,
+        router,
+        gate_exps: gate,
+        up_exps: up,
+        down_exps: down,
+        in_scale: None,
+        down_scale: None,
+        fused_gate_up: bank.fused,
+        ungated: false,
+        router_ne: 0,
+        dst: moe_dst,
+        ne: ne as u32,
+        n_expert: N_EXPERT as u32,
+        n_used: N_USED as u32,
+        n_ff_exp: nff as u32,
+        scale: 1.0,
+        act: Activation::Silu,
+        swiglu_clamp: None,
+        gating: MoeGating::Softmax,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        expert_ids: None,
+    });
+    let x_bytes: Vec<u8> = x.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let mut bound: Vec<(TensorId, Vec<u8>, BufferUsage)> = vec![
+        (xin, x_bytes, BufferUsage::Activations),
+        (
+            router,
+            weight_bytes(bank.router, N_EXPERT * ne, 31),
+            BufferUsage::Weights,
+        ),
+        (
+            gate,
+            weight_bytes(bank.dt, N_EXPERT * gu_rows * ne, 32),
+            BufferUsage::Weights,
+        ),
+        (
+            up,
+            weight_bytes(bank.dt, N_EXPERT * nff * ne, 33),
+            BufferUsage::Weights,
+        ),
+        (
+            down,
+            weight_bytes(bank.dt, N_EXPERT * ne * nff, 34),
+            BufferUsage::Weights,
+        ),
+    ];
+
+    let final_dst = match mode {
+        SharedExpertMode::None => moe_dst,
+        SharedExpertMode::Ungated | SharedExpertMode::Gated => {
+            let sh_w = g.weight(TensorDesc::new(vec![ne, ne], bank.dt));
+            let sh_out = g.internal(TensorDesc::new(vec![rows, ne], DType::F32));
+            g.push(Op::Linear {
+                x: xin,
+                weight: sh_w,
+                dst: sh_out,
+                m: rows as u32,
+                in_f: ne as u32,
+                out_f: ne as u32,
+                w_off: 0,
+            });
+            bound.push((
+                sh_w,
+                weight_bytes(bank.dt, ne * ne, 35),
+                BufferUsage::Weights,
+            ));
+
+            let gate_out = if matches!(mode, SharedExpertMode::Gated) {
+                let gw = g.weight(TensorDesc::new(vec![1, ne], DType::F32));
+                let g_id = g.internal(TensorDesc::new(vec![rows, 1], DType::F32));
+                g.push(Op::Linear {
+                    x: xin,
+                    weight: gw,
+                    dst: g_id,
+                    m: rows as u32,
+                    in_f: ne as u32,
+                    out_f: 1,
+                    w_off: 0,
+                });
+                bound.push((gw, weight_bytes(DType::F32, ne, 36), BufferUsage::Weights));
+                Some(g_id)
+            } else {
+                None
+            };
+
+            let dst = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+            g.push(Op::MoeSharedExpertAdd {
+                moe: moe_dst,
+                shexp: sh_out,
+                gate: gate_out,
+                dst,
+                rows: rows as u32,
+                n: ne as u32,
+            });
+            dst
+        }
+    };
+
+    let plan = be.compile(&g).expect("compile");
+    let mut bufs = Vec::new();
+    for (id, bytes, usage) in bound {
+        let b = be.alloc(bytes.len(), usage).expect("alloc");
+        be.upload(b.as_ref(), &bytes).expect("upload");
+        bufs.push((id, b));
+    }
+    let out = be
+        .alloc(rows * ne * 4, BufferUsage::Readback)
+        .expect("alloc out");
+    let mut binds = Bindings::new();
+    for (id, b) in &bufs {
+        binds.bind(*id, b.as_ref());
+    }
+    binds.bind(final_dst, out.as_ref());
+    be.execute(plan.as_ref(), &binds).expect("execute");
+    let mut o = vec![0u8; rows * ne * 4];
+    be.download(out.as_ref(), &mut o).expect("download");
+    o.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
+        .collect()
+}
+
+/// `Op::MoeFfn` at `rows = 1, 4, 9` produces the exact same bits per row as running one row at
+/// a time across quantized expert banks (`Q4_0`, `Q8_0` 256- and 32-block, `Q4_K` split and fused
+/// gate/up, `Q6_K`) and thread counts (`1` vs `7`), covering both gated `Op::MoeFfn` and
+/// shared-expert (`Op::MoeSharedExpertAdd`, gated and ungated) paths.
+#[test]
+fn moe_ffn_rows_match_one_row_across_dtypes_threads_and_shared_expert() {
+    let _guard = simd::SimdTierGuard::new();
+    let cases = [
+        Bank {
+            name: "Q4_0",
+            dt: DType::Q4_0,
+            router: DType::F32,
+            fused: false,
+            ne: 256,
+            nff: 256,
+            int8: false,
+        },
+        Bank {
+            name: "Q8_0",
+            dt: DType::Q8_0,
+            router: DType::F32,
+            fused: false,
+            ne: 256,
+            nff: 256,
+            int8: true,
+        },
+        Bank {
+            name: "Q8_0 32-block",
+            dt: DType::Q8_0,
+            router: DType::F32,
+            fused: false,
+            ne: 288,
+            nff: 96,
+            int8: true,
+        },
+        Bank {
+            name: "Q4_K",
+            dt: DType::Q4K,
+            router: DType::F32,
+            fused: false,
+            ne: 256,
+            nff: 256,
+            int8: true,
+        },
+        Bank {
+            name: "Q4_K fused gate/up",
+            dt: DType::Q4K,
+            router: DType::F32,
+            fused: true,
+            ne: 256,
+            nff: 256,
+            int8: true,
+        },
+        Bank {
+            name: "Q6_K",
+            dt: DType::Q6K,
+            router: DType::F32,
+            fused: false,
+            ne: 256,
+            nff: 256,
+            int8: true,
+        },
+    ];
+    let row_counts = [1usize, 4, 9];
+    let rmax = *row_counts.iter().max().unwrap();
+
+    for bank in &cases {
+        let x: Vec<f32> = (0..rmax * bank.ne).map(|i| val(13, i)).collect();
+        for mode in SharedExpertMode::ALL {
+            let single_pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .build()
+                .expect("1-thread pool");
+            let single_be = CpuBackend::new_with(Arc::new(Config::default()));
+            let alone: Vec<Vec<f32>> = single_pool.install(|| {
+                (0..rmax)
+                    .map(|r| {
+                        run_moe_and_shared(
+                            &single_be,
+                            bank,
+                            mode,
+                            &x[r * bank.ne..(r + 1) * bank.ne],
+                            1,
+                        )
+                    })
+                    .collect()
+            });
+            assert!(
+                alone.iter().flatten().any(|&v| v != 0.0)
+                    && alone.iter().flatten().all(|v| v.is_finite()),
+                "{} ({}): unexpected baseline output",
+                bank.name,
+                mode.label()
+            );
+
+            for threads in [1usize, 7] {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(threads)
+                    .build()
+                    .expect("rayon pool");
+                let be = CpuBackend::new_with(Arc::new(Config::default()));
+                pool.install(|| {
+                    for &rows in &row_counts {
+                        let got = run_moe_and_shared(&be, bank, mode, &x[..rows * bank.ne], rows);
+                        assert_eq!(
+                            be.pool_threads(),
+                            Some(threads),
+                            "{} ({}) rows={rows} threads={threads}: pool size mismatch",
+                            bank.name,
+                            mode.label()
+                        );
+                        for (r, want) in alone[..rows].iter().enumerate() {
+                            let row_got = &got[r * bank.ne..(r + 1) * bank.ne];
+                            for (c, (&g, &w)) in row_got.iter().zip(want).enumerate() {
+                                assert_eq!(
+                                    g.to_bits(),
+                                    w.to_bits(),
+                                    "{} ({}) rows={rows} threads={threads} row={r} col={c}: \
+                                     got {g:e} ({:#010x}) != alone {w:e} ({:#010x})",
+                                    bank.name,
+                                    mode.label(),
+                                    g.to_bits(),
+                                    w.to_bits()
+                                );
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
 }

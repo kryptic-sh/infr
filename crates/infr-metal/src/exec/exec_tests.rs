@@ -1,10 +1,13 @@
 use super::attention_mla::{MLA_MAX_KEY_LEN, MLA_MAX_KV_LORA_RANK};
+use super::float_shapes::{
+    FloatLinearPath, MRV_BAND, float_mrv_kern, float_shapes, select_float_linear,
+};
 use super::kv_write::check_kv_write;
 use super::linear::{
-    MRV_BAND, counter_linear_label, float_mrv_kern, prefer_iq4nl_rt, prefer_q5k_rt, quant_mrv_kern,
-    qui_linear_kerns,
+    SMM_MAX_M, SMM_MIN_M, SMM_OUT_F_MAX, prefer_iq4nl_rt, prefer_q5k_rt, prefer_quant_smm,
+    quant_linear_reads_srow, quant_mrv_kern, qui_linear_kerns,
 };
-use super::norm_rope::{SoftmaxTier, prefer_rmsnorm_vec4, softmax_tier};
+use super::norm_rope::{SoftmaxTier, prefer_rmsnorm_vec4, prefer_rmsnorm_wide, softmax_tier};
 use super::recurrent::{
     prefer_conv1d_parallel, prefer_deltanet_gate_prep, prefer_deltanet_norm_prep,
 };
@@ -141,12 +144,15 @@ fn replay_gpu_decode_op_eligibility() {
     let uniform = g.input(TensorDesc::new(vec![64], DType::F32));
     let ids = g.input(TensorDesc::new(vec![2], DType::I32));
     let q4k = g.weight(TensorDesc::new(vec![8, 256], DType::Q4K));
-    // A quantization with a `Linear` kernel and, so far, no gather kernel.
-    let ungathered = NATIVE_QUANT_KERNELS
-        .iter()
-        .map(|&(dt, ..)| dt)
-        .find(|&dt| metal_embed_gather_kern(dt).is_none())
-        .expect("every natively read quantization has a gather kernel; pick another refused dtype");
+    // Every natively read quantization now has a gather kernel; pick a dtype with none.
+    for &(dt, ..) in NATIVE_QUANT_KERNELS {
+        assert!(
+            metal_embed_gather_kern(dt).is_some(),
+            "{dt:?} has a native Linear kernel but no gather kernel"
+        );
+    }
+    let ungathered = DType::I2S;
+    assert!(metal_embed_gather_kern(ungathered).is_none());
     let [q2k, q3k, q5k, ungathered] = [DType::Q2K, DType::Q3K, DType::Q5K, ungathered]
         .map(|dt| g.weight(TensorDesc::new(vec![8, 256], dt)));
     let token = g.output(TensorDesc::new(vec![1], DType::F32));
@@ -255,8 +261,8 @@ fn embed_gather_msl_reads_raw_i32_ids() {
     let src = include_str!("../../shaders/embed_gather.metal");
     assert_eq!(
         src.matches("device const int*").count(),
-        3,
-        "quant, f16, and bf16 gather entry points must share the raw-i32 ID ABI",
+        4,
+        "quant, f16, bf16, and f32 gather entry points must share the raw-i32 ID ABI",
     );
     assert!(
         !src.contains("device const float*  ids"),
@@ -290,9 +296,113 @@ fn sample_stage1_tracks_selected_logits_per_lane() {
 }
 
 #[test]
+fn dg_eb_sample_msl_entrypoint_present() {
+    let src = include_str!("../../shaders/elementwise_norms.metal");
+    assert!(src.contains("kernel void dg_eb_sample("));
+    // One coalesced read over the 256 chunks: simdgroup max/min/sum reduce each chunk, then a
+    // combine and a rescan of the drawn chunk (no full-row re-reads like the old three passes).
+    for needle in [
+        "simd_max(lmc)",
+        "simd_min(cand)",
+        "simd_sum(zs)",
+        "chunk_m[c] = M;",
+        "chunk_z[t] = local;",
+    ] {
+        assert!(src.contains(needle), "dg_eb_sample lost its `{needle}`");
+    }
+    // The executor binds logits, draws, argmax, entropy, sampled and the two row statistics in
+    // that order before the param block, and the kernel writes both statistics on every launch.
+    for slot in [
+        "device const float* logits     [[buffer(0)]]",
+        "device const float* draws      [[buffer(1)]]",
+        "device uint*        argmax_id  [[buffer(2)]]",
+        "device float*       entropy    [[buffer(3)]]",
+        "device uint*        sampled_id [[buffer(4)]]",
+        "device float*       max_z      [[buffer(5)]]",
+        "device float*       z_sum      [[buffer(6)]]",
+        "constant EbSampleParams& p     [[buffer(7)]]",
+    ] {
+        assert!(src.contains(slot), "dg_eb_sample lost its `{slot}` slot");
+    }
+    assert!(src.contains("max_z[row] = m;"));
+    assert!(src.contains("z_sum[row] = ztot;"));
+}
+
+#[test]
+fn eb_sample_tier_requires_256_threads_and_32_lane_simdgroups() {
+    use super::sample::{EbSampleTier, eb_sample_tier};
+    for cap in [0, 128, 255] {
+        assert_eq!(
+            eb_sample_tier(cap, 32),
+            EbSampleTier::HostFallback,
+            "cap {cap}"
+        );
+    }
+    for cap in [256, 1024] {
+        assert_eq!(eb_sample_tier(cap, 32), EbSampleTier::Gpu, "cap {cap}");
+    }
+    // The kernel's chunk indexing (`c = iter * EB_WARPS + sg`) and its simdgroup reductions
+    // assume 32 lanes per simdgroup; any other execution width leaves chunk slots unread.
+    for width in [16, 64] {
+        for cap in [256, 1024] {
+            assert_eq!(
+                eb_sample_tier(cap, width),
+                EbSampleTier::HostFallback,
+                "cap {cap}, simdgroup width {width}"
+            );
+        }
+    }
+}
+
+/// The host fallback (`dg_eb_sample` cannot run on the device) writes `Op::EbSample`'s reference
+/// outputs per row and `infr_core::sampling::eb_sample_row_stats`' row `max`/`Z` when the graph
+/// declares them, leaving the statistics absent when it does not.
+#[test]
+fn eb_sample_host_fallback_writes_the_stats_too() {
+    use super::sample::{EbSampleHost, eb_sample_host_rows};
+    let (rows, n) = (3usize, 37usize);
+    let logits: Vec<f32> = (0..rows * n)
+        .map(|i| ((i * 17) % 29) as f32 * 0.25 - 3.0)
+        .collect();
+    let draws = [0.125f32, 0.5, 0.875, 1.3];
+    let EbSampleHost {
+        argmax,
+        entropy,
+        sampled,
+        stats,
+    } = eb_sample_host_rows(&logits, &draws, rows, n, true);
+    let (maxs, zs) = stats.expect("stats requested");
+    let mut scratch = vec![0f32; n];
+    for row in 0..rows {
+        let row_logits = &logits[row * n..(row + 1) * n];
+        let (want_argmax, want_entropy, want_sampled) =
+            infr_core::sampling::eb_sample_row(row_logits, draws[rows], draws[row], &mut scratch);
+        let (_, want_max, want_z) =
+            infr_core::sampling::eb_sample_row_stats(row_logits, draws[rows], &mut scratch);
+        assert_eq!(argmax[row], want_argmax, "row {row}: argmax");
+        assert_eq!(
+            entropy[row].to_bits(),
+            want_entropy.to_bits(),
+            "row {row}: entropy"
+        );
+        assert_eq!(sampled[row], want_sampled, "row {row}: sampled");
+        assert_eq!(maxs[row].to_bits(), want_max.to_bits(), "row {row}: max");
+        assert_eq!(zs[row].to_bits(), want_z.to_bits(), "row {row}: Z");
+    }
+    let plain = eb_sample_host_rows(&logits, &draws, rows, n, false);
+    assert!(
+        plain.stats.is_none(),
+        "stats declared absent stay unwritten"
+    );
+    assert_eq!(plain.argmax, argmax);
+    assert_eq!(plain.entropy, entropy);
+    assert_eq!(plain.sampled, sampled);
+}
+
+#[test]
 fn qknormrope_uses_combined_sincos() {
     let src = include_str!("../../shaders/rope_ffn.metal");
-    assert_eq!(src.matches("sincos(ang, c)").count(), 2);
+    assert_eq!(src.matches("rope_sincos(ang)").count(), 3);
 }
 
 #[test]
@@ -320,12 +430,22 @@ fn rmsnorm_add_has_a_gpu_entrypoint() {
 }
 
 #[test]
-fn rmsnorm_vec4_policy_only_targets_wide_decode_rows() {
+fn rmsnorm_wide_and_vec4_policy_covers_up_to_32_rows() {
     assert!(prefer_rmsnorm_vec4(1, 2048));
     assert!(prefer_rmsnorm_vec4(4, 5376));
-    assert!(!prefer_rmsnorm_vec4(5, 5376));
+    assert!(prefer_rmsnorm_vec4(8, 2048));
+    assert!(prefer_rmsnorm_vec4(16, 2048));
+    assert!(prefer_rmsnorm_vec4(32, 5376));
+    assert!(!prefer_rmsnorm_vec4(33, 5376));
     assert!(!prefer_rmsnorm_vec4(1, 1152));
     assert!(!prefer_rmsnorm_vec4(1, 2049));
+
+    assert!(prefer_rmsnorm_wide(4, 512));
+    assert!(!prefer_rmsnorm_wide(5, 512));
+    assert!(!prefer_rmsnorm_wide(8, 1024));
+    assert!(prefer_rmsnorm_wide(8, 1152));
+    assert!(prefer_rmsnorm_wide(32, 1152));
+    assert!(!prefer_rmsnorm_wide(33, 1152));
 }
 
 #[test]
@@ -464,6 +584,8 @@ fn qui_linear_kerns_are_format_matched() {
         assert_eq!(k.rt, format!("{base}_rt").as_str());
         let expected_cmm_ks = format!("{base}_cmm_ks");
         assert_eq!(k.cmm_ks, expected_cmm_ks.as_str());
+        assert_eq!(k.smm_rt1, format!("{base}_smm_rt1").as_str());
+        assert_eq!(k.smm_rt2, format!("{base}_smm_rt2").as_str());
     }
     // Q2_K/Q3_K are now NATIVE (their `linear_q2k`/`linear_q3k` decode kernels exist), so the
     // registry resolves them like every other native K-quant.
@@ -521,12 +643,109 @@ fn q5k_row_tile_policy_is_limited_to_four_rows() {
 }
 
 #[test]
-fn counter_profiles_use_selected_linear_kernel_for_every_row_count() {
+fn quant_smm_policy_targets_4_to_16_rows_with_64_aligned_k() {
+    for m in [0usize, 1, 2, 3, SMM_MAX_M + 1, 32] {
+        assert!(
+            !prefer_quant_smm("linear_q4k", m, 256, 256, true, true),
+            "m={m}"
+        );
+    }
+    for m in [SMM_MIN_M, 5, 8, 9, 12, SMM_MAX_M] {
+        assert!(
+            prefer_quant_smm("linear_q4k", m, 256, 256, true, true),
+            "m={m}"
+        );
+        assert!(
+            !prefer_quant_smm("linear_q4k", m, 256, 256, false, true),
+            "m={m} disabled"
+        );
+        assert!(
+            !prefer_quant_smm("linear_q4k", m, 224, 256, true, true),
+            "m={m} unaligned k"
+        );
+    }
+    assert!(prefer_quant_smm(
+        "linear_q4k",
+        8,
+        256,
+        SMM_OUT_F_MAX,
+        true,
+        true
+    ));
+    assert!(!prefer_quant_smm(
+        "linear_q4k",
+        8,
+        256,
+        SMM_OUT_F_MAX + 1,
+        true,
+        true
+    ));
+    assert!(!prefer_quant_smm("linear_iq4nl", 4, 256, 256, true, true));
+    assert!(prefer_quant_smm("linear_iq4nl", 5, 256, 256, true, true));
+    assert!(!prefer_quant_smm("linear_q5k", 4, 256, 256, true, true));
+    assert!(prefer_quant_smm("linear_q5k", 4, 256, 256, true, false));
+    assert!(prefer_quant_smm("linear_q5k", 5, 256, 256, true, true));
+}
+
+#[test]
+fn quant_linear_reads_srow_matches_cmm_routing() {
+    let on = MetalCfg::default();
+    let no_smm = MetalCfg {
+        smm: false,
+        ..MetalCfg::default()
+    };
+    let no_q5k_rt = MetalCfg {
+        q5k_rt: false,
+        ..MetalCfg::default()
+    };
+    let no_smm_no_q5k_rt = MetalCfg {
+        smm: false,
+        q5k_rt: false,
+        ..MetalCfg::default()
+    };
+    let q = |dt, m, out_f, w_off, c| quant_linear_reads_srow(dt, m, 256, out_f, w_off, c);
+    for dt in [DType::F16, DType::Bf16, DType::F32] {
+        assert!(!q(dt, 40, 256, 0, &on));
+    }
+    assert!(!q(DType::Q4K, 1, 256, 0, &on));
+    assert!(!q(DType::Q4K, 4, 256, 0, &on));
+    assert!(!q(DType::Q4K, 4, 256, 0, &no_smm));
+    assert!(!q(DType::Q4K, 12, 256, 0, &on));
+    assert!(q(DType::Q4K, 12, 256, 0, &no_smm));
+    assert!(q(DType::Q4K, 12, 70_016, 0, &on));
+    assert!(q(DType::Q4K, 24, 256, 0, &on));
+    assert!(!q(DType::Q4K, 40, 80, 0, &on));
+    assert!(!q(DType::Iq4Nl, 4, 256, 0, &on));
+    assert!(!q(DType::Q5K, 4, 256, 0, &on));
+    assert!(!q(DType::Q5K, 4, 256, 128, &no_q5k_rt));
+    assert!(q(DType::Q5K, 4, 256, 128, &no_smm_no_q5k_rt));
+}
+
+#[test]
+fn sc_embt_f16_linear_selects_native_f16_cmm_for_canvas_batches() {
+    const VOCAB: usize = 262_144;
+    const NE: usize = 2816;
+    let mcfg = MetalCfg::default();
+    for m in [8usize, 16, 64, 128] {
+        let shapes = float_shapes(DType::F16, m, VOCAB, NE, &mcfg);
+        assert!(shapes.f16_native, "m={m}");
+        assert!(shapes.f16_cmm, "m={m}");
+        assert_eq!(
+            select_float_linear(DType::F16, m, NE, 0, &shapes, &mcfg, true),
+            FloatLinearPath::Cmm,
+            "m={m}"
+        );
+    }
+    let m4 = float_shapes(DType::F16, 4, VOCAB, NE, &mcfg);
     assert_eq!(
-        counter_linear_label(true, "linear_q5k_cmm"),
-        Some("linear_q5k_cmm"),
+        select_float_linear(DType::F16, 4, NE, 0, &m4, &mcfg, true),
+        FloatLinearPath::Mrv("linear_f16_mrv")
     );
-    assert_eq!(counter_linear_label(false, "linear_q5k_cmm"), None);
+    let m1 = float_shapes(DType::F16, 1, VOCAB, NE, &mcfg);
+    assert_eq!(
+        select_float_linear(DType::F16, 1, NE, 0, &m1, &mcfg, true),
+        FloatLinearPath::Native
+    );
 }
 
 /// The smallest graph `replay_shape` admits: a `QkNormRope` and a one-row f16 attention. Every
@@ -576,18 +795,40 @@ fn replay_base_graph() -> Graph {
     g
 }
 
-/// Append a single-row Q4_K `MoeFfn` the device arm runs, unless `fused_gate_up`,
-/// `down_scale` or a separate router input (`own_router_x`) send it to the host.
-fn push_moe(g: &mut Graph, fused_gate_up: bool, down_scale: bool, own_router_x: bool) {
+struct MoeCase {
+    exp_dtype: DType,
+    n_expert: u32,
+    fused_gate_up: bool,
+    in_scale: bool,
+    down_scale: bool,
+    own_router_x: bool,
+}
+
+impl Default for MoeCase {
+    fn default() -> Self {
+        Self {
+            exp_dtype: DType::Q4K,
+            n_expert: 2,
+            fused_gate_up: false,
+            in_scale: false,
+            down_scale: false,
+            own_router_x: false,
+        }
+    }
+}
+
+/// Append a single-row `MoeFfn` whose device-path eligibility is controlled by `c`.
+fn push_moe(g: &mut Graph, c: MoeCase) {
     let x = g.internal(TensorDesc::new(vec![1, 256], DType::F32));
-    let router_x = if own_router_x {
+    let router_x = if c.own_router_x {
         g.internal(TensorDesc::new(vec![1, 256], DType::F32))
     } else {
         x
     };
-    let router = g.weight(TensorDesc::new(vec![2, 256], DType::F32));
-    let exps = g.weight(TensorDesc::new(vec![2, 256, 256], DType::Q4K));
-    let scale = g.weight(TensorDesc::new(vec![2], DType::F32));
+    let ne = c.n_expert as usize;
+    let router = g.weight(TensorDesc::new(vec![ne, 256], DType::F32));
+    let exps = g.weight(TensorDesc::new(vec![ne, 256, 256], c.exp_dtype));
+    let scale = g.weight(TensorDesc::new(vec![ne], DType::F32));
     let dst = g.internal(TensorDesc::new(vec![1, 256], DType::F32));
     g.push(Op::MoeFfn {
         x,
@@ -596,11 +837,11 @@ fn push_moe(g: &mut Graph, fused_gate_up: bool, down_scale: bool, own_router_x: 
         gate_exps: exps,
         up_exps: exps,
         down_exps: exps,
-        in_scale: None,
-        down_scale: down_scale.then_some(scale),
+        in_scale: c.in_scale.then_some(scale),
+        down_scale: c.down_scale.then_some(scale),
         dst,
         ne: 256,
-        n_expert: 2,
+        n_expert: c.n_expert,
         n_used: 2,
         n_ff_exp: 256,
         scale: 1.0,
@@ -608,7 +849,7 @@ fn push_moe(g: &mut Graph, fused_gate_up: bool, down_scale: bool, own_router_x: 
         gating: infr_core::graph::MoeGating::Softmax,
         norm_w: true,
         weight_before: false,
-        fused_gate_up,
+        fused_gate_up: c.fused_gate_up,
         ungated: false,
         router_ne: 0,
         ep_band: None,
@@ -626,9 +867,11 @@ fn push_moe(g: &mut Graph, fused_gate_up: bool, down_scale: bool, own_router_x: 
 
 /// Replay admission must refuse every graph holding an op whose arm computes on the
 /// host, since the tape records only device dispatches and would replay without the op.
-/// `RmsNormAdd` runs on the GPU now and replays; a `MoeFfn` the arm sends to the host for a
-/// fused gate/up bank or a down scale, a host `EbSample`, and a graph that opted out of replay
-/// are refused.
+/// `RmsNormAdd` and device-path `MoeFfn` (including `fused_gate_up`, `down_scale`, and
+/// `router_x != x`) run on the GPU and replay; a `MoeFfn` sent to the host (`in_scale`,
+/// `F32` expert banks, `n_expert > 1024`, or `kernels.metal.moe=false`), an `EbSample`
+/// (multi-row DiffusionGemma op not admitted to single-token decode replay), and a graph that
+/// opted out of replay are refused.
 #[test]
 fn replay_refuses_graphs_with_host_computed_ops() {
     let mut cfg = infr_core::config::Config::default();
@@ -639,9 +882,37 @@ fn replay_refuses_graphs_with_host_computed_ops() {
         replay_shape(&replay_base_graph(), &b, m),
         "the base graph replays"
     );
-    let mut g = replay_base_graph();
-    push_moe(&mut g, false, false, false);
-    assert!(replay_shape(&g, &b, m), "a device-path MoE replays");
+    for (label, case) in [
+        ("default device path", MoeCase::default()),
+        (
+            "fused_gate_up",
+            MoeCase {
+                fused_gate_up: true,
+                ..Default::default()
+            },
+        ),
+        (
+            "down_scale",
+            MoeCase {
+                down_scale: true,
+                ..Default::default()
+            },
+        ),
+        (
+            "router_x != x",
+            MoeCase {
+                own_router_x: true,
+                ..Default::default()
+            },
+        ),
+    ] {
+        let mut g = replay_base_graph();
+        push_moe(&mut g, case);
+        assert!(
+            replay_shape(&g, &b, m),
+            "{label} MoE runs on device and replays"
+        );
+    }
 
     let mut g = replay_base_graph();
     let x = g.internal(TensorDesc::new(vec![1, 64], DType::F32));
@@ -670,24 +941,52 @@ fn replay_refuses_graphs_with_host_computed_ops() {
         dst_argmax,
         dst_entropy,
         dst_sampled,
+        dst_max: None,
+        dst_z: None,
         rows: 1,
         n: 64,
     });
-    assert!(!replay_shape(&g, &b, m), "EbSample runs on the host");
+    assert!(
+        !replay_shape(&g, &b, m),
+        "EbSample is not admitted to single-token decode replay"
+    );
 
-    for (fused, scaled, own_router_x) in [
-        (true, false, false),
-        (false, true, false),
-        (false, false, true),
+    for (label, case) in [
+        (
+            "in_scale",
+            MoeCase {
+                in_scale: true,
+                ..Default::default()
+            },
+        ),
+        (
+            "F32 expert banks",
+            MoeCase {
+                exp_dtype: DType::F32,
+                ..Default::default()
+            },
+        ),
+        (
+            "n_expert > 1024",
+            MoeCase {
+                n_expert: 1025,
+                ..Default::default()
+            },
+        ),
     ] {
         let mut g = replay_base_graph();
-        push_moe(&mut g, fused, scaled, own_router_x);
-        assert!(
-            !replay_shape(&g, &b, m),
-            "MoeFfn fused_gate_up={fused} down_scale={scaled} router_x!=x={own_router_x} \
-             runs on the host"
-        );
+        push_moe(&mut g, case);
+        assert!(!replay_shape(&g, &b, m), "MoeFfn {label} runs on the host");
     }
+
+    let mut host_moe = cfg.kernels.metal.clone();
+    host_moe.moe = false;
+    let mut g = replay_base_graph();
+    push_moe(&mut g, MoeCase::default());
+    assert!(
+        !replay_shape(&g, &b, &host_moe),
+        "MoeFfn with kernels.metal.moe=false runs on the host"
+    );
 
     let mut g = replay_base_graph();
     g.no_decode_replay = true;
@@ -993,6 +1292,14 @@ fn replay_gpu_decode_ops_observe_dynamic_inputs() {
         infr_testkit::not_exercised(TEST, &why);
         return;
     }
+    let split_fits = crate::policy::decode_split_splits(true, 1, 1, HD, 0).is_some()
+        && be.kernel_fits("attnvec_dyn_split_f16kv_hd256", 256).is_ok()
+        && be.kernel_fits("attnvec_split_reduce_f32", 32).is_ok();
+    let attn_kernels: &[&str] = if split_fits {
+        &["attnvec_dyn_split_f16kv_hd256", "attnvec_split_reduce_f32"]
+    } else {
+        &[kernel]
+    };
     let (g, t) = replayable_decode_graph(HD);
     let DecodeTensors {
         rope_x,
@@ -1069,7 +1376,9 @@ fn replay_gpu_decode_ops_observe_dynamic_inputs() {
     );
     be.observe_dispatches(true);
     be.execute(plan.as_ref(), &bindings).unwrap();
-    be.assert_kernel_dispatched(kernel);
+    for &k in attn_kernels {
+        be.assert_kernel_dispatched(k);
+    }
     let first_tape = {
         let replay = be.replay.lock().unwrap();
         let tape = replay.as_ref().expect("first execute must record a tape");
@@ -1095,7 +1404,9 @@ fn replay_gpu_decode_ops_observe_dynamic_inputs() {
     // dynamic attention kernel has to come back through `encode_tape`.
     be.observe_dispatches(true);
     be.execute(plan.as_ref(), &bindings).unwrap();
-    be.assert_kernel_replayed(kernel);
+    for &k in attn_kernels {
+        be.assert_kernel_replayed(k);
+    }
     be.observe_dispatches(false);
 
     let second_tape = {
@@ -1594,4 +1905,1082 @@ fn flush_replay_logs_metal_notice_once_and_counts_forwards() {
     be_off.execute(plan_off.as_ref(), &bindings_off).unwrap();
     assert!(be_off.replay.lock().unwrap().is_none());
     assert_eq!(count(), before + 7);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn counters_mode_gives_row_scale_and_the_following_cmm_their_own_device_rows() {
+    use infr_core::config::{Config, MetalDeviceTime};
+
+    const TEST: &str = "counters_mode_gives_row_scale_and_the_following_cmm_their_own_device_rows";
+    // Q4_K block: 256 values in 144 bytes. All-zero blocks are valid (scale 0.0) and enough to
+    // route m=72 (above the m <= 64 split-K band) through `row_scale_f16` + `linear_q4k_cmm`; the
+    // values are not under test.
+    const Q4K_BLOCK_BYTES: usize = 144;
+    let (m, in_f, out_f) = (72usize, 256usize, 128usize);
+
+    let mut cfg = Config::default();
+    cfg.prof.ops = true;
+    cfg.prof.metal_device_time = MetalDeviceTime::Counters;
+    let be = MetalBackend::new_with(Arc::new(cfg)).expect("Metal backend");
+    if be.active_counter_set().is_none() {
+        infr_testkit::not_exercised(TEST, "no stage-boundary timestamp counters on this device");
+        return;
+    }
+
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let w = g.weight(TensorDesc::new(vec![out_f, in_f], DType::Q4K));
+    let dst = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x,
+        weight: w,
+        dst,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    let w_bytes = vec![0u8; out_f * in_f / 256 * Q4K_BLOCK_BYTES];
+    let x_buf = be.alloc(m * in_f * 4, BufferUsage::Activations).unwrap();
+    let w_buf = be.alloc(w_bytes.len(), BufferUsage::Activations).unwrap();
+    let dst_buf = be.alloc(m * out_f * 4, BufferUsage::Activations).unwrap();
+    be.upload(
+        x_buf.as_ref(),
+        bytemuck::cast_slice(&vec![1.0f32; m * in_f]),
+    )
+    .unwrap();
+    be.upload(w_buf.as_ref(), &w_bytes).unwrap();
+    let mut bindings = Bindings::new();
+    bindings.bind(x, x_buf.as_ref());
+    bindings.bind(w, w_buf.as_ref());
+    bindings.bind(dst, dst_buf.as_ref());
+    let plan = be.compile(&g).unwrap();
+
+    be.observe_dispatches(true);
+    be.execute(plan.as_ref(), &bindings).unwrap();
+    be.execute(plan.as_ref(), &bindings).unwrap();
+    let names = be.dispatched_kernel_names();
+    for k in ["row_scale_f16", "linear_q4k_cmm"] {
+        assert!(
+            names.contains(&k),
+            "expected `{k}` to dispatch; saw {names:?}"
+        );
+    }
+
+    let pr = be.prof.lock().unwrap();
+    let (scale_calls, _) = pr
+        .device_row("row_scale_f16")
+        .expect("a device row for row_scale_f16");
+    let (cmm_calls, cmm_time) = pr
+        .device_row("linear_q4k_cmm")
+        .expect("a device row of its own for the GEMM after row_scale_f16");
+    assert_eq!(scale_calls, 2, "one row_scale_f16 dispatch per forward");
+    assert_eq!(cmm_calls, 2, "one linear_q4k_cmm dispatch per forward");
+    assert!(cmm_time > std::time::Duration::ZERO);
+    assert_eq!(pr.device_row("Linear"), None, "counters rows name kernels");
+}
+
+#[test]
+fn direct_bind_f32_input_accepts_f32_inputs_that_fit() {
+    assert!(direct_bind_f32_input(DType::F32, 0, 1));
+    assert!(direct_bind_f32_input(
+        DType::F32,
+        128 * 262_144,
+        128 * 262_144 * 4
+    ));
+    assert!(direct_bind_f32_input(DType::F32, 4, 32));
+    assert!(!direct_bind_f32_input(DType::F32, 4, 12));
+    assert!(!direct_bind_f32_input(DType::F32, usize::MAX, usize::MAX));
+    assert!(!direct_bind_f32_input(DType::F16, 4, 16));
+    assert!(!direct_bind_f32_input(DType::I32, 4, 16));
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn f32_graph_input_is_direct_bound_without_host_copy() {
+    let be = MetalBackend::new().expect("Metal backend");
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![4], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![4], DType::F32));
+    g.push(Op::Scale {
+        x,
+        dst,
+        n: 4,
+        s: 2.0,
+    });
+
+    let init = [1.5f32, -2.0, 3.25, 4.0];
+    let x_buf = be.alloc(16, BufferUsage::Activations).unwrap();
+    be.upload(x_buf.as_ref(), bytemuck::cast_slice(&init))
+        .unwrap();
+    let dst_buf = be.alloc(16, BufferUsage::Activations).unwrap();
+    let mut bindings = Bindings::new();
+    bindings.bind(x, x_buf.as_ref());
+    bindings.bind(dst, dst_buf.as_ref());
+
+    // Provision a non-recording Resident the same way `run_graph` does and verify `x` is
+    // direct-bound to `x_buf` with `Loc::Device` and an empty host mirror `r.vals`.
+    let n = g.tensors.len();
+    let mut r = Resident {
+        vals: vec![Vec::new(); n],
+        dev: vec![None; n],
+        loc: vec![Loc::Host; n],
+        pooled: Vec::new(),
+        cb: None,
+        enc: None,
+        tape: None,
+        posbuf: None,
+        fused: std::collections::HashMap::new(),
+        csb: Vec::new(),
+        counters: CounterLog::default(),
+        dynpos: None,
+        srow_cache: None,
+    };
+    for (id, decl, p) in infr_core::exec::provisions(&g) {
+        let i = id.0 as usize;
+        if p == Provision::Load {
+            let buf = metal_buf(bindings.get(id).expect("bound input"));
+            assert!(direct_bind_f32_input(
+                decl.desc.dtype,
+                decl.desc.numel(),
+                buf.raw.length() as usize,
+            ));
+            r.dev[i] = Some(Arc::new(buf.raw.clone()));
+            r.loc[i] = Loc::Device;
+        }
+    }
+    let xi = x.0 as usize;
+    let bound_ptr = metal_buf(x_buf.as_ref()).raw.contents();
+    assert_eq!(r.loc[xi], Loc::Device);
+    assert!(
+        r.vals[xi].is_empty(),
+        "direct-bound f32 input must not populate r.vals"
+    );
+    assert_eq!(
+        be.ensure_device(&mut r, x).unwrap().contents(),
+        bound_ptr,
+        "ensure_device must return the bound MTLBuffer directly"
+    );
+
+    // Host fallback path: `ensure_host` loads `r.vals[xi]` from the direct-bound buffer, and
+    // mutating `r.vals[xi]` (`Loc::Host`) still writes back to `x_buf` in `write_back`.
+    be.ensure_host(&mut r, &g, x).unwrap();
+    assert_eq!(r.loc[xi], Loc::Host);
+    assert_eq!(r.vals[xi], init);
+    let mutated = [9.0f32, -8.0, 7.0, 6.0];
+    r.vals[xi] = mutated.to_vec();
+    be.write_back(&g, &bindings, &mut r).unwrap();
+    let mut got_x = [0f32; 4];
+    be.download(x_buf.as_ref(), bytemuck::cast_slice_mut(&mut got_x))
+        .unwrap();
+    assert_eq!(got_x, mutated);
+}
+
+#[test]
+fn direct_bind_f32_output_refuses_aliased_or_undersized_buffers() {
+    assert!(direct_bind_f32_output(
+        DType::F32,
+        128 * 262_144,
+        128 * 262_144 * 4,
+        false
+    ));
+    assert!(!direct_bind_f32_output(
+        DType::F32,
+        128 * 262_144,
+        128 * 262_144 * 4,
+        true
+    ));
+    assert!(!direct_bind_f32_output(DType::F32, 4, 12, false));
+    assert!(!direct_bind_f32_output(DType::F16, 4, 16, false));
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn f32_graph_output_is_direct_bound_without_alloc_or_copy() {
+    let be = MetalBackend::new().expect("Metal backend");
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![4], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![4], DType::F32));
+    g.push(Op::Scale {
+        x,
+        dst,
+        n: 4,
+        s: 2.5,
+    });
+
+    let init = [1.0f32, -2.0, 3.0, 4.0];
+    let x_buf = be.alloc(16, BufferUsage::Activations).unwrap();
+    be.upload(x_buf.as_ref(), bytemuck::cast_slice(&init))
+        .unwrap();
+    let dst_buf = be.alloc(16, BufferUsage::Activations).unwrap();
+    let mut bindings = Bindings::new();
+    bindings.bind(x, x_buf.as_ref());
+    bindings.bind(dst, dst_buf.as_ref());
+
+    // Execute the full graph: `x` and `dst` are both direct-bound, so `dev_dst` never allocates
+    // or populates `dev_pool`, and `write_back` does not need a host copy.
+    let plan = be.compile(&g).unwrap();
+    be.execute(plan.as_ref(), &bindings).unwrap();
+    assert!(
+        be.dev_pool.lock().unwrap().entries.is_empty(),
+        "direct-bound f32 output must not allocate a pooled destination buffer"
+    );
+    let mut got = [0f32; 4];
+    be.download(dst_buf.as_ref(), bytemuck::cast_slice_mut(&mut got))
+        .unwrap();
+    assert_eq!(got, [2.5, -5.0, 7.5, 10.0]);
+
+    // Verify directly that `dev_dst` returns the pre-bound output buffer without allocation and
+    // `write_back` leaves the host mirror untouched.
+    let n = g.tensors.len();
+    let mut r = Resident {
+        vals: vec![Vec::new(); n],
+        dev: vec![None; n],
+        loc: vec![Loc::Host; n],
+        pooled: Vec::new(),
+        cb: None,
+        enc: None,
+        tape: None,
+        posbuf: None,
+        fused: std::collections::HashMap::new(),
+        csb: Vec::new(),
+        counters: CounterLog::default(),
+        dynpos: None,
+        srow_cache: None,
+    };
+    let di = dst.0 as usize;
+    let bound_raw = metal_buf(dst_buf.as_ref()).raw.clone();
+    let bound_ptr = bound_raw.contents();
+    r.dev[di] = Some(Arc::new(bound_raw));
+    let returned = be.dev_dst(&mut r, dst, 4).unwrap();
+    assert_eq!(returned.contents(), bound_ptr);
+    assert!(r.pooled.is_empty());
+    r.loc[di] = Loc::Device;
+    be.write_back(&g, &bindings, &mut r).unwrap();
+    assert!(
+        r.vals[di].is_empty(),
+        "write_back must skip downloading a direct-bound device output"
+    );
+
+    // Aliasing case: binding `dst` to `x_buf` must NOT direct-bind `dst`, so it allocates a
+    // separate destination buffer and writes back cleanly.
+    let mut aliased = Bindings::new();
+    aliased.bind(x, x_buf.as_ref());
+    aliased.bind(dst, x_buf.as_ref());
+    be.execute(plan.as_ref(), &aliased).unwrap();
+    assert_eq!(
+        be.dev_pool.lock().unwrap().entries.len(),
+        1,
+        "aliased output must use a pooled destination buffer instead of racing with input"
+    );
+    be.download(x_buf.as_ref(), bytemuck::cast_slice_mut(&mut got))
+        .unwrap();
+    assert_eq!(got, [2.5, -5.0, 7.5, 10.0]);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn repeated_forwards_reuse_internal_dev_dst_buffers() {
+    let be = MetalBackend::new().expect("Metal backend");
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![16], DType::F32));
+    let mid = g.internal(TensorDesc::new(vec![16], DType::F32));
+    let dst = g.output(TensorDesc::new(vec![16], DType::F32));
+    g.push(Op::Scale {
+        x,
+        dst: mid,
+        n: 16,
+        s: 2.0,
+    });
+    g.push(Op::Scale {
+        x: mid,
+        dst,
+        n: 16,
+        s: 3.0,
+    });
+
+    let x_buf = be.alloc(16 * 4, BufferUsage::Activations).unwrap();
+    let dst_buf = be.alloc(16 * 4, BufferUsage::Activations).unwrap();
+    let mut bindings = Bindings::new();
+    bindings.bind(x, x_buf.as_ref());
+    bindings.bind(dst, dst_buf.as_ref());
+    let plan = be.compile(&g).unwrap();
+
+    // Forward 1: allocates one internal buffer for `mid` and returns it to `dev_pool`.
+    let in1: Vec<f32> = (0..16).map(|i| i as f32 + 1.0).collect();
+    be.upload(x_buf.as_ref(), bytemuck::cast_slice(&in1))
+        .unwrap();
+    be.execute(plan.as_ref(), &bindings).unwrap();
+    let first_buf = {
+        let pool = be.dev_pool.lock().unwrap();
+        assert_eq!(
+            pool.entries.len(),
+            1,
+            "only the internal tensor should be pooled"
+        );
+        Arc::clone(&pool.entries[0].1)
+    };
+    let mut got = vec![0f32; 16];
+    be.download(dst_buf.as_ref(), bytemuck::cast_slice_mut(&mut got))
+        .unwrap();
+    assert_eq!(got, in1.iter().map(|v| v * 6.0).collect::<Vec<_>>());
+
+    // Forward 2: checks out and returns the exact same `Arc<MtlBuffer>` without reallocating.
+    let in2: Vec<f32> = (0..16).map(|i| -(i as f32) - 0.5).collect();
+    be.upload(x_buf.as_ref(), bytemuck::cast_slice(&in2))
+        .unwrap();
+    be.execute(plan.as_ref(), &bindings).unwrap();
+    let second_buf = {
+        let pool = be.dev_pool.lock().unwrap();
+        assert_eq!(
+            pool.entries.len(),
+            1,
+            "pool must not grow across identical forwards"
+        );
+        Arc::clone(&pool.entries[0].1)
+    };
+    assert!(
+        Arc::ptr_eq(&first_buf, &second_buf),
+        "repeated forwards must reuse the same pooled Arc<MtlBuffer>"
+    );
+    assert_eq!(first_buf.contents(), second_buf.contents());
+    be.download(dst_buf.as_ref(), bytemuck::cast_slice_mut(&mut got))
+        .unwrap();
+    assert_eq!(got, in2.iter().map(|v| v * 6.0).collect::<Vec<_>>());
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn growing_internal_dev_dst_evicts_stale_pooled_buffers() {
+    let be = MetalBackend::new().expect("Metal backend");
+    let max_retained = policy::POOL_IDLE_FORWARDS_MAX as usize + 1;
+    let total_steps = max_retained + 2;
+    let first_n = 2048usize;
+    // Strictly growing sizes above `POOL_SMALL_REQUEST_MAX_BYTES` so no step can reuse a smaller
+    // prior buffer (mirrors MLA `TopkMask` growing with `kv_len` across prefill chunks).
+    for step in 0..total_steps {
+        let n = first_n + step * 2048;
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![n], DType::F32));
+        let mid = g.internal(TensorDesc::new(vec![n], DType::F32));
+        let dst = g.output(TensorDesc::new(vec![n], DType::F32));
+        g.push(Op::Scale {
+            x,
+            dst: mid,
+            n: n as u32,
+            s: 2.0,
+        });
+        g.push(Op::Scale {
+            x: mid,
+            dst,
+            n: n as u32,
+            s: 3.0,
+        });
+
+        let x_buf = be.alloc(n * 4, BufferUsage::Activations).unwrap();
+        let dst_buf = be.alloc(n * 4, BufferUsage::Activations).unwrap();
+        let mut bindings = Bindings::new();
+        bindings.bind(x, x_buf.as_ref());
+        bindings.bind(dst, dst_buf.as_ref());
+        let plan = be.compile(&g).unwrap();
+        be.execute(plan.as_ref(), &bindings).unwrap();
+
+        let pool = be.dev_pool.lock().unwrap();
+        assert!(
+            pool.entries.len() <= max_retained,
+            "dev_pool must stay bounded to POOL_IDLE_FORWARDS_MAX + 1 ({max_retained}) entries, \
+             got {} at step {step}",
+            pool.entries.len()
+        );
+    }
+    let pool = be.dev_pool.lock().unwrap();
+    assert_eq!(pool.entries.len(), max_retained);
+    assert!(
+        !pool
+            .entries
+            .iter()
+            .any(|(_, b)| b.length() as usize == first_n * 4),
+        "oldest stale buffer must be evicted once idle past POOL_IDLE_FORWARDS_MAX forwards"
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn interleaved_direct_bound_graph_preserves_pooled_internal_buffers() {
+    let be = MetalBackend::new().expect("Metal backend");
+    // Graph A has a pooled internal tensor (like DiffusionGemma's denoise graph with Softmax).
+    let mut ga = Graph::new();
+    let xa = ga.input(TensorDesc::new(vec![16], DType::F32));
+    let mid = ga.internal(TensorDesc::new(vec![16], DType::F32));
+    let dsta = ga.output(TensorDesc::new(vec![16], DType::F32));
+    ga.push(Op::Scale {
+        x: xa,
+        dst: mid,
+        n: 16,
+        s: 2.0,
+    });
+    ga.push(Op::Scale {
+        x: mid,
+        dst: dsta,
+        n: 16,
+        s: 3.0,
+    });
+
+    // Graph B has only direct-bound inputs/outputs and zero internals (like a single-op
+    // EbSample graph).
+    let mut gb = Graph::new();
+    let xb = gb.input(TensorDesc::new(vec![16], DType::F32));
+    let dstb = gb.output(TensorDesc::new(vec![16], DType::F32));
+    gb.push(Op::Scale {
+        x: xb,
+        dst: dstb,
+        n: 16,
+        s: 0.5,
+    });
+
+    let x_buf = be.alloc(16 * 4, BufferUsage::Activations).unwrap();
+    let dst_buf = be.alloc(16 * 4, BufferUsage::Activations).unwrap();
+    let mut binds_a = Bindings::new();
+    binds_a.bind(xa, x_buf.as_ref());
+    binds_a.bind(dsta, dst_buf.as_ref());
+    let mut binds_b = Bindings::new();
+    binds_b.bind(xb, x_buf.as_ref());
+    binds_b.bind(dstb, dst_buf.as_ref());
+
+    let plan_a = be.compile(&ga).unwrap();
+    let plan_b = be.compile(&gb).unwrap();
+
+    // Forward 1 (Graph A): allocates and pools `mid`.
+    be.execute(plan_a.as_ref(), &binds_a).unwrap();
+    let first_buf = {
+        let pool = be.dev_pool.lock().unwrap();
+        assert_eq!(pool.entries.len(), 1);
+        Arc::clone(&pool.entries[0].1)
+    };
+
+    // Forward 2 (Graph B): uses no pooled internals, must NOT evict Graph A's buffer.
+    be.execute(plan_b.as_ref(), &binds_b).unwrap();
+    assert_eq!(
+        be.dev_pool.lock().unwrap().entries.len(),
+        1,
+        "interleaved direct-bound graph must not evict Graph A's pooled buffer"
+    );
+
+    // Forward 3 (Graph A): reuses the exact same `Arc<MtlBuffer>` from Forward 1.
+    be.execute(plan_a.as_ref(), &binds_a).unwrap();
+    let second_buf = {
+        let pool = be.dev_pool.lock().unwrap();
+        assert_eq!(pool.entries.len(), 1);
+        Arc::clone(&pool.entries[0].1)
+    };
+    assert!(
+        Arc::ptr_eq(&first_buf, &second_buf),
+        "Graph A's second forward must reuse the same pooled Arc<MtlBuffer> across Graph B"
+    );
+    assert_eq!(first_buf.contents(), second_buf.contents());
+}
+
+/// `dg_eb_sample` writes the optional row `max` and `Z` statistics (`dst_max`/`dst_z`): the
+/// `infr_core::sampling::eb_sample_row_stats` definition `m = max_v logits[v] * temp_inv` and
+/// `Z = sum_v exp(z - m)`, to a compiled graph that declares them.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn eb_sample_writes_the_row_max_and_z_statistics() {
+    let be = MetalBackend::new().expect("Metal backend");
+    let mut g = Graph::new();
+    let f32d = |n| TensorDesc::new(vec![n], DType::F32);
+    let x = g.input(f32d(4));
+    let draws = g.input(f32d(2));
+    let [argmax, entropy, sampled, max, z] = [(); 5].map(|()| g.output(f32d(1)));
+    g.push(Op::EbSample {
+        x,
+        draws,
+        dst_argmax: argmax,
+        dst_entropy: entropy,
+        dst_sampled: sampled,
+        dst_max: Some(max),
+        dst_z: Some(z),
+        rows: 1,
+        n: 4,
+    });
+    let logits = [0.0f32, 1.0, 2.0, 3.0];
+    let temp_inv = 1.0f32;
+    let alloc = |data: &[f32]| {
+        let buf = be
+            .alloc(data.len() * 4, BufferUsage::Activations)
+            .expect("alloc");
+        be.upload(buf.as_ref(), bytemuck::cast_slice(data))
+            .expect("upload");
+        buf
+    };
+    let xb = alloc(&logits);
+    let db = alloc(&[0.5, temp_inv]);
+    let outs = [argmax, entropy, sampled, max, z].map(|id| (id, alloc(&[0.0])));
+    let mut binds = Bindings::new();
+    binds.bind(x, xb.as_ref());
+    binds.bind(draws, db.as_ref());
+    for (id, buf) in &outs {
+        binds.bind(*id, buf.as_ref());
+    }
+    let plan = be.compile(&g).expect("compile");
+    be.execute(plan.as_ref(), &binds).expect("execute");
+    be.sync().expect("sync");
+    let read = |buf: &dyn Buffer| -> f32 {
+        let mut w = [0f32; 1];
+        be.download(buf, bytemuck::cast_slice_mut(&mut w))
+            .expect("download");
+        w[0]
+    };
+    let mut scratch = vec![0f32; logits.len()];
+    let (_, want_max, want_z) =
+        infr_core::sampling::eb_sample_row_stats(&logits, temp_inv, &mut scratch);
+    let got_max = read(outs[3].1.as_ref());
+    assert_eq!(got_max, 3.0, "row max is the largest scaled logit");
+    assert_eq!(
+        got_max.to_bits(),
+        want_max.to_bits(),
+        "row max against eb_sample_row_stats"
+    );
+    let got_z = read(outs[4].1.as_ref());
+    let rel = (got_z - want_z).abs() / want_z.abs().max(1.0);
+    assert!(
+        rel <= 1e-4,
+        "row Z {got_z}, want {want_z} (rel {rel}) against eb_sample_row_stats"
+    );
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn rmsnorm_srow_and_gatedactfused_srow_match_unfused_bits_across_simdgroups() {
+    let be = MetalBackend::new().expect("Metal backend");
+    let (rows, dim) = (12usize, 320usize);
+    let n = rows * dim;
+
+    let run_one =
+        |pso_name: &'static str, bufs: &[&MtlBuffer], params: &[u8], threads: usize, tg: usize| {
+            let pso = be.pipelines.get(pso_name).expect(pso_name);
+            let mut r = Resident {
+                vals: Vec::new(),
+                dev: Vec::new(),
+                loc: Vec::new(),
+                pooled: Vec::new(),
+                cb: None,
+                enc: None,
+                tape: None,
+                posbuf: None,
+                fused: std::collections::HashMap::new(),
+                csb: Vec::new(),
+                counters: CounterLog::default(),
+                dynpos: None,
+                srow_cache: None,
+            };
+            be.encode_tg_w(&mut r, &pso, bufs, u32::MAX, params, threads, tg);
+            be.flush(&mut r).expect("flush");
+        };
+    let read_f32 = |buf: &MtlBuffer, len: usize| -> Vec<f32> {
+        let mut out = vec![0.0f32; len];
+        // SAFETY: `buf` is a shared-storage buffer of at least `len` f32s and GPU work flushed.
+        unsafe {
+            std::ptr::copy_nonoverlapping(buf.contents() as *const f32, out.as_mut_ptr(), len);
+        }
+        out
+    };
+
+    // Rows 0: normal, 1..=8: loud element in simdgroup sg at lane 13, 9: +Inf, 10: -Inf, 11: NaN.
+    let mut rms_x = vec![0.5f32; n];
+    for r in 0..rows {
+        rms_x[r * dim] = 1.0;
+        rms_x[r * dim + 1] = -1.0;
+    }
+    let mut rms_w = vec![1.0f32; dim];
+    let mut gu = vec![0.0f32; rows * 2 * dim];
+    for r in 0..rows {
+        for i in 0..dim {
+            gu[r * 2 * dim + i] = 0.25 + ((r * 7 + i) % 11) as f32 * 0.05;
+            gu[r * 2 * dim + dim + i] = 1.0;
+        }
+    }
+    for sg in 0..8usize {
+        let col = sg * 32 + 13;
+        let row = 1 + sg;
+        gu[row * 2 * dim + dim + col] = 2_000_000.0;
+        // `rms_w[13] = 100_000.0` triggers loud output on rmsnorm rows 1..=8 through lane 13 of
+        // simdgroup 0 (32-lane kernel); `gu` puts a loud element in each of the 8 simdgroups.
+        rms_x[row * dim + col] = 2.0;
+    }
+    rms_w[13] = 100_000.0; // triggers loud rmsnorm output in row 1..=8 via lane 13 of sg 0
+    rms_x[13] = 0.0; // keep row 0 normal (got_s[0] == 1.0)
+    rms_x[9 * dim + 5] = f32::INFINITY;
+    rms_x[10 * dim + 5] = f32::NEG_INFINITY;
+    rms_x[11 * dim + 5] = f32::NAN;
+    gu[9 * 2 * dim + dim + 5] = f32::INFINITY;
+    gu[10 * 2 * dim + dim + 5] = f32::NEG_INFINITY;
+    gu[11 * 2 * dim + dim + 5] = f32::NAN;
+
+    let mut rms_p = (rows as u32).to_ne_bytes().to_vec();
+    rms_p.extend_from_slice(&(dim as u32).to_ne_bytes());
+    rms_p.extend_from_slice(&1e-5f32.to_ne_bytes());
+    let mut rs_p = (rows as u32).to_ne_bytes().to_vec();
+    rs_p.extend_from_slice(&(dim as u32).to_ne_bytes());
+
+    let bx = be.f32_buf(&rms_x).unwrap();
+    let bw = be.f32_buf(&rms_w).unwrap();
+    let bd_ref = be.zeros_buf(n).unwrap();
+    let bd_fus = be.zeros_buf(n).unwrap();
+    let sr_ref = be.zeros_buf(rows).unwrap();
+    let sr_fus = be.zeros_buf(rows).unwrap();
+    run_one("rmsnorm_f32", &[&bx, &bw, &bd_ref], &rms_p, rows * 32, 32);
+    run_one("row_scale_f16", &[&bd_ref, &sr_ref], &rs_p, rows * 32, 32);
+    run_one(
+        "rmsnorm_srow_f32",
+        &[&bx, &bw, &bd_fus, &sr_fus],
+        &rms_p,
+        rows * 32,
+        32,
+    );
+    let got_d = read_f32(&bd_fus, n);
+    let want_d = read_f32(&bd_ref, n);
+    for (i, (g, w)) in got_d.iter().zip(want_d.iter()).enumerate() {
+        assert_eq!(g.to_bits(), w.to_bits(), "rmsnorm_srow dst mismatch at {i}");
+    }
+    let got_s = read_f32(&sr_fus, rows);
+    let want_s = read_f32(&sr_ref, rows);
+    for r in 0..rows {
+        assert_eq!(
+            got_s[r].to_bits(),
+            want_s[r].to_bits(),
+            "rmsnorm_srow srow mismatch at row {r}"
+        );
+    }
+    assert_eq!(got_s[0], 1.0);
+    for (r, &s) in got_s.iter().enumerate().skip(1).take(8) {
+        assert!(s > 1.0, "expected loud rmsnorm srow on row {r}");
+    }
+    for (r, &s) in got_s.iter().enumerate().skip(9).take(3) {
+        assert_eq!(s, 1.0, "non-finite rmsnorm row {r} stays unscaled");
+    }
+
+    // `gatedactfused_srow_f32` (8 simdgroups / 256 threads per row), all act codes 0..=4 + clamp.
+    use infr_core::graph::{Activation, SwigluClamp};
+    let bgu = be.f32_buf(&gu).unwrap();
+    let (gd_ref, gd_fus) = (be.zeros_buf(n).unwrap(), be.zeros_buf(n).unwrap());
+    let (gs_ref, gs_fus) = (be.zeros_buf(rows).unwrap(), be.zeros_buf(rows).unwrap());
+    let cases = [
+        (Activation::Silu, None),
+        (Activation::Gelu, None),
+        (Activation::Sigmoid, None),
+        (Activation::ReluSquared, None),
+        (Activation::GeluErf, None),
+        (Activation::Silu, Some(SwigluClamp::PostAct(7.0))),
+    ];
+    for (act, clamp) in cases {
+        let act_code = policy::gated_act_code(act);
+        let (clamp_mode, clamp_limit) = policy::gated_clamp_params(clamp);
+        let (p0, p1) = policy::gated_act_extra_params(act);
+        let mut gp = Vec::with_capacity(32);
+        for w in [
+            rows as u32,
+            dim as u32,
+            act_code,
+            0,
+            clamp_mode,
+            clamp_limit.to_bits(),
+            p0.to_bits(),
+            p1.to_bits(),
+        ] {
+            gp.extend_from_slice(&w.to_ne_bytes());
+        }
+        run_one("gatedactfused_f32", &[&bgu, &gd_ref], &gp, n, 0);
+        run_one("row_scale_f16", &[&gd_ref, &gs_ref], &rs_p, rows * 32, 32);
+        run_one(
+            "gatedactfused_srow_f32",
+            &[&bgu, &gd_fus, &gs_fus],
+            &gp,
+            rows * 256,
+            256,
+        );
+        let (got_gd, want_gd) = (read_f32(&gd_fus, n), read_f32(&gd_ref, n));
+        for (i, (g, w)) in got_gd.iter().zip(want_gd.iter()).enumerate() {
+            assert_eq!(g.to_bits(), w.to_bits(), "act={act:?} dst mismatch at {i}");
+        }
+        let (got_gs, want_gs) = (read_f32(&gs_fus, rows), read_f32(&gs_ref, rows));
+        for (r, (g, w)) in got_gs.iter().zip(want_gs.iter()).enumerate() {
+            assert_eq!(g.to_bits(), w.to_bits(), "act={act:?} srow mismatch at {r}");
+        }
+        assert_eq!(got_gs[0], 1.0, "act={act:?}");
+        if clamp.is_none() {
+            for (r, &s) in got_gs.iter().enumerate().skip(1).take(8) {
+                assert!(s > 1.0, "act={act:?} loud row {r} (sg {})", r - 1);
+            }
+        }
+        for (r, &s) in got_gs.iter().enumerate().skip(9).take(3) {
+            assert_eq!(s, 1.0, "act={act:?} non-finite row {r} unscaled");
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn srow_cache_reuses_fused_scales_and_invalidates_on_write() {
+    let be = MetalBackend::new().expect("Metal backend");
+    const Q4K_BLOCK_BYTES: usize = 144;
+    let make_q4k = |out_f: usize, in_f: usize| -> Vec<u8> {
+        let nblocks = out_f * (in_f / 256);
+        let mut bytes = vec![0u8; nblocks * Q4K_BLOCK_BYTES];
+        let d_bits = half::f16::from_f32(1.0).to_bits().to_le_bytes();
+        for b in 0..nblocks {
+            let blk = &mut bytes[b * Q4K_BLOCK_BYTES..(b + 1) * Q4K_BLOCK_BYTES];
+            blk[0] = d_bits[0];
+            blk[1] = d_bits[1];
+            blk[4..16].fill(1); // small non-zero 6-bit scales, dmin = 0
+            blk[16..144].fill(0x11); // nibble value 1 everywhere
+        }
+        bytes
+    };
+    let matmul_ref = |x: &[f32], w_f32: &[f32], m: usize, k: usize, n: usize| -> Vec<f32> {
+        let mut out = vec![0.0f32; m * n];
+        for r in 0..m {
+            for o in 0..n {
+                let mut acc = 0.0f32;
+                for i in 0..k {
+                    acc += x[r * k + i] * w_f32[o * k + i];
+                }
+                out[r * n + o] = acc;
+            }
+        }
+        out
+    };
+    let check_close = |got: &[f32], want: &[f32], label: &str| {
+        assert_eq!(got.len(), want.len());
+        for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+            assert!(g.is_finite(), "{label}[{i}] is non-finite: {g}");
+            let tol = 2.5e-3 * w.abs().max(1.0);
+            assert!(
+                (g - w).abs() <= tol,
+                "{label}[{i}] got {g}, want {w} (diff {}, tol {tol})",
+                (g - w).abs()
+            );
+        }
+    };
+
+    let td = |s: &[usize], dt| TensorDesc::new(s.to_vec(), dt);
+    let lin = |g: &mut Graph, x, weight, dst, m, in_f, out_f| {
+        g.push(Op::Linear {
+            x,
+            weight,
+            dst,
+            m: m as u32,
+            in_f: in_f as u32,
+            out_f: out_f as u32,
+            w_off: 0,
+        });
+    };
+    let rms = |g: &mut Graph, x, weight, dst, r, d| {
+        g.push(Op::RmsNorm {
+            x,
+            weight,
+            dst,
+            rows: r as u32,
+            dim: d as u32,
+            eps: 1e-5,
+        });
+    };
+    let gaf = |g: &mut Graph, gu, dst, r, nff| {
+        g.push(Op::GatedActFused {
+            gu,
+            dst,
+            rows: r as u32,
+            nff: nff as u32,
+            act: infr_core::graph::Activation::Silu,
+            swiglu_clamp: None,
+        });
+    };
+
+    // Graph 1: RmsNorm -> Linear1 -> Linear2 (same input) -> GatedActFused -> Linear3.
+    // All row scales come from the fused producers and cache; `row_scale_f16` must not run.
+    let (rows, dim, nff, out_f) = (40usize, 256usize, 512usize, 64usize);
+    let mut g = Graph::new();
+    let x_in = g.input(td(&[rows, dim], DType::F32));
+    let w_norm = g.weight(td(&[dim], DType::F32));
+    let norm_out = g.internal(td(&[rows, dim], DType::F32));
+    let w1 = g.weight(td(&[out_f, dim], DType::Q4K));
+    let w2 = g.weight(td(&[out_f, dim], DType::Q4K));
+    let y1 = g.output(td(&[rows, out_f], DType::F32));
+    let y2 = g.output(td(&[rows, out_f], DType::F32));
+    let gu_in = g.input(td(&[rows, 2 * nff], DType::F32));
+    let act_out = g.internal(td(&[rows, nff], DType::F32));
+    let w3 = g.weight(td(&[out_f, nff], DType::Q4K));
+    let y3 = g.output(td(&[rows, out_f], DType::F32));
+    rms(&mut g, x_in, w_norm, norm_out, rows, dim);
+    lin(&mut g, norm_out, w1, y1, rows, dim, out_f);
+    lin(&mut g, norm_out, w2, y2, rows, dim, out_f);
+    gaf(&mut g, gu_in, act_out, rows, nff);
+    lin(&mut g, act_out, w3, y3, rows, nff, out_f);
+
+    let mut x_host = vec![0.5f32; rows * dim];
+    for r in 0..rows {
+        x_host[r * dim + (r % dim)] = 1.5;
+    }
+    let mut wn_host = vec![1.0f32; dim];
+    wn_host[7] = 100_000.0; // forces loud rows through rmsnorm_srow_f32
+    let mut gu_host = vec![0.25f32; rows * 2 * nff];
+    for r in 0..8usize {
+        gu_host[r * 2 * nff + nff + r * 32 + 13] = 1_000_000.0; // loud across all 8 simdgroups
+    }
+    let w12_bytes = make_q4k(out_f, dim);
+    let w3_bytes = make_q4k(out_f, nff);
+    let alloc_f32 = |data: &[f32]| {
+        let b = be.alloc(data.len() * 4, BufferUsage::Activations).unwrap();
+        be.upload(b.as_ref(), bytemuck::cast_slice(data)).unwrap();
+        b
+    };
+    let alloc_bytes = |data: &[u8]| {
+        let b = be.alloc(data.len(), BufferUsage::Activations).unwrap();
+        be.upload(b.as_ref(), data).unwrap();
+        b
+    };
+    let (xb, wnb, gub) = (alloc_f32(&x_host), alloc_f32(&wn_host), alloc_f32(&gu_host));
+    let (w1b, w2b, w3b) = (
+        alloc_bytes(&w12_bytes),
+        alloc_bytes(&w12_bytes),
+        alloc_bytes(&w3_bytes),
+    );
+    let (y1b, y2b, y3b) = (
+        alloc_f32(&vec![0.0; rows * out_f]),
+        alloc_f32(&vec![0.0; rows * out_f]),
+        alloc_f32(&vec![0.0; rows * out_f]),
+    );
+    let mut binds = Bindings::new();
+    binds.bind(x_in, xb.as_ref());
+    binds.bind(w_norm, wnb.as_ref());
+    binds.bind(w1, w1b.as_ref());
+    binds.bind(w2, w2b.as_ref());
+    binds.bind(gu_in, gub.as_ref());
+    binds.bind(w3, w3b.as_ref());
+    binds.bind(y1, y1b.as_ref());
+    binds.bind(y2, y2b.as_ref());
+    binds.bind(y3, y3b.as_ref());
+
+    be.observe_dispatches(true);
+    be.execute(be.compile(&g).unwrap().as_ref(), &binds)
+        .unwrap();
+    be.sync().unwrap();
+    let names = be.dispatched_kernel_names();
+    assert!(names.contains(&"rmsnorm_srow_f32"), "saw {names:?}");
+    assert!(names.contains(&"gatedactfused_srow_f32"), "saw {names:?}");
+    assert!(
+        !names.contains(&"row_scale_f16"),
+        "expected no row_scale_f16 dispatch, saw {names:?}"
+    );
+
+    let mut norm_ref = vec![0.0f32; rows * dim];
+    for r in 0..rows {
+        let row = &x_host[r * dim..(r + 1) * dim];
+        let ss: f32 = row.iter().map(|v| v * v).sum::<f32>() / dim as f32;
+        let s = 1.0 / (ss + 1e-5).sqrt();
+        for i in 0..dim {
+            norm_ref[r * dim + i] = row[i] * s * wn_host[i];
+        }
+    }
+    let mut act_ref = vec![0.0f32; rows * nff];
+    for r in 0..rows {
+        for i in 0..nff {
+            let gv = gu_host[r * 2 * nff + i];
+            let uv = gu_host[r * 2 * nff + nff + i];
+            act_ref[r * nff + i] = (gv / (1.0 + (-gv).exp())) * uv;
+        }
+    }
+    let w12_f32 = dequant_block(DType::Q4K, &w12_bytes).unwrap();
+    let w3_f32 = dequant_block(DType::Q4K, &w3_bytes).unwrap();
+    let want12 = matmul_ref(&norm_ref, &w12_f32, rows, dim, out_f);
+    let want3 = matmul_ref(&act_ref, &w3_f32, rows, nff, out_f);
+    let (mut got1, mut got2, mut got3) = (
+        vec![0.0f32; rows * out_f],
+        vec![0.0f32; rows * out_f],
+        vec![0.0f32; rows * out_f],
+    );
+    be.download(y1b.as_ref(), bytemuck::cast_slice_mut(&mut got1))
+        .unwrap();
+    be.download(y2b.as_ref(), bytemuck::cast_slice_mut(&mut got2))
+        .unwrap();
+    be.download(y3b.as_ref(), bytemuck::cast_slice_mut(&mut got3))
+        .unwrap();
+    check_close(&got1, &want12, "y1");
+    check_close(&got2, &want12, "y2");
+    check_close(&got3, &want3, "y3");
+
+    // Graph 1b: non-cmm consumers (12-row smm and float weights) must stay on plain kernels.
+    let mut gs = Graph::new();
+    let (sx_in, sw_n) = (
+        gs.input(td(&[12, dim], DType::F32)),
+        gs.weight(td(&[dim], DType::F32)),
+    );
+    let (sn, sy) = (
+        gs.internal(td(&[12, dim], DType::F32)),
+        gs.output(td(&[12, out_f], DType::F32)),
+    );
+    let sw_q = gs.weight(td(&[out_f, dim], DType::Q4K));
+    rms(&mut gs, sx_in, sw_n, sn, 12, dim);
+    lin(&mut gs, sn, sw_q, sy, 12, dim, out_f);
+    let mut sb = Bindings::new();
+    sb.bind(sx_in, xb.as_ref());
+    sb.bind(sw_n, wnb.as_ref());
+    sb.bind(sw_q, w1b.as_ref());
+    sb.bind(sy, y1b.as_ref());
+    be.observe_dispatches(true);
+    be.execute(be.compile(&gs).unwrap().as_ref(), &sb).unwrap();
+    be.sync().unwrap();
+    let snames = be.dispatched_kernel_names();
+    assert!(
+        snames.contains(&"rmsnorm_f32")
+            && !snames.contains(&"rmsnorm_srow_f32")
+            && snames.contains(&"linear_q4k_smm_rt2"),
+        "12-row smm saw {snames:?}"
+    );
+    let mut gf = Graph::new();
+    let (fx_in, fw_n) = (
+        gf.input(td(&[rows, dim], DType::F32)),
+        gf.weight(td(&[dim], DType::F32)),
+    );
+    let (fn_out, fy1) = (
+        gf.internal(td(&[rows, dim], DType::F32)),
+        gf.output(td(&[rows, out_f], DType::F32)),
+    );
+    let (fw1, fw2) = (
+        gf.weight(td(&[out_f, dim], DType::F16)),
+        gf.weight(td(&[out_f, nff], DType::F16)),
+    );
+    let (fgu, fa_out, fy2) = (
+        gf.input(td(&[rows, 2 * nff], DType::F32)),
+        gf.internal(td(&[rows, nff], DType::F32)),
+        gf.output(td(&[rows, out_f], DType::F32)),
+    );
+    rms(&mut gf, fx_in, fw_n, fn_out, rows, dim);
+    lin(&mut gf, fn_out, fw1, fy1, rows, dim, out_f);
+    gaf(&mut gf, fgu, fa_out, rows, nff);
+    lin(&mut gf, fa_out, fw2, fy2, rows, nff, out_f);
+    let (fw1b, fw2b) = (
+        alloc_bytes(&vec![0u8; out_f * dim * 2]),
+        alloc_bytes(&vec![0u8; out_f * nff * 2]),
+    );
+    let mut fb = Bindings::new();
+    fb.bind(fx_in, xb.as_ref());
+    fb.bind(fw_n, wnb.as_ref());
+    fb.bind(fw1, fw1b.as_ref());
+    fb.bind(fy1, y1b.as_ref());
+    fb.bind(fgu, gub.as_ref());
+    fb.bind(fw2, fw2b.as_ref());
+    fb.bind(fy2, y2b.as_ref());
+    be.observe_dispatches(true);
+    be.execute(be.compile(&gf).unwrap().as_ref(), &fb).unwrap();
+    be.sync().unwrap();
+    let fnames = be.dispatched_kernel_names();
+    assert!(
+        fnames.contains(&"rmsnorm_f32")
+            && fnames.contains(&"gatedactfused_f32")
+            && !fnames.contains(&"rmsnorm_srow_f32")
+            && !fnames.contains(&"gatedactfused_srow_f32"),
+        "f16 linear saw {fnames:?}"
+    );
+
+    // Graph 2: Linear(x) caches srow=1.0, then Op::Copy writes loud values into on-device x
+    // (no dev_dst or host upload), testing encode_tg_off's src-write invalidation directly.
+    let mut g2 = Graph::new();
+    let (gx, loud) = (
+        g2.input(td(&[rows, dim], DType::F32)),
+        g2.internal(td(&[rows, dim], DType::F32)),
+    );
+    let gw = g2.weight(td(&[out_f, dim], DType::Q4K));
+    let (g_first, g_second) = (
+        g2.output(td(&[rows, out_f], DType::F32)),
+        g2.output(td(&[rows, out_f], DType::F32)),
+    );
+    g2.push(Op::Scale {
+        x: gx,
+        dst: loud,
+        n: (rows * dim) as u32,
+        s: 100_000.0,
+    });
+    lin(&mut g2, gx, gw, g_first, rows, dim, out_f);
+    g2.push(Op::Copy {
+        src: loud,
+        src_off: 0,
+        dst: gx,
+        dst_off: 0,
+        n: (rows * dim) as u32,
+    });
+    lin(&mut g2, gx, gw, g_second, rows, dim, out_f);
+    let x2_host = vec![1.0f32; rows * dim];
+    let (gx_b, gw_b) = (alloc_f32(&x2_host), alloc_bytes(&w12_bytes));
+    let (gf_b, gs_b) = (
+        alloc_f32(&vec![0.0; rows * out_f]),
+        alloc_f32(&vec![0.0; rows * out_f]),
+    );
+    let mut b2 = Bindings::new();
+    b2.bind(gx, gx_b.as_ref());
+    b2.bind(gw, gw_b.as_ref());
+    b2.bind(g_first, gf_b.as_ref());
+    b2.bind(g_second, gs_b.as_ref());
+    be.execute(be.compile(&g2).unwrap().as_ref(), &b2).unwrap();
+    be.sync().unwrap();
+    let x2_scaled: Vec<f32> = x2_host.iter().map(|v| v * 100_000.0).collect();
+    let want_second = matmul_ref(&x2_scaled, &w12_f32, rows, dim, out_f);
+    let mut got_second = vec![0.0f32; rows * out_f];
+    be.download(gs_b.as_ref(), bytemuck::cast_slice_mut(&mut got_second))
+        .unwrap();
+    check_close(&got_second, &want_second, "g_second");
+
+    // Graph 3: Linear(x_loud) caches srow>1.0, then linear_hmm(y_dev=1.0, out_f=80) overwrites
+    // tag 27 with 1.0 (y_dev pre-seeded on device), testing encode_tg_off's srow-write guard.
+    let hmm_out = 80usize;
+    let mut g3 = Graph::new();
+    let (hx, hy_in, hy_dev) = (
+        g3.input(td(&[rows, dim], DType::F32)),
+        g3.input(td(&[rows, dim], DType::F32)),
+        g3.internal(td(&[rows, dim], DType::F32)),
+    );
+    let (hw_cmm, hw_hmm) = (
+        g3.weight(td(&[out_f, dim], DType::Q4K)),
+        g3.weight(td(&[hmm_out, dim], DType::Q4K)),
+    );
+    let (h_first, h_mid, h_second) = (
+        g3.output(td(&[rows, out_f], DType::F32)),
+        g3.output(td(&[rows, hmm_out], DType::F32)),
+        g3.output(td(&[rows, out_f], DType::F32)),
+    );
+    g3.push(Op::Scale {
+        x: hy_in,
+        dst: hy_dev,
+        n: (rows * dim) as u32,
+        s: 1.0,
+    });
+    lin(&mut g3, hx, hw_cmm, h_first, rows, dim, out_f);
+    lin(&mut g3, hy_dev, hw_hmm, h_mid, rows, dim, hmm_out);
+    lin(&mut g3, hx, hw_cmm, h_second, rows, dim, out_f);
+    let (hx_b, hy_b) = (alloc_f32(&x2_scaled), alloc_f32(&x2_host));
+    let (hw_hmm_b, hm_b) = (
+        alloc_bytes(&make_q4k(hmm_out, dim)),
+        alloc_f32(&vec![0.0; rows * hmm_out]),
+    );
+    let mut b3 = Bindings::new();
+    b3.bind(hx, hx_b.as_ref());
+    b3.bind(hy_in, hy_b.as_ref());
+    b3.bind(hw_cmm, gw_b.as_ref());
+    b3.bind(hw_hmm, hw_hmm_b.as_ref());
+    b3.bind(h_first, gf_b.as_ref());
+    b3.bind(h_mid, hm_b.as_ref());
+    b3.bind(h_second, gs_b.as_ref());
+    be.observe_dispatches(true);
+    be.execute(be.compile(&g3).unwrap().as_ref(), &b3).unwrap();
+    be.sync().unwrap();
+    assert!(
+        be.dispatched_kernel_names().contains(&"linear_q4k_hmm"),
+        "expected linear_q4k_hmm in {:?}",
+        be.dispatched_kernel_names()
+    );
+    let mut got_h = vec![0.0f32; rows * out_f];
+    be.download(gs_b.as_ref(), bytemuck::cast_slice_mut(&mut got_h))
+        .unwrap();
+    check_close(&got_h, &want_second, "h_second");
 }

@@ -85,3 +85,60 @@ fn an_empty_quantized_weight_is_read_as_empty() {
     });
     run_with_minimum_buffers(&g, &[x, vec]);
 }
+
+/// The CPU reference of `Backend::build_sc_embt`: the transposed f16 table is the host transpose
+/// of the table's decoded values, bit for bit, over a dense (F16) and a quantized (Q8_0) table;
+/// a table short of its `vocab × ne` geometry is refused, never read past its end.
+#[test]
+fn sc_embt_from_bytes_transposes_a_dense_and_a_quantized_table() {
+    let (ne, vocab) = (64usize, 10usize);
+    let transpose = |decoded: &[f32]| -> Vec<u8> {
+        (0..ne * vocab)
+            .flat_map(|i| {
+                let (e, v) = (i / vocab, i % vocab);
+                half::f16::from_f32(decoded[v * ne + e]).to_le_bytes()
+            })
+            .collect()
+    };
+    // F16 table: values with a sign and a fraction, so the transpose cannot be a copy.
+    let f16_vals: Vec<f32> = (0..vocab * ne)
+        .map(|i| ((i * 7) % 53) as f32 * 0.25 - 6.5)
+        .collect();
+    let f16_bytes: Vec<u8> = f16_vals
+        .iter()
+        .flat_map(|v| half::f16::from_f32(*v).to_le_bytes())
+        .collect();
+    let want = transpose(&bytes_to_f32(&f16_bytes, DType::F16));
+    assert_eq!(want, transpose(&f16_vals), "the f16 decode is exact");
+    let got = sc_embt_from_bytes(&f16_bytes, DType::F16, ne, vocab).unwrap();
+    assert_eq!(got, want, "dense table");
+    assert_ne!(got, f16_bytes, "the transpose was a copy");
+    // Q8_0 table: d = 1.0 in each 34-byte block (2 blocks per 64-wide row) and signed bytes,
+    // decoded by the host dequant.
+    let mut q8 = Vec::new();
+    for v in 0..vocab {
+        for b in 0..ne / 32 {
+            q8.extend_from_slice(&half::f16::from_f32(1.0).to_le_bytes());
+            q8.extend(
+                (0..32).map(|j| (((v * 31 + (b * 32 + j) * 7) % 251) as i32 - 125) as i8 as u8),
+            );
+        }
+    }
+    let want_q8 = transpose(&bytes_to_f32(&q8, DType::Q8_0));
+    assert_eq!(
+        sc_embt_from_bytes(&q8, DType::Q8_0, ne, vocab).unwrap(),
+        want_q8,
+        "quantized table"
+    );
+    // One element short: refused rather than read past the end.
+    let err = sc_embt_from_bytes(&f16_bytes[..f16_bytes.len() - 2], DType::F16, ne, vocab)
+        .expect_err("a short table");
+    assert!(err.to_string().contains("short of"), "{err}");
+    // A quantized row off the 32-element grid is refused by the shared geometry check.
+    let off_grid = sc_embt_from_bytes(&f16_bytes, DType::Q8_0, ne - 1, vocab)
+        .expect_err("ne off the 32-element grid");
+    assert!(
+        off_grid.to_string().contains("multiple of 32"),
+        "{off_grid}"
+    );
+}

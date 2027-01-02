@@ -27,9 +27,9 @@ use answer::{
 #[path = "saved/cleanup.rs"]
 mod cleanup;
 pub use super::forced::step::{NAME_MAX_BYTES, check_name};
+pub use cleanup::being_removed;
 use cleanup::{
-    EXT, FAILED, MANIFEST, REMOVAL_PAUSE, REMOVAL_TRIES, being_removed, bytes_under,
-    refuse_unless_dir, remove_case, stored_dirs,
+    EXT, FAILED, MANIFEST, RemovalRetry, bytes_under, refuse_unless_dir, remove_case, stored_dirs,
 };
 pub use cleanup::{FAILED_KEEP, sweep};
 #[path = "saved/identity.rs"]
@@ -169,16 +169,13 @@ impl Held {
     /// Empty the case and make its directory.
     fn begin(&self) -> Result<()> {
         self.remove()?;
-        let mut tries = 0;
+        let mut retry = RemovalRetry::new();
         loop {
             self.refuse_links()?;
             match std::fs::create_dir_all(&self.dir) {
                 Ok(()) => return Ok(()),
                 // Another case's removal takes the run's directory from under this one.
-                Err(e) if being_removed(&e) && tries < REMOVAL_TRIES => {
-                    tries += 1;
-                    std::thread::sleep(REMOVAL_PAUSE);
-                }
+                Err(e) if retry.again(&e) => {}
                 Err(e) => return Err(e).with_context(|| format!("make {}", self.dir.display())),
             }
         }

@@ -505,17 +505,20 @@ fn synthetic_granitehybrid_parses_and_refuses_ep_backend() {
             "granitehybrid on {be}"
         );
     }
-    let ep_err = loaded
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse granitehybrid")
-        .to_string();
-    assert!(
-        ep_err.contains("granitehybrid") && ep_err.contains("not yet implemented"),
-        "unexpected EP refusal: {ep_err}"
-    );
+    #[cfg(vulkan_backend)]
+    {
+        let ep_err = loaded
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse granitehybrid")
+            .to_string();
+        assert!(
+            ep_err.contains("granitehybrid") && ep_err.contains("not yet implemented"),
+            "unexpected EP refusal: {ep_err}"
+        );
+    }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn with_q8_0_weights(mut model: SyntheticModel) -> SyntheticModel {
     for t in &mut model.tensors {
         if matches!(t.fill, Fill::Quant(_)) {
@@ -525,7 +528,7 @@ fn with_q8_0_weights(mut model: SyntheticModel) -> SyntheticModel {
     model
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_granitehybrid_vulkan_matches_cpu() {
@@ -878,7 +881,7 @@ fn synthetic_granitehybrid_cpu_rows_give_the_same_bits_in_any_chunks() {
         quant: true,
         ..GraniteHybridOpts::moe_ungated()
     };
-    for (label, mut model) in [
+    for (label, model) in [
         (
             "synthetic granitehybrid dense",
             granite_hybrid_model(GraniteHybridOpts::dense_full()),
@@ -896,11 +899,6 @@ fn synthetic_granitehybrid_cpu_rows_give_the_same_bits_in_any_chunks() {
             granite_hybrid_model(quant_ungated_moe),
         ),
     ] {
-        for (k, v) in &mut model.meta {
-            if k == "tokenizer.ggml.eos_token_id" {
-                *v = Meta::U32(VOCAB as u32);
-            }
-        }
         let tmp = TempGguf::write(label, &model);
         let load_fn = |cfg| {
             infr_llama::SeamModel::load_with(tmp.path(), None, cfg).expect("granitehybrid load")

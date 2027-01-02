@@ -788,7 +788,7 @@ fn synthetic_qwen4exp_skips_inline_mtp_and_lifts_cpu_context_cap() {
         "inline MTP block changed main-layer logits"
     );
 
-    // Metal still refuses qwen4exp cleanly, while CPU has no 2051-token cap.
+    // qwen4exp runs on CPU, Vulkan and Metal, while CPU has no 2051-token cap.
     let mut long_model = qwen4exp_model(DT_RANK_3X, DType::F32, false);
     for (k, v) in &mut long_model.meta {
         if k == &mk("context_length") {
@@ -798,22 +798,12 @@ fn synthetic_qwen4exp_skips_inline_mtp_and_lifts_cpu_context_cap() {
     let tmp = TempGguf::write("q4e-refusals", &long_model);
     let seam = load(&tmp, "f32").expect("load");
     assert_eq!(seam.config().faithful_ctx_limit(), None);
-    let metal_err = seam
-        .forced_logits(
-            infr_llama::seam::ForcedOn::Metal,
-            |_| {},
-            PROMPT,
-            0,
-            infr_llama::seam::PrefillHead::All,
-            None,
-            |_, _| 0,
-        )
-        .expect_err("Metal must refuse qwen4exp")
-        .to_string();
-    assert!(
-        metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
-        "{metal_err}"
-    );
+    for be in ["cpu", "vulkan", "metal"] {
+        assert!(
+            infr_llama::seam::refuse_unimplemented_arch_on(seam.config(), be).is_ok(),
+            "qwen4exp should allow {be}"
+        );
+    }
 
     // CPU accepts and executes contexts above 2051 tokens cleanly.
     let mut long_prompt = Vec::with_capacity(2056);
@@ -1246,7 +1236,7 @@ fn synthetic_qwen4exp_ple_regenerate_llama_cpp_fixture() {
     println!("{version}");
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_qwen4exp_vulkan_matches_cpu() {
@@ -1507,7 +1497,7 @@ fn synthetic_qwen4exp_ple_cpu_paged_experts_match_resident() {
     );
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_qwen4exp_ple_vulkan_paged_experts_match_resident() {

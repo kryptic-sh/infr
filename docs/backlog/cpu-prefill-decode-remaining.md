@@ -28,3 +28,6 @@ verified:**
 
 Linux is in the physical-core thread item
 ([`physical-core-threads-off-windows`](physical-core-threads-off-windows.md)).
+
+The attention tile is slice A3 of
+[cpu-attention-at-depth](../plan/cpu-attention-at-depth.md).

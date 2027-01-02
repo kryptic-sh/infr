@@ -13,13 +13,22 @@
 //! compiles the library on a Mac and checks that the text was read as Metal reads it.
 
 mod exec_source;
-use exec_source::{all_src_files, exec_files, exec_src};
+use exec_source::{all_src_files, exec_files, exec_src, strip_inline_test_mod};
 use std::collections::BTreeSet;
 use std::path::Path;
 
 /// Literals shaped like a kernel name that are deliberately not one: `linear_quik_bogus` is the
 /// fake base in exec/exec_tests.rs's `qui_linear_kerns` loud-miss assertion.
 const NOT_KERNELS: &[&str] = &["linear_quik_bogus"];
+
+/// Executor files that legitimately name no kernel, because they run a host-only path.
+///
+/// `exec/sparse_sc.rs` is the host reference fallback for the experimental `Op::ExpSparseSoft`
+/// (`kernels.exp_sparse_sc`, off by default): the Metal MSL kernel is unported, so the file pulls
+/// the inputs to the host and dispatches nothing. Every other executor file must yield a kernel
+/// name. Each entry is checked by `every_host_only_exemption_is_a_kernel_free_executor_file`, so
+/// one that stops being host-only, or stops being an executor file, goes red.
+const HOST_ONLY_EXEC_FILES: &[&str] = &["exec/sparse_sc.rs"];
 
 /// Strip ALL whitespace, so a shader tripwire matches on TOKENS rather than on exact source
 /// formatting.
@@ -65,6 +74,20 @@ fn four_row_attention_has_a_wide_kv_chunk() {
     asserts_token_seq(src, "template<uint hd, uint NSG, uint C>");
     asserts_token_seq(src, "constexpr uint NP = C / 64u");
     asserts_token_seq(src, "host_name(\"attnflash2_c128_f16kv_hd128\")");
+}
+
+#[test]
+fn small_batch_depth_attention_uses_gqa_split_flash() {
+    let src = include_str!("../shaders/attention.metal");
+    asserts_token_seq(src, "host_name(\"attnflash2_gqa_f16kv_hd64\")");
+    asserts_token_seq(src, "host_name(\"attnflash2_gqa_f16kv_hd128\")");
+    asserts_token_seq(src, "host_name(\"attnflash2_gqa_f16kv_hd256\")");
+    asserts_token_seq(src, "kernel void attnflash2_gqa_reduce_f32");
+    asserts_token_seq(src, "attnflash2_gqa_f16kv_t<64, 4, 32, 1>");
+    asserts_token_seq(src, "attnflash2_gqa_f16kv_t<128, 4, 32, 2>");
+    asserts_token_seq(src, "attnflash2_gqa_f16kv_t<256, 4, 32, 2>");
+    asserts_token_seq(src, "constant constexpr uint ATTN_GQA_MAX_SPLITS = 32u;");
+    asserts_token_seq(src, "threadgroup float tg_w[ATTN_GQA_MAX_SPLITS];");
 }
 
 #[test]
@@ -153,6 +176,22 @@ fn regular_cmm_unrolls_its_fixed_tile_loops() {
         .unwrap()
         .0;
     assert!(cmm.matches("CMM_UNROLL").count() >= 8);
+}
+
+#[test]
+fn split_k_cmm_unrolls_its_fixed_tile_loops() {
+    let src = include_str!("../shaders/moe.metal");
+    let compact = despace(src);
+    let cmm_ks = compact
+        .split_once(&despace(
+            "#define CMMKS_KERNEL_TYPED(NAME, DEC, WTYPE, WMAT, XTYPE, XVEC, XMAT, SHWORDS, SBOFF)",
+        ))
+        .unwrap()
+        .1
+        .split_once(&despace("#define CMMKS_KERNEL(NAME, DEC)"))
+        .unwrap()
+        .0;
+    assert!(cmm_ks.matches("CMM_UNROLL").count() >= 8);
 }
 
 #[test]
@@ -269,22 +308,43 @@ fn a_tripwire_survives_reformatting_of_its_optimization() {
     asserts_token_seq(&reformatted, "uint row_base = 16u * (sgid >> 1);");
 }
 
-/// `src` without its `//` and `/* */` comments, string literals kept whole.
-fn strip_comments(src: &str) -> String {
+/// What one scan of Rust source text finds: `code` without its `//` and `/* */` comments (string
+/// literals kept whole), the content of each string literal, and whether the quotes paired up. A
+/// stray `"` leaves `balanced` false; `\"` inside a string is honoured, so the literal list and
+/// the pairing result agree on where a literal ends.
+struct ScannedSource {
+    code: String,
+    literals: Vec<String>,
+    balanced: bool,
+}
+
+fn scan_source(src: &str) -> ScannedSource {
     let mut out = String::with_capacity(src.len());
+    let mut literals = Vec::new();
+    let mut current = String::new();
     let mut chars = src.chars().peekable();
     let mut in_string = false;
     while let Some(c) = chars.next() {
         match c {
             '\\' if in_string => {
                 out.push(c);
-                out.extend(chars.next());
-                continue;
+                current.push(c);
+                if let Some(escaped) = chars.next() {
+                    out.push(escaped);
+                    current.push(escaped);
+                }
             }
-            '"' => in_string = !in_string,
+            '"' => {
+                in_string = !in_string;
+                out.push(c);
+                if in_string {
+                    current.clear();
+                } else {
+                    literals.push(std::mem::take(&mut current));
+                }
+            }
             '/' if !in_string && chars.peek() == Some(&'/') => {
                 while chars.next_if(|&c| c != '\n').is_some() {}
-                continue;
             }
             '/' if !in_string && chars.peek() == Some(&'*') => {
                 chars.next();
@@ -296,13 +356,25 @@ fn strip_comments(src: &str) -> String {
                     last = c;
                 }
                 out.push(' ');
-                continue;
             }
-            _ => {}
+            _ => {
+                out.push(c);
+                if in_string {
+                    current.push(c);
+                }
+            }
         }
-        out.push(c);
     }
-    out
+    ScannedSource {
+        code: out,
+        literals,
+        balanced: !in_string,
+    }
+}
+
+/// `src` without its `//` and `/* */` comments, string literals kept whole.
+fn strip_comments(src: &str) -> String {
+    scan_source(src).code
 }
 
 fn is_ident(c: char) -> bool {
@@ -357,17 +429,15 @@ fn library_kernels() -> BTreeSet<String> {
 
 /// Every plain [a-z0-9_] string literal in the Rust source `src`, outside comments.
 fn literals(src: &str) -> BTreeSet<String> {
-    strip_comments(src)
-        .split('"')
-        .skip(1)
-        .step_by(2)
+    scan_source(src)
+        .literals
+        .into_iter()
         .filter(|lit| {
             !lit.is_empty()
                 && lit
                     .chars()
                     .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
         })
-        .map(str::to_string)
         .collect()
 }
 
@@ -416,17 +486,152 @@ fn kernel_names(src: &str, library: &BTreeSet<String>) -> BTreeSet<String> {
         .collect()
 }
 
+#[test]
+fn inline_test_modules_are_stripped_for_both_lf_and_crlf() {
+    let prod = "pub fn ok() { let _ = \"linear_f16\"; }";
+    let lf = format!(
+        "{prod}\n\n#[cfg(test)]\nmod tests {{\n    const FAKE: &str = \"linear_quik_q4k\";\n}}\n"
+    );
+    let crlf = lf.replace('\n', "\r\n");
+
+    let stripped_lf = strip_inline_test_mod(&lf);
+    assert!(stripped_lf.contains("linear_f16"));
+    assert!(!stripped_lf.contains("linear_quik_q4k"));
+
+    let stripped_crlf = strip_inline_test_mod(&crlf);
+    assert_eq!(stripped_crlf, stripped_lf);
+    assert!(!stripped_crlf.contains("linear_quik_q4k"));
+
+    let no_tests_crlf = format!("{prod}\r\n");
+    assert_eq!(strip_inline_test_mod(&no_tests_crlf), format!("{prod}\n"));
+
+    let line_zero_lf =
+        "#[cfg(test)]\nmod tests {\n    const FAKE: &str = \"linear_quik_q4k\";\n}\n";
+    let line_zero_crlf = line_zero_lf.replace('\n', "\r\n");
+    assert_eq!(strip_inline_test_mod(line_zero_lf), "");
+    assert_eq!(strip_inline_test_mod(&line_zero_crlf), "");
+}
+
+/// Whether the string literals in `src` pair up, from the same scan the scrape uses: a stray `"`
+/// is what the scrape cannot see (it shifts the pairing of every literal after it), so a
+/// host-only exemption must have none: an unbalanced file yields no kernel name for the wrong
+/// reason.
+fn string_literals_balanced(src: &str) -> bool {
+    scan_source(src).balanced
+}
+
+/// Assert that `entry` in `HOST_ONLY_EXEC_FILES` still earns its exemption against the executor's
+/// `files` and `library`: it must be an executor file, still yield no kernel name (or it belongs
+/// in the scrape), and still pair its string literals (or the scrape went blind on it).
+#[track_caller]
+fn asserts_host_only_exemption(
+    entry: &str,
+    files: &[(String, String)],
+    library: &BTreeSet<String>,
+) {
+    let (_, text) = files
+        .iter()
+        .find(|(file, _)| file == entry)
+        .unwrap_or_else(|| {
+            panic!(
+                "host-only exemption `{entry}` is not an executor file: \
+             drop it from HOST_ONLY_EXEC_FILES"
+            )
+        });
+    let names = kernel_names(text, library);
+    assert!(
+        names.is_empty(),
+        "host-only exemption `{entry}` now yields kernel names {names:?}: \
+         drop it from HOST_ONLY_EXEC_FILES so the scrape checks it"
+    );
+    assert!(
+        string_literals_balanced(text),
+        "host-only exemption `{entry}` has an unclosed string literal: \
+         the scrape cannot see its kernel names, so the exemption hides them"
+    );
+}
+
 /// A file of the executor that yields no name means the scrape has stopped seeing it: a stray
-/// quote shifts the pairing of every literal after it.
+/// quote shifts the pairing of every literal after it. Host-only files (`HOST_ONLY_EXEC_FILES`)
+/// are exempt, and each exemption is itself checked.
 #[test]
 fn every_executor_file_yields_a_kernel_name() {
     let library = library_kernels();
     for (file, text) in exec_files() {
+        if HOST_ONLY_EXEC_FILES.contains(&file.as_str()) {
+            continue;
+        }
         assert!(
             !kernel_names(text, &library).is_empty(),
             "no kernel name found in {file}"
         );
     }
+}
+
+#[test]
+fn every_host_only_exemption_is_a_kernel_free_executor_file() {
+    let library = library_kernels();
+    let files = exec_files();
+    for entry in HOST_ONLY_EXEC_FILES {
+        asserts_host_only_exemption(entry, files, &library);
+    }
+}
+
+// The three below test the exemption check itself, in the same spirit as the tripwire self-tests:
+// an exemption whose check cannot go red would quietly stop guarding anything.
+
+#[test]
+#[should_panic(expected = "now yields kernel names")]
+fn a_host_only_exemption_goes_red_when_the_file_gains_a_kernel() {
+    let library = BTreeSet::from(["linear_f16".to_string()]);
+    let files = vec![(
+        "exec/sparse_sc.rs".to_string(),
+        "pub fn f() { let _ = \"linear_f16\"; }".to_string(),
+    )];
+    asserts_host_only_exemption("exec/sparse_sc.rs", &files, &library);
+}
+
+#[test]
+#[should_panic(expected = "is not an executor file")]
+fn a_host_only_exemption_goes_red_when_the_file_is_gone() {
+    let library = BTreeSet::new();
+    let files = vec![(
+        "exec/other.rs".to_string(),
+        "pub fn f() { let _ = \"linear_f16\"; }".to_string(),
+    )];
+    asserts_host_only_exemption("exec/sparse_sc.rs", &files, &library);
+}
+
+#[test]
+#[should_panic(expected = "has an unclosed string literal")]
+fn a_host_only_exemption_goes_red_when_the_scrape_pairing_breaks() {
+    let library = BTreeSet::new();
+    let files = vec![(
+        "exec/sparse_sc.rs".to_string(),
+        "const X: &str = \"no closing quote;\n".to_string(),
+    )];
+    asserts_host_only_exemption("exec/sparse_sc.rs", &files, &library);
+}
+
+/// `exec_source` hands out `/`-separated names on every OS, so `HOST_ONLY_EXEC_FILES`
+/// (`exec/sparse_sc.rs`) and the self-tests' names mean the same thing on Windows, where
+/// `Path::display` would otherwise give `exec\sparse_sc.rs`.
+#[test]
+fn exec_source_file_names_use_forward_slashes() {
+    for (file, _) in exec_files().iter().chain(all_src_files()) {
+        assert!(
+            !file.contains('\\'),
+            "exec_source file name `{file}` is not `/`-separated on this OS"
+        );
+    }
+    assert!(
+        exec_files().iter().any(|(file, _)| file == "exec.rs"),
+        "exec_files() does not name exec.rs as `exec.rs` (a path relative to src/): {:?}",
+        exec_files()
+            .iter()
+            .map(|(file, _)| file.as_str())
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]

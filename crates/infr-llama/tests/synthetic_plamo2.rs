@@ -329,17 +329,20 @@ fn synthetic_plamo2_parses_and_refuses_ep_backend() {
             "plamo2 on {be}"
         );
     }
-    let ep_err = loaded
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse plamo2")
-        .to_string();
-    assert!(
-        ep_err.contains("plamo2") && ep_err.contains("not yet implemented"),
-        "unexpected EP refusal: {ep_err}"
-    );
+    #[cfg(vulkan_backend)]
+    {
+        let ep_err = loaded
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse plamo2")
+            .to_string();
+        assert!(
+            ep_err.contains("plamo2") && ep_err.contains("not yet implemented"),
+            "unexpected EP refusal: {ep_err}"
+        );
+    }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn with_q8_0_weights(mut model: SyntheticModel) -> SyntheticModel {
     for t in &mut model.tensors {
         if matches!(t.fill, Fill::Quant(_)) {
@@ -349,7 +352,7 @@ fn with_q8_0_weights(mut model: SyntheticModel) -> SyntheticModel {
     model
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_plamo2_vulkan_matches_cpu() {
@@ -559,7 +562,7 @@ fn synthetic_plamo2_cpu_rows_give_the_same_bits_in_any_chunks() {
         quant: true,
         ..Plamo2Opts::full()
     };
-    for (label, mut model) in [
+    for (label, model) in [
         ("synthetic plamo2 full", plamo2_model(Plamo2Opts::full())),
         (
             "synthetic plamo2 tied partial",
@@ -567,11 +570,6 @@ fn synthetic_plamo2_cpu_rows_give_the_same_bits_in_any_chunks() {
         ),
         ("synthetic plamo2 quantized", plamo2_model(quant_opts)),
     ] {
-        for (k, v) in &mut model.meta {
-            if k == "tokenizer.ggml.eos_token_id" {
-                *v = Meta::U32(VOCAB as u32);
-            }
-        }
         let tmp = TempGguf::write(label, &model);
         let load_fn =
             |cfg| infr_llama::SeamModel::load_with(tmp.path(), None, cfg).expect("plamo2 load");

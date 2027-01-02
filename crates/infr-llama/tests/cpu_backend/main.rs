@@ -13,16 +13,15 @@
 
 #[path = "../support/hostroom.rs"]
 mod hostroom;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[path = "../support/placement_room.rs"]
 mod placement_room;
 #[path = "../support/row_identity.rs"]
 mod row_identity;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[path = "../support/vram_settle.rs"]
 mod vram_settle;
 
-#[cfg(not(target_os = "macos"))]
 use infr_core::WeightSource;
 use std::path::PathBuf;
 
@@ -48,7 +47,7 @@ macro_rules! need_model {
 
 /// The model at `path`'s size on disk, summed over every shard of a split GGUF (opening any one
 /// shard opens the whole set).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn model_file_bytes(path: &std::path::Path) -> u64 {
     infr_gguf::Gguf::open(path)
         .expect("open gguf")
@@ -64,7 +63,7 @@ fn model_file_bytes(path: &std::path::Path) -> u64 {
 /// file: the loader widens BitNet `I2S`, so twice the file is far short of such a load.
 /// The unified flag is the device listing's `integrated`, the same device-type test the Vulkan
 /// backend sets `Capabilities::unified_memory` from, so nothing is allocated before the decision.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn device_room(dev: &infr_vulkan::DeviceInfo, path: &std::path::Path) -> Result<(), String> {
     let g = infr_gguf::Gguf::open(path).expect("open gguf");
     let device = infr_llama::weight_footprint_for(&g, infr_core::Exl3Weights::DenseF16).total();
@@ -75,7 +74,7 @@ fn device_room(dev: &infr_vulkan::DeviceInfo, path: &std::path::Path) -> Result<
 /// [`device_room`] for the model at `path` on the device these tests load on (`INFR_DEV`, else the
 /// default pick). A device listing that fails decides nothing: the load reports that failure
 /// itself, as it did before this check.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn resident_room(path: &std::path::Path) -> Result<(), String> {
     let cfg = env_cfg();
     let Some(dev) = infr_vulkan::VulkanBackend::enumerate_devices(&cfg)
@@ -89,7 +88,7 @@ fn resident_room(path: &std::path::Path) -> Result<(), String> {
 
 /// Self-skip a test that needs the model at `$path` loaded when [`resident_room`] says the device
 /// cannot hold it without starving the host, printing the reason as a `skip:` line.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 macro_rules! need_resident_room {
     ($path:expr, $what:expr) => {
         if let Err(why) = resident_room(&$path) {
@@ -109,7 +108,7 @@ macro_rules! need_resident_room {
 /// and an automatic placement pages what it would have held resident. So a test that runs a large
 /// model on the GPU twice in a row calls this between the two. A device that does not open
 /// decides nothing: the next run reports that failure itself.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn settle_freed_vram(dev: Option<usize>) {
     if let Some(reader) = vram_reader(dev) {
         vram_settle::settled_use(reader);
@@ -119,7 +118,7 @@ fn settle_freed_vram(dev: Option<usize>) {
 /// The backend this test process reads device `dev`'s memory in use with (`None`: the device
 /// these tests load on), or `None` when no backend opens there. Opened once per device and never
 /// dropped, so no reader's own release lands in a later reading (as in `max_vram_tests`).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn vram_reader(dev: Option<usize>) -> Option<&'static infr_vulkan::VulkanBackend> {
     type Readers = Vec<(Option<usize>, Option<&'static infr_vulkan::VulkanBackend>)>;
     static READERS: std::sync::Mutex<Readers> = std::sync::Mutex::new(Vec::new());
@@ -145,7 +144,7 @@ fn vram_reader(dev: Option<usize>) -> Option<&'static infr_vulkan::VulkanBackend
 /// cache: the KV cache and activations at the short contexts these tests run, the weight-upload
 /// staging ring, the resident weight arena's last partly used block, and the pager's lookup
 /// tables. None of these is priced before the load, so this is a stated allowance, not a sum.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const PAGED_RUN_SLACK: u64 = 512 << 20;
 
 /// An upper bound on the device memory a run of the model at `path` takes on the GPU with an
@@ -165,7 +164,7 @@ const PAGED_RUN_SLACK: u64 = 512 << 20;
 ///   count as resident: a model whose loader rewrites them keeps them so, and counting them
 ///   resident on one that does not only raises the bound.
 /// - [`PAGED_RUN_SLACK`].
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn paged_run_need(path: &std::path::Path, cache: u64) -> u64 {
     const EXPERT_BANKS: [&str; 4] = [
         "ffn_gate_exps.weight",
@@ -230,24 +229,24 @@ fn paged_run_need(path: &std::path::Path, cache: u64) -> u64 {
 
 /// The context the ERNIE tests' resident runs are priced at: they use at most this (a 512-token
 /// session, or a prompt and a few dozen tokens).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const RESIDENT_CTX: usize = 512;
 
 /// What the allocator may commit per KV buffer beyond its bytes (`KvAllocCost`'s commit rounding),
 /// as a stated step per K and per V buffer in every layer; the real step is the device's and is
 /// probed at backend construction, which these checks run before.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const KV_BUFFER_STEP: u64 = 2 << 20;
 
 /// What the dense placement's own figures may exceed this test's bound by: its weight term
 /// (`weight_footprint`) is the tensors' upload sizes, which the file bytes already hold, and its KV
 /// and activation terms are bounded here, so this is a stated allowance for what neither prices.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const DENSE_RESIDENT_ALLOWANCE: u64 = 128 << 20;
 
 /// An upper bound on the KV cache the placement prices for the model `cfg` at `ctx` tokens: K and V
 /// at f32 in every layer at the widest head, plus [`KV_BUFFER_STEP`] per buffer.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn kv_bound(cfg: &infr_llama::Config, ctx: usize) -> u64 {
     let head_dim = cfg.max_head_dim() as u64;
     let n_kv = cfg.max_n_kv() as u64;
@@ -259,7 +258,7 @@ fn kv_bound(cfg: &infr_llama::Config, ctx: usize) -> u64 {
 /// its fixed 4 x 32 MiB host-visible ring, which `moe_expert_budget` charges beside the resident
 /// weights. A device whose host-visible coherent memory is not device-local allocates no ring the
 /// budget counts, so this only overstates the bound there.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const MOE_UPLOAD_STAGING: u64 = 128 << 20;
 
 /// The room the seam's placement needs to keep the model at `path` wholly resident for a `ctx`-token
@@ -282,7 +281,7 @@ const MOE_UPLOAD_STAGING: u64 = 128 << 20;
 ///
 /// Both price the reserve at the run's prefill chunk (`dense_act_reserve_at`), bounded here at a
 /// chunk of the whole run.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn resident_run_need(path: &std::path::Path, ctx: usize) -> u64 {
     let g = infr_gguf::Gguf::open(path).expect("open gguf");
     let cfg = infr_llama::Config::from_gguf(&g).expect("model config");
@@ -324,7 +323,7 @@ fn resident_run_need(path: &std::path::Path, ctx: usize) -> u64 {
 /// What the allocation guard on the device these tests load on would still admit to a run's own
 /// backend ([`hostroom::opened_room`]), read once memory freed before this point has landed, and
 /// the device's name.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 struct VramRoom {
     room: u64,
     device: String,
@@ -333,7 +332,7 @@ struct VramRoom {
 /// `f` on a backend opened as a run's would be, beside the reader that stays open through the run
 /// ([`vram_settle::on_fresh_backend`]), or `None` when either does not open: a device that does
 /// not open decides nothing, and the load reports that failure itself.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn on_run_backend<T>(f: impl FnOnce(&infr_vulkan::VulkanBackend) -> T) -> Option<T> {
     vram_settle::on_fresh_backend(
         vram_reader(None)?,
@@ -342,7 +341,7 @@ fn on_run_backend<T>(f: impl FnOnce(&infr_vulkan::VulkanBackend) -> T) -> Option
     )
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 impl VramRoom {
     /// The reading now ([`on_run_backend`]), or `None` when no backend opens on the device.
     fn now() -> Option<Self> {
@@ -362,7 +361,7 @@ impl VramRoom {
 }
 
 /// [`VramRoom::admits`] on a reading taken now; `Ok` when no reading can be taken.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn vram_room(need: u64) -> Result<(), String> {
     VramRoom::now().map_or(Ok(()), |r| r.admits(need))
 }
@@ -371,7 +370,7 @@ fn vram_room(need: u64) -> Result<(), String> {
 /// explicit cache legs, given as `(leg, cache)`, so a test runs the legs that fit and skips the
 /// rest. `None`, with a `skip:` line naming every leg's reason, when none fits: the test then
 /// skips whole. Every leg is admitted when no reading can be taken.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn cache_legs_room(
     path: &std::path::Path,
     what: &str,
@@ -401,7 +400,7 @@ fn cache_legs_room(
 
 /// Self-skip a test whose run needs up to `$need` bytes of device memory when [`vram_room`] says
 /// the device cannot allocate them, printing the reason as a `skip:` line.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 macro_rules! need_vram_room {
     ($need:expr, $what:expr) => {
         if let Err(why) = vram_room($need) {
@@ -415,7 +414,7 @@ macro_rules! need_vram_room {
 /// ([`on_run_backend`]), with the reason naming the device; `Ok` when no reading can be taken.
 /// The model is priced at what its weights take on the device ([`infr_llama::weight_footprint_for`],
 /// as the placement prices them), not at its file's size: the loader widens BitNet `I2S`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn resident_vram_room(path: &std::path::Path) -> Result<(), String> {
     let g = infr_gguf::Gguf::open(path).expect("open gguf");
     on_run_backend(|vk| {
@@ -433,7 +432,7 @@ fn resident_vram_room(path: &std::path::Path) -> Result<(), String> {
 
 /// Self-skip a test with a resident run of the model at `$path` when [`resident_vram_room`] says
 /// the device cannot hold even its floor, printing the reason as a `skip:` line.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 macro_rules! need_resident_vram {
     ($path:expr, $what:expr) => {
         if let Err(why) = resident_vram_room(&$path) {
@@ -562,6 +561,7 @@ fn cpu_backend_env_cfg_path_set_matches_left_out_filter() {
         "kernels.vulkan.tuning.rows" => "0",
         "kernels.vulkan.tuning.file" => "env-tune.toml",
         "kernels.vulkan.tuning.disable" => "row-a",
+        "kernels.exp_sparse_sc" => "1",
         "debug.cpu_op_hash" => "op-hash.txt",
         "kernels.cpu.max_tier" => "scalar",
         "kernels.cpu.prefill_rows" => "64",
@@ -864,14 +864,14 @@ fn is_degenerate(s: &str) -> bool {
 /// still flip a near tie (ERNIE 4.5 0.3B Q4_K_M on the ocean prompt, recorded in
 /// `docs/testing/gpu-tolerance.md`), so a prompt run here must have clear top-1 margins along its
 /// output.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn seam_vulkan_matches_cpu(path: &std::path::Path, prompt: &str, n: usize) {
     seam_vulkan_matches_cpu_cfg(path, prompt, n, |_| {});
 }
 
 /// [`seam_vulkan_matches_cpu`] on an explicit engine configuration — for the tier knobs whose
 /// numerics have to be scored against the CPU oracle (the `gemm.i8_coopmat_q8` measurement kernel).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn seam_vulkan_matches_cpu_cfg(
     path: &std::path::Path,
     prompt: &str,
@@ -900,6 +900,7 @@ fn gemma3_1b() -> Option<PathBuf> {
     find_gguf("unsloth/gemma-3-1b-it-GGUF", "gemma-3-1b-it-Q4_K_M.gguf")
 }
 
+#[cfg(any(vulkan_backend, metal_backend))]
 fn llama32_1b() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("INFR_TEST_LLAMA") {
         return Some(PathBuf::from(p));
@@ -1009,7 +1010,7 @@ fn smollm3_3b() -> Option<PathBuf> {
 /// how many tokens it decoded. One recording for the whole decode is the replay path; one per
 /// decoded token is a plan compiled per token on a graph the backend could have replayed; none is
 /// a decode the backend never replays.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn vulkan_decode_recordings(path: &std::path::Path) -> (u64, usize) {
     let model = model_default(path);
     let mut sess = model.vulkan_session(256).expect("session");
@@ -1036,7 +1037,7 @@ fn ernie4_5_03b() -> Option<PathBuf> {
     )
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn ernie4_5_03b_f16() -> Option<PathBuf> {
     find_gguf(
         "unsloth/ERNIE-4.5-0.3B-PT-GGUF",
@@ -1059,7 +1060,7 @@ fn lfm3_17b() -> Option<PathBuf> {
     find_gguf("LiquidAI/LFM3-1.7B-GGUF", "LFM3-1.7B-Q4_K_M.gguf")
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn lfm3_17b_f16() -> Option<PathBuf> {
     find_gguf("LiquidAI/LFM3-1.7B-GGUF", "LFM3-1.7B-F16.gguf")
 }
@@ -1092,7 +1093,7 @@ fn top_k(logits: &[f32], k: usize) -> Vec<(usize, f32)> {
 
 mod bitnet;
 mod deepseek;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 mod dense_stream;
 mod diffusion_gemma;
 mod ernie;
@@ -1102,11 +1103,11 @@ mod lfm3;
 mod llama;
 mod llama4;
 mod llama_dump;
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 mod metal;
 mod mistral3;
 mod mtp;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 mod multi_gpu;
 mod paging_cpu;
 mod qwen3;

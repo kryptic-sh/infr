@@ -1,5 +1,5 @@
-//! Synthetic-GGUF CPU & Vulkan parity, tensor-shape validation, and backend refusal tests for
-//! VLM / OCR text decoder backbones: `qwen2vl`, `paddleocr`, and `deepseek2-ocr`.
+//! Synthetic-GGUF CPU & Vulkan parity, tensor-shape validation, and expert-parallel refusal tests
+//! for VLM / OCR text decoder backbones: `qwen2vl`, `paddleocr`, and `deepseek2-ocr`.
 
 #[path = "support/llama_fixture.rs"]
 mod llama_fixture;
@@ -387,7 +387,7 @@ fn deepseek2_ocr_cpu_logits_match_llama_debug() {
 }
 
 #[test]
-fn vlm_ocr_bad_tensor_shapes_and_metal_ep_backends_are_refused() {
+fn vlm_ocr_bad_tensor_shapes_are_refused_and_backends_allow_metal_and_refuse_ep() {
     for (tag, mut model, bad_name) in [
         (
             "qwen2vl-bad-shape",
@@ -451,18 +451,21 @@ fn vlm_ocr_bad_tensor_shapes_and_metal_ep_backends_are_refused() {
                 && err.contains("expert_parallel"),
             "{tag} on expert_parallel: {err}"
         );
-        let ep_err = loaded
-            .generate_ep_ids(&[0], PROMPT, 1, |_| {})
-            .expect_err("EP must refuse")
-            .to_string();
-        assert!(
-            ep_err.contains(expected_arch) && ep_err.contains("not yet implemented"),
-            "{tag} EP refusal: {ep_err}"
-        );
+        #[cfg(vulkan_backend)]
+        {
+            let ep_err = loaded
+                .generate_ep_ids(&[0], PROMPT, 1, |_| {})
+                .expect_err("EP must refuse")
+                .to_string();
+            assert!(
+                ep_err.contains(expected_arch) && ep_err.contains("not yet implemented"),
+                "{tag} EP refusal: {ep_err}"
+            );
+        }
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn vlm_ocr_vulkan_matches_cpu() {
@@ -537,7 +540,7 @@ fn vlm_ocr_vulkan_matches_cpu() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[test]
 fn vlm_ocr_metal_matches_cpu() {
     if infr_metal::MetalBackend::new().is_err() {

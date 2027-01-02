@@ -63,6 +63,9 @@ impl Backend for DeviceCpu {
     fn name(&self) -> &str {
         self.cpu.name()
     }
+    fn eb_sample_stats(&self) -> bool {
+        self.cpu.eb_sample_stats()
+    }
     /// Discrete, whatever the CPU reports: a unified-memory device never promotes.
     fn capabilities(&self) -> Capabilities {
         Capabilities {

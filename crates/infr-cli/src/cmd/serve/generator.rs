@@ -8,7 +8,7 @@ use super::*;
 /// (`infr_chat::render_chat_oai`, model-independent), generates through the SAME `ChatModel`
 /// primitive `infr run`/`bench` drive (persistent session ⇒ per-request suffix-only prefill), and
 /// streams through the same `ChatStream` splitter (reasoning/content/auto-parsed tool calls).
-/// Grammar-FORCED tool_choice and `response_format` build an llguidance constraint and generate
+/// Grammar-FORCED tool_choice and `response_format` build an `mskr` constraint and generate
 /// through `generate_constrained` (llama.cpp-parity reliability); auto/none stream through the
 /// parser.
 /// SERIALISED: the backend is a `&mut`-only `ChatModel` with a single KV session, so concurrent
@@ -119,7 +119,7 @@ pub(super) struct Facts {
     /// [`infr_llama::chat::ChatModel::ctx_len`].
     ctx_per_slot: Option<usize>,
     /// `infr_llama::chat::ChatModel::vram_reader`.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     vram: Option<infr_llama::chat::VramReader>,
 }
 
@@ -128,15 +128,16 @@ impl Facts {
         Self {
             device: model.device_name(),
             ctx_per_slot: model.ctx_len(),
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(vulkan_backend)]
             vram: model.vram_reader(),
         }
     }
 }
 
 /// CONCURRENT: N KV slots on the Vulkan seam, round-robin on the GPU at token granularity — see
-/// `infr_llama::parallel::ParallelSeam`. The `infr serve --parallel N` default path off macOS.
-#[cfg(not(target_os = "macos"))]
+/// `infr_llama::parallel::ParallelSeam`. The `infr serve --parallel N` default path when Vulkan is
+/// compiled in.
+#[cfg(vulkan_backend)]
 pub(super) struct ParallelGenerator {
     engine: infr_llama::parallel::ParallelSeam,
     renderer: infr_llama::chat::OaiRenderer,
@@ -147,7 +148,7 @@ pub(super) struct ParallelGenerator {
     embd_dim: usize,
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 impl ParallelGenerator {
     /// `tok` is the sidecar the model was loaded with, as for [`SeamGenerator::new`].
     pub(super) fn new(
@@ -257,19 +258,20 @@ pub(super) trait GenBackend: Send + Sync {
         on_piece: &mut dyn FnMut(&str),
     ) -> anyhow::Result<infr_llama::GenStats>;
 
-    /// Token-id twin of [`generate`](Self::generate) for unconstrained raw completions prepared
-    /// in [`prepare_completion_for_server`]: prefills `prompt_tokens` directly without
-    /// re-tokenizing. Default decodes `prompt_tokens` and delegates to `generate` for test mocks;
-    /// every production backend overrides it.
+    /// Token-id twin of [`generate`](Self::generate) for prompts tokenized in preparation
+    /// ([`prepare_for_server`] / [`prepare_completion_for_server`]): prefills `prompt_tokens`
+    /// directly without re-tokenizing. Default decodes `prompt_tokens` and delegates to
+    /// `generate` for test mocks; every production backend overrides it.
     fn generate_ids(
         &self,
         prompt_tokens: &[u32],
         max_new: usize,
+        constraint: Option<&mut infr_llama::grammar::Constraint>,
         req: &infr_llama::sampling::RequestCtx,
         on_piece: &mut dyn FnMut(&str),
     ) -> anyhow::Result<infr_llama::GenStats> {
         let prompt = self.renderer().decode_ids(prompt_tokens)?;
-        self.generate(&prompt, max_new, None, req, on_piece)
+        self.generate(&prompt, max_new, constraint, req, on_piece)
     }
 }
 
@@ -359,16 +361,29 @@ impl GenBackend for SeamGenerator {
         &self,
         prompt_tokens: &[u32],
         max_new: usize,
+        constraint: Option<&mut infr_llama::grammar::Constraint>,
         req: &infr_llama::sampling::RequestCtx,
         on_piece: &mut dyn FnMut(&str),
     ) -> anyhow::Result<infr_llama::GenStats> {
         let mut model = lock_recovered(&self.model);
-        let out = match model.generate_ids(prompt_tokens, max_new, Some(req), on_piece) {
-            Some(res) => res,
-            None => {
-                let prompt = self.renderer.decode_ids(prompt_tokens)?;
-                model.generate(&prompt, max_new, Some(req), on_piece)
+        let out = match constraint {
+            Some(c) => {
+                match model.generate_ids_constrained(prompt_tokens, max_new, c, Some(req), on_piece)
+                {
+                    Some(res) => res,
+                    None => {
+                        let prompt = self.renderer.decode_ids(prompt_tokens)?;
+                        model.generate_constrained(&prompt, max_new, c, Some(req), on_piece)
+                    }
+                }
             }
+            None => match model.generate_ids(prompt_tokens, max_new, Some(req), on_piece) {
+                Some(res) => res,
+                None => {
+                    let prompt = self.renderer.decode_ids(prompt_tokens)?;
+                    model.generate(&prompt, max_new, Some(req), on_piece)
+                }
+            },
         };
         self.note(&**model);
         out
@@ -397,7 +412,7 @@ pub(super) fn lock_recovered(
     })
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 impl GenBackend for ParallelGenerator {
     fn renderer(&self) -> &infr_llama::chat::OaiRenderer {
         &self.renderer
@@ -467,16 +482,17 @@ impl GenBackend for ParallelGenerator {
         &self,
         prompt_tokens: &[u32],
         max_new: usize,
+        constraint: Option<&mut infr_llama::grammar::Constraint>,
         req: &infr_llama::sampling::RequestCtx,
         on_piece: &mut dyn FnMut(&str),
     ) -> anyhow::Result<infr_llama::GenStats> {
         self.engine
-            .generate_ids(prompt_tokens, max_new, None, req, |p| on_piece(p))
+            .generate_ids(prompt_tokens, max_new, constraint, req, |p| on_piece(p))
     }
 }
 
 /// A Vulkan memory snapshot as `/status` words it.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn vram_memory(vram: infr_vulkan::VramInfo) -> infr_server::DeviceMemory {
     infr_server::DeviceMemory {
         total_bytes: vram.total,
@@ -491,7 +507,7 @@ fn vram_memory(vram: infr_vulkan::VramInfo) -> infr_server::DeviceMemory {
 /// The default Metal device's working set, read without the model: the budget is the total in
 /// force, and what is available is the budget less this process's own allocations, since Metal
 /// does not say what other processes hold.
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 fn metal_memory() -> Option<infr_server::DeviceMemory> {
     let set = infr_llama::metal_working_set()?;
     Some(infr_server::DeviceMemory {
@@ -509,8 +525,8 @@ fn metal_memory() -> Option<infr_server::DeviceMemory> {
     })
 }
 
-/// No Metal model is built off macOS.
-#[cfg(not(target_os = "macos"))]
+/// No Metal model is built without the Metal backend.
+#[cfg(not(metal_backend))]
 fn metal_memory() -> Option<infr_server::DeviceMemory> {
     None
 }
@@ -535,11 +551,11 @@ impl infr_server::ChatGenerator for SeamGenerator {
     /// behind a lock a generation holds, so its backend cannot be asked directly; the flag is
     /// process-wide, so it also fires for a poisoned device this model does not use.
     fn poisoned(&self) -> bool {
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(vulkan_backend)]
         {
             self.backend == "vulkan" && infr_vulkan::any_backend_poisoned()
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(not(vulkan_backend))]
         {
             false
         }
@@ -556,9 +572,9 @@ impl infr_server::ChatGenerator for SeamGenerator {
                 "cpu" => cpu_memory(),
                 "metal" => metal_memory(),
                 // Diffusion-gemma: every other Vulkan model is a `ParallelGenerator`'s.
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(vulkan_backend)]
                 _ => facts.vram.map(|read| vram_memory(read())),
-                #[cfg(target_os = "macos")]
+                #[cfg(not(vulkan_backend))]
                 _ => None,
             },
         }
@@ -704,7 +720,7 @@ impl infr_server::ChatGenerator for SeamGenerator {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 impl infr_server::ChatGenerator for ParallelGenerator {
     fn poisoned(&self) -> bool {
         // Always a Vulkan engine, so no backend check as in `SeamGenerator`.

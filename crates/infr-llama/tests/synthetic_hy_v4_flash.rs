@@ -631,12 +631,7 @@ fn synthetic_hy_v4_flash_planted_ablations_move_logits() {
 
 #[test]
 fn synthetic_hy_v4_flash_cpu_rows_give_the_same_bits_in_any_chunks() {
-    let mut model = hy_v4_flash_q8_model();
-    for (k, v) in &mut model.meta {
-        if k == "tokenizer.ggml.eos_token_id" {
-            *v = Meta::U32(VOCAB as u32);
-        }
-    }
+    let model = hy_v4_flash_q8_model();
     let tmp = TempGguf::write("hyv4flash-rows", &model);
     let load_fn = |cfg| {
         infr_llama::SeamModel::load_with(tmp.path(), None, cfg).expect("synthetic model load")
@@ -653,37 +648,30 @@ fn synthetic_hy_v4_flash_cpu_rows_give_the_same_bits_in_any_chunks() {
 }
 
 #[test]
-fn synthetic_hy_v4_flash_refuses_metal_and_ep_backends() {
+fn synthetic_hy_v4_flash_allows_metal_and_refuses_ep_backends() {
     let model = hy_v4_flash_model(true, false, true);
     let tmp = TempGguf::write("hyv4flash-refuse", &model);
     let loaded = load(&tmp, ORACLE_KV).expect("cpu load");
-    let metal_err = loaded
-        .forced_logits(
-            infr_llama::seam::ForcedOn::Metal,
-            |_| {},
-            SHORT_PROMPT,
-            0,
-            infr_llama::seam::PrefillHead::All,
-            None,
-            |_, _| 0,
-        )
-        .expect_err("Metal must refuse hy_v4_flash")
-        .to_string();
-    assert!(
-        metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
-        "{metal_err}"
-    );
-    let ep_err = loaded
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse hy_v4_flash")
-        .to_string();
-    assert!(
-        ep_err.contains("hy_v4_flash") && ep_err.contains("not yet implemented"),
-        "{ep_err}"
-    );
+    for be in ["cpu", "vulkan", "metal"] {
+        assert!(
+            infr_llama::seam::refuse_unimplemented_arch_on(loaded.config(), be).is_ok(),
+            "hy_v4_flash should allow {be}"
+        );
+    }
+    #[cfg(vulkan_backend)]
+    {
+        let ep_err = loaded
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse hy_v4_flash")
+            .to_string();
+        assert!(
+            ep_err.contains("hy_v4_flash") && ep_err.contains("not yet implemented"),
+            "{ep_err}"
+        );
+    }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_hy_v4_flash_vulkan_matches_cpu() {

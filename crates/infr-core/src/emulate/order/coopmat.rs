@@ -271,18 +271,22 @@ fn coopmat_xe1_pair(acc: f32, pair: [(f32, f32); 2]) -> f32 {
 /// # Panics
 ///
 /// On an operand or an `acc` that is infinite, NaN or nonzero under f32's least normal value (a
-/// bf16 subnormal), also beside a zero, and where a step starts from a running sum that is: the
-/// rule was not measured there. Finite f16 operands and the sums of their products do not reach
-/// that.
+/// bf16 subnormal), also beside a zero, and where one of the two sums the step ends with, or their
+/// sum, is: the rule was not measured there. A sum between two pairs is not checked. Finite f16
+/// operands and the sums of their products do not reach that.
 pub fn coopmat_xe1_step(acc: f32, x: &[f32], w: &[f32]) -> f32 {
     assert_eq!(x.len(), w.len());
     assert!(x.len() <= COOPMAT_XE1_K, "got a K of {}", x.len());
-    for v in x.iter().chain(w).chain([&acc]) {
+    let measured = |v: f32| {
         assert!(
-            *v == 0.0 || v.is_normal(),
+            v == 0.0 || v.is_normal(),
             "the unit was not measured on {v}"
         );
-    }
+        v
+    };
+    x.iter().chain(w).chain([&acc]).for_each(|&v| {
+        measured(v);
+    });
     let at = |k: usize| {
         (
             x.get(k).copied().unwrap_or(0.0),
@@ -294,7 +298,7 @@ pub fn coopmat_xe1_step(acc: f32, x: &[f32], w: &[f32]) -> f32 {
             .step_by(4)
             .fold(start, |sum, k| coopmat_xe1_pair(sum, [at(k), at(k + 1)]))
     });
-    even + odd
+    measured(measured(even) + measured(odd))
 }
 
 /// The Xe1 matrix unit's dot product of `x` and `w` (equal lengths, operands already rounded to f16

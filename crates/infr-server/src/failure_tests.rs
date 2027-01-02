@@ -63,6 +63,8 @@ every_kind! {
         "The model `x` does not exist";
     FailureKind::Timeout(_) => FailureKind::Timeout("waiting for a slot").into(),
         504, SERVER, None, "request deadline exceeded while waiting for a slot";
+    FailureKind::ModelLoadFailed(_) => FailureKind::ModelLoadFailed("oom".into()).into(),
+        503, SERVER, None, "model failed to load: oom";
     FailureKind::ShuttingDown => FailureKind::ShuttingDown.into(),
         503, SERVER, None, "server shutting down";
     FailureKind::Internal(_) => Failure::internal(7),

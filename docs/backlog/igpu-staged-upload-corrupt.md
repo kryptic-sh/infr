@@ -23,3 +23,8 @@ corruptions, then delete this item.
 
 Known issue:
 [Staged uploads land wrong under AMD Windows on one Raphael iGPU](../known-issues.md#staged-uploads-land-wrong-under-amd-windows-on-one-raphael-igpu).
+
+**Waiting on the owner:** does the heapr migration count as done? Everything it
+planned is on `main` and its tests passed where they ran; the check above is the
+only one left, and the bug is older than heapr. Recommendation: yes, with the
+check kept here.

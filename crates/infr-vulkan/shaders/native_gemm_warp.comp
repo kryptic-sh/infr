@@ -46,8 +46,9 @@
 // frag-granular LDS offsets/loop strides use CM_M/CM_N/CM_K, and the warptile constants
 // (BM/BN/BK/WM/WN) are untouched — so the default build's preprocessed source is byte-identical
 // to the pre-parameterization kernel. -DWG_THREADS=128 accompanies the _cm8 builds: they pin
-// subgroup size 16 (XMX/DPAS is SIMD16-native; the default builds pin 32), and the warp index
-// math requires exactly WARPS_M*WARPS_N == 8 subgroups, so threads = 8*16 = 128.
+// subgroup size 16 (the default builds pin 32) for the warp index math, which requires exactly
+// WARPS_M*WARPS_N == 8 subgroups, so threads = 8*16 = 128. DG2's 8x8x16 `dpas` is SIMD8-native:
+// the float builds of that shape (native_gemm_warp_f16.comp's -DCM8) pin 8.
 #ifndef CM_M
 #define CM_M 16
 #endif
@@ -169,7 +170,11 @@ layout(push_constant) uniform PC { uint m; uint n; uint k; uint w_base; uint spl
 #endif
 #else
 #ifdef STREAMED
+#ifdef SOFTCAP
+layout(push_constant) uniform PC { uint m; uint n; uint k; uint w_base; uint arena_lo; uint arena_hi; float cap; } pc;
+#else
 layout(push_constant) uniform PC { uint m; uint n; uint k; uint w_base; uint arena_lo; uint arena_hi; } pc;
+#endif
 #else
 layout(push_constant) uniform PC { uint m; uint n; uint k; uint w_base; } pc;
 #endif
@@ -179,6 +184,13 @@ layout(push_constant) uniform PC { uint m; uint n; uint k; uint w_base; } pc;
 #endif
 #if defined(ACT_SCALE) && defined(SPLIT_K) && defined(A_GLOBAL) && !defined(A_DIRECT)
 #error "ACT_SCALE is undone in splitk_reduce for A_GLOBAL SPLIT_K builds"
+#endif
+// -DSOFTCAP: fold the in-place Gemma final-logit softcap (`y = cap · tanh(y / cap)`) into the
+// GEMM epilogue (`pc.cap`), so a `Linear(dst) → Softcap(x = dst, dst = dst)` pair is one dispatch.
+// Built only for the A_GLOBAL n128 warp tile (`native_gemm_warp_*_n128_ag_softcap`, nested with
+// FRESH_ACC / ACT_SCALE), which is the LM-head prefill route of the softcap models.
+#if defined(SOFTCAP) && (!defined(A_GLOBAL) || defined(A_DIRECT) || defined(SPLIT_K) || defined(USE_RES) || defined(BM32) || defined(BM16) || !defined(NARROW_N) || defined(NARROW_N64) || defined(BATCHED_HEADS) || !defined(STREAMED) || CM_M != 16 || CM_N != 16 || defined(BF16CM))
+#error "SOFTCAP is built for the plain BM=64 STREAMED A_GLOBAL NARROW_N (n128) warp tile only"
 #endif
 #ifdef A_DIRECT
 // A read directly as f32 from the caller's activation buffer (no separate store_f16 pass):
@@ -212,7 +224,11 @@ layout(binding = 3) writeonly buffer CBuf { float c[]; };   // [splits, Mpad, n]
 layout(binding = 3) buffer CBuf { float c[]; };            // [Mpad, n], read back for the epilogue
 #endif
 #else
+#ifdef SOFTCAP
+layout(binding = 2) buffer CBuf { float c[]; };            // [Mpad, n], read back for the epilogue
+#else
 layout(binding = 2) writeonly buffer CBuf { float c[]; };
+#endif
 #endif
 
 #if !defined(A_GLOBAL) || defined(A_DIRECT)
@@ -238,6 +254,23 @@ shared uint tile_any_scaled;
 #endif
 
 #include "native_decode.glsl"
+#ifdef SOFTCAP
+#include "safe_tanh.glsl"
+#endif
+
+// 2-D tile grid swizzle, M fastest in groups of `M_TILE_GROUP`: consecutive workgroups walk the
+// M tiles of one N column before advancing N, so every M tile of a weight column streams the same
+// weight blocks within one L2 window — the blocks are fetched from DRAM once instead of once per
+// M tile (at m = 256 that is 4 tiles over the same weights). The group bounds the A rows kept hot
+// across a column when `m` is large. `id` runs over `tilesM * tilesN` tiles in any order.
+const uint M_TILE_GROUP = 4u;
+void tile_coords(uint id, uint tilesN, uint tilesM, out uint wgRow, out uint wgCol) {
+    uint group = id / (M_TILE_GROUP * tilesN);
+    uint rem = id % (M_TILE_GROUP * tilesN);
+    uint mg = min(M_TILE_GROUP, tilesM - group * M_TILE_GROUP);
+    wgCol = (rem / mg) * BN;
+    wgRow = (group * M_TILE_GROUP + rem % mg) * BM;
+}
 
 void main() {
     GRID_INIT; // barrier inside — must run in uniform control flow before any dqblk()
@@ -253,18 +286,21 @@ void main() {
 #else
     uint tilesN = pc.n / BN;
 #ifdef SPLIT_K
-    uint tilesMN = (pc.mpad / BM) * tilesN;
+    uint tilesM = pc.mpad / BM;
+    uint tilesMN = tilesM * tilesN;
     uint split = gl_WorkGroupID.x / tilesMN;
     uint tile = gl_WorkGroupID.x % tilesMN;
-    uint wgRow = (tile / tilesN) * BM;
-    uint wgCol = (tile % tilesN) * BN;
+    uint wgRow;
+    uint wgCol;
+    tile_coords(tile, tilesN, tilesM, wgRow, wgCol);
     // This split's k-range, BK-aligned (dqblk needs 32-elem alignment; BK covers it).
     uint kchunk = ((pc.k / pc.splits + BK - 1u) / BK) * BK;
     uint kstart = split * kchunk;
     uint kend = min(pc.k, kstart + kchunk);
 #else
-    uint wgRow = (gl_WorkGroupID.x / tilesN) * BM;
-    uint wgCol = (gl_WorkGroupID.x % tilesN) * BN;
+    uint wgRow;
+    uint wgCol;
+    tile_coords(gl_WorkGroupID.x, tilesN, (pc.m + BM - 1u) / BM, wgRow, wgCol);
 #endif
 #endif
     uint warp = gl_SubgroupID;
@@ -437,7 +473,29 @@ void main() {
         }
     }
 #endif
-#ifdef USE_RES
+#ifdef SOFTCAP
+    // Softcap epilogue: the tile just stored is softcapped in place (`y = cap · tanh(y / cap)`),
+    // the same expression `softcap.comp` runs, over the rows this tile wrote. Reads back the
+    // tile hot in L2 instead of adding a separate dispatch and pass over the whole matrix.
+    // `coopMatStore` writes the storage buffer, so `memoryBarrierBuffer` releases those writes at
+    // workgroup scope before the readback (`barrier()` alone syncs shared memory only).
+    memoryBarrierBuffer();
+    barrier();
+    uint rows_left = pc.m > wgRow ? min(BM, pc.m - wgRow) : 0u;
+    for (uint idx = li; idx < rows_left * BN; idx += THREADS) {
+        uint r = idx / BN;
+        uint col = idx % BN;
+        uint gr = wgRow + r;
+        uint off = gr * pc.n + (wgCol + col);
+#ifdef ACT_SCALE
+        float s = srow[gr];
+        float v = (s != 1.0) ? (c[off] * s) : c[off];
+        c[off] = pc.cap * safe_tanh(v / pc.cap);
+#else
+        c[off] = pc.cap * safe_tanh(c[off] / pc.cap);
+#endif
+    }
+#elif defined(USE_RES)
     // The residual epilogue reads back the tile just stored, so it covers rows past `m` without
     // touching the caller's `[m, n]` residual buffer, and works for every tile/fragment shape.
     // `coopMatStore` is a subgroup op writing the storage buffer: `memoryBarrierBuffer` releases

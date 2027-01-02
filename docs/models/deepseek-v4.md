@@ -508,9 +508,10 @@ re-prefills from position 0), its SWA-ring fallback and debug assertion, the
 slot re-prefills). Audited and left alone: the prefill-boundary snapshot
 (`snapshot_delta` covers recurrent layers only, so a V4 session has no snapshot
 to resume from), `dense_multi_gpu_guard` (V4 is MoE, refused before) and
-speculative verify (MoE refused). The record-once tape excludes V4 by name, and
-a graph with per-step inputs is never replayed. Batched prefill reaches V4 on
-the CPU ([deepseek-v4-prefill.md](deepseek-v4-prefill.md)).
+speculative verify (MoE models are refused there, `qwen35moe` aside — and no V4
+file is one). The record-once tape excludes V4 by name, and a graph with
+per-step inputs is never replayed. Batched prefill reaches V4 on the CPU
+([deepseek-v4-prefill.md](deepseek-v4-prefill.md)).
 
 The invariant this keeps: every ring row and compressed row a graph reads was
 written since the last reset by the one contiguous sequence the session holds.
@@ -583,9 +584,9 @@ What binds the emit and every later change:
   `j < len` is visible to row `t` iff `j < (pos+t+1)/ratio`) requires
   `key_bias: None` and a causal or sliding-window mask (`check_attention`).
   Vulkan runs it through `-DCOMP` builds of `attn_kv.comp` (f16 caches, head dim
-  up to 512, static recording only); Metal refuses it. CPU-vs-Vulkan op parity
-  runs at head dim 48 and 512. Declined: copying both segments into one scratch
-  cache.
+  up to 512, static recording only); Metal runs it (`attention_comp`).
+  CPU-vs-Vulkan op parity runs at head dim 48 and 512. Declined: copying both
+  segments into one scratch cache.
 - **`Op::LightningIndexer`'s `block_ratio`** (1 keeps V3.2 bit for bit); the V4
   emit passes the LID cache as `k_cache`, `kv_len = n_visible_max` and
   `top_k = min(kv_len, 512)`. The Hadamard rotation of the LID compressor and

@@ -12,9 +12,276 @@
 #extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
 #extension GL_KHR_shader_subgroup_basic : require
 #extension GL_EXT_control_flow_attributes : require
+// -DCM8 (the `_cm8_sg8` builds, `gemm.float_cm8`): one fixed 64x64 tile of 8x8x16 fragments for Intel
+// DG2/Alchemist XMX, whose `dpas.8x8` is SIMD8-native: 16 subgroups pinned at 8 lanes, each owning
+// a 16x16 output (2x2 fragments, which the 128-GRF register file holds without spilling). The
+// weight is f16 (-DFMT_F16) or bf16 (-DFMT_BF16, bf16 operands end to end) and starts at element
+// `w_base`. Any m, n and k: the tail rows, columns and k are padded with zeros, and nothing outside
+// [m, n] is written. The other builds take none of these defines.
+#ifdef CM8
+#if defined(FMT_F16) == defined(FMT_BF16)
+#error "native_gemm_warp_f16 (-DCM8): define exactly one of FMT_F16 or FMT_BF16"
+#endif
+#ifdef ACT_SCALE
+#error "native_gemm_warp_f16 (-DCM8): has no row-scaled activations (-DACT_SCALE)"
+#endif
+#ifdef FMT_BF16
+#extension GL_EXT_bfloat16 : require
+#define CMTYPE bfloat16_t
+#else
+#define CMTYPE float16_t
+#endif
+#endif
 // -DFRESH_ACC (the `_fa` build, `gemm.coopmat_fresh_acc`): each BK k-tile accumulates into zeroed
 // tile accumulators added into `acc` in f32 after the tile; see native_gemm_warp.comp's FRESH_ACC.
 
+#ifdef CM8
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+
+const uint THREADS = 128u;
+const uint BM = 64u;
+const uint BN = 64u;
+const uint BK = 32u;
+const uint WM = 16u;
+const uint WN = 16u;
+const uint CM_M = 8u;
+const uint CM_N = 8u;
+const uint CM_K = 16u;
+const uint WARPS_M = BM / WM; // 4
+const uint WARPS_N = BN / WN; // 4 → 16 subgroups of 8 lanes = 128 threads
+const uint NUM_WARPS = WARPS_M * WARPS_N;
+const uint CMS_M = WM / CM_M; // 2
+const uint CMS_N = WN / CM_N; // 2
+// Shared-memory pitches, 8 elements over the tile: meant to start neighbouring columns in different
+// banks, which is not measured. `As` is staged transposed, [k][row]: loaded column-major like `Bs`,
+// a lane's elements of a fragment are contiguous and take a quarter of the loads. The compiler
+// keeps the address of every load live across the k loop, and those of a row-major `As` did not fit
+// beside the accumulators.
+const uint SAM = BM + 8u;
+const uint SBK = BK + 8u;
+
+// `w_base`: the weight's first element, counted from the arena address. Odd when k is odd.
+layout(push_constant) uniform PC {
+    uint m; uint n; uint k; uint w_base; uint arena_lo; uint arena_hi;
+} pc;
+// -DWIDE_READS (the `_wr` builds, for k % 8 == 0 and an even `w_base`): a step reads its
+// activations four and its weights eight at a time, a wave of reads together, where the other
+// builds read one element per lane and wait for it, 24 times a step. Same tile, same matrix
+// operations.
+#ifdef WIDE_READS
+layout(binding = 0) readonly buffer ABuf { vec4 a4[]; };  // [m, k] f32 activations
+#else
+layout(binding = 0) readonly buffer ABuf { float a[]; };  // [m, k] f32 activations
+#endif
+layout(binding = 2) writeonly buffer CBuf { float c[]; }; // [m, n]
+
+#include "native_weight_addr.glsl"
+#define NW(i) arena_word(i)
+
+#ifdef WIDE_READS
+// The same layout, two elements to a word.
+shared uint As[BK * SAM / 2u];
+shared uint Bs[BN * SBK / 2u];
+#define PITCH(x) ((x) / 2u)
+#else
+shared CMTYPE As[BK * SAM];
+shared CMTYPE Bs[BN * SBK];
+#define PITCH(x) (x)
+#endif
+shared float Cstage[NUM_WARPS * CM_M * CM_N]; // one 8x8 fragment per subgroup, for clipped stores
+
+#ifdef WIDE_READS
+// Two activations rounded to the weight's format, `lo` in the low half.
+uint pack_pair(float lo, float hi) {
+#ifdef FMT_BF16
+    uvec2 b = floatBitsToUint(vec2(lo, hi));
+    // To nearest, ties to even. A NaN is made quiet instead: its payload may lie in the cut bits
+    // alone, and without them it would be an infinity.
+    bvec2 finite = lessThanEqual(b & 0x7FFFFFFFu, uvec2(0x7F800000u));
+    b = mix(b | 0x00400000u, b + 0x7FFFu + ((b >> 16u) & 1u), finite);
+    return (b.x >> 16u) | (b.y & 0xFFFF0000u);
+#else
+    return packHalf2x16(vec2(lo, hi));
+#endif
+}
+#else
+#ifdef FMT_BF16
+// An activation rounded to bf16 by `pack_pair`'s rule, so that the cast is exact: left to round, it
+// may go toward zero (Mesa ANV's does).
+bfloat16_t round_act(float v) {
+    uint b = floatBitsToUint(v);
+    if ((b & 0x7FFFFFFFu) <= 0x7F800000u) {
+        b += 0x7FFFu + ((b >> 16u) & 1u);
+    } else {
+        b |= 0x00400000u;
+    }
+    return bfloat16_t(uintBitsToFloat(b & 0xFFFF0000u));
+}
+#else
+#define round_act(v) float16_t(v)
+#endif
+
+// One 16-bit weight of the packed word `w`, by half; exact in either format.
+CMTYPE unpack_elem(uint w, uint half_idx) {
+#ifdef FMT_BF16
+    uint bits = (half_idx == 0u) ? (w << 16u) : (w & 0xFFFF0000u);
+    return bfloat16_t(uintBitsToFloat(bits));
+#else
+    return float16_t(unpackHalf2x16(w)[half_idx]);
+#endif
+}
+
+// Both 16-bit weights of the packed word `w`.
+void unpack_pair(uint w, out CMTYPE lo, out CMTYPE hi) {
+#ifdef FMT_BF16
+    lo = bfloat16_t(uintBitsToFloat(w << 16u));
+    hi = bfloat16_t(uintBitsToFloat(w & 0xFFFF0000u));
+#else
+    vec2 v = unpackHalf2x16(w);
+    lo = float16_t(v.x);
+    hi = float16_t(v.y);
+#endif
+}
+
+#endif
+
+void main() {
+    w_addr = arena_base(pc.arena_lo, pc.arena_hi);
+    uint tilesM = (pc.m + BM - 1u) / BM;
+    uint tilesN = (pc.n + BN - 1u) / BN;
+    // The flat tile index of a grid `Recorder::dispatch_wide` may have folded into two dimensions.
+    uint tile = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    if (tile >= tilesM * tilesN) {
+        return; // uniform across the workgroup, ahead of every barrier
+    }
+    uint wgRow = (tile / tilesN) * BM;
+    uint wgCol = (tile % tilesN) * BN;
+    uint warp = gl_SubgroupID;
+    uint lane = gl_SubgroupInvocationID;
+    uint warp_r = warp % WARPS_M;
+    uint warp_c = warp / WARPS_M;
+    uint li = gl_LocalInvocationIndex;
+
+    coopmat<float, gl_ScopeSubgroup, CM_M, CM_N, gl_MatrixUseAccumulator> acc[CMS_M][CMS_N];
+    [[unroll]] for (uint i = 0u; i < CMS_M; i++) {
+        [[unroll]] for (uint j = 0u; j < CMS_N; j++) {
+            acc[i][j] = coopmat<float, gl_ScopeSubgroup, CM_M, CM_N, gl_MatrixUseAccumulator>(0.0);
+        }
+    }
+
+    for (uint k0 = 0u; k0 < pc.k; k0 += BK) {
+#ifdef WIDE_READS
+        // Two passes, 32 rows apart, each two rows of four activations: all four reads at once
+        // spill.
+        uint kq = (li % (BK / 4u)) * 4u;
+        uint rp = (li / (BK / 4u)) * 2u;
+        [[dont_unroll]] for (uint s = 0u; s < BM; s += BM / 2u) {
+            uint gk = k0 + kq;
+            uint gr = wgRow + rp + s;
+            bool k_ok = gk < pc.k;
+            vec4 lo = (k_ok && gr < pc.m) ? a4[(gr * pc.k + gk) >> 2u] : vec4(0.0);
+            vec4 hi = (k_ok && gr + 1u < pc.m) ? a4[((gr + 1u) * pc.k + gk) >> 2u] : vec4(0.0);
+            [[unroll]] for (uint e = 0u; e < 4u; e++) {
+                As[((kq + e) * SAM + rp + s) / 2u] = pack_pair(lo[e], hi[e]);
+            }
+        }
+        // Eight weights are four words, copied as they are.
+        uint kw = (li % (BK / 8u)) * 8u;
+        uvec4 w[2];
+        [[unroll]] for (uint s = 0u; s < 2u; s++) {
+            uint gc = wgCol + li / (BK / 8u) + s * (BN / 2u);
+            uint gk = k0 + kw;
+            w[s] = (gc < pc.n && gk < pc.k) ? NW4((pc.w_base + gc * pc.k + gk) >> 1u) : uvec4(0u);
+        }
+        [[unroll]] for (uint s = 0u; s < 2u; s++) {
+            uint at = ((li / (BK / 8u) + s * (BN / 2u)) * SBK + kw) / 2u;
+            [[unroll]] for (uint e = 0u; e < 4u; e++) {
+                Bs[at + e] = w[s][e];
+            }
+        }
+#else
+        // The staging loops and the clipped store stay loops: unrolled, their row indices do not
+        // depend on k0 either, and the registers they hold spill.
+        [[dont_unroll]] for (uint s = 0u; s < BM; s += THREADS / BK) {
+            uint r = li / BK + s;
+            uint kk = li % BK;
+            uint gr = wgRow + r;
+            uint gk = k0 + kk;
+            As[kk * SAM + r] = (gr < pc.m && gk < pc.k) ? round_act(a[gr * pc.k + gk]) : CMTYPE(0.0);
+        }
+        // Two weights per step: neighbouring threads read neighbouring words along k.
+        [[dont_unroll]] for (uint s = 0u; s < BN; s += THREADS / (BK / 2u)) {
+            uint cc = li / (BK / 2u) + s;
+            uint kp = (li % (BK / 2u)) * 2u;
+            uint gc = wgCol + cc;
+            uint gk = k0 + kp;
+            CMTYPE v0 = CMTYPE(0.0);
+            CMTYPE v1 = CMTYPE(0.0);
+            if (gc < pc.n && gk < pc.k) {
+                uint g = pc.w_base + gc * pc.k + gk;
+                if (((g & 1u) == 0u) && (gk + 1u < pc.k)) {
+                    unpack_pair(NW(g >> 1u), v0, v1);
+                } else {
+                    // An odd element index, or the last element of an odd k.
+                    v0 = unpack_elem(NW(g >> 1u), g & 1u);
+                    if (gk + 1u < pc.k) {
+                        uint g1 = g + 1u;
+                        v1 = unpack_elem(NW(g1 >> 1u), g1 & 1u);
+                    }
+                }
+            }
+            Bs[cc * SBK + kp] = v0;
+            Bs[cc * SBK + kp + 1u] = v1;
+        }
+#endif
+        barrier();
+        // One `af` and one `bf` live at a time beside the four accumulators: 48 registers.
+        [[unroll]] for (uint kf = 0u; kf < BK; kf += CM_K) {
+            [[unroll]] for (uint i = 0u; i < CMS_M; i++) {
+                coopmat<CMTYPE, gl_ScopeSubgroup, CM_M, CM_K, gl_MatrixUseA> af;
+                coopMatLoad(af, As, PITCH(kf * SAM + warp_r * WM + i * CM_M), PITCH(SAM),
+                            gl_CooperativeMatrixLayoutColumnMajor);
+                [[unroll]] for (uint j = 0u; j < CMS_N; j++) {
+                    coopmat<CMTYPE, gl_ScopeSubgroup, CM_K, CM_N, gl_MatrixUseB> bf;
+                    coopMatLoad(bf, Bs, PITCH((warp_c * WN + j * CM_N) * SBK + kf), PITCH(SBK),
+                                gl_CooperativeMatrixLayoutColumnMajor);
+                    acc[i][j] = coopMatMulAdd(af, bf, acc[i][j]);
+                }
+            }
+        }
+        barrier();
+    }
+
+    // A fragment inside [m, n] stores straight to `c` where its rows are 16-byte aligned; any other
+    // goes through this subgroup's own slice of `Cstage` and is clipped element by element. Every
+    // condition around a matrix operation or a barrier is uniform across the subgroup.
+    bool stride_aligned = (pc.n & 3u) == 0u;
+    [[unroll]] for (uint i = 0u; i < CMS_M; i++) {
+        uint cr = wgRow + warp_r * WM + i * CM_M;
+        [[unroll]] for (uint j = 0u; j < CMS_N; j++) {
+            uint cc = wgCol + warp_c * WN + j * CM_N;
+            if (stride_aligned && (cr + CM_M <= pc.m) && (cc + CM_N <= pc.n)) {
+                coopMatStore(acc[i][j], c, cr * pc.n + cc, pc.n,
+                             gl_CooperativeMatrixLayoutRowMajor);
+            } else if (cr < pc.m && cc < pc.n) {
+                uint base = warp * (CM_M * CM_N);
+                coopMatStore(acc[i][j], Cstage, base, CM_N, gl_CooperativeMatrixLayoutRowMajor);
+                controlBarrier(gl_ScopeSubgroup, gl_ScopeSubgroup, gl_StorageSemanticsShared,
+                               gl_SemanticsAcquireRelease);
+                [[dont_unroll]] for (uint r = 0u; r < CM_M; r++) {
+                    uint gr = cr + r;
+                    uint gc = cc + lane; // 8 lanes, one per column
+                    if (gr < pc.m && gc < pc.n) {
+                        c[gr * pc.n + gc] = Cstage[base + r * CM_N + lane];
+                    }
+                }
+                controlBarrier(gl_ScopeSubgroup, gl_ScopeSubgroup, gl_StorageSemanticsShared,
+                               gl_SemanticsAcquireRelease);
+            }
+        }
+    }
+}
+#else
 layout(local_size_x = 256, local_size_y = 1, local_size_z = 1) in;
 
 const uint THREADS = 256u;
@@ -174,3 +441,4 @@ void main() {
     }
 #endif
 }
+#endif

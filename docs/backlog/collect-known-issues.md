@@ -29,6 +29,6 @@ Candidates left out, to add or drop once somebody knows more:
 - RADV's device-local heap on an iGPU is not enforced
   ([`backends/igpu.md`](../backends/igpu.md)): surprising, perhaps not a fault.
 - `%Z` in `strftime` on a non-English Windows: read in the UCRT's source, never
-  seen ([item](strftime-zone-name-windows.md)).
+  seen ([item](windows-unverified.md)).
 - rustc rejects `#[inline(always)]` beside `#[target_feature]`
   (rust-lang/rust#145574): a language restriction.

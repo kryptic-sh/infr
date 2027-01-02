@@ -67,13 +67,13 @@ pub(super) fn init_session(
     let _gp = req.and_then(|r| r.gate_pass());
     let Loadout {
         fresh,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         staging_ring,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         heaps_after_load,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         room_after_load,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         reclaimable_after_load,
     } = load(cx)?;
     // ── re-decide the context against what the device says is LEFT ───────────────────────
@@ -111,13 +111,13 @@ pub(super) fn init_session(
         vbufs,
         cbufs,
         q4_ple_state,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         kv_committed,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         readings,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         heaps_before_kv,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         heaps_after_kv,
     } = alloc_kv(cx, &fresh, &live, want_ctx, k_fmt, v_fmt)?;
     // ── per-step IO buffers ────────────────────────────────────────────────────────
@@ -212,7 +212,7 @@ pub(super) fn init_session(
     let logits = crate::seam::logits::HostLogits::session_row(be, c.effective_output_vocab() * 4)?;
     // `prof.vram`: the device once a fresh load's session init is done — its weights, KV
     // cache and step buffers allocated. Through a weight buffer, as the checkpoint in `alloc_kv`.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     if ec.prof.vram
         && prebound.is_none()
         && let Some(buf) = weights.wbufs.first()
@@ -236,23 +236,23 @@ pub(super) fn init_session(
         engram_valid_buf,
         logits,
         max_ctx: want_ctx,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         kv_committed,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         room_after_weights: readings.map(|(room, _)| room),
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         reclaimable_after_weights: readings.map(|(_, reclaimable)| reclaimable),
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         staging_ring,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         room_after_load,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         reclaimable_after_load,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         heaps_after_load,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         heaps_before_kv,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         heaps_after_kv,
         kv_ring,
         ubatch,
@@ -260,13 +260,16 @@ pub(super) fn init_session(
         written_end: 0,
         delta_snapshot_refused: false,
         denoise_cache: None,
+        #[cfg(test)]
+        denoise_plan_builds: 0,
         self_cond_w: None,
         sc_embt: None,
+        sc_sparse_emb: None,
         sc_ping: None,
         sc_ping_write: 0,
         sc_ping_valid: false,
         sc_temp_inv_buf: None,
-        eb_plan: None,
+        eb_bufs: None,
         mtp_delta_ckpt: None,
         moe_promotion: crate::seam::MoePromotion::load(be, ec),
     });
@@ -278,13 +281,13 @@ pub(super) fn init_session(
 struct Loadout {
     /// `None` when `prebound` carries the weights.
     fresh: Option<Loaded>,
-    #[cfg(test)]
+    #[cfg(all(test, vulkan_backend))]
     staging_ring: Option<(u64, u64)>,
-    #[cfg(test)]
+    #[cfg(all(test, vulkan_backend))]
     heaps_after_load: Option<Vec<(u64, bool, u64, u64)>>,
-    #[cfg(test)]
+    #[cfg(all(test, vulkan_backend))]
     room_after_load: Option<u64>,
-    #[cfg(test)]
+    #[cfg(all(test, vulkan_backend))]
     reclaimable_after_load: Option<u64>,
 }
 
@@ -393,53 +396,37 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
     };
     // The weight-upload staging ring's bytes on this session's device, for the test that
     // the fit reads the room with the ring freed.
-    #[cfg(test)]
+    #[cfg(all(test, vulkan_backend))]
     let ring_bytes = || -> Option<u64> {
-        #[cfg(not(target_os = "macos"))]
-        {
-            fresh
-                .as_ref()
-                .map(|f| &f.wbufs)
-                .or_else(|| prebound.map(|p| &p.weights.wbufs))
-                .and_then(|w| w.first())
-                .and_then(|b| infr_vulkan::staging_ring_bytes(b.as_ref()))
-        }
-        #[cfg(target_os = "macos")]
-        {
-            None
-        }
+        fresh
+            .as_ref()
+            .map(|f| &f.wbufs)
+            .or_else(|| prebound.map(|p| &p.weights.wbufs))
+            .and_then(|w| w.first())
+            .and_then(|b| infr_vulkan::staging_ring_bytes(b.as_ref()))
     };
-    #[cfg(test)]
+    #[cfg(all(test, vulkan_backend))]
     let ring_at_load_end = ring_bytes();
     // Every weight is uploaded: end the load scope, which on Vulkan waits for the staging
     // ring's last copies and frees the ring. Nothing after it uploads through it (the KV cache
     // is filled on the device, and the step buffers are host-mapped), and a paged or streamed
     // model's pager has its own upload ring, which the weights already hold.
     drop(weight_pb);
-    #[cfg(test)]
+    #[cfg(all(test, vulkan_backend))]
     let staging_ring = ring_at_load_end.zip(ring_bytes());
 
     // What the load left, read before anything gives memory back (the re-clamp's spill rung
     // and the KV placement both can), so the load's span, from the open to here, has no
     // release in it: the heap readings and the room beside the reclaimable estimate, for the
     // tests that compare the fit with what the load took.
-    #[cfg(test)]
-    let heaps_after_load = {
-        #[cfg(not(target_os = "macos"))]
-        {
-            fresh
-                .as_ref()
-                .map(|f| &f.wbufs)
-                .or_else(|| prebound.map(|p| &p.weights.wbufs))
-                .and_then(|w| w.first())
-                .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()))
-        }
-        #[cfg(target_os = "macos")]
-        {
-            None
-        }
-    };
-    #[cfg(test)]
+    #[cfg(all(test, vulkan_backend))]
+    let heaps_after_load = fresh
+        .as_ref()
+        .map(|f| &f.wbufs)
+        .or_else(|| prebound.map(|p| &p.weights.wbufs))
+        .and_then(|w| w.first())
+        .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()));
+    #[cfg(all(test, vulkan_backend))]
     let (room_after_load, reclaimable_after_load) = (
         be.memory().map(|memory| memory.alloc_room()),
         be.memory().map(|memory| memory.reclaimable()),
@@ -447,13 +434,13 @@ fn load(cx: &InitCtx<'_>) -> AResult<Loadout> {
 
     Ok(Loadout {
         fresh,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         staging_ring,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         heaps_after_load,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         room_after_load,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         reclaimable_after_load,
     })
 }
@@ -465,19 +452,26 @@ struct KvAlloc {
     vbufs: Vec<Box<dyn Buffer>>,
     cbufs: Vec<Vec<Box<dyn Buffer>>>,
     q4_ple_state: Option<Box<dyn Buffer>>,
-    #[cfg(test)]
+    #[cfg(all(test, vulkan_backend))]
     kv_committed: Option<u64>,
-    #[cfg(test)]
+    #[cfg(all(test, vulkan_backend))]
     readings: Option<(u64, u64)>,
-    #[cfg(test)]
+    #[cfg(all(test, vulkan_backend))]
     heaps_before_kv: Option<Vec<(u64, bool, u64, u64)>>,
-    #[cfg(test)]
+    #[cfg(all(test, vulkan_backend))]
     heaps_after_kv: Option<Vec<(u64, bool, u64, u64)>>,
 }
 
 /// Size the KV cache for `want_ctx`, refuse one that cannot be allocated, and allocate it.
 fn alloc_kv(
     cx: &InitCtx<'_>,
+    #[cfg_attr(
+        not(vulkan_backend),
+        expect(
+            unused_variables,
+            reason = "only inspected by Vulkan heap/VRAM diagnostics"
+        )
+    )]
     fresh: &Option<Loaded>,
     live: &crate::seam::kv_spill::LiveCtx,
     want_ctx: usize,
@@ -488,6 +482,7 @@ fn alloc_kv(
         be,
         c,
         ec,
+        #[cfg(vulkan_backend)]
         prebound,
         kv_ring,
         ..
@@ -529,22 +524,13 @@ fn alloc_kv(
     // readings `kv_committed` is taken over.
     let placement_room = readings.map(|(room, reclaimable)| room.saturating_add(reclaimable));
     // The heap readings beside `readings`, taken after the release, where the KV span starts.
-    #[cfg(test)]
-    let heaps_before_kv = {
-        #[cfg(not(target_os = "macos"))]
-        {
-            fresh
-                .as_ref()
-                .map(|f| &f.wbufs)
-                .or_else(|| prebound.map(|p| &p.weights.wbufs))
-                .and_then(|w| w.first())
-                .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()))
-        }
-        #[cfg(target_os = "macos")]
-        {
-            None
-        }
-    };
+    #[cfg(all(test, vulkan_backend))]
+    let heaps_before_kv = fresh
+        .as_ref()
+        .map(|f| &f.wbufs)
+        .or_else(|| prebound.map(|p| &p.weights.wbufs))
+        .and_then(|w| w.first())
+        .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()));
     crate::seam::refuse_unallocatable_kv(
         ec,
         spill,
@@ -556,7 +542,7 @@ fn alloc_kv(
         "after the weights",
         || {
             let budget = placement_room?.saturating_sub(memory?.post_kv_reserve());
-            crate::seam::kv_fit_ctx_in_budget(
+            crate::seam::kv_fit_ctx_in_budget_for(
                 c,
                 ec,
                 budget,
@@ -564,6 +550,7 @@ fn alloc_kv(
                 crate::seam::KvAlign::of(be),
                 k_fmt,
                 v_fmt,
+                be.dense_paged(),
             )
         },
     )?;
@@ -572,7 +559,7 @@ fn alloc_kv(
     // and allocates nothing, so this is also the device right after the weight load. Reached
     // through a weight buffer, as the seam holds the backend only as `&dyn Backend`; a backend
     // other than single-device Vulkan logs nothing.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     if ec.prof.vram {
         let weights = fresh.as_ref().map(|f| &f.wbufs);
         let any = weights
@@ -613,40 +600,24 @@ fn alloc_kv(
     });
     let mut kbufs: Vec<Box<dyn Buffer>> = Vec::new();
     let mut vbufs: Vec<Box<dyn Buffer>> = Vec::new();
-    for &(k_bytes, v_bytes) in kv_sizes {
-        kbufs.push(
-            be.alloc(k_bytes, BufferUsage::KvCache)
-                .map_err(|e| anyhow!("{e}"))?,
-        );
-        vbufs.push(
-            be.alloc(v_bytes, BufferUsage::KvCache)
-                .map_err(|e| anyhow!("{e}"))?,
-        );
+    for (l, &(k_bytes, v_bytes)) in kv_sizes.iter().enumerate() {
+        kbufs.push(be.alloc_kv(k_bytes, l).map_err(|e| anyhow!("{e}"))?);
+        vbufs.push(be.alloc_kv(v_bytes, l).map_err(|e| anyhow!("{e}"))?);
     }
     let cbufs = crate::seam::weights::alloc_dsv4_comp_bufs(be, c, want_ctx, k_fmt)?;
-    let q4_ple_state = match crate::seam::q4_ple_state_bytes(c) {
-        Some(bytes) => Some(
-            be.alloc(bytes, BufferUsage::KvCache)
-                .map_err(|e| anyhow!("{e}"))?,
-        ),
-        None => None,
+    let q4_ple_state = match (c.qwen4_ple.as_ref(), crate::seam::q4_ple_state_bytes(c)) {
+        (Some(ple), Some(bytes)) => {
+            Some(be.alloc_kv(bytes, ple.layer).map_err(|e| anyhow!("{e}"))?)
+        }
+        _ => None,
     };
     drop(restore);
     // The heap readings behind the KV allocation, beside `heaps_before_kv`: the process's
     // own usage, which another process on the device cannot move.
-    #[cfg(test)]
-    let heaps_after_kv = {
-        #[cfg(not(target_os = "macos"))]
-        {
-            kbufs
-                .first()
-                .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()))
-        }
-        #[cfg(target_os = "macos")]
-        {
-            None
-        }
-    };
+    #[cfg(all(test, vulkan_backend))]
+    let heaps_after_kv = kbufs
+        .first()
+        .and_then(|b| infr_vulkan::heap_readings_of(b.as_ref()));
     // What the allocations above took from the device's budget, as the device reports it: the
     // buffers themselves plus whatever the driver committed around them (on Vulkan each
     // buffer's own allocation, rounded up by the driver). A budget figure, so on a
@@ -695,13 +666,13 @@ fn alloc_kv(
         vbufs,
         cbufs,
         q4_ple_state,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         kv_committed,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         readings,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         heaps_before_kv,
-        #[cfg(test)]
+        #[cfg(all(test, vulkan_backend))]
         heaps_after_kv,
     })
 }
@@ -923,13 +894,7 @@ pub(super) fn session_stable(
         })
         .collect();
     let has_ungated_exps: Vec<bool> = (0..c.n_layer)
-        .map(|l| {
-            c.moe.is_some()
-                && c.is_moe_layer(l)
-                && (c.nemotron_h
-                    || c.nomic_bert_moe
-                    || (c.granite_hybrid && !tensor_present(l, "ffn_gate_exps.weight")))
-        })
+        .map(|l| crate::seam::moe_layer_ungated(c, g, l))
         .collect();
     let has_type_embd = c.is_bert_encoder()
         && !c.kokoro
@@ -1115,45 +1080,20 @@ pub(super) fn session_stable(
     // split form. INFR_QKV_FUSE=0 forces the split form for A/B (default unset = fuse; the split
     // form is bit-identical — same dots, same fixed-order sums).
     let fuse_qkv = fuse_qkv_decision(caps.combined_gu, g, c, ec);
-    // Batched-prefill eligibility for MoE: every layer's expert banks must have a dp4a-mmq kernel
-    // (`MOE_MMQ_DTYPES`) — see the decode_start call site's comment for the full rationale.
-    // Scanned over the layers that actually HOLD expert banks (`Config::is_moe_layer`), not every
-    // layer: DeepSeek's leading `n_layer_dense_lead` blocks (and llama4's non-interleaved ones)
-    // ship a plain `ffn_gate/up/down` and no `_exps` tensor at all, so an unfiltered scan looked
-    // up a name that does not exist, read `None`, and disqualified the whole model — which is what
-    // made every DeepSeek prefill run one token per submit (see the CHANGELOG entry for the
-    // before/after prefill throughput that fixing it bought).
-    let moe_mmq_ok = |d: Option<DType>| d.is_some_and(infr_core::tensor::moe_mmq_ok);
-    let moe_batched_ok = c.moe.is_some() && {
-        let dt = |n: String| g.tensors().iter().find(|t| t.name == n).map(|t| t.dtype);
-        let moe_layers = || (0..c.n_layer).filter(|&l| c.is_moe_layer(l));
-        // `all` over an EMPTY iterator is `true`, and this filter can be empty on a file whose
-        // metadata disagrees with itself — `leading_dense_block_count >= block_count`, or an
-        // interleave step past the last layer. That would enable batched expert prefill for a model
-        // carrying no expert banks, so require at least one MoE layer to have been scanned. The
-        // pre-filter `(0..n_layer)` scan could not be vacuous; this one can.
-        moe_layers().next().is_some()
-            && if c.dual_moe() {
-                moe_layers().all(|l| {
-                    moe_mmq_ok(dt(format!("blk.{l}.ffn_gate_up_exps.weight")))
-                        && moe_mmq_ok(dt(format!("blk.{l}.ffn_down_exps.weight")))
-                })
-            } else {
-                moe_layers().all(|l| {
-                    let gate_up: &[&str] = if has_ungated_exps[l] {
-                        &["ffn_up_exps"]
-                    } else if c.is_fused_exps_layer(l) {
-                        &["ffn_gate_up_exps"]
-                    } else {
-                        &["ffn_gate_exps", "ffn_up_exps"]
-                    };
-                    gate_up
-                        .iter()
-                        .chain(&["ffn_down_exps"])
-                        .all(|bank| moe_mmq_ok(dt(format!("blk.{l}.{bank}.weight"))))
-                })
-            }
-    };
+    // Batched-prefill eligibility for MoE: every routed layer's expert banks must have a
+    // dp4a-mmq kernel (`MOE_MMQ_DTYPES`) — see the decode_start call site's comment for the full
+    // rationale. `moe_layer_banks` resolves the banks each routed layer's `Op::MoeFfn` reads
+    // (`Config::is_moe_layer`: DeepSeek's leading `n_layer_dense_lead` blocks and llama4's
+    // non-interleaved ones ship a plain `ffn_gate/up/down` and no `_exps` tensor at all), and
+    // answers `None` for a bank the file does not carry, which disqualifies the model.
+    let moe_batched_ok = c.moe.is_some()
+        && crate::seam::moe_layer_banks(c, g).is_some_and(|banks| {
+            banks.iter().all(|b| {
+                [b.gate, b.up, b.down]
+                    .into_iter()
+                    .all(infr_core::tensor::moe_mmq_ok)
+            })
+        });
     let d2t: Option<Vec<i64>> = if (c.eagle3 || c.dflash) && c.draft_vocab > 0 {
         let info = g
             .tensors()

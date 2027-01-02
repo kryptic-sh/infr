@@ -192,10 +192,7 @@ fn kimi_k3_model(spec: ModelSpec) -> SyntheticModel {
             ),
         ),
         ("tokenizer.ggml.merges".into(), Meta::StrArr(Vec::new())),
-        (
-            "tokenizer.ggml.eos_token_id".into(),
-            Meta::U32(VOCAB as u32),
-        ),
+        ("tokenizer.ggml.eos_token_id".into(), Meta::U32(2)),
         ("tokenizer.ggml.add_bos_token".into(), Meta::Bool(false)),
     ];
     if spec.q_lora {
@@ -778,7 +775,7 @@ fn synthetic_kimi_k3_and_k31_cpu_rows_give_the_same_bits_in_any_chunks() {
 }
 
 #[test]
-fn synthetic_kimi_k3_and_k31_refuse_metal_and_ep_backends() {
+fn synthetic_kimi_k3_and_k31_allow_metal_and_refuse_ep_backends() {
     for (tag, spec) in [
         ("kimi-k3", k3_default_spec()),
         ("kimi-k31", k31_default_spec()),
@@ -786,34 +783,27 @@ fn synthetic_kimi_k3_and_k31_refuse_metal_and_ep_backends() {
         let model = kimi_k3_model(spec);
         let tmp = TempGguf::write(&format!("{tag}-refusal"), &model);
         let seam = load(&tmp, ORACLE_KV).expect("load");
-        let metal_err = seam
-            .forced_logits(
-                infr_llama::seam::ForcedOn::Metal,
-                |_| {},
-                SHORT_PROMPT,
-                0,
-                infr_llama::seam::PrefillHead::All,
-                None,
-                |_, _| 0,
-            )
-            .expect_err("Metal must refuse kimi-k3/kimi-k31")
-            .to_string();
-        assert!(
-            metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
-            "{tag} metal: {metal_err}"
-        );
-        let ep_err = seam
-            .generate_ep_ids(&[0, 1], SHORT_PROMPT, 1, |_| {})
-            .expect_err("expert_parallel must refuse kimi-k3/kimi-k31")
-            .to_string();
-        assert!(
-            ep_err.contains(tag) && ep_err.contains("not yet implemented"),
-            "{tag} ep: {ep_err}"
-        );
+        for be in ["cpu", "vulkan", "metal"] {
+            assert!(
+                infr_llama::seam::refuse_unimplemented_arch_on(seam.config(), be).is_ok(),
+                "{tag} should allow {be}"
+            );
+        }
+        #[cfg(vulkan_backend)]
+        {
+            let ep_err = seam
+                .generate_ep_ids(&[0, 1], SHORT_PROMPT, 1, |_| {})
+                .expect_err("expert_parallel must refuse kimi-k3/kimi-k31")
+                .to_string();
+            assert!(
+                ep_err.contains(tag) && ep_err.contains("not yet implemented"),
+                "{tag} ep: {ep_err}"
+            );
+        }
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_kimi_k3_and_k31_vulkan_matches_cpu() {

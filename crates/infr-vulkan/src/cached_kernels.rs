@@ -113,6 +113,11 @@ impl VulkanBackend {
             },
         };
         drop(map);
+        self.shared
+            .used_kernels
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(name);
         if built {
             // One line per pipeline this backend creates, with what it was created with, so two
             // builds' kernel sets can be compared (`RUST_LOG=infr_vulkan::kernels=debug`).

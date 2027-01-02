@@ -1,9 +1,8 @@
-# Architectures without a synthetic fixture, and the harness work they wait on
+# Architectures without an independently checked synthetic fixture
 
 2026-12-08.
 
-**Tag:** testing · **Needs:** the decode-path decision (item 1) before any
-fixture is built
+**Tag:** testing
 
 The rules are in `docs/testing/synthetic-models.md`. Checked against
 `crates/infr-llama/tests/` on 2026-12-08 (and refreshed for newly landed
@@ -20,28 +19,26 @@ stream test, not a logit golden) and `ernie4_5-moe` (`synthetic_moe()` in
 `tests/support/routed.rs`, used by `cpu_emulation.rs` and `gpu_tolerance.rs`).
 Mistral Large 3 rides `deepseek2`'s harness.
 
-**Still without one:** `qwen2` (only a safetensors directory,
-`synthetic_qwen2_dir` in `hf_safetensors.rs`, not a GGUF), `qwen3moe`, `qwen35`,
-`qwen35moe`, `llama4`, `diffusion-gemma`, `bitnet`, `bitnet-b1.58`, `deepseek`
-(the original MoE, not `deepseek2`), `smollm3`, `ernie4_5`. Real-model coverage
-when the checked-in table was written (not re-checked): the `qwen3moe`,
-`qwen35moe`, `llama4` and `diffusion-gemma` tests all need a fixture file that
-is absent on a bare runner, so they skip and report green; `bitnet-b1.58` has
-`#[ignore]`d real-model tests and plain `bitnet` none; `qwen2` had one
-`#[ignore]`d GPU test. Model-level quant coverage of the dtypes beyond the seven
-`Fill::Quant` originally mapped was not re-counted; the old "13 of 24 never run
-through a model load" figure is dropped.
+**Small synthetic models, but no `synthetic_*.rs` test and no logits checked
+against llama.cpp:** `qwen35`, `qwen35moe`, `qwen3moe`, `llama4`, `smollm3`,
+`ernie4_5` and `qwen2` (`seam/runner/runner_tests/`, some with decode steps, and
+`mtp/moe_tests.rs`), and `diffusion-gemma`
+(`gpu_seam_tolerance_synthetic_diffusion_gemma`, `diffusion_gemma_tests.rs`).
+They compare one path of infr with another.
+
+**No synthetic model at all:** `bitnet`, `bitnet-b1.58` (`#[ignore]`d real-model
+tests only) and `deepseek` (the original MoE, not `deepseek2`).
 
 The order the plan set:
 
 1. **Decide the decode path:** extend the harness to the decode loop, sampling,
    tokenizer and chat template, or state that synthetic fixtures cover load and
-   prefill only. Decide before building fixtures.
-2. **Fill the fully dark architectures first:** `bitnet`, `llama4`, `qwen3moe`,
-   `qwen35moe`, `diffusion-gemma`.
+   prefill only. Decide before building more fixtures.
+2. **Then the dark architectures:** `bitnet`, then llama.cpp logits for
+   `llama4`, `qwen3moe`, `qwen35moe` and `diffusion-gemma`.
 3. **Then those whose real fixtures are worth deleting:** `qwen35moe` and
    `qwen3moe`, then `deepseek2` (9.7 GB) and `deepseek-moe-16b` (11 GB).
 4. **Adversarial variants last** (512 experts, a wrapping KV ring): a dims
    change once the shapes exist;
-   [`moe-above-256-experts`](moe-above-256-experts.md) is the case that needs
-   them.
+   [`qwen38-flash-next-verification`](qwen38-flash-next-verification.md) is the
+   case that needs them.

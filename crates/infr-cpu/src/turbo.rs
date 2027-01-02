@@ -260,27 +260,37 @@ pub fn quantize_block(dt: DType, src: &[f32], dst: &mut [u8]) {
     } else {
         grp_norm
     };
-    norm_b.copy_from_slice(&f16::from_f32(corrected).to_bits().to_le_bytes());
+    norm_b.copy_from_slice(
+        &infr_gguf::dequant::f32_to_f16_sat(corrected)
+            .to_bits()
+            .to_le_bytes(),
+    );
 }
 
-/// Dequant `dst.len()` elements (a multiple of [`QK`]) to the ORIGINAL domain (rotated dequant +
-/// inverse WHT) into `dst`.
+/// Dequant `dst.len()` elements to the ORIGINAL domain (rotated dequant + inverse WHT) into
+/// `dst`. `bytes` must hold at least `dst.len().div_ceil(QK)` whole blocks of `dt` (a partial
+/// trailing slice receives the prefix of that block's inverse-WHT output).
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn dequant_orig_into(dt: DType, bytes: &[u8], dst: &mut [f32]) {
     let c = codec(dt);
-    let nb = dst.len() / QK;
-    for b in 0..nb {
+    let need_bytes = dst.len().div_ceil(QK) * c.block_bytes;
+    assert!(
+        bytes.len() >= need_bytes,
+        "turbo dequant: {} bytes for {} elements of {dt:?} (need at least {need_bytes})",
+        bytes.len(),
+        dst.len()
+    );
+    for (b, chunk) in dst.chunks_mut(QK).enumerate() {
         let blk = &bytes[b * c.block_bytes..(b + 1) * c.block_bytes];
         let mut v = [0f32; QK];
         unpack_rot(c, blk, &mut v);
         fwht_inverse(&mut v);
-        dst[b * QK..(b + 1) * QK].copy_from_slice(&v);
+        chunk.copy_from_slice(&v[..chunk.len()]);
     }
 }
 
-/// Dequant the first `need` elements (a multiple of 128) to the ORIGINAL domain (rotated dequant +
-/// inverse WHT), so the CPU reference attention reads normal-domain K/V. Mirrors
-/// `crate::dequant_prefix_q8_0`.
+/// Dequant the first `need` elements to the ORIGINAL domain (rotated dequant + inverse WHT), so
+/// the CPU reference attention reads normal-domain K/V. Mirrors `crate::dequant_prefix_q8_0`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn dequant_prefix_orig(dt: DType, bytes: &[u8], need: usize) -> Vec<f32> {
     let mut out = vec![0f32; need];
@@ -370,5 +380,63 @@ mod tests {
             worst < 0.25,
             "RHT failed to bound heavy-tailed error: {worst}"
         );
+    }
+
+    #[test]
+    fn quantize_block_clamps_overflowing_scale_to_finite_f16() {
+        let mut mixed = [0f32; QK];
+        for (i, v) in mixed.iter_mut().enumerate() {
+            *v = ((i as f32) - 63.5) * 200.0;
+        }
+        let uniform = [10_000.0f32; QK];
+        for dt in [DType::Turbo2, DType::Turbo3, DType::Turbo4] {
+            for src in [&uniform, &mixed] {
+                let mut blk = vec![0u8; block_bytes(dt)];
+                quantize_block(dt, src, &mut blk);
+                let norm = f16::from_le_bytes([blk[0], blk[1]]);
+                assert!(
+                    norm.is_finite() && norm == f16::MAX,
+                    "{dt:?}: expected saturated finite f16::MAX scale, got {norm}"
+                );
+                let got = dequant_prefix_orig(dt, &blk, QK);
+                assert!(
+                    got.iter().all(|v| v.is_finite()),
+                    "{dt:?}: dequantized values contain non-finite entries"
+                );
+                let dot: f32 = got.iter().zip(src.iter()).map(|(a, b)| a * b).sum();
+                assert!(
+                    dot > 0.0,
+                    "{dt:?}: expected positive correlation, got {dot}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn dequant_prefix_orig_decodes_trailing_partial_group() {
+        let src: Vec<f32> = (0..2 * QK)
+            .map(|i| ((i as f32) * 0.13).sin() * 2.0 + 0.5)
+            .collect();
+        for dt in [DType::Turbo2, DType::Turbo3, DType::Turbo4] {
+            let bb = block_bytes(dt);
+            let mut buf = vec![0u8; 2 * bb];
+            quantize_block(dt, &src[..QK], &mut buf[..bb]);
+            quantize_block(dt, &src[QK..], &mut buf[bb..]);
+            let full = dequant_prefix_orig(dt, &buf, 2 * QK);
+            assert!(dequant_prefix_orig(dt, &[], 0).is_empty());
+            for need in [1usize, 37, 127, 129, 191, 255] {
+                let got = dequant_prefix_orig(dt, &buf, need);
+                assert_eq!(got.len(), need);
+                assert_eq!(
+                    got,
+                    full[..need],
+                    "{dt:?}: partial prefix len {need} mismatched full dequant"
+                );
+                assert!(
+                    got.iter().any(|&v| v != 0.0),
+                    "{dt:?}: partial prefix len {need} was all zeros"
+                );
+            }
+        }
     }
 }

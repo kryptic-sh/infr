@@ -11,16 +11,16 @@ use super::super::build::{BuildArgs, BuildCx, build_graph};
 use super::super::setup::model_dims;
 use crate::Config;
 use crate::sampling::Sampler;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use crate::seam::dense_act_reserve_at;
 use crate::seam::{PlacementPins, PlacementScope, dense_act_reserve_for, logits_row_bytes};
 use infr_core::backend::{Backend, Buffer, BufferUsage};
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use infr_core::graph::plan_arena_with_scratch;
 use infr_core::graph::{Activation, Graph, MoeGating, Op, TensorKind};
 use infr_core::tensor::{DType, TensorDesc, TensorId};
 use std::cmp::Reverse;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use std::collections::BTreeMap;
 use std::collections::HashSet;
 
@@ -31,7 +31,7 @@ const ARENA_ALIGN: usize = 256;
 const DEFAULT_PREFILL_CHUNK: usize = 1024;
 
 /// Context depths evaluated by the report.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const REPORT_DEPTHS: [usize; 3] = [0, 16_384, 32_768];
 
 /// Exact mirror of `infr_vulkan::adapter::alloc_scratch`'s per-tensor padded byte size.
@@ -90,8 +90,8 @@ struct Placement {
 
 /// An `Internal` tensor read before any clean full write.
 #[cfg_attr(
-    target_os = "macos",
-    allow(dead_code, reason = "read only by the non-macOS Vulkan fixture tests")
+    not(vulkan_backend),
+    allow(dead_code, reason = "read only by the Vulkan fixture tests")
 )]
 #[derive(Clone, Debug)]
 struct ZeroFillNeed {
@@ -221,8 +221,8 @@ fn plan_stats(ranges: &[LiveRange]) -> (PlanStats, Vec<Placement>) {
 /// Extract whole-tensor `[first_use, last_use]` ranges, per-overwrite def-use ranges,
 /// separate-buffer totals, and zero-fill needs from `graph`.
 #[cfg_attr(
-    target_os = "macos",
-    allow(dead_code, reason = "read only by the non-macOS Vulkan fixture tests")
+    not(vulkan_backend),
+    allow(dead_code, reason = "read only by the Vulkan fixture tests")
 )]
 struct InternalAnalysis {
     internal_count: usize,
@@ -361,7 +361,7 @@ fn analyze_internals(graph: &Graph) -> InternalAnalysis {
 /// (`infr_vulkan::collect_fixture_extra_scratch`) for a graph and built-in tuning fixture:
 /// - `pooled_today_bytes`: sum over distinct `(tag, bytes)` keys held by `ScratchPool`.
 /// - `per_op_ranges`: `[first_op, last_op]` live ranges matching `ExtraScratch`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 struct OpScratchAnalysis {
     pooled_today_bytes: usize,
     peak_single_op_bytes: usize,
@@ -369,7 +369,7 @@ struct OpScratchAnalysis {
     fixture_scratch: infr_vulkan::FixtureExtraScratch,
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn collect_op_scratch(
     ssa: &Graph,
     fixture_id: &str,
@@ -407,7 +407,7 @@ fn collect_op_scratch(
 }
 
 /// Complete estimate for one `(model, pass, depth)` graph under a Vulkan tuning fixture.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 struct GraphEstimate<'a> {
     ssa: std::borrow::Cow<'a, Graph>,
     internals: InternalAnalysis,
@@ -418,12 +418,12 @@ struct GraphEstimate<'a> {
     combined_whole_id: PlanStats,
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn estimate_graph<'a>(graph: &'a Graph) -> GraphEstimate<'a> {
     estimate_graph_for(graph, "rx7900xtx-radv", false, true)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn estimate_graph_for<'a>(
     graph: &'a Graph,
     fixture_id: &str,
@@ -554,6 +554,7 @@ fn weight_layout(spec: &ModelSpec, gpu_embed: bool) -> (usize, crate::seam::weig
             weight_scales: std::collections::HashMap::new(),
             layer_has_in_scale: vec![false; c.n_layer],
             layer_has_down_scale: vec![false; c.n_layer],
+            token_embd: None,
         },
     )
 }
@@ -768,12 +769,20 @@ fn build_model_graph_for_kv(
         gpu_sample: false,
         gpu_penalties: false,
         copy_logits_to_host: false,
-        use_ids: gpu_embed && !denoise,
+        // The denoise plan takes the `use_ids` build too where the backend holds the canvas
+        // gather on the device (`Backend::embed_transpose` on the resident table): its prologue
+        // `Op::EmbedGather` writes the `hidden` Internal, instead of the caller uploading
+        // host-gathered rows into a bound `hidden` Input.
+        use_ids: gpu_embed,
         replay_only: false,
         mtp_verify: false,
         span,
         layer_taps: Vec::new(),
         shared_kv_tap: Vec::new(),
+        eb_sample: false,
+        eb_stats: false,
+        sparse_sc: false,
+        sc_fused: false,
     };
     build_graph(&bx, args)
 }
@@ -994,7 +1003,7 @@ fn lfm3_17b_spec() -> ModelSpec {
 
 /// gemma-3-1b's shape: one KV head over 4 query heads of 256, sliding window 512. Its one KV head
 /// puts a 23-row turn on the low side of the shipped `attn_nc_fa.min_head_rows` floors.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn gemma3_1b_spec() -> ModelSpec {
     let n_layer = 26;
     ModelSpec {
@@ -1027,7 +1036,7 @@ fn gemma3_1b_spec() -> ModelSpec {
 
 /// DiffusionGemma's shape (`docs/models/diffusion-gemma.md`): 30 layers, 16 query heads, full
 /// layers 512 wide over 2 KV heads, SWA layers 256 wide over 8, and a 256-row canvas pass.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn diffusion_gemma_spec() -> ModelSpec {
     let n_layer = 30;
     ModelSpec {
@@ -1062,7 +1071,7 @@ fn diffusion_gemma_spec() -> ModelSpec {
 
 /// gemma-3-12b's shape as gemma4 writes its full-attention layers: no `attn_v`, so V is a copy of
 /// K, normalized on its way into the KV cache.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn gemma4_no_wv_spec() -> ModelSpec {
     let base = gemma3_12b_spec();
     ModelSpec {
@@ -1078,7 +1087,6 @@ fn gemma4_no_wv_spec() -> ModelSpec {
 }
 
 /// DeepSeek-V2-Lite's MLA attention, every layer with the dense FFN.
-#[cfg(not(target_os = "macos"))]
 fn deepseek2_lite_spec() -> ModelSpec {
     let n_layer = 27;
     ModelSpec {
@@ -1225,8 +1233,99 @@ fn a_temperature_reads_its_own_query(fuse_qkv: bool) {
     }
 }
 
+/// Single-row MLA decode past `attn_temp_floor_scale` emits zero `Op::AttnTemp` ops and folds
+/// the scalar temperature factor into `Op::Mla::scale`; single-row decode before the floor keeps
+/// the base scale, and multi-row prefill straddling the floor still emits `Op::AttnTemp` with the
+/// unfolded base scale.
+#[test]
+fn mla_single_row_decode_folds_attention_temperature_into_scale() {
+    let base = deepseek2_lite_spec();
+    let n_layer = 2;
+    let floor_scale = 64u32;
+    let temp_scale = 0.1f32;
+    let spec = ModelSpec {
+        cfg: Config {
+            n_layer,
+            n_ff_layers: vec![base.cfg.n_ff; n_layer],
+            n_layer_kv_from_start: n_layer,
+            attn_temp_scale: temp_scale,
+            attn_temp_floor_scale: floor_scale,
+            ..base.cfg
+        },
+        ..base
+    };
+    let dims = super::super::mla::MlaDims {
+        key_len: (spec.cfg.head_k_mla + spec.cfg.qk_rope_dim) as u32,
+        qk_nope: spec.cfg.head_k_mla as u32,
+        qk_rope: spec.cfg.qk_rope_dim as u32,
+        q_head_dim: (spec.cfg.head_k_mla + spec.cfg.qk_rope_dim) as u32,
+        qrow: (spec.cfg.n_head * (spec.cfg.head_k_mla + spec.cfg.qk_rope_dim)) as u32,
+        kv_lora: spec.cfg.kv_lora_rank as u32,
+        v_hd: spec.cfg.v_head_dim as u32,
+    };
+    let base_scale = super::super::mla::mla_score_scale(&spec.cfg, &dims);
+
+    // Single-row decode past `floor_scale`: 0 AttnTemp ops, scale multiplied by factor at pos 128.
+    let decode_past = build_model_graph(&spec, 1, 128, 256);
+    assert_eq!(
+        decode_past
+            .ops
+            .iter()
+            .filter(|op| matches!(op, Op::AttnTemp { .. }))
+            .count(),
+        0,
+        "single-row MLA decode should fold temperature into Op::Mla::scale"
+    );
+    let expected_factor =
+        (f64::from(infr_core::math::ln(2.0 + 1.0)) * f64::from(temp_scale) + 1.0) as f32;
+    let mla_scales: Vec<f32> = decode_past
+        .ops
+        .iter()
+        .filter_map(|op| match op {
+            Op::Mla { scale, .. } => Some(*scale),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(mla_scales.len(), n_layer);
+    for scale in mla_scales {
+        assert_eq!(scale, base_scale * expected_factor);
+    }
+
+    // Single-row decode before `floor_scale`: 0 AttnTemp ops, base scale unchanged.
+    let decode_before = build_model_graph(&spec, 1, 32, 256);
+    assert_eq!(
+        decode_before
+            .ops
+            .iter()
+            .filter(|op| matches!(op, Op::AttnTemp { .. }))
+            .count(),
+        0
+    );
+    for op in &decode_before.ops {
+        if let Op::Mla { scale, .. } = *op {
+            assert_eq!(scale, base_scale);
+        }
+    }
+
+    // Multi-row prefill straddling `floor_scale`: emits Op::AttnTemp and leaves Op::Mla::scale raw.
+    let prefill_straddle = build_model_graph(&spec, 4, 62, 256);
+    assert_eq!(
+        prefill_straddle
+            .ops
+            .iter()
+            .filter(|op| matches!(op, Op::AttnTemp { .. }))
+            .count(),
+        n_layer
+    );
+    for op in &prefill_straddle.ops {
+        if let Op::Mla { scale, .. } = *op {
+            assert_eq!(scale, base_scale);
+        }
+    }
+}
+
 /// One expert's Q4_K_M weight bytes on Qwen3-30B-A3B (`Q4_K` gate + `Q4_K` up + `Q6_K` down).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn qwen3_30b_q4km_expert_bytes(cfg: &Config) -> u64 {
     let moe = cfg.moe.as_ref().expect("Qwen3-30B-A3B is MoE");
     let elems = cfg.n_embd * moe.n_ff_exp;
@@ -1238,7 +1337,7 @@ fn qwen3_30b_q4km_expert_bytes(cfg: &Config) -> u64 {
     gate + up + down
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn mib(bytes: usize) -> f64 {
     bytes as f64 / (1024.0 * 1024.0)
 }
@@ -1333,7 +1432,7 @@ fn zero_fill_detector_flags_read_before_write_and_partial_write() {
     );
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 fn activation_arena_estimate_builds_all_model_families() {
     for spec in all_model_specs() {
@@ -1379,7 +1478,7 @@ fn activation_arena_estimate_builds_all_model_families() {
 /// rows on `cfg`: the padded GEMM destination (`with_padded_dst` in the Vulkan adapter). MoE
 /// routing/bucket temps and DeltaNet split-scan scratch are planned inside the arena by
 /// `collect_fixture_extra_scratch`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn outside_arena_transients(cfg: &Config, batch: usize) -> u64 {
     if batch <= 1 {
         return 0;
@@ -1450,7 +1549,7 @@ fn the_reserve_holds_one_padded_destination_for_a_fused_prefill() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 fn act_arena_reserve_covers_planned_arena_across_models() {
     let tile_fixtures: Vec<&'static str> = infr_vulkan::builtin_fixture_ids()
@@ -1530,7 +1629,7 @@ fn act_arena_reserve_covers_planned_arena_across_models() {
 
 /// Plan `g`'s arena with the adapter's scratch collector, check that a `from` op's scratch is
 /// held through the `into` op fused into it, and check the placement reserve covers the plan.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn assert_fused_shape_covered(
     label: &str,
     cfg: &Config,
@@ -1559,7 +1658,7 @@ fn assert_fused_shape_covered(
 
 /// The graphs on which the planner keeps a scratch live past its own op: the MTP head's
 /// `layer_out`, the V copy folded into its norm, and MLA's first `CopyStrided`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 fn act_arena_reserve_covers_scratch_held_through_fused_ops() {
     let linear: fn(&Op) -> bool = |op| matches!(op, Op::Linear { .. });
@@ -1588,7 +1687,7 @@ fn act_arena_reserve_covers_scratch_held_through_fused_ops() {
 /// When K or V uses a non-f16 format on Vulkan, the prefill graph's planned `ExtraScratch`
 /// includes `kvdeq_k` and/or `kvdeq_v`, pushing the real arena peak past the f16-KV reserve;
 /// `dense_act_reserve_for_kv` covers the real planned arena across built-in Vulkan fixtures.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 fn act_arena_reserve_covers_kvdeq_for_non_f16_kv() {
     use crate::seam::dense_act_reserve_for_kv;
@@ -1650,7 +1749,7 @@ fn act_arena_reserve_covers_kvdeq_for_non_f16_kv() {
 /// Compare the no-score-tile activation reserve against the planned arena plus the router's
 /// split-K partials for one graph under a no-tile Vulkan tuning fixture. Returns whether any
 /// attention op in the graph routed to split-K.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn assert_no_tile_reserve_covers(
     spec: &ModelSpec,
     graph: &Graph,
@@ -1700,7 +1799,7 @@ fn assert_no_tile_reserve_covers(
 /// built-in tuning fixture, and for a 256-row canvas pass — the blocker case the tile keeps its
 /// price for. The one-row arm exercises the static split-K route (`replay = false`). The gemma-3-1b
 /// shape's one KV head makes `attn_nc_fa.min_head_rows` decisive at 23 rows.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 fn act_arena_reserve_covers_router_split_scratch_without_score_tile() {
     let mut short_models = all_model_specs();
@@ -1749,11 +1848,72 @@ fn act_arena_reserve_covers_router_split_scratch_without_score_tile() {
     }
 }
 
+/// On a device without the score tile, the reserve covers the real Vulkan router's rows-batched
+/// split-K partials for 1-KV-head (8 and 16 Q heads, 32768 keys, 23-row turn) and 2-KV-head (16 Q
+/// heads, 131072 keys, 11-row turn) head-128 no-window models.
+#[cfg(vulkan_backend)]
+#[test]
+fn act_arena_reserve_covers_head128_no_window_rows_batched_split_k() {
+    let no_tile_fixtures: Vec<&'static str> = infr_vulkan::builtin_fixture_ids()
+        .into_iter()
+        .filter_map(|(id, has_tile)| (!has_tile).then_some(id))
+        .collect();
+    assert!(!no_tile_fixtures.is_empty());
+
+    let head128_spec = |name: &'static str, n_head: usize, n_kv: usize| {
+        let base = qwen3_8b_spec();
+        let n_layer = 2;
+        ModelSpec {
+            name,
+            cfg: Config {
+                n_layer,
+                n_head,
+                n_kv,
+                n_kv_swa: n_kv,
+                n_embd: 1024,
+                n_ff: 3072,
+                n_ff_layers: vec![3072; n_layer],
+                n_layer_kv_from_start: n_layer,
+                ..base.cfg
+            },
+            ..base
+        }
+    };
+
+    let cases = [
+        (head128_spec("hd128-1kv-8q", 8, 1), 32_768usize, 23usize),
+        (head128_spec("hd128-1kv-16q", 16, 1), 32_768usize, 23usize),
+        (head128_spec("hd128-2kv-16q", 16, 2), 131_072usize, 11usize),
+    ];
+
+    for (spec, want_ctx, rows) in &cases {
+        let depth = want_ctx - rows;
+        let g = build_model_graph_for(spec, *rows, depth, *want_ctx, false);
+        for &fixture_id in &no_tile_fixtures {
+            let mut split_seen = false;
+            for &ubatch in &[*rows, 128, 256, DEFAULT_PREFILL_CHUNK] {
+                split_seen |= assert_no_tile_reserve_covers(
+                    spec, &g, *rows, *want_ctx, ubatch, fixture_id, true,
+                );
+            }
+            if fixture_id != "intel-rplu-igpu-anv" {
+                assert!(
+                    split_seen,
+                    "{} {fixture_id}: expected rows-batched split-K at rows={rows} ctx={want_ctx}",
+                    spec.name
+                );
+            }
+        }
+    }
+}
+
 /// The placement price never falls as the context or the chunk height grows, on every shape in the
 /// model list, with and without the score tile, for both reserve paths.
 #[test]
 fn reserve_price_never_falls_as_ctx_or_ubatch_grows() {
-    const CTX: [usize; 8] = [64, 128, 192, 193, 256, 257, 512, 4096];
+    const CTX: [usize; 11] = [
+        64, 128, 192, 193, 256, 257, 512, 4096, 32_768, 131_072, 262_144,
+    ];
     const UBATCH: [usize; 4] = [128, 256, 512, 1024];
     let mut failures = Vec::new();
     for spec in all_model_specs() {
@@ -1810,8 +1970,8 @@ fn reserve_price_never_falls_as_ctx_or_ubatch_grows() {
 /// both reserve paths over contexts and chunk heights.
 #[test]
 fn no_tile_price_is_never_below_tile_price_for_head128_no_window() {
-    const CTX: [usize; 8] = [64, 128, 192, 193, 256, 257, 4096, 32_768];
-    const UBATCH: [usize; 6] = [1, 23, 128, 256, 512, 1024];
+    const CTX: [usize; 10] = [64, 128, 192, 193, 256, 257, 4096, 32_768, 131_072, 262_144];
+    const UBATCH: [usize; 7] = [1, 11, 23, 128, 256, 512, 1024];
     let mut shapes: Vec<(String, Config)> = all_model_specs()
         .into_iter()
         .filter(|s| s.cfg.max_head_dim() == 128 && s.cfg.swa_window == 0)
@@ -1863,7 +2023,7 @@ fn no_tile_price_is_never_below_tile_price_for_head128_no_window() {
     );
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "prints the activation arena sizing report across model families and depths"]
 fn activation_arena_estimate_report() {

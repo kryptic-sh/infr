@@ -9,19 +9,48 @@ use infr_core::backend::Backend;
 mod host_tier;
 #[path = "seam_helper_tests/kv_size.rs"]
 mod kv_size;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[path = "seam_helper_tests/kv_spill.rs"]
 mod kv_spill;
-#[cfg(not(target_os = "macos"))]
+#[path = "seam_helper_tests/moe_banks.rs"]
+mod moe_banks;
+#[cfg(vulkan_backend)]
 #[path = "seam_helper_tests/moe_fit.rs"]
 mod moe_fit;
 #[path = "seam_helper_tests/moe_promote.rs"]
 mod moe_promote;
 #[path = "seam_helper_tests/placement.rs"]
 mod placement;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[path = "seam_helper_tests/stream_fit.rs"]
 mod stream_fit;
+
+/// A synthetic GGUF carrying only the split `Q4_K` expert banks of `n_layer` routed layers
+/// (`blk.{l}.ffn_{gate,up,down}_exps.weight`) — the tensors the seam's bank scan reads, and no
+/// metadata, so it is not a loadable model.
+fn moe_bank_gguf(tag: &str, n_layer: usize) -> (infr_testkit::gguf::TempGguf, infr_gguf::Gguf) {
+    use infr_testkit::gguf::{Fill, SyntheticModel, TempGguf, TensorSpec};
+    let tensors = (0..n_layer)
+        .flat_map(|l| {
+            ["ffn_gate_exps", "ffn_up_exps", "ffn_down_exps"].map(move |role| {
+                TensorSpec::new(
+                    format!("blk.{l}.{role}.weight"),
+                    vec![256, 256],
+                    Fill::Quant(DType::Q4K),
+                )
+            })
+        })
+        .collect();
+    let tmp = TempGguf::write(
+        tag,
+        &SyntheticModel {
+            meta: Vec::new(),
+            tensors,
+        },
+    );
+    let g = infr_gguf::Gguf::open(tmp.path()).expect("open the synthetic expert banks");
+    (tmp, g)
+}
 
 /// An `EngineConfig` with these KV sides named (`None` leaves a side unset).
 fn kv_ec(k: Option<DType>, v: Option<DType>) -> EngineConfig {
@@ -58,12 +87,12 @@ fn kv_geometry(n_kv: usize, head_dim: usize) -> Config {
 // live free ~23.94 GiB on an idle desktop).
 
 /// RX 7900 XTX, 24 GB.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const XTX_TOTAL: u64 = 25_753_026_560;
 
 /// Live FREE bytes on an idle XTX (~23.94 GiB) — the raw `VramInfo::available` figure, which is
 /// NOT the budget: see [`xtx_room`].
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const XTX_FREE: u64 = 25_701_257_216;
 
 /// A softmax MoE shape for the placement tests: `n_expert` experts of `n_ff_exp` width, `n_used`
@@ -83,7 +112,7 @@ pub(super) fn test_moe(n_expert: usize, n_used: usize, n_ff_exp: usize) -> crate
 }
 
 /// That box's VRAM snapshot at an arbitrary free figure, as the backend would report it.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn xtx(available: u64) -> infr_vulkan::VramInfo {
     infr_vulkan::VramInfo {
         total: XTX_TOTAL,
@@ -98,7 +127,7 @@ fn xtx(available: u64) -> infr_vulkan::VramInfo {
 /// What `VramInfo::alloc_room` yields for [`xtx`] at [`XTX_FREE`]: live free minus the guard
 /// headroom the snapshot carries. Anything a fit or placement decision plans past this the VRAM
 /// guard will refuse, so this — not the raw free figure — is the budget.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn xtx_room() -> u64 {
     xtx(XTX_FREE).alloc_room()
 }
@@ -122,6 +151,7 @@ fn gemma3_12b() -> Config {
 }
 
 /// `weights::weight_footprint` of that GGUF.
+#[cfg(vulkan_backend)]
 const GEMMA3_12B_WEIGHTS: u64 = 7_292_694_912;
 
 /// A plain dense model with NO sliding window and head_dim 128 — the flash tier, so
@@ -157,6 +187,10 @@ struct RoomOnly {
     caps_i8_dot: bool,
     /// What it reports for `Backend::moe_experts_int8`; `None` = no tuning layer.
     moe_experts: Option<bool>,
+    /// What it reports for `Backend::moe_experts_kq_fma`; `None` = no tuning layer.
+    kq_fma: Option<bool>,
+    /// Every `MoeExpertGemm` the seam has asked it about, in order.
+    kq_fma_asked: std::sync::Mutex<Vec<infr_core::backend::MoeExpertGemm>>,
     /// Whether it reports the planned activation arena (`Backend::act_arena`).
     act_arena: bool,
     /// Whether it reports `Backend::attn_score_tile`.
@@ -175,6 +209,7 @@ struct Held {
 
 impl RoomOnly {
     /// A backend no KV-format pin applies to.
+    #[cfg(vulkan_backend)]
     fn new(room: Option<u64>) -> Self {
         Self {
             room,
@@ -184,6 +219,8 @@ impl RoomOnly {
             armed: false,
             caps_i8_dot: false,
             moe_experts: None,
+            kq_fma: None,
+            kq_fma_asked: std::sync::Mutex::new(Vec::new()),
             act_arena: false,
             score_tile: true,
             held: None,
@@ -200,6 +237,8 @@ impl RoomOnly {
             armed: false,
             caps_i8_dot: false,
             moe_experts: None,
+            kq_fma: None,
+            kq_fma_asked: std::sync::Mutex::new(Vec::new()),
             act_arena: false,
             score_tile: true,
             held: None,
@@ -222,6 +261,11 @@ impl RoomOnly {
         }
     }
 
+    /// This backend reporting its batched fp32 K-quant expert GEMM arm (`None` = no tuning layer).
+    fn with_kq_fma(self, kq_fma: Option<bool>) -> Self {
+        Self { kq_fma, ..self }
+    }
+
     /// This backend reporting `Backend::act_arena`.
     fn with_act_arena(self, act_arena: bool) -> Self {
         Self { act_arena, ..self }
@@ -236,12 +280,14 @@ impl RoomOnly {
     }
 
     /// This backend with the spill armed or not.
+    #[cfg(vulkan_backend)]
     fn armed(self, armed: bool) -> Self {
         Self { armed, ..self }
     }
 
     /// This backend reporting `reserve` as the device memory it commits after the KV cache
     /// (`DeviceMemory::post_kv_reserve`, `memory.post_kv_reserve_mib`).
+    #[cfg(vulkan_backend)]
     fn reserved(self, reserve: u64) -> Self {
         Self {
             post_kv_reserve: Some(reserve),
@@ -263,6 +309,7 @@ impl RoomOnly {
     }
 
     /// [`RoomOnly::vulkan`] reporting its weights streamed.
+    #[cfg(vulkan_backend)]
     fn streaming(room: u64) -> Self {
         Self {
             streamed: true,
@@ -319,6 +366,13 @@ impl infr_core::backend::Backend for RoomOnly {
     }
     fn moe_experts_int8(&self) -> Option<bool> {
         self.moe_experts
+    }
+    fn moe_experts_kq_fma(&self, gemm: &infr_core::backend::MoeExpertGemm) -> Option<bool> {
+        self.kq_fma_asked
+            .lock()
+            .expect("the recorder is never poisoned")
+            .push(*gemm);
+        self.kq_fma
     }
     fn act_arena(&self) -> bool {
         self.act_arena

@@ -17,6 +17,8 @@ use super::*;
 fn moe_ffn_batched_experts_hi_switch() {
     let backend = |hi: Option<bool>| {
         let mut cfg = crate::test_config();
+        // Keep batched Q4_K experts on `matmul_mmq_experts_with` so `quant_q8.experts_hi` runs.
+        cfg.kernels.vulkan.tune.pin("moe.coopmat_experts", "false");
         if let Some(on) = hi {
             cfg.kernels
                 .vulkan
@@ -193,7 +195,11 @@ fn moe_ffn_batched_experts_hi_switch() {
         ndiff, 0,
         "switch on: {ndiff} outputs differ from the default's"
     );
-    for k in ["quant_q8_gather_hi", "quant_q8_hi"] {
+    // With the q8 quantize hoisted to once per row, `quant_q8_hi` is the outlier quantizer for
+    // both stages (gate/up rows and the packed down input) and `gather_rows` is the hoisted
+    // gate/up gather; that the gate/up GEMMs read outlier codes is held above by `moe_precision`'s
+    // Q8_OUTLIER claim on `Part::ExpertsGateUp` and by the `_hi` expert GEMM build below.
+    for k in ["quant_q8_hi", "gather_rows"] {
         assert!(
             k_default.contains(&k),
             "the default: {k} not built: {k_default:?}"

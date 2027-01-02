@@ -2,12 +2,14 @@
 
 use super::Delta;
 use super::Ranges;
+use super::cohere::CohereStream;
 use super::harmony::HarmonyStream;
 use super::mistral::MarkedStream;
 
 pub(super) enum Marked {
     Mistral(MarkedStream),
     Harmony(HarmonyStream),
+    Cohere(CohereStream),
 }
 
 impl Marked {
@@ -20,6 +22,7 @@ impl Marked {
         match self {
             Self::Mistral(m) => m.push(piece, logprobs, on_delta),
             Self::Harmony(h) => h.push(piece, logprobs, on_delta),
+            Self::Cohere(c) => c.push(piece, logprobs, on_delta),
         }
     }
 
@@ -27,6 +30,7 @@ impl Marked {
         match self {
             Self::Mistral(m) => m.finish(on_delta),
             Self::Harmony(h) => h.finish(on_delta),
+            Self::Cohere(c) => c.finish(on_delta),
         }
     }
 
@@ -34,6 +38,7 @@ impl Marked {
         match self {
             Self::Mistral(m) => m.in_reasoning(),
             Self::Harmony(h) => h.in_reasoning(),
+            Self::Cohere(c) => c.in_reasoning(),
         }
     }
 
@@ -42,6 +47,7 @@ impl Marked {
         match self {
             Self::Mistral(m) => m.at,
             Self::Harmony(h) => h.at,
+            Self::Cohere(c) => c.at,
         }
     }
 
@@ -50,6 +56,7 @@ impl Marked {
         match self {
             Self::Mistral(m) => m.ends_reasoning,
             Self::Harmony(h) => h.ends_reasoning,
+            Self::Cohere(c) => c.ends_reasoning,
         }
     }
 
@@ -58,6 +65,7 @@ impl Marked {
         match self {
             Self::Mistral(m) => &m.reasoned,
             Self::Harmony(h) => &h.reasoned,
+            Self::Cohere(c) => &c.reasoned,
         }
     }
 }

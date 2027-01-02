@@ -7,6 +7,7 @@
 mod bare_json;
 mod call_end;
 mod call_limit;
+mod cohere;
 mod harmony;
 mod marked;
 mod mistral;
@@ -18,6 +19,8 @@ use bare_json::Following;
 use call_end::CallEnd;
 pub use call_limit::one_call_prefix;
 use call_limit::{CallLimit, partial_opener};
+use cohere::CohereStream;
+pub use cohere::{parse_cohere, parse_cohere_first};
 use harmony::HarmonyStream;
 pub use harmony::parse_harmony;
 use marked::Marked;
@@ -106,8 +109,8 @@ pub struct ChatStream {
     reasoned: Ranges,
     /// How the model writes its calls ([`ChatStream::new`]).
     format: crate::OutputFormat,
-    /// The reader of a reply marked with control tokens ([`crate::markers`]): a harmony reply's
-    /// from the start, a Mistral-format one's from its first marker on.
+    /// The reader of a reply marked with control tokens ([`crate::markers`]): a harmony's or a
+    /// Cohere2MoE's from the start, a Mistral-format one's from its first marker on.
     marked: Option<Marked>,
     /// The calls the reply may still make ([`ChatStream::single_call`]).
     calls: CallLimit,
@@ -265,15 +268,23 @@ impl ChatStream {
     /// on, a `<think>` anywhere in the reply may open reasoning; off, only one the reply opens
     /// with does, because the template closed the reasoning block and a later one is prose.
     /// `format` is how the model writes its calls, [`crate::OutputFormat::Tagged`] where there is
-    /// no template to say: only a Mistral-format reply is read by its control-token markers, and in
-    /// any other they are dropped, as other control tokens are.
+    /// no template to say: a harmony or Cohere2MoE reply is read by its control-token markers
+    /// from the start, a Mistral-format one from its first marker on, and in any other format
+    /// they are dropped, as other control tokens are.
     pub fn new(
         tools: Option<crate::ToolSchemas>,
         thinking: bool,
         format: crate::OutputFormat,
     ) -> Self {
-        let marked = (format == crate::OutputFormat::Harmony)
-            .then(|| Marked::Harmony(HarmonyStream::new(tools.clone())));
+        let marked = match format {
+            crate::OutputFormat::Harmony => {
+                Some(Marked::Harmony(HarmonyStream::new(tools.clone())))
+            }
+            crate::OutputFormat::Cohere2Moe => {
+                Some(Marked::Cohere(CohereStream::new(tools.clone())))
+            }
+            crate::OutputFormat::Tagged | crate::OutputFormat::Mistral { .. } => None,
+        };
         Self {
             raw: String::new(),
             sent_r: 0,
@@ -306,8 +317,10 @@ impl ChatStream {
     #[must_use]
     pub fn single_call(mut self, single: bool) -> Self {
         self.calls.single = single;
-        if let Some(Marked::Harmony(harmony)) = &mut self.marked {
-            harmony.calls.single = single;
+        match &mut self.marked {
+            Some(Marked::Harmony(harmony)) => harmony.calls.single = single,
+            Some(Marked::Cohere(cohere)) => cohere.calls.single = single,
+            Some(Marked::Mistral(_)) | None => {}
         }
         self
     }
@@ -326,8 +339,10 @@ impl ChatStream {
     /// Tells the reader that the reply it is about to [`finish`](Self::finish) was stopped
     /// before the model ended it: a call whose arguments had not begun is then none.
     pub fn cut_short(&mut self) {
-        if let Some(Marked::Harmony(harmony)) = &mut self.marked {
-            harmony.cut = true;
+        match &mut self.marked {
+            Some(Marked::Harmony(harmony)) => harmony.cut = true,
+            Some(Marked::Cohere(cohere)) => cohere.cut = true,
+            Some(Marked::Mistral(_)) | None => {}
         }
     }
 
@@ -354,7 +369,7 @@ impl ChatStream {
                     self.push_plain(piece, logprobs, on_delta);
                 }
             }
-            crate::OutputFormat::Harmony => {
+            crate::OutputFormat::Harmony | crate::OutputFormat::Cohere2Moe => {
                 if let Some(marked) = &mut self.marked {
                     marked.push(piece, logprobs, on_delta);
                 }
@@ -433,7 +448,7 @@ impl ChatStream {
     pub fn in_message(&self) -> bool {
         match &self.marked {
             Some(Marked::Harmony(harmony)) => harmony.in_message(),
-            Some(Marked::Mistral(_)) | None => true,
+            Some(Marked::Mistral(_)) | Some(Marked::Cohere(_)) | None => true,
         }
     }
 

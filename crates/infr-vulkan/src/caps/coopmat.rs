@@ -12,9 +12,10 @@ use super::*;
 ///    device that enumerates it (RADV/RDNA3+, NVIDIA, and reportedly some Battlemage drivers)
 ///    always gets it, regardless of `allow_8x8x16` — the opt-in must never move a device off the
 ///    proven kernel set.
-/// 2. [`COOPMAT_TILE_8`] (8x8x16, Intel Arc/ANV XMX) — only when `allow_8x8x16` (the
-///    `gemm.cm8` tuning parameter for f16; only `native_gemm_warp`'s `_cm8` builds exist at this
-///    shape, and Alchemist coopmat is a llama.cpp-documented regression, so it stays default-OFF).
+/// 2. [`COOPMAT_TILE_8`] (8x8x16, Intel Arc/ANV XMX) — only when `allow_8x8x16` (a tuning
+///    parameter whose `_cm8` builds take this shape, [`select_f16_coopmat_shape`]; Alchemist
+///    coopmat is a llama.cpp-documented regression, so `gemm.cm8` stays default-off while
+///    `attn_flash.cm8` is on by default on discrete Xe1 via `intel-xe1-discrete-attn-flash-cm8`).
 /// 3. `None` — no shape any kernel here is built for; the non-coopmat tiers take over.
 ///
 /// Pure function of the enumerated list + the opt-in flag (no env reads) so the selection is
@@ -36,23 +37,40 @@ pub fn select_coopmat_shape(
 }
 
 /// The f16 cooperative-matrix tile the device runs: [`select_coopmat_shape`] over the trusted f16
-/// shapes with `gemm_cm8` (the `gemm.cm8` tuning parameter) as its 8x8x16 opt-in, `None` unless
-/// the tier is `usable` (f16 and coopmat not masked off, not wave64), and [`COOPMAT_TILE_8`] only
-/// where the device `pins_16`: the `_cm8` builds run 128 threads as 8 warps of 16 lanes
-/// (XMX/DPAS is SIMD16-native) and reuse the kernel's 8-warp index math.
+/// shapes, `None` unless the tier is `usable` (f16 and coopmat not masked off, not wave64). Either
+/// parameter allows [`COOPMAT_TILE_8`], each only where the device pins the width its builds run
+/// at:
 ///
-/// The probe calls it twice: once with `gemm_cm8 = false` for the tuning facts (`matrix_units`,
-/// which only a 16x16x16 tile sets, so the opt-in cannot move it), then with the resolved
-/// parameter for the tile the device is created with.
+/// * `cm8_sg8` (`attn_flash.cm8`, the flash prefill, or `gemm.float_cm8`, the `_cm8_sg8` float
+///   GEMMs), whose builds pin 8, where the device `pins_8`: DG2's 8x8x16 XMX (`dpas.8x8`) is
+///   SIMD8-native;
+/// * `gemm_cm8` (`gemm.cm8`, the `native_gemm_warp` `_cm8` builds) where it `pins_16`:
+///   those run 128 threads as 8 warps of 16 lanes and reuse the kernel's 8-warp index math.
+///
+/// The tile being picked does not say which parameter asked for it, so a route also reads its own,
+/// which [`settle_cm8`] turns off without its pin.
+///
+/// The probe calls it twice: once with both 8x8x16 parameters false for the tuning facts
+/// (`matrix_units`, which only a 16x16x16 tile sets, so a parameter cannot move it), then with the
+/// resolved parameters for the tile the device is created with.
 pub fn select_f16_coopmat_shape(
     trusted_f16_shapes: impl IntoIterator<Item = (u32, u32, u32)>,
     gemm_cm8: bool,
+    cm8_sg8: bool,
     usable: bool,
+    pins_8: bool,
     pins_16: bool,
 ) -> Option<(u32, u32, u32)> {
-    select_coopmat_shape(trusted_f16_shapes, gemm_cm8)
-        .filter(|_| usable)
-        .filter(|&s| s != COOPMAT_TILE_8 || pins_16)
+    let allow_8x8 = (cm8_sg8 && pins_8) || (gemm_cm8 && pins_16);
+    select_coopmat_shape(trusted_f16_shapes, allow_8x8).filter(|_| usable)
+}
+
+/// Whether the bf16 tile may be [`COOPMAT_TILE_8`] under the settled tuning `tuned`:
+/// `gemm.float_cm8` alone, whose bf16 GEMM is the only kernel at that shape. `gemm.cm8` has no
+/// kernel with bf16 operands (its BF16 build casts to f16), so it must not turn the bf16
+/// cooperative-matrix feature on.
+pub fn bf16_coopmat_8x8_allowed(tuned: &crate::tuning::Tuning) -> bool {
+    tuned.gemm_float_cm8
 }
 
 /// Extension-added `VkComponentTypeKHR` raw values (ash 0.38 predates these variants, so match by
@@ -190,9 +208,11 @@ pub enum CoopmatTrust {
     /// Believe the enumeration — every shape the device listed is usable. Every device except the
     /// two cases below.
     Enumerated,
-    /// The 16x16x16 tier is refused; only [`COOPMAT_TILE_8`] may be selected, and that shape
-    /// already requires the default-off `gemm.cm8` tuning parameter whose own documentation carries
-    /// this hardware's regression warning. Intel pre-Xe2 discrete (Arc A770 and friends).
+    /// The 16x16x16 tier is refused; only [`COOPMAT_TILE_8`] may be selected. That shape sits
+    /// behind `gemm.cm8` (default-off; its own documentation carries this hardware's regression
+    /// warning), `gemm.float_cm8` (default-off) or `attn_flash.cm8` (on by default on discrete Xe1
+    /// through the built-in tuning table row `intel-xe1-discrete-attn-flash-cm8`). Intel pre-Xe2
+    /// discrete (Arc A770 and friends).
     Tile8Only(&'static str),
     /// Refuse cooperative matrix outright: this driver reports the unit on hardware that does not
     /// have it.
@@ -214,10 +234,11 @@ pub enum CoopmatTrust {
 ///   "AMD's proprietary and AMDVLK drivers report cooperative matrix on every GPU".
 /// * **Intel pre-Xe2 regresses on cooperative matrix** (upstream allows Xe2, plus an INTEGRATED Xe1
 ///   on the Windows proprietary driver). infr refuses only the 16x16x16 tier there rather than all
-///   coopmat: the 8x8x16 tile Alchemist actually enumerates is already behind a default-off opt-in
-///   that says so, and keeping it reachable is what leaves the `_cm8` A/B path alive on the
-///   hardware it was written for. The hole this closes is an Arc part that enumerates 16x16x16 and
-///   would otherwise sail into the full kernel set.
+///   coopmat: the 8x8x16 tile Alchemist actually enumerates is already behind parameters that say
+///   so (`gemm.cm8` and `gemm.float_cm8` default-off; `attn_flash.cm8` on by default on discrete
+///   Xe1), and keeping it reachable is what leaves the `_cm8` A/B path alive on the hardware it was
+///   written for. The hole this closes is an Arc part that enumerates 16x16x16 and would otherwise
+///   sail into the full kernel set.
 ///
 /// Anything else — NVIDIA, RADV, MoltenVK, a vendor with no rule — is believed. That default is the
 /// point: a deny-list must not become the thing new hardware has to be added to.
@@ -241,7 +262,7 @@ pub fn coopmat_trust(p: &DeviceProbe, arch: DeviceArch) -> CoopmatTrust {
                     "Intel pre-Xe2: cooperative matrix is a documented performance regression on \
                      this generation (llama.cpp allows it only on Xe2+, or an integrated Xe1 on \
                      the Windows proprietary driver), so only the 8x8x16 tile stays reachable and \
-                     only under gemm.cm8=true",
+                     only under gemm.cm8=true, gemm.float_cm8=true or attn_flash.cm8=true",
                 )
             }
         }

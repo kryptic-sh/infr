@@ -9,9 +9,16 @@ mod embeddings;
 #[path = "serve/embeddings_tests.rs"]
 mod embeddings_tests;
 mod generator;
+mod managed;
+#[cfg(test)]
+#[path = "serve/managed_tests.rs"]
+mod managed_tests;
 #[cfg(test)]
 #[path = "serve/messages_tests.rs"]
 mod messages_tests;
+#[cfg(test)]
+#[path = "serve/multi_tests.rs"]
+mod multi_tests;
 mod prepare;
 mod reply;
 mod stops;
@@ -22,10 +29,13 @@ mod thinking;
 #[cfg(test)]
 #[path = "serve/thinking_tests.rs"]
 mod thinking_tests;
+#[cfg(test)]
+#[path = "serve/token_ids_tests.rs"]
+mod token_ids_tests;
 
 use crate::*;
 use embeddings::{PreparedEmbeddings, prepare_embeddings_for_server, run_embeddings};
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use generator::ParallelGenerator;
 use generator::{GenBackend, SeamGenerator};
 use prepare::{Prepared, PreparedCompletion, prepare_completion_for_server, prepare_for_server};
@@ -93,6 +103,21 @@ fn model_id_of(arg: &str, resolved: &std::path::Path) -> String {
         .to_string()
 }
 
+/// Whether `prepare_server` should take the single-GPU concurrent Vulkan `ParallelSeam` path.
+/// Returns `false` for diffusion models, speculative decoding, multi-GPU `[multi]` splits, and
+/// non-Vulkan backends (all of which route through `build_chat_model` -> `SeamGenerator`).
+#[cfg(any(test, vulkan_backend))]
+pub fn use_parallel_seam(backend: Backend, is_dg: bool, is_text_diff: bool, cfg: &Config) -> bool {
+    !is_dg
+        && !is_text_diff
+        && cfg.spec.draft.is_none()
+        && !cfg.spec.ngram
+        && cfg.multi.pipeline.is_none()
+        && cfg.multi.tensor_parallel.is_none()
+        && cfg.multi.expert_parallel.is_none()
+        && matches!(backend, Backend::Vulkan(_))
+}
+
 /// A model loaded and warmed up, ready to be served on an HTTP listener: the engine and generator
 /// `infr serve` runs until the process stops, and `infr launch` runs until its harness child
 /// exits.
@@ -103,6 +128,9 @@ pub(super) struct ReadyServer {
     /// The Vulkan concurrent engine's per-slot context, which the `infr serve` banner names with
     /// the slot count; `None` for the serialised backends (one slot, `agnostic seam`).
     pub(super) concurrent_ctx: Option<usize>,
+    /// Human-readable multi-GPU split summary (e.g. `"pipeline Vulkan0,Vulkan1"`) when `[multi]`
+    /// is active; `None` for single-device runs.
+    pub(super) multi_tag: Option<String>,
 }
 
 /// Resolve, load and warm up `model` for an HTTP server: the shared half of `infr serve` and
@@ -115,8 +143,9 @@ pub(super) fn prepare_server(
     specified: &PartialConfig,
 ) -> anyhow::Result<ReadyServer> {
     crate::chat_model::validate_spec_cfg(cfg)?;
+    let multi = crate::chat_model::validate_multi_cfg(cfg)?;
     cfg.rope.yarn_opt_in().map_err(anyhow::Error::msg)?;
-    if cfg!(target_os = "macos") && matches!(selected_backend(cfg)?, Backend::Vulkan(_)) {
+    if cfg!(not(vulkan_backend)) && matches!(selected_backend(cfg)?, Backend::Vulkan(_)) {
         return Err(vulkan_unavailable());
     }
     let (gguf, tok) = resolve(model, cfg)?;
@@ -125,6 +154,9 @@ pub(super) fn prepare_server(
     // `--parallel` was EXPLICITLY set iff `Some`; the concurrent-path slot count defaults to
     // `default_slots`.
     let parallel_explicit = parallel;
+    #[cfg(not(vulkan_backend))]
+    let _ = default_slots;
+    #[cfg(vulkan_backend)]
     let parallel = parallel.unwrap_or(default_slots).max(1);
 
     // `--ctx` is the PER-SLOT context. `DeviceOpts::overrides` already validated it into
@@ -133,20 +165,20 @@ pub(super) fn prepare_server(
     // fit divided among the slots. One grammar, one meaning
     // (`infr_core::parse_size`, which is also what the `INFR_CTX` env layer parses).
     let is_dg = infr_llama::diffusion::is_diffusion_gemma(&gguf)?;
+    #[cfg(vulkan_backend)]
     let is_text_diff = infr_llama::diffusion::is_text_diffusion(&gguf)?;
-    #[cfg(not(target_os = "macos"))]
-    let is_vulkan = !is_dg
-        && !is_text_diff
-        && cfg.spec.draft.is_none()
-        && !cfg.spec.ngram
-        && matches!(selected_backend(cfg)?, Backend::Vulkan(_));
+    #[cfg(not(vulkan_backend))]
+    let is_text_diff = false;
+    crate::chat_model::validate_multi_arch(multi.as_ref(), is_dg, is_text_diff)?;
+    #[cfg(vulkan_backend)]
+    let is_vulkan = use_parallel_seam(selected_backend(cfg)?, is_dg, is_text_diff, cfg);
 
     let cfg = &apply_model_sampling_defaults(cfg, specified, &gguf);
 
     // ── the CONCURRENT path: dense/MoE/qwen35 on the Vulkan seam ────────────────────────────────
     // N KV slots off ONE weight upload, round-robin on the GPU at token granularity. This is the
-    // default `infr serve` engine on non-macOS targets.
-    #[cfg(not(target_os = "macos"))]
+    // default `infr serve` engine when Vulkan is compiled in.
+    #[cfg(vulkan_backend)]
     if is_vulkan {
         let loaded = infr_llama::SeamModel::load_with(&gguf, tok.as_deref(), cfg.clone())?;
         // `--ctx` (or INFR_CTX) is the PER-SLOT window: an explicit token count is used verbatim,
@@ -169,18 +201,20 @@ pub(super) fn prepare_server(
             model_id,
             n_slots,
             concurrent_ctx: Some(max_ctx),
+            multi_tag: None,
         });
     }
 
-    // ── the SERIALISED path: CPU / Metal / diffusion-gemma ────────────────────────────
+    // ── the SERIALISED path: multi-GPU / CPU / Metal / diffusion-gemma / spec ─────────
     // These have no multi-slot engine (one `&mut` ChatModel, one KV session), so concurrent
     // requests would only queue behind a Mutex. Warn ONLY when the user EXPLICITLY asked for
     // parallelism (`--parallel N>1`) — the default (unset) must stay silent, since every
-    // CPU/Metal/diffusion serve would otherwise print a spurious "ignored" note.
+    // CPU/Metal/diffusion/multi-GPU serve would otherwise print a spurious "ignored" note.
     if let Some(n) = parallel_explicit.filter(|&n| n > 1) {
         tracing::warn!(
-            "note: --parallel {n} ignored on the CPU/Metal/diffusion backends (no multi-slot \
-             engine); serving 1 request at a time. The Vulkan seam is the concurrent engine."
+            "note: --parallel {n} ignored on the multi-GPU/CPU/Metal/diffusion backends (no \
+             multi-slot engine); serving 1 request at a time. The single-GPU Vulkan seam is the \
+             concurrent engine."
         );
     }
 
@@ -213,12 +247,13 @@ pub(super) fn prepare_server(
             model_id,
             n_slots: 1,
             concurrent_ctx: None,
+            multi_tag: multi.as_ref().map(infr_llama::BenchMulti::summary),
         })
     }
 }
 
 pub fn cmd_serve(
-    model: &str,
+    models: &[String],
     addr: &str,
     parallel: Option<usize>,
     cfg: &Arc<Config>,
@@ -230,37 +265,43 @@ pub fn cmd_serve(
     }
     let sockaddr: std::net::SocketAddr = addr.parse().context("invalid --addr")?;
     infr_server::check_serve_config(cfg, sockaddr)?;
-    let ready = prepare_server(model, parallel, 1, cfg, specified)?;
-    let rt = tokio::runtime::Runtime::new()?;
-    // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
-    let banner = match ready.concurrent_ctx {
-        Some(max_ctx) => format!(
-            "infr serve: {} on http://{sockaddr}  (OpenAI /v1, {} slot{} x {max_ctx} ctx)",
+    if models.len() == 1 && cfg.serve.models.is_empty() {
+        let ready = prepare_server(&models[0], parallel, 1, cfg, specified)?;
+        let rt = tokio::runtime::Runtime::new()?;
+        // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
+        let banner = match (ready.concurrent_ctx, ready.multi_tag.as_deref()) {
+            (Some(max_ctx), _) => format!(
+                "infr serve: {} on http://{sockaddr}  (OpenAI /v1, {} slot{} x {max_ctx} ctx)",
+                ready.model_id,
+                ready.n_slots,
+                if ready.n_slots == 1 { "" } else { "s" },
+            ),
+            (None, Some(tag)) => format!(
+                "infr serve: {} on http://{sockaddr}  (OpenAI /v1, {tag})",
+                ready.model_id,
+            ),
+            (None, None) => format!(
+                "infr serve: {} on http://{sockaddr}  (OpenAI /v1, agnostic seam)",
+                ready.model_id,
+            ),
+        };
+        // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
+        println!("{banner}");
+        return rt.block_on(infr_server::serve(
+            ready.generator,
             ready.model_id,
+            sockaddr,
             ready.n_slots,
-            if ready.n_slots == 1 { "" } else { "s" },
-        ),
-        None => format!(
-            "infr serve: {} on http://{sockaddr}  (OpenAI /v1, agnostic seam)",
-            ready.model_id,
-        ),
-    };
-    // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
-    println!("{banner}");
-    rt.block_on(infr_server::serve(
-        ready.generator,
-        ready.model_id,
-        sockaddr,
-        ready.n_slots,
-        cfg.clone(),
-    ))
+            cfg.clone(),
+        ));
+    }
+    managed::cmd_serve_managed(models, sockaddr, parallel, cfg, specified)
 }
 
 /// Split a `MODEL[@VulkanN]` spec into (model_ref, Option<device_index>). The device suffix is the
 /// text after the LAST `@` when it is `VulkanN` (case-insensitive) or bare digits; anything else is
 /// treated as part of the model reference (so an `@` inside a path or HF ref is left alone).
 /// Returns an error for an `@`-suffix that looks device-shaped but isn't a valid index.
-#[cfg(not(target_os = "macos"))]
 fn parse_model_spec(spec: &str) -> anyhow::Result<(&str, Option<usize>)> {
     let Some(at) = spec.rfind('@') else {
         return Ok((spec, None));
@@ -279,6 +320,68 @@ fn parse_model_spec(spec: &str) -> anyhow::Result<(&str, Option<usize>)> {
     }
 }
 
+/// Record `(model_id, dev)` as a hosted replica. Multiple replicas of the same `model_id` on
+/// DIFFERENT devices are allowed and load-balanced behind one wire id; two replicas of the same
+/// `model_id` on the SAME device are rejected (use `--parallel N` instead).
+#[cfg(any(test, vulkan_backend))]
+fn register_multi_replica(
+    seen: &mut std::collections::HashSet<(String, usize)>,
+    model_id: &str,
+    dev: usize,
+) -> anyhow::Result<()> {
+    if !seen.insert((model_id.to_string(), dev)) {
+        anyhow::bail!(
+            "duplicate replica `{model_id}` on Vulkan{dev}: use `--parallel N` for multiple slots \
+             on one device, or pin each replica to a different GPU"
+        );
+    }
+    Ok(())
+}
+
+/// Format the `infr multi` startup banner and routing table, grouping replicas that share a wire
+/// `model_id` in first-seen order.
+#[cfg(any(test, vulkan_backend))]
+fn format_multi_banner(addr: std::net::SocketAddr, routing: &[(String, usize, String)]) -> String {
+    use std::fmt::Write as _;
+
+    let mut groups: Vec<(&str, Vec<(usize, &str)>)> = Vec::new();
+    for (id, dev, name) in routing {
+        if let Some((_, devs)) = groups.iter_mut().find(|(gid, _)| *gid == id.as_str()) {
+            devs.push((*dev, name.as_str()));
+        } else {
+            groups.push((id.as_str(), vec![(*dev, name.as_str())]));
+        }
+    }
+
+    let n_models = groups.len();
+    let n_replicas = routing.len();
+    let mut out = String::new();
+    if n_replicas > n_models {
+        let _ = writeln!(
+            out,
+            "\ninfr multi: {n_models} model(s), {n_replicas} replicas on http://{addr}  (OpenAI /v1)"
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "\ninfr multi: {n_models} model(s) on http://{addr}  (OpenAI /v1)"
+        );
+    }
+    let _ = writeln!(out, "  routing (model -> device):");
+    for (id, devs) in &groups {
+        if devs.len() == 1 {
+            let (dev, name) = devs[0];
+            let _ = writeln!(out, "    {id}  ->  Vulkan{dev} ({name})");
+        } else {
+            let _ = writeln!(out, "    {id} ({} replicas, least-loaded):", devs.len());
+            for (dev, name) in devs {
+                let _ = writeln!(out, "      ->  Vulkan{dev} ({name})");
+            }
+        }
+    }
+    out
+}
+
 /// Start the process chat templates render in, so that a system which refuses it shows in the log
 /// now and not first in the answer to a request. The server starts all the same: each render tries
 /// again.
@@ -288,12 +391,13 @@ fn start_template_worker() {
     }
 }
 
-/// `infr multi` — host several models at once, each pinned to a physical GPU, on ONE OpenAI server
-/// routed by model name. Data-parallel multi-device serving: each model is a self-contained
-/// concurrent-slot [`infr_llama::parallel::ParallelSeam`] on its OWN backend/device (`new_on`), so
-/// nothing crosses devices; the server dispatches a request to the generator for the model it
-/// names. Graceful shutdown drains EVERY device (the server aborts all in-flight requests, then
-/// each generator — and its backend — drops as `serve_multi` returns).
+/// `infr multi` — host several models (or multiple load-balanced replicas of the same model) at
+/// once, each pinned to a physical GPU, on ONE OpenAI server routed by model name. Data-parallel
+/// multi-device serving: each replica is a self-contained concurrent-slot
+/// [`infr_llama::parallel::ParallelSeam`] on its OWN backend/device (`new_on`), so nothing crosses
+/// devices; the server dispatches a request to the least-loaded replica for the model it names.
+/// Graceful shutdown drains EVERY device (the server aborts all in-flight requests, then each
+/// generator — and its backend — drops as `serve_multi` returns).
 pub fn cmd_multi(
     specs: &[String],
     addr: &str,
@@ -303,12 +407,12 @@ pub fn cmd_multi(
 ) -> anyhow::Result<()> {
     let sockaddr: std::net::SocketAddr = addr.parse().context("invalid --addr")?;
     infr_server::check_serve_config(cfg, sockaddr)?;
-    #[cfg(target_os = "macos")]
+    #[cfg(not(vulkan_backend))]
     {
         let _ = (specs, parallel, specified);
         Err(vulkan_unavailable())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     {
         let parallel = parallel.max(1);
 
@@ -345,7 +449,8 @@ pub fn cmd_multi(
             usize,
         )> = Vec::with_capacity(specs.len());
         let mut routing: Vec<(String, usize, String)> = Vec::with_capacity(specs.len());
-        let mut used_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut seen_replicas: std::collections::HashSet<(String, usize)> =
+            std::collections::HashSet::new();
 
         for (i, spec) in specs.iter().enumerate() {
             let (model_ref, dev_opt) = parse_model_spec(spec)?;
@@ -379,19 +484,10 @@ pub fn cmd_multi(
             // `cfg` (user-specified overrides in `specified` still win for every model).
             let model_cfg = apply_model_sampling_defaults(cfg, specified, &gguf);
 
-            // A stable, unique wire id, disambiguated by device when two specs collide (e.g. the same
-            // model hosted twice on two GPUs — the demo).
-            let stem = model_id_of(model_ref, &gguf);
-            let mut model_id = stem.clone();
-            if !used_ids.insert(model_id.clone()) {
-                model_id = format!("{stem}@Vulkan{dev}");
-                // Extremely unlikely second collision (same model, same device, twice): number it.
-                let mut n = 2;
-                while !used_ids.insert(model_id.clone()) {
-                    model_id = format!("{stem}@Vulkan{dev}#{n}");
-                    n += 1;
-                }
-            }
+            // Replicas of the same model on different GPUs share one wire `model_id` and are
+            // load-balanced by `infr-server`; duplicates on the same GPU are rejected up front.
+            let model_id = model_id_of(model_ref, &gguf);
+            register_multi_replica(&mut seen_replicas, &model_id, dev)?;
 
             tracing::info!(
                 "[multi] loading {model_id} on Vulkan{dev} ({})",
@@ -412,18 +508,7 @@ pub fn cmd_multi(
 
         // Print the model → device routing so the demo shows exactly which model landed on which GPU.
         // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
-        println!(
-            "\ninfr multi: {} model(s) on http://{sockaddr}  (OpenAI /v1)",
-            entries.len()
-        );
-        // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
-        println!("  routing (model -> device):");
-        for (id, dev, name) in &routing {
-            // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
-            println!("    {id}  ->  Vulkan{dev} ({name})");
-        }
-        // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
-        println!();
+        println!("{}", format_multi_banner(sockaddr, &routing));
 
         let rt = tokio::runtime::Runtime::new()?;
         rt.block_on(infr_server::serve_multi(entries, sockaddr, cfg.clone()))

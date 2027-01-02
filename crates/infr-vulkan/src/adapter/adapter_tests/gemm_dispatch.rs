@@ -41,7 +41,11 @@ fn q4k_linear_graph(m: usize, in_f: usize, out_f: usize) -> (Graph, TensorId, Te
 }
 
 /// The input, the Q4_K weight bytes and the host reference of a `q4k_linear_graph` shape.
-fn q4k_linear_case(m: usize, in_f: usize, out_f: usize) -> (Vec<f32>, Vec<u8>, Vec<f32>) {
+pub(super) fn q4k_linear_case(
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+) -> (Vec<f32>, Vec<u8>, Vec<f32>) {
     let x: Vec<f32> = (0..m * in_f)
         .map(|i| ((i % 89) as f32 - 44.0) * 0.013)
         .collect();
@@ -54,7 +58,7 @@ fn q4k_linear_case(m: usize, in_f: usize, out_f: usize) -> (Vec<f32>, Vec<u8>, V
 }
 
 /// The largest absolute difference of `got` from `want`, as a fraction of `want`'s RMS.
-fn worst_of_rms(got: &[f32], want: &[f32]) -> f64 {
+pub(super) fn worst_of_rms(got: &[f32], want: &[f32]) -> f64 {
     assert_eq!(got.len(), want.len());
     let rms = (want.iter().map(|v| (*v as f64).powi(2)).sum::<f64>() / want.len() as f64).sqrt();
     let worst = got.iter().zip(want).fold(0f64, |a, (g, w)| {
@@ -294,6 +298,193 @@ fn quant_coopmat_switch_flips_the_quant_gemm() {
     let f_on = coopmat_switch_kernels(true, true, false, DType::F16).expect("same device");
     let f_off = coopmat_switch_kernels(true, false, false, DType::F16).expect("same device");
     assert_eq!(f_on, f_off, "a float Linear must not follow the switch");
+}
+
+/// A backend with f16 coopmat, `gemm_warp.q5_0_ag` pinned to `on`, the int8 coopmat K-quant
+/// route pinned off (it would otherwise take the shape first on a device whose row enables it),
+/// the split-K window pinned (both `split_k.fixed_grid` 128 and `split_k.scale_by_cu` off, so
+/// the 88-workgroup shape splits whatever the device's rows say) and
+/// `split_k.min_k_per_split` pinned to `min_k_per_split`; `None` without such a GPU.
+fn q5_0_ag_backend(on: bool, min_k_per_split: &str) -> Option<VulkanBackend> {
+    let mut cfg = crate::test_config();
+    let tune = &mut cfg.kernels.vulkan.tune;
+    tune.pin("gemm_warp.q5_0_ag", if on { "true" } else { "false" });
+    tune.pin("gemm_i8cm_kq.enabled", "false");
+    tune.pin("split_k.fixed_grid", "128");
+    tune.pin("split_k.scale_by_cu", "false");
+    tune.pin("split_k.min_k", "1024");
+    tune.pin("split_k.max_splits", "8");
+    tune.pin("split_k.min_k_per_split", min_k_per_split);
+    let be_ = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))?;
+    if !be_.caps().f16_coopmat() {
+        infr_testkit::note_skip(&"this device has no f16 cooperative matrix");
+        return None;
+    }
+    Some(be_)
+}
+
+/// Pseudo-random Q5_0 weight bytes for an `[out_f, in_f]` weight (5-bit values in `0..0x40`, so
+/// the block scales stay finite): enough for a test that reads which kernels a Linear builds.
+fn q5_0_weight_bytes(in_f: usize, out_f: usize) -> Vec<u8> {
+    let (elems, bytes) = infr_gguf::block_layout(DType::Q5_0);
+    (0..out_f * in_f / elems * bytes)
+        .map(|i| ((i.wrapping_mul(2654435761) >> 7) % 0x40) as u8)
+        .collect()
+}
+
+/// Deterministic `[m, in_f]` f32 activations for the Q5_0 route graphs.
+fn q5_0_activations(m: usize, in_f: usize) -> Vec<f32> {
+    (0..m * in_f)
+        .map(|i| ((i % 89) as f32 - 44.0) * 0.013)
+        .collect()
+}
+
+/// The kernels a `[m, in_f] -> [m, out_f]` Q5_0 `Op::Linear` with no fused epilogue builds on
+/// `be_`.
+fn q5_0_linear_kernels(
+    be_: &VulkanBackend,
+    m: usize,
+    in_f: usize,
+    out_f: usize,
+) -> Vec<&'static str> {
+    let wb = q5_0_weight_bytes(in_f, out_f);
+    let x = q5_0_activations(m, in_f);
+    let mut g = Graph::new();
+    let xi = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let wi = g.weight(TensorDesc::new(vec![out_f, in_f], DType::Q5_0));
+    let yi = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x: xi,
+        weight: wi,
+        dst: yi,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    infr_testkit::run_graph(
+        be_,
+        &g,
+        &[(xi, infr_testkit::f32_bytes(&x)), (wi, wb)],
+        yi,
+        m * out_f,
+    );
+    be_.built_kernel_names()
+}
+
+/// The kernels a `[256, 2112] -> [256, 2816]` Q5_0 `Linear` followed by its `Add` builds (the
+/// DiffusionGemma dense FFN-down shape: its narrow grid 88 < 128).
+fn q5_0_fused_add_kernels(be_: &VulkanBackend) -> Vec<&'static str> {
+    let (m, in_f, out_f) = (256usize, 2112usize, 2816usize);
+    let wb = q5_0_weight_bytes(in_f, out_f);
+    let x = q5_0_activations(m, in_f);
+    let b: Vec<f32> = vec![0.0; m * out_f];
+    let mut g = Graph::new();
+    let xi = g.input(TensorDesc::new(vec![m, in_f], DType::F32));
+    let bi = g.input(TensorDesc::new(vec![m, out_f], DType::F32));
+    let wi = g.weight(TensorDesc::new(vec![out_f, in_f], DType::Q5_0));
+    let hi = g.internal(TensorDesc::new(vec![m, out_f], DType::F32));
+    let ri = g.output(TensorDesc::new(vec![m, out_f], DType::F32));
+    g.push(Op::Linear {
+        x: xi,
+        weight: wi,
+        dst: hi,
+        m: m as u32,
+        in_f: in_f as u32,
+        out_f: out_f as u32,
+        w_off: 0,
+    });
+    g.push(Op::Add {
+        a: hi,
+        b: bi,
+        dst: ri,
+        n: (m * out_f) as u32,
+    });
+    infr_testkit::run_graph(
+        be_,
+        &g,
+        &[
+            (xi, infr_testkit::f32_bytes(&x)),
+            (bi, infr_testkit::f32_bytes(&b)),
+            (wi, wb),
+        ],
+        ri,
+        m * out_f,
+    );
+    be_.built_kernel_names()
+}
+
+/// `gemm_warp.q5_0_ag` gates the fused Q5_0 `Linear+Add`'s split-K fallback: with it off the
+/// fused path keeps the staged residual warp tile (`native_gemm_warp_q5_0_n128_res`) and runs no
+/// split-K; with it on the fused path declines (the residual epilogue has no split-K arm), so the
+/// GEMM runs the split-K A_GLOBAL tile (`native_gemm_warp_q5_0_sk_ag`) plus a separate add.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU with f16 cooperative matrix"]
+fn q5_0_ag_switch_gates_the_fused_split_k_fallback() {
+    let Some(off) = q5_0_ag_backend(false, "0") else {
+        return;
+    };
+    let on = q5_0_ag_backend(true, "0").expect("same device");
+    let off_kernels = q5_0_fused_add_kernels(&off);
+    let on_kernels = q5_0_fused_add_kernels(&on);
+    assert!(
+        off_kernels.contains(&"native_gemm_warp_q5_0_n128_res"),
+        "{off_kernels:?}"
+    );
+    assert!(
+        !off_kernels.contains(&"native_gemm_warp_q5_0_sk_ag"),
+        "{off_kernels:?}"
+    );
+    assert!(
+        !off_kernels.iter().any(|k| k.starts_with("splitk_reduce")),
+        "{off_kernels:?}"
+    );
+    assert!(
+        on_kernels.contains(&"native_gemm_warp_q5_0_sk_ag"),
+        "{on_kernels:?}"
+    );
+    assert!(
+        on_kernels.iter().any(|k| k.starts_with("splitk_reduce")),
+        "{on_kernels:?}"
+    );
+    assert!(
+        !on_kernels.contains(&"native_gemm_warp_q5_0_n128_res"),
+        "{on_kernels:?}"
+    );
+}
+
+/// `split_k.min_k_per_split` reaches the dispatch: at the row value (`1152`, the
+/// `radv-rdna3-split-k-depth` row) the shallow 88-workgroup Q5_0 dense FFN-down shape
+/// (`m = 256`, `in_f = 2112`, `out_f = 2816`, where 2 splits would leave 1056 of k each) takes
+/// the direct A_GLOBAL tile with no split-K reduce, while the deep-k 88-workgroup shape
+/// (`in_f = 4096`, 2048 a split) keeps its 2-way split (`_sk_ag` plus `splitk_reduce`).
+#[test]
+#[ignore = "requires a Vulkan-capable GPU with f16 cooperative matrix"]
+fn split_k_depth_gate_routes_the_shallow_88_workgroup_q5_0_direct() {
+    let Some(shallow_be) = q5_0_ag_backend(true, "1152") else {
+        return;
+    };
+    let shallow = q5_0_linear_kernels(&shallow_be, 256, 2112, 2816);
+    assert!(
+        shallow.contains(&"native_gemm_warp_q5_0_n128_ag"),
+        "{shallow:?}"
+    );
+    assert!(
+        !shallow.contains(&"native_gemm_warp_q5_0_sk_ag"),
+        "{shallow:?}"
+    );
+    assert!(
+        !shallow.iter().any(|k| k.starts_with("splitk_reduce")),
+        "{shallow:?}"
+    );
+    let deep_be = q5_0_ag_backend(true, "1152").expect("same device");
+    let deep = q5_0_linear_kernels(&deep_be, 256, 4096, 2816);
+    assert!(deep.contains(&"native_gemm_warp_q5_0_sk_ag"), "{deep:?}");
+    assert!(
+        deep.iter().any(|k| k.starts_with("splitk_reduce")),
+        "{deep:?}"
+    );
+    assert!(!deep.contains(&"native_gemm_warp_q5_0_n128_ag"), "{deep:?}");
 }
 
 /// `gemm.coopmat_fresh_acc` reaches the dispatch: by default F16, BF16, Q4_K and Q6_K prefill
@@ -1025,4 +1216,118 @@ fn coopmat_warp_store_f16_memo_dedups_dispatches_and_matches_bits() {
         bits(&want_v_scaled),
         "post-write Linear must read the updated x (2x) bit-identically"
     );
+}
+
+/// The fused self-conditioning softmax GEMM (`Op::SoftmaxLinear`) lowered through the adapter:
+/// the graph the runner builds runs the `-DSC_SOFT` wide float FMA tile the shape's plan names,
+/// with the `splitk_reduce` its k-slice plan asks for, writes the rows its descriptor declares
+/// through `with_padded_dst` (the `rows = 70` destination is not a whole 64-row pad), and matches
+/// an f64 reference of `exp(x·t − max) / z` projected onto the f16 weight — pinning the
+/// lowering's argument order, statistics and temperature bindings, padded-dst copy and split-K
+/// scratch sizing. Skipped on a device or shape whose plan is not the wide float FMA tile.
+#[test]
+#[ignore = "requires a Vulkan GPU whose float tile route is the wide FMA tile"]
+fn the_fused_softmax_gemm_lowers_and_matches_cpu() {
+    use half::f16;
+    // `rows = 70`: one 64-row tile plus 6 rows (`mpad = 128`), so `with_padded_dst` copies out of
+    // the padded scratch; `ne = 128` divides BN=64 and 128; `vocab = 64` is two BK=32 tiles.
+    let (rows, vocab, ne) = (70usize, 64usize, 128usize);
+    let Some(be_) = infr_testkit::gpu_or_skip_noted(crate::VulkanBackend::new()) else {
+        return;
+    };
+    let Some((bn, splits)) = crate::adapter::sc_softmax_linear_plan(&be_, rows, vocab, ne) else {
+        infr_testkit::note_skip(&"no fused softmax build for this device or shape");
+        return;
+    };
+    println!("fused softmax GEMM plan: bn={bn} splits={splits}");
+    let temp_inv = 1.25f32;
+    let w_f16: Vec<u16> = (0..ne * vocab)
+        .map(|i| {
+            let raw = ((i as u32).wrapping_mul(2654435761) >> 16) as i16 as f32 / 65536.0;
+            f16::from_f32(raw).to_bits()
+        })
+        .collect();
+    let w_f32: Vec<f32> = w_f16.iter().map(|&b| f16::from_bits(b).to_f32()).collect();
+    let w_bytes: Vec<u8> = w_f16.iter().flat_map(|b| b.to_le_bytes()).collect();
+    let x: Vec<f32> = (0..rows * vocab)
+        .map(|i| ((i as f32) * 0.17).sin() * 3.0 - 0.03)
+        .collect();
+    let mut max = vec![0f32; rows];
+    let mut z = vec![0f32; rows];
+    for r in 0..rows {
+        let row = &x[r * vocab..(r + 1) * vocab];
+        let mx = row
+            .iter()
+            .fold(f32::NEG_INFINITY, |a, &v| a.max(v * temp_inv));
+        let sum: f32 = row
+            .iter()
+            .map(|&v| infr_core::math::exp(v * temp_inv - mx))
+            .sum();
+        max[r] = mx;
+        z[r] = sum;
+    }
+    let mut g = Graph::new();
+    let xi = g.input(TensorDesc::new(vec![rows, vocab], DType::F32));
+    let wi = g.weight(TensorDesc::new(vec![ne, vocab], DType::F16));
+    let mi = g.input(TensorDesc::new(vec![rows], DType::F32));
+    let zi = g.input(TensorDesc::new(vec![rows], DType::F32));
+    let si = g.input(TensorDesc::new(vec![1], DType::F32));
+    let di = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+    g.push(Op::SoftmaxLinear {
+        x: xi,
+        weight: wi,
+        max: mi,
+        z: zi,
+        dst: di,
+        scale: 1.0,
+        scale_buf: Some(si),
+        rows: rows as u32,
+        vocab: vocab as u32,
+        ne: ne as u32,
+    });
+    let got = infr_testkit::run_graph(
+        &be_,
+        &g,
+        &[
+            (xi, infr_testkit::f32_bytes(&x)),
+            (wi, w_bytes),
+            (mi, infr_testkit::f32_bytes(&max)),
+            (zi, infr_testkit::f32_bytes(&z)),
+            (si, infr_testkit::f32_bytes(&[temp_inv])),
+        ],
+        di,
+        rows * ne,
+    );
+    let names = be_.built_kernel_names();
+    let want = if bn == 64 {
+        "native_gemm_fma_wide_f16_t64_sc"
+    } else {
+        "native_gemm_fma_wide_f16_t128_sc"
+    };
+    assert!(names.contains(&want), "bn={bn} splits={splits}: {names:?}");
+    assert_eq!(
+        names.iter().any(|k| k.starts_with("splitk_reduce")),
+        splits > 1,
+        "bn={bn} splits={splits}: {names:?}"
+    );
+    for r in 0..rows {
+        let p: Vec<f64> = (0..vocab)
+            .map(|v| {
+                (f64::from(x[r * vocab + v]) * f64::from(temp_inv) - f64::from(max[r])).exp()
+                    / f64::from(z[r])
+            })
+            .collect();
+        for o in 0..ne {
+            let cpu: f64 = w_f32[o * vocab..(o + 1) * vocab]
+                .iter()
+                .zip(&p)
+                .map(|(&w, &q)| f64::from(w) * q)
+                .sum();
+            let g = got[r * ne + o];
+            assert!(
+                g.is_finite() && (f64::from(g) - cpu).abs() < 1e-4 + 1e-4 * cpu.abs(),
+                "row {r} out {o}: gpu {g} cpu {cpu}"
+            );
+        }
+    }
 }

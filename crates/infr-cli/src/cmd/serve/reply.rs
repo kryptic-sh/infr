@@ -26,17 +26,22 @@ pub(super) fn request_sampling(
     }
 }
 
-/// [`GenBackend::generate`], where a reply the server's stop cut before its first token is
-/// [`infr_core::Error::Aborted`], which the server answers `503`.
+/// [`GenBackend::generate_ids`] (when `tokens` is `Some`) or [`GenBackend::generate`], where a
+/// reply the server's stop cut before its first token is [`infr_core::Error::Aborted`], which the
+/// server answers `503`.
 fn generate_reply(
     be: &dyn GenBackend,
     prompt: &str,
+    tokens: Option<&[u32]>,
     max_new: usize,
     constraint: Option<&mut infr_llama::grammar::Constraint>,
     req: &infr_llama::sampling::RequestCtx,
     on_piece: &mut dyn FnMut(&str),
 ) -> anyhow::Result<infr_llama::GenStats> {
-    let stats = be.generate(prompt, max_new, constraint, req, on_piece)?;
+    let stats = match tokens {
+        Some(ids) => be.generate_ids(ids, max_new, constraint, req, on_piece)?,
+        None => be.generate(prompt, max_new, constraint, req, on_piece)?,
+    };
     check_aborted(stats, max_new, req)
 }
 
@@ -72,7 +77,7 @@ pub(super) fn run_completion(
         cancel,
         on_text,
         on_logprob,
-        |max_new, req, on_piece| generate_reply(be, &prompt, max_new, None, req, on_piece),
+        |max_new, req, on_piece| generate_reply(be, &prompt, None, max_new, None, req, on_piece),
     )
 }
 
@@ -96,7 +101,7 @@ pub(super) fn run_completion_tokens(
         on_text,
         on_logprob,
         |max_new, req, on_piece| {
-            let stats = be.generate_ids(prompt_tokens, max_new, req, on_piece)?;
+            let stats = be.generate_ids(prompt_tokens, max_new, None, req, on_piece)?;
             check_aborted(stats, max_new, req)
         },
     )
@@ -233,27 +238,37 @@ impl TokenEnds {
 
 /// `piece` as the reply's reader and stop sequences see it: a model whose format reads no marker
 /// has none in its reply.
-fn reply_piece(format: infr_chat::OutputFormat, piece: &str) -> std::borrow::Cow<'_, str> {
+pub(super) fn reply_piece(
+    format: infr_chat::OutputFormat,
+    piece: &str,
+) -> std::borrow::Cow<'_, str> {
     match format {
-        infr_chat::OutputFormat::Mistral { .. } | infr_chat::OutputFormat::Harmony => piece.into(),
+        infr_chat::OutputFormat::Mistral { .. }
+        | infr_chat::OutputFormat::Harmony
+        | infr_chat::OutputFormat::Cohere2Moe => piece.into(),
         infr_chat::OutputFormat::Tagged => infr_chat::strip_markers(piece),
     }
 }
 
-/// The `(name, arguments JSON)` of the call a reply forced under `format` holds, `body` being what
-/// followed [`infr_chat::OutputFormat::call_primer`]; `None` when it holds no complete call.
-fn forced_call(
+/// The `(name, arguments JSON)` of every call the reply forced under `format` holds, `body` being
+/// what followed [`infr_chat::OutputFormat::call_primer`]; empty when it holds no complete call.
+/// An action block of Cohere2MoE writes one call or, with `parallel_tool_calls`, several.
+pub(super) fn forced_calls(
     format: infr_chat::OutputFormat,
     body: &str,
     declared: &infr_chat::ToolSchemas,
-) -> Option<(String, String)> {
+) -> Vec<(String, String)> {
     match format {
-        infr_chat::OutputFormat::Tagged => forced_tool_call(body),
-        infr_chat::OutputFormat::Mistral { .. } | infr_chat::OutputFormat::Harmony => {
+        infr_chat::OutputFormat::Tagged => forced_tool_call(body).into_iter().collect(),
+        infr_chat::OutputFormat::Mistral { .. }
+        | infr_chat::OutputFormat::Harmony
+        | infr_chat::OutputFormat::Cohere2Moe => {
             let reply = format!("{}{body}", format.call_opener());
             let (_, calls) = format.parse_calls(&reply, declared);
-            let call = calls.into_iter().next()?;
-            Some((call.name, serde_json::to_string(&call.arguments).ok()?))
+            calls
+                .into_iter()
+                .filter_map(|call| Some((call.name, serde_json::to_string(&call.arguments).ok()?)))
+                .collect()
         }
     }
 }
@@ -363,6 +378,7 @@ pub(super) fn run_prepared(
     be.weights().check()?;
     let Prepared {
         prompt,
+        tokens: prompt_tokens,
         plan,
         call_format,
         declared,
@@ -398,7 +414,7 @@ pub(super) fn run_prepared(
     };
     match plan {
         // Forced tool_choice ("required"/named): the grammar-constrained call body (the same
-        // llguidance machinery as `Plan::Json` — grammar::constrained_step runs inside the
+        // mskr grammar machinery as `Plan::Json` — grammar::constrained_step runs inside the
         // seam decode), parsed from the primed `<tool_call>` opener on. A forced choice is a
         // contract: the reply carries the requested call or no call at all, never ordinary text
         // in its place. A call cut off before it was complete (`max_tokens`, a full context, or
@@ -410,6 +426,7 @@ pub(super) fn run_prepared(
             let gstats = generate_reply(
                 be,
                 &prompt,
+                prompt_tokens.as_deref(),
                 max_new,
                 Some(&mut constraint),
                 &req,
@@ -436,7 +453,8 @@ pub(super) fn run_prepared(
                     gstats.n_gen
                 ));
             }
-            let Some((name, arguments)) = forced_call(call_format, &body, &declared) else {
+            let calls = forced_calls(call_format, &body, &declared);
+            if calls.is_empty() {
                 // Cut short by the budget, a full context, the server's stop, a deadline or a
                 // hang-up: no call came out, and no partial text goes out in its place. Anything
                 // else is the grammar letting EOS through mid-call, which is the server's bug.
@@ -451,8 +469,10 @@ pub(super) fn run_prepared(
                     }
                 };
                 return Ok(chat_outcome(finish, &gstats, &req));
-            };
-            on_delta(infr_chat::Delta::ToolCall { name, arguments });
+            }
+            for (name, arguments) in calls {
+                on_delta(infr_chat::Delta::ToolCall { name, arguments });
+            }
             Ok(chat_outcome(infr_server::Finish::ToolCalls, &gstats, &req))
         }
         // Forced Responses API `custom` tool: raw `input` string generated directly (grammar-
@@ -465,6 +485,7 @@ pub(super) fn run_prepared(
             let gstats = generate_reply(
                 be,
                 &prompt,
+                prompt_tokens.as_deref(),
                 max_new,
                 constraint.as_mut(),
                 &req,
@@ -500,12 +521,14 @@ pub(super) fn run_prepared(
                 body
             } else {
                 let (_, calls) = call_format.parse_calls(&body, &declared);
-                if let Some(call) = calls.into_iter().find(|c| c.name == name) {
-                    extract_custom_input_value(&call.arguments)
-                } else {
-                    body
-                }
+                calls
+                    .into_iter()
+                    .find(|c| c.name == name)
+                    .map_or(body, |call| extract_custom_input_value(&call.arguments))
             };
+            // The reader needs the markers; the input is the tool's own text, and no marker
+            // character is part of anything sent.
+            let input = infr_chat::strip_markers(&input).into_owned();
             on_delta(infr_chat::Delta::CustomToolCall { name, input });
             Ok(chat_outcome(infr_server::Finish::ToolCalls, &gstats, &req))
         }
@@ -532,6 +555,7 @@ pub(super) fn run_prepared(
             let stats = generate_reply(
                 be,
                 &prompt,
+                prompt_tokens.as_deref(),
                 max_new,
                 Some(&mut constraint),
                 &req,
@@ -607,17 +631,25 @@ pub(super) fn run_prepared(
                         }
                         stream.call_complete()
                     };
-                let stats = generate_reply(be, &prompt, max_new, None, &req, &mut |piece: &str| {
-                    let piece = reply_piece(call_format, piece);
-                    tokens.note(req.take_reply_tokens(), piece.len());
-                    let called = send(stops.push(&piece, piece_logprobs(be, &req)), &mut *od);
-                    // A stop sequence hit, or the end of the only call the reply may make,
-                    // aborts THIS sequence's decode at its next poll, freeing the GPU slot
-                    // promptly (the server's `cancel` already reaches it through `req`).
-                    if called || stops.hit() {
-                        req.abort();
-                    }
-                })
+                let stats = generate_reply(
+                    be,
+                    &prompt,
+                    prompt_tokens.as_deref(),
+                    max_new,
+                    None,
+                    &req,
+                    &mut |piece: &str| {
+                        let piece = reply_piece(call_format, piece);
+                        tokens.note(req.take_reply_tokens(), piece.len());
+                        let called = send(stops.push(&piece, piece_logprobs(be, &req)), &mut *od);
+                        // A stop sequence hit, or the end of the only call the reply may make,
+                        // aborts THIS sequence's decode at its next poll, freeing the GPU slot
+                        // promptly (the server's `cancel` already reaches it through `req`).
+                        if called || stops.hit() {
+                            req.abort();
+                        }
+                    },
+                )
                 .map_err(|e| refusal(&e, None).unwrap_or(e))?;
                 // No stop fired: whatever the matcher was holding back was never a stop prefix.
                 send(stops.flush(), &mut *od);

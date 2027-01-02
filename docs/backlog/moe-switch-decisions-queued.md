@@ -13,17 +13,16 @@ are built (both parameters on by default, `docs/internals/int8-activations.md`,
   models' `measure_gpu_tolerance` on both its GPUs; NVIDIA and Intel have no box
   here. The decode and prefill cost was not re-timed with the flip: the figures
   are the earlier A/B's (`docs/internals/int8-activations.md`, "Speed"), and the
-  pp512 figures predate the PR #111 staging rewrite (item 9 of
-  [`pr-audit-findings`](pr-audit-findings.md)); a quiet-window A/B of the
+  pp512 figures predate the PR #111 staging rewrite
+  ([`pr-audit-findings`](pr-audit-findings.md)); a quiet-window A/B of the
   shipped build against both parameters off is owed.
 - **Win back the integrated GPU's decode speed with `mmv_mw.moe_float` on** (a
   faster float GEMV for its decode), without going back to int8.
 - **MoE families that now get both defaults and were never measured with them:**
   DiffusionGemma (its denoise canvas runs the batched MoE arm on every step, and
   its denoise loop amplifies numeric noise into different tokens), gemma4moe
-  (gemma-4-26B-A4B), Qwen3.6-MoE (`qwen35moe`) and llama4. None has a GGUF in
-  the local HF cache. Needed: a Q4_K_M (Q4_K/Q6_K experts, so the outlier build
-  is reached) of each, from a source `AGENTS.md` lists, then
+  (gemma-4-26B-A4B), Qwen3.6-MoE (`qwen35moe`) and llama4. Needed: a Q4_K_M
+  (Q4_K/Q6_K experts, so the outlier build is reached) of each, then
   `measure_gpu_tolerance` with `INFR_TOL_ONLY=gpu,gpu-ub32,gpu-moe-switches-off`
   on both GPUs, forced and unforced; for DiffusionGemma also its own
   bit-identity and denoise checks with both parameters off against on.

@@ -2,8 +2,9 @@
 //! backend under test ([`Device`]), apart from what scores it, so that the two need not run
 //! together.
 
-use super::{GpuConfig, forced_along_with_denoise};
+use super::{GpuConfig, forced_along_with_denoise_and_residency};
 use crate::SeamModel;
+use crate::residency::Residency;
 use crate::seam::{DenoiseStep, ForcedLogits, ForcedOn, GreedyTail, PrefillHead};
 use anyhow::Result;
 
@@ -73,6 +74,7 @@ pub trait Device {
 pub struct Live<'a> {
     pub model: &'a SeamModel,
     pub on: ForcedOn,
+    pub residency: Option<&'a Residency>,
 }
 
 impl Device for Live<'_> {
@@ -82,7 +84,7 @@ impl Device for Live<'_> {
     }
 
     fn forced(&self, call: &ForcedCall) -> Result<ForcedLogits> {
-        forced_along_with_denoise(
+        forced_along_with_denoise_and_residency(
             self.model,
             self.on,
             call.config.edit,
@@ -90,23 +92,25 @@ impl Device for Live<'_> {
             call.along,
             call.along.routing.as_ref(),
             call.denoise,
+            self.residency,
         )
     }
 
     fn driver(&self, call: &DriverCall) -> Result<ForcedLogits> {
-        self.model.forced_logits(
+        self.model.forced_logits_with_residency(
             self.on,
             call.config.edit,
             call.prompt,
             call.steps,
             PrefillHead::Off,
             None,
+            self.residency,
             |_, row| super::argmax(row),
         )
     }
 
     fn tail(&self, call: &TailCall) -> Result<GreedyTail> {
-        self.model.greedy_tail_vulkan(
+        self.model.greedy_tail_vulkan_with_residency(
             |c| {
                 (call.config.edit)(c);
                 if let Some(n) = call.chain {
@@ -116,6 +120,7 @@ impl Device for Live<'_> {
             },
             call.prompt,
             call.steps,
+            self.residency,
         )
     }
 }

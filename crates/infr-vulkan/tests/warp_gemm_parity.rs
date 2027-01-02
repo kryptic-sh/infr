@@ -5,7 +5,7 @@
 //! as the ISA-dump vehicle: RADV_DEBUG=shaders MESA_SHADER_CACHE_DISABLE=true <bin> --ignored
 //! 2> isa.txt (move ~/.cache/infr/vk-pipeline-cache-*.bin aside first).
 use infr_core::DType;
-use infr_core::backend::{Backend, BufferUsage};
+use infr_core::backend::{Backend, Buffer, BufferUsage};
 use infr_vulkan::VulkanBackend;
 
 /// Relative L2 bound for a warp GEMM against the f64 host GEMM over the same dequantized weight.
@@ -135,4 +135,120 @@ fn warp_ag_isa_probe() {
         );
     }
     println!("ok: q4k n128_ag + sk_ag streamed offset-invariant (0 vs nonzero)");
+}
+
+/// Q5_0's A_GLOBAL narrow tile (`native_gemm_warp_q5_0_n128_ag`) matches the staged narrow tile
+/// (`native_gemm_warp_q5_0_n128`) bitwise for the same f32 activations rounded to f16, and its
+/// split-K twin (`native_gemm_warp_q5_0_sk_ag`) lands within the host tolerance. DiffusionGemma's
+/// dense FFN down weights are partly Q5_0; the staged tile took 202 us at m=256 on the RX 7900 XTX
+/// (RADV) where the A_GLOBAL family's tiles take tens of microseconds.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn warp_q5_0_ag_matches_the_staged_tile_and_host() {
+    let Some(be) = infr_testkit::gpu_or_skip(VulkanBackend::new()) else {
+        infr_testkit::note_skip(&"no Vulkan device");
+        return;
+    };
+    if !be.capabilities().f16_coopmat() {
+        infr_testkit::note_skip(&"no 16x16x16 f16 coopmat on this device");
+        return;
+    }
+    let dtype = DType::Q5_0;
+    let (m, k, n) = (256usize, 512usize, 256usize);
+    let (belem, bbytes) = infr_gguf::block_layout(dtype);
+    let w = synth_bytes(n * (k / belem) * bbytes, 7);
+    // f32 activations the staged tile reads; the A_GLOBAL tile reads their f16 rounding.
+    let a16 = synth_bytes(m * k * 2, 13); // finite f16 bits
+    let a32: Vec<f32> = a16
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| half::f16::from_le_bytes(*b).to_f32())
+        .collect();
+    let a32_bytes: Vec<u8> = a32.iter().flat_map(|v| v.to_ne_bytes()).collect();
+    let (arena, addr) = be.alloc_arena_bda(w.len()).unwrap();
+    be.upload(arena.as_ref(), &w).unwrap();
+    let a32_buf = be.alloc(a32_bytes.len(), BufferUsage::Activations).unwrap();
+    be.upload(a32_buf.as_ref(), &a32_bytes).unwrap();
+    let a16_buf = be.alloc(a16.len(), BufferUsage::Activations).unwrap();
+    be.upload(a16_buf.as_ref(), &a16).unwrap();
+    let staged_buf = be.alloc(m * n * 4, BufferUsage::Activations).unwrap();
+    let ag_buf = be.alloc(m * n * 4, BufferUsage::Activations).unwrap();
+    let sk_buf = be.alloc(m * n * 4, BufferUsage::Activations).unwrap();
+    let partials = be.alloc(2 * m * n * 4, BufferUsage::Activations).unwrap();
+
+    let rec = be.recorder().unwrap();
+    rec.matmul_native_off(
+        dtype,
+        a32_buf.as_ref(),
+        addr,
+        0,
+        staged_buf.as_ref(),
+        m,
+        k,
+        n,
+    );
+    rec.matmul_native_f16a(dtype, a16_buf.as_ref(), addr, 0, ag_buf.as_ref(), m, k, n);
+    rec.matmul_native_splitk(
+        dtype,
+        a16_buf.as_ref(),
+        addr,
+        0,
+        partials.as_ref(),
+        sk_buf.as_ref(),
+        m,
+        k,
+        n,
+        2,
+        true,
+    );
+    rec.finish().unwrap();
+    for kernel in [
+        "native_gemm_warp_q5_0_n128",
+        "native_gemm_warp_q5_0_n128_ag",
+        "native_gemm_warp_q5_0_sk_ag",
+    ] {
+        assert!(
+            be.built_kernel_names().contains(&kernel),
+            "`{kernel}` did not run: {:?}",
+            be.built_kernel_names()
+        );
+    }
+    let read = |buf: &dyn Buffer| -> Vec<f32> {
+        let mut out = vec![0f32; m * n];
+        be.download(buf, bytemuck::cast_slice_mut(&mut out))
+            .unwrap();
+        out
+    };
+    let staged = read(staged_buf.as_ref());
+    let ag = read(ag_buf.as_ref());
+    let sk = read(sk_buf.as_ref());
+    assert!(ag.iter().all(|v| v.is_finite()));
+    assert_eq!(
+        staged, ag,
+        "Q5_0 A_GLOBAL differs from the staged narrow tile (bitwise)"
+    );
+
+    let w_host = infr_gguf::dequant::dequant_block(dtype, &w).unwrap();
+    let want: Vec<f64> = (0..m * n)
+        .map(|i| {
+            let (row, col) = (i / n, i % n);
+            (0..k)
+                .map(|j| f64::from(a32[row * k + j]) * f64::from(w_host[col * k + j]))
+                .sum()
+        })
+        .collect();
+    for (name, got) in [("n128_ag", &ag), ("sk_ag", &sk)] {
+        let (num, den) = got
+            .iter()
+            .zip(&want)
+            .fold((0f64, 0f64), |(e, m), (&g, &w)| {
+                (e + (f64::from(g) - w).powi(2), m + w * w)
+            });
+        let rel = (num / den).sqrt();
+        assert!(
+            rel < HOST_REL_L2,
+            "Q5_0 {name}: relative L2 error {rel:e} against the host GEMM"
+        );
+    }
 }

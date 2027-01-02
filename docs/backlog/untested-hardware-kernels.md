@@ -12,8 +12,10 @@ first** (the owner's example). Nothing below was read or measured yet:
 
 - NVIDIA: tensor-core coopmat shapes, int8 dot on Turing and later. The
   `nvidia-rtx2080ti` fixture has no gate run.
-- Intel Arc and Xe2: XMX through coopmat. The `intel-arc-a770-anv` fixture has
-  no gate run.
+- Intel Xe2. For Arc (Xe1), contributors with an A750 and an A770 have measured
+  XMX through coopmat: `attn_flash.cm8` is on by default there (`67548314f`),
+  and the speeds are on [the A750's](../perf/devices/arc-a750-anv.md) and
+  [the A770's page](../perf/devices/arc-a770-anv.md).
 - AMD CDNA (MFMA), Apple through MoltenVK, Adreno, Mali.
 
 `VK_NV_cooperative_matrix2`, cooperative vectors and the FP4, FP8 and BF16

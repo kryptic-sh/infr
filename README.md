@@ -108,10 +108,11 @@ Vulkan, and Metal ([`docs/models/mtp.md`](docs/models/mtp.md)).
 infr serve unsloth/Qwen3-14B-GGUF:Q4_K_M          # default: 127.0.0.1:8080
 curl -s localhost:8080/v1/chat/completions \
   -d '{"model":"qwen3","messages":[{"role":"user","content":"Hi"}],"stream":true}'
-infr launch claude unsloth/Qwen3-14B-GGUF:Q4_K_M  # Claude Code on an ephemeral port, 2 slots
-infr launch codex unsloth/Qwen3-14B-GGUF:Q4_K_M   # Codex on an ephemeral port, 2 slots
-infr launch hrdr unsloth/Qwen3-14B-GGUF:Q4_K_M    # hrdr on an ephemeral port, 2 slots
+infr launch claude unsloth/Qwen3-14B-GGUF:Q4_K_M   # Claude Code on an ephemeral port, 2 slots
+infr launch codex unsloth/Qwen3-14B-GGUF:Q4_K_M    # Codex on an ephemeral port, 2 slots
+infr launch hrdr unsloth/Qwen3-14B-GGUF:Q4_K_M     # hrdr on an ephemeral port, 2 slots
 infr launch opencode unsloth/Qwen3-14B-GGUF:Q4_K_M # opencode on an ephemeral port, 2 slots
+infr launch exec unsloth/Qwen3-14B-GGUF:Q4_K_M -- my-agent --flag
 ```
 
 `infr serve` is a drop-in backend for OpenAI-API clients (Codex, hrdr, opencode,
@@ -122,8 +123,10 @@ streaming, a persistent KV prefix cache (common-prefix diff), tool calling,
 `/v1/messages`, streamed or not, and `/v1/messages/count_tokens`
 ([`docs/server.md`](docs/server.md)), Claude Code among them
 ([Using Claude Code](docs/server.md#using-claude-code));
-`infr launch <claude|codex|hrdr|opencode> <model>` starts the server and opens
-the chosen harness already pointed at it.
+`infr launch <harness> <model>` starts the server and opens the chosen harness
+already pointed at it (`claude`, `codex`, `hrdr`, `opencode`, `aider`, `goose`,
+`qwen`, `openhands`, `hermes`, `pi`, `omp`, `crush`, `vibe`, or
+`exec -- <cmd>`).
 
 Everything else is one typed value resolved from four layers, later wins:
 `defaults < TOML < INFR_* env < CLI flags / --set`. The config file is the first

@@ -139,6 +139,7 @@ fn unfuse_arena_aliasing_adds_drops_overlapping_and_zero_fill_folds() {
         shared_expert_add: false,
         rmsnorm_act_quant: false,
         mla_indexer: infr_core::fusion::MlaIndexerFolds::default(),
+        softcap: None,
     };
     let slot = |tid, offset, first_op, needs_zero_fill| ArenaSlot {
         tid,
@@ -235,6 +236,7 @@ fn unfuse_arena_aliasing_drops_indexer_mask_folds() {
             indexer_mask: true,
             ..Default::default()
         },
+        softcap: None,
     };
     let slot = |tid, offset, first_op, needs_zero_fill| ArenaSlot {
         tid,
@@ -390,6 +392,7 @@ fn unfuse_arena_aliasing_drops_indexer_mask_over_live_scratch() {
             indexer_mask: true,
             ..Default::default()
         },
+        softcap: None,
     };
     let slot = |tid, offset, first_op| ArenaSlot {
         tid,
@@ -507,6 +510,7 @@ fn fused_indexer_mask_stretches_lidx_scratch_through_the_absorbed_topk_mask() {
                 indexer_mask: true,
                 ..Default::default()
             },
+            softcap: None,
         },
     );
     assert!(fusion.indexer_mask.contains_key(&0));
@@ -642,6 +646,7 @@ fn a_fused_linear_add_keeps_its_scratch_off_the_adds_output() {
                 shared_expert_add: false,
                 rmsnorm_act_quant: false,
                 mla_indexer: MlaIndexerFolds::default(),
+                softcap: None,
             },
         );
         assert_eq!(fusion.linear_add.get(&5), Some(&(resid, layer_out)));
@@ -660,6 +665,7 @@ fn a_fused_linear_add_keeps_its_scratch_off_the_adds_output() {
             gemm_warp_enabled: true,
             rmsnorm_fuse_q8: true,
             rmsnorm_fuse_q8_max_dim: 4096,
+            rmsnorm_fuse_q8_max_rows: usize::MAX,
             rmsnorm_fuse_q8_wide_min_rows: crate::tuning::DEFAULT_RMSNORM_FUSE_Q8_WIDE_MIN_ROWS,
             ..Default::default()
         };
@@ -729,6 +735,7 @@ fn a_wide_add_rms_norm_plans_q8_from_the_row_limit() {
         rmsnorm_wide: true,
         rmsnorm_fuse_q8: true,
         rmsnorm_fuse_q8_max_dim: 1024,
+        rmsnorm_fuse_q8_max_rows: usize::MAX,
         rmsnorm_fuse_q8_wide_min_rows: 4,
         ..Default::default()
     };

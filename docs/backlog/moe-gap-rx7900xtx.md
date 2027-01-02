@@ -41,10 +41,13 @@ ms against llama.cpp's 129.4 ms; what is left, largest first:
     (`adapter/linear_route/coopmat_gemm.rs`). It also carries the
     `INFR_I8_ROW_SCALE` experiment and a `-DSTREAMED` twin, so retiring it means
     moving that experiment first.
-  - The MoE expert GEMMs (`native_gemm_mmq_q4k_xp` and siblings, dp4a) do not
-    use it; the streamed dense path does since 2026-11-15
-    (`internals/disk-streaming.md` §9, step 4). llama.cpp's
-    `matmul_id_subgroup_q4_k_q8_1` is the expert analogue.
+  - The MoE expert GEMMs run int8 coopmat tiers of their own for every format
+    that has one behind a tuning parameter: `Q4_K`/`Q6_K`
+    (`moe.coopmat_experts`, on for discrete RDNA3 RADV), `Q5_0`/`Q8_0`
+    (`moe.coopmat_q5_0_q8_0`, on for the same cards) and `MXFP4`
+    (`moe.coopmat_mxfp4`, off: it regressed); the dp4a `native_gemm_mmq_*_xp*`
+    tiles are the fallback. The streamed dense path has used the tier since
+    2026-11-15 (`internals/disk-streaming.md` §9, step 4).
   - No split-K variant; no tile between the two was tried (the tile figures are
     in `docs/kernel-tuning.md`, the `gemm_i8cm_kq` tile paragraph).
   - Precision:
@@ -63,6 +66,9 @@ ms against llama.cpp's 129.4 ms; what is left, largest first:
   behind is now at parity (1087.5 vs 1071.3 us).
 - **Activation quant passes:** `quant_q8_gather` 97.9 us + `quant_q8` 73.2 us
   per MoE layer; llama.cpp's `MUL_MAT_ID` quantizes inside its own pipeline.
+  Both batched arms quantize once per row now, the paged one since `e55aa96c1`
+  (see [`kernel-tuning/moe.md`](../kernel-tuning/moe.md), "Batched MoE
+  activation quantize"); the figure has not been taken again on this driver.
 - **Decode:** the figures are in `perf/devices/rx7900xtx-amdwin.md`. Per-op the
   id-indexed expert GEMVs are close; per-token device time (no replay) is below
   the wall time, so part of the rest is host/submit side and was not profiled.

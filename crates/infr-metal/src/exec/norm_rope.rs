@@ -1,5 +1,6 @@
 //! `run_op`'s arms for the norms, softmax, RoPE and the hyper-connection mixes.
 
+use super::resident::SrowCache;
 use super::*;
 
 /// Which softmax path a device can run. `softmax_wide_f32` needs its full 256-lane threadgroup for
@@ -21,8 +22,20 @@ pub(super) fn softmax_tier(cap: usize) -> SoftmaxTier {
     }
 }
 
+/// Row ceiling that keeps `Op::RmsNorm` on the 8-simdgroup-per-row
+/// `rmsnorm_vec4_f32` / `rmsnorm_wide_f32` kernels for wide rows.
+const RMSNORM_WIDE_MAX_ROWS: usize = 32;
+
+/// Smallest hidden width measured for 5..=32 rows; narrower norms keep the
+/// 4-row limit.
+const RMSNORM_WIDE_MIN_DIM: usize = 1152;
+
 pub(super) fn prefer_rmsnorm_vec4(rows: usize, dim: usize) -> bool {
-    rows <= 4 && dim >= 2048 && dim.is_multiple_of(4)
+    rows <= RMSNORM_WIDE_MAX_ROWS && dim >= 2048 && dim.is_multiple_of(4)
+}
+
+pub(super) fn prefer_rmsnorm_wide(rows: usize, dim: usize) -> bool {
+    rows <= 4 || (rows <= RMSNORM_WIDE_MAX_ROWS && dim >= RMSNORM_WIDE_MIN_DIM)
 }
 
 /// The bound f16 KV cache a fused rope kernel writes directly instead of its scratch `dst`,
@@ -144,9 +157,9 @@ impl MetalBackend {
         let bx = self.ensure_device(r, x)?;
         let bw = self.weight_buf(weight, CacheUse::NonLinear, g, bindings)?;
         let bd = self.dev_dst(r, dst, rows * dim)?;
-        // Decode (few rows): the WIDE kernel — 8 simdgroups per row; the 32-lane form
-        // is latency-bound on dim/32 serial loads (~20 us/launch at dim 1152). Prefill
-        // keeps one simdgroup per row (the rows themselves fill the GPU).
+        // Up to `RMSNORM_WIDE_MAX_ROWS`: the WIDE/vec4 kernels — 8 simdgroups per row;
+        // the 32-lane form is latency-bound on dim/32 serial loads and underfills the GPU
+        // at small batch sizes. Larger prefills keep one simdgroup per row.
         // Fetch each wide candidate PSO once and reuse it for the dispatch (the cap read
         // and the launch shared two lookups before). `.ok().filter(cap)` reproduces the
         // old `get(..).map(cap>=256).unwrap_or(false)` — a get error or a sub-cap pipeline
@@ -155,32 +168,57 @@ impl MetalBackend {
             .then(|| self.pipelines.get("rmsnorm_vec4_f32").ok())
             .flatten()
             .filter(|pl| pl.max_total_threads_per_threadgroup() >= 256);
-        let wide_pso = (rows <= 4)
+        let wide_pso = prefer_rmsnorm_wide(rows, dim)
             .then(|| self.pipelines.get("rmsnorm_wide_f32").ok())
             .flatten()
             .filter(|pl| pl.max_total_threads_per_threadgroup() >= 256);
         let vec4 = vec4_pso.is_some();
         let wide = wide_pso.is_some();
-        let pso = if let Some(pl) = vec4_pso {
-            pl
-        } else if let Some(pl) = wide_pso {
-            pl
-        } else {
-            self.pipelines.get("rmsnorm_f32")?
-        };
         let mut p = (rows as u32).to_ne_bytes().to_vec();
         p.extend_from_slice(&(dim as u32).to_ne_bytes());
         p.extend_from_slice(&eps.to_ne_bytes());
-        let tgw = if vec4 || wide { 256 } else { 32 };
-        self.encode_tg_w(
-            r,
-            &pso,
-            &[bx.as_ref(), bw.as_ref(), bd.as_ref()],
-            1 << 2,
-            &p,
-            rows * tgw,
-            tgw,
-        );
+        if rows > 0
+            && !vec4
+            && !wide
+            && r.tape.is_none()
+            && self.next_linear_reads_srow(cx.g, cx.idx, dst, rows, dim)
+        {
+            let srow = self.scratch_buf(rows, 27)?;
+            let pso = self.pipelines.get("rmsnorm_srow_f32")?;
+            self.encode_tg_w(
+                r,
+                &pso,
+                &[bx.as_ref(), bw.as_ref(), bd.as_ref(), srow.as_ref()],
+                (1 << 2) | (1 << 3),
+                &p,
+                rows * 32,
+                32,
+            );
+            r.srow_cache = Some(SrowCache {
+                src: bd.clone(),
+                m: rows,
+                k: dim,
+                srow,
+            });
+        } else {
+            let pso = if let Some(pl) = vec4_pso {
+                pl
+            } else if let Some(pl) = wide_pso {
+                pl
+            } else {
+                self.pipelines.get("rmsnorm_f32")?
+            };
+            let tgw = if vec4 || wide { 256 } else { 32 };
+            self.encode_tg_w(
+                r,
+                &pso,
+                &[bx.as_ref(), bw.as_ref(), bd.as_ref()],
+                1 << 2,
+                &p,
+                rows * tgw,
+                tgw,
+            );
+        }
         r.loc[dst.0 as usize] = Loc::Device;
         Ok(())
     }

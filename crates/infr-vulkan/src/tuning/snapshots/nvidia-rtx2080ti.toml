@@ -1,6 +1,6 @@
 device = "NVIDIA GeForce RTX 2080 Ti (NvidiaTuring, NVIDIA_PROPRIETARY)"
 match = "vendor=nvidia arch=NvidiaTuring driver=NVIDIA_PROPRIETARY integrated=false device_id=0x1e07 cu=68 subgroup=32-32 driver_version=0x0"
-hash = "213fc297"
+hash = "71b4bc7f"
 rows = []
 
 [params]
@@ -130,6 +130,7 @@ rows = []
 "attn_flash.fold_kv_per_split" = { value = "256", source = "default" }
 "attn_flash.warp" = { value = "true", source = "default" }
 "attn_flash.kv_bda" = { value = "false", source = "default" }
+"attn_flash.cm8" = { value = "false", source = "default" }
 "attn_flash.stage" = { value = "false", source = "default" }
 "attn_flash.dequant" = { value = "false", source = "default" }
 "attn_flash.fresh_acc" = { value = "false", source = "default" }
@@ -146,6 +147,7 @@ rows = []
 "attn_nc_fa.pv_unroll8" = { value = "true", source = "default" }
 "attn_nc_fa.gqa_heads" = { value = "2", source = "default" }
 "attn_nc_fa.rows" = { value = "32", source = "default" }
+"attn_nc_fa.canvas_tile" = { value = "false", source = "default" }
 "attn_nc_fa.min_head_rows" = { value = "24", source = "default" }
 "attn_split.target_chunks" = { value = "32", source = "fixed" }
 "attn_split.min_chunk" = { value = "64", source = "fixed" }
@@ -157,6 +159,7 @@ rows = []
 "attn_split.max_chunk" = { value = "1024", source = "fixed" }
 "attn_decode.enabled" = { value = "true", source = "default" }
 "attn_decode.short_pipeline" = { value = "off", source = "default" }
+"attn_decode.g4_rowsplit" = { value = "false", source = "default" }
 "attn_decode.dsw" = { value = "32", source = "fixed" }
 "attn_decode.wg" = { value = "64", source = "fixed" }
 "attn_mrows.mode" = { value = "auto", source = "default" }
@@ -171,9 +174,12 @@ rows = []
 "moe.small_m" = { value = "8", source = "default" }
 "moe.int8_experts" = { value = "true", source = "default" }
 "moe.coopmat_experts" = { value = "false", source = "default" }
+"moe.coopmat_mxfp4" = { value = "false", source = "default" }
+"moe.coopmat_q5_0_q8_0" = { value = "false", source = "default" }
 "moe.coopvec" = { value = "false", source = "default" }
 "moe.paged_decode_handoff" = { value = "false", source = "default" }
 "moe_mmq.bm32_max_avg_rows" = { value = "24", source = "default" }
+"moe_mmq.bm16_max_avg_rows" = { value = "0", source = "default" }
 "moe_mmq.wide_bn_max_k" = { value = "1024", source = "default" }
 "moe_mmq.wide_bn_small_tile" = { value = "true", source = "default" }
 "queue.family" = { value = "auto", source = "default" }
@@ -201,12 +207,14 @@ rows = []
 "split_k.scale_by_cu" = { value = "false", source = "default" }
 "split_k.min_k" = { value = "1024", source = "default" }
 "split_k.max_splits" = { value = "8", source = "default" }
+"split_k.min_k_per_split" = { value = "0", source = "default" }
 "gemm_warp.enabled" = { value = "true", source = "default" }
 "gemm_warp.bm32_max_m" = { value = "24", source = "default" }
 "gemm_warp.bm16_max_m" = { value = "16", source = "default" }
 "gemm_warp.wide_min_grid" = { value = "128", source = "default" }
 "gemm_warp.wide_tile" = { value = "false", source = "default" }
 "gemm_warp.direct_a" = { value = "false", source = "default" }
+"gemm_warp.q5_0_ag" = { value = "false", source = "default" }
 "gemm.kq_fma" = { value = "false", source = "default" }
 "gemm.kq_fma_split_k" = { value = "true", source = "default" }
 "gemm.dp4a_kq" = { value = "true", source = "default" }
@@ -221,6 +229,8 @@ rows = []
 "gemm.q2_warp@q2_0" = { value = "false", source = "default" }
 "gemm.q2_warp@pq2_0" = { value = "false", source = "default" }
 "gemm.cm8" = { value = "false", source = "default" }
+"gemm.float_cm8" = { value = "false", source = "default" }
+"gemm.float_cm8_min_grid" = { value = "64", source = "default" }
 "gemm.mmq_lo@q4_k" = { value = "false", source = "default" }
 "gemm.mmq_lo@q6_k" = { value = "false", source = "default" }
 "gemm.mmq_lo@q2_k" = { value = "false", source = "default" }
@@ -245,6 +255,7 @@ rows = []
 "gemm.mmq_lo@ptq1_0" = { value = "false", source = "default" }
 "gemm.mmq_lo@tq2_0" = { value = "false", source = "default" }
 "gemm.act_scale" = { value = "off", source = "default" }
+"gemm.mmq_lo_joint" = { value = "false", source = "default" }
 "gemm.mmq_wide" = { value = "off", source = "default" }
 "gemm.mmq_wide_min_m" = { value = "65", source = "default" }
 "gemm.fma_wide_min_m" = { value = "65", source = "default" }
@@ -259,6 +270,7 @@ rows = []
 "rmsnorm.wide_min_dim" = { value = "2048", source = "default" }
 "rmsnorm.fuse_q8" = { value = "true", source = "default" }
 "rmsnorm.fuse_q8_max_dim" = { value = "8192", source = "default" }
+"rmsnorm.fuse_q8_max_rows" = { value = "max", source = "default" }
 "rmsnorm.fuse_q8_wide_min_rows" = { value = "32", source = "default" }
 "quant_q8.blocks_per_wg" = { value = "8", source = "fixed" }
 "quant_q8.experts_hi" = { value = "true", source = "default" }

@@ -1395,19 +1395,20 @@ pub(super) const F32_F16_INT8: &[Math] =
 /// `f16_coopmat_usable`); `has_i8_dot` needs `kernels.vulkan.i8_dot`. Each of
 /// `float_coopmat`, `quant_coopmat` and `coopmat_fresh_acc` is the device's resolved tuning
 /// value unless the configuration pins that key, read with the resolver's own boolean parser.
-/// The `gemm.cm8` tuning pin, which picks the coopmat tile shape, is not mirrored: no gate
-/// configuration sets it. A device that is natively wave64 is already in `device`'s flags.
+/// The `gemm.cm8` and `gemm.float_cm8` tuning pins, which pick the coopmat tile shape, are not
+/// mirrored: no gate configuration sets them. A device that is natively wave64 is already in
+/// `device`'s flags.
 pub(super) fn run_env_for(config: &str, device: &RunEnv) -> RunEnv {
     let mut engine = EngineConfig::default();
     (gpu_config(config).expect("a GPU_CONFIGS name").edit)(&mut engine);
     let vulkan = &engine.kernels.vulkan;
     let pinned_or = |key, resolved| {
         vulkan.tune.value_for(key).map_or(resolved, |v| {
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(vulkan_backend)]
             {
                 infr_vulkan::tuning::parse_bool(v).expect("a boolean pin")
             }
-            #[cfg(target_os = "macos")]
+            #[cfg(not(vulkan_backend))]
             {
                 match v {
                     "1" | "true" | "yes" | "on" => true,
@@ -2137,7 +2138,7 @@ fn the_exl3_tail_conflict_entries_cover_each_coopmat_class_no_run_has_cleared() 
 
 /// One device of the Vulkan tuning table's fixtures, as [`RunEnv`] reports it, with what the
 /// table resolves on it.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 struct FixtureDevice {
     id: &'static str,
     env: RunEnv,
@@ -2145,7 +2146,7 @@ struct FixtureDevice {
 }
 
 /// The tuning table's fixture devices (`infr-vulkan/src/tuning/fixtures.toml`).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn fixture_devices() -> Vec<FixtureDevice> {
     infr_vulkan::tuning::builtin_fixture_reports()
         .expect("the fixtures resolve")
@@ -2174,7 +2175,7 @@ fn fixture_devices() -> Vec<FixtureDevice> {
 
 /// Whether `param` is on for `device`, by a row of the built-in tuning table or by its generic
 /// default.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn is_on(param: &str, device: &FixtureDevice) -> bool {
     let resolved = device
         .report
@@ -2192,7 +2193,7 @@ fn is_on(param: &str, device: &FixtureDevice) -> bool {
 /// entry: one that gains a row brings entries of its own. The ERNIE entries are left out: their
 /// float Linear comes from the `mmv_mrow.max_out_f` ceiling, which every device has, not from
 /// these rows.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 fn the_kq_warp_entries_apply_exactly_where_a_row_turns_it_on() {
     let devices = fixture_devices();

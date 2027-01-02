@@ -56,6 +56,20 @@ pub(super) const PARAMS: &[Param] = &[
     },
     Param {
         family: "rmsnorm",
+        name: "fuse_q8_max_rows",
+        kind: Kind::Variant,
+        ty: uint(0, USIZE),
+        axis: Axis::None,
+        doc: "most rows that fuse quant_q8 into RMSNorm (max = no ceiling, 1 = single-row decode \
+              only, 0 = off)",
+        rule: "max (no ceiling); 1 on discrete RDNA3 under RADV where multi-row 256-thread \
+               rmsnorm_q8 loses to separate rmsnorm + quant_q8",
+        default: |_, _| Value::Uint(USIZE),
+        get: |t, _| Value::Uint(t.rmsnorm_fuse_q8_max_rows as u64),
+        set: |t, _, v| t.rmsnorm_fuse_q8_max_rows = v.usize(),
+    },
+    Param {
+        family: "rmsnorm",
         name: "fuse_q8_wide_min_rows",
         kind: Kind::Variant,
         ty: uint(2, USIZE),

@@ -2,7 +2,7 @@
 //! (`Op::ShortConv`) interleaved with GQA attention layers carrying pre-RoPE QK-norm and NEOX
 //! RoPE, `token_embd_norm.weight` as the final RMSNorm, optional uniform SWA on `lfm2` at global
 //! `rope_theta`, dense leading layers + routed MoE (`exp_probs_b.bias`, `expert_gating_func`) on
-//! `lfm2moe`, Vulkan parity against the CPU, and explicit refusals on Metal (`lfm2moe`) and EP.
+//! `lfm2moe`, Vulkan parity against the CPU, and refusal on expert parallelism.
 //!
 //! ```text
 //! cargo test -p infr-llama --test synthetic_lfm2 --locked
@@ -427,7 +427,7 @@ fn read_oracle_fixture(rel_path: &str) -> (Vec<u32>, Vec<f32>) {
 }
 
 #[test]
-fn synthetic_lfm2_and_lfm2moe_parse_and_refuse_metal_and_ep_backends() {
+fn synthetic_lfm2_and_lfm2moe_parse_and_allow_metal_and_refuse_ep_backends() {
     let lfm2_swa = TempGguf::write("lfm2-swa-refuse", &lfm2_model(NE, true, true, false));
     let lfm2 = load_with_kv(&lfm2_swa, ORACLE_KV).expect("lfm2 loads");
     let c = lfm2.config();
@@ -445,14 +445,17 @@ fn synthetic_lfm2_and_lfm2moe_parse_and_refuse_metal_and_ep_backends() {
             "lfm2 should allow {be}"
         );
     }
-    let ep_err = lfm2
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse lfm2")
-        .to_string();
-    assert!(
-        ep_err.contains("lfm2") && ep_err.contains("not yet implemented"),
-        "unexpected EP refusal: {ep_err}"
-    );
+    #[cfg(vulkan_backend)]
+    {
+        let ep_err = lfm2
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse lfm2")
+            .to_string();
+        assert!(
+            ep_err.contains("lfm2") && ep_err.contains("not yet implemented"),
+            "unexpected EP refusal: {ep_err}"
+        );
+    }
 
     let lfm2moe_tmp = TempGguf::write("lfm2moe-refuse", &lfm2moe_model(NE, 1, false));
     let lfm2moe = load_with_kv(&lfm2moe_tmp, ORACLE_KV).expect("lfm2moe loads");
@@ -466,16 +469,20 @@ fn synthetic_lfm2_and_lfm2moe_parse_and_refuse_metal_and_ep_backends() {
             "lfm2moe should allow {be}"
         );
     }
-    let ep_moe_err = lfm2moe
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse lfm2moe")
-        .to_string();
-    assert!(
-        ep_moe_err.contains("lfm2moe") && ep_moe_err.contains("not yet implemented"),
-        "unexpected EP refusal: {ep_moe_err}"
-    );
+    #[cfg(vulkan_backend)]
+    {
+        let ep_moe_err = lfm2moe
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse lfm2moe")
+            .to_string();
+        assert!(
+            ep_moe_err.contains("lfm2moe") && ep_moe_err.contains("not yet implemented"),
+            "unexpected EP refusal: {ep_moe_err}"
+        );
+    }
 }
 
+#[cfg(any(vulkan_backend, metal_backend))]
 fn with_q8_0_weights(mut model: SyntheticModel) -> SyntheticModel {
     for t in &mut model.tensors {
         if matches!(t.fill, Fill::Quant(_)) {
@@ -485,7 +492,7 @@ fn with_q8_0_weights(mut model: SyntheticModel) -> SyntheticModel {
     model
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_lfm2_and_lfm2moe_vulkan_matches_cpu() {
@@ -622,7 +629,7 @@ fn synthetic_lfm2_and_lfm2moe_vulkan_matches_cpu() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[test]
 fn synthetic_lfm2_metal_matches_cpu() {
     if infr_metal::MetalBackend::new().is_err() {
@@ -889,7 +896,7 @@ fn synthetic_lfm2_and_lfm2moe_ablations_move_logits() {
 
 #[test]
 fn synthetic_lfm2_and_lfm2moe_cpu_rows_give_the_same_bits_in_any_chunks() {
-    for (label, mut model) in [
+    for (label, model) in [
         ("synthetic lfm2 full", lfm2_model(NE, false, false, false)),
         ("synthetic lfm2 swa", lfm2_model(NE, true, true, false)),
         (
@@ -905,12 +912,6 @@ fn synthetic_lfm2_and_lfm2moe_cpu_rows_give_the_same_bits_in_any_chunks() {
             lfm2moe_model(256, 2, true),
         ),
     ] {
-        // Prevent a random argmax from matching eos_token_id before all 4 decode steps finish.
-        for (k, v) in &mut model.meta {
-            if k == "tokenizer.ggml.eos_token_id" {
-                *v = Meta::U32(VOCAB as u32);
-            }
-        }
         let tmp = TempGguf::write(label, &model);
         let load = |cfg| {
             infr_llama::SeamModel::load_with(tmp.path(), None, cfg).expect("synthetic model load")

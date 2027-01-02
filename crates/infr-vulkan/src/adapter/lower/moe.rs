@@ -4,6 +4,7 @@ use super::*;
 
 mod batched;
 mod small_m;
+pub(in crate::adapter) use batched::QuantRowGather;
 use batched::{batched_ffn, batched_ffn_kq_fma};
 use small_m::small_m_ffn;
 pub(in crate::adapter) use small_m::{small_m_int8_dtype_ok, small_m_int8_roles};
@@ -49,7 +50,7 @@ pub(in crate::adapter) fn batched_act_ok(
     clippy::too_many_arguments,
     reason = "the tuning, device caps, and layer dtype/activation/shape facts the arm gate reads"
 )]
-pub(in crate::adapter) fn batched_kq_fma_ok(
+pub fn batched_kq_fma_ok(
     tuning: &crate::tuning::Tuning,
     max_shared: u32,
     gdt: infr_core::DType,

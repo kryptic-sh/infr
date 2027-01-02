@@ -1,6 +1,305 @@
-//! The `infr serve` process settings.
+//! The `infr serve` process settings and `[serve.models.<id>]` declarations.
 
-use super::partial::cfg_struct;
+use std::collections::BTreeMap;
+
+use super::{
+    SetPathError,
+    partial::{ConfigValue, cfg_struct},
+};
+use crate::SizeSpec;
+
+/// Per-model configuration under `[serve.models.<id>]` (config file and `--set` only; no `INFR_*`
+/// environment twin).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ServeModelCfg {
+    /// Model reference in `infr serve`'s grammar (local GGUF/directory path or `org/repo[:quant]`).
+    /// Required when a `[serve.models.<id>]` table is defined.
+    pub path: String,
+    /// Target device in `device.dev`'s grammar (e.g. `Vulkan0`, `cpu`, `metal`). `None` = automatic.
+    pub dev: Option<String>,
+    /// Context length per slot (shared size grammar). `None` falls back to `device.ctx`.
+    pub ctx: Option<SizeSpec>,
+    /// Concurrent generation slots for this model. `None` falls back to `--parallel` / `1`.
+    pub parallel: Option<usize>,
+    /// Device memory share for this model (shared size grammar). `None` = whole device (never
+    /// co-resident).
+    pub vram: Option<SizeSpec>,
+    /// Smallest device share this model may be demoted to (shared size grammar). `None` = park
+    /// rather than demote.
+    pub min_vram: Option<SizeSpec>,
+    /// Never demote or park this model when `true`. `None` defaults to `false` (or `true` for a
+    /// single-model server).
+    pub pin: Option<bool>,
+    /// Eviction priority: higher values are demoted or parked later (default `0`).
+    pub priority: i32,
+    /// Park after this many seconds unused (`0`, the default, means never park for idleness).
+    pub idle_secs: u64,
+}
+
+/// Sparse per-field patch recorded by `set_below` so higher-precedence layers (`--set` over
+/// `infr.toml`) override only the fields they explicitly specify.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct ServeModelPatch {
+    path: Option<String>,
+    dev: Option<Option<String>>,
+    ctx: Option<Option<SizeSpec>>,
+    parallel: Option<Option<usize>>,
+    vram: Option<Option<SizeSpec>>,
+    min_vram: Option<Option<SizeSpec>>,
+    pin: Option<Option<bool>>,
+    priority: Option<i32>,
+    idle_secs: Option<u64>,
+}
+
+impl ServeModelPatch {
+    fn apply_to(&self, dst: &mut ServeModelCfg) {
+        if let Some(v) = &self.path {
+            dst.path.clone_from(v);
+        }
+        if let Some(v) = &self.dev {
+            dst.dev.clone_from(v);
+        }
+        if let Some(v) = self.ctx {
+            dst.ctx = v;
+        }
+        if let Some(v) = self.parallel {
+            dst.parallel = v;
+        }
+        if let Some(v) = self.vram {
+            dst.vram = v;
+        }
+        if let Some(v) = self.min_vram {
+            dst.min_vram = v;
+        }
+        if let Some(v) = self.pin {
+            dst.pin = v;
+        }
+        if let Some(v) = self.priority {
+            dst.priority = v;
+        }
+        if let Some(v) = self.idle_secs {
+            dst.idle_secs = v;
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        if let Some(v) = other.path {
+            self.path = Some(v);
+        }
+        if let Some(v) = other.dev {
+            self.dev = Some(v);
+        }
+        if let Some(v) = other.ctx {
+            self.ctx = Some(v);
+        }
+        if let Some(v) = other.parallel {
+            self.parallel = Some(v);
+        }
+        if let Some(v) = other.vram {
+            self.vram = Some(v);
+        }
+        if let Some(v) = other.min_vram {
+            self.min_vram = Some(v);
+        }
+        if let Some(v) = other.pin {
+            self.pin = Some(v);
+        }
+        if let Some(v) = other.priority {
+            self.priority = Some(v);
+        }
+        if let Some(v) = other.idle_secs {
+            self.idle_secs = Some(v);
+        }
+    }
+}
+
+/// The `serve.models` open map: `[serve.models.<id>]` declarations keyed by wire model id,
+/// reachable via TOML tables and `--set serve.models.<id>.<field>=<value>`.
+#[derive(Debug, Clone, Default)]
+pub struct ServeModelMap {
+    models: BTreeMap<String, ServeModelCfg>,
+    patches: BTreeMap<String, ServeModelPatch>,
+}
+
+impl PartialEq for ServeModelMap {
+    fn eq(&self, other: &Self) -> bool {
+        self.models == other.models
+    }
+}
+
+impl ServeModelMap {
+    /// Whether no models are declared under `[serve.models]`.
+    pub fn is_empty(&self) -> bool {
+        self.models.is_empty()
+    }
+
+    /// Number of declared models.
+    pub fn len(&self) -> usize {
+        self.models.len()
+    }
+
+    /// Look up one declared model by id.
+    pub fn get(&self, id: &str) -> Option<&ServeModelCfg> {
+        self.models.get(id)
+    }
+
+    /// Iterate over declared `(id, cfg)` pairs in deterministic sorted order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &ServeModelCfg)> {
+        self.models.iter().map(|(k, v)| (k.as_str(), v))
+    }
+
+    /// Declared model ids in deterministic sorted order.
+    pub fn keys(&self) -> impl Iterator<Item = &str> {
+        self.models.keys().map(String::as_str)
+    }
+
+    /// Insert or replace a model declaration programmatically (primarily for tests and embedders).
+    pub fn insert(&mut self, id: impl Into<String>, cfg: ServeModelCfg) {
+        let id = id.into();
+        self.patches.remove(&id);
+        self.models.insert(id, cfg);
+    }
+
+    /// Validate all declared model entries: every declared table must have a non-empty `path`,
+    /// `parallel` (if set) must be positive, and `min_vram` must not exceed `vram` when both are
+    /// specified in the same unit.
+    ///
+    /// # Errors
+    ///
+    /// Returns a human-readable message naming the offending model id and field.
+    pub fn validate(&self) -> Result<(), String> {
+        for (id, cfg) in &self.models {
+            if cfg.path.trim().is_empty() {
+                return Err(format!(
+                    "serve.models.{id}.path is required when `[serve.models.{id}]` is defined"
+                ));
+            }
+            if cfg.parallel == Some(0) {
+                return Err(format!(
+                    "serve.models.{id}.parallel must be at least 1 (got 0)"
+                ));
+            }
+            match (cfg.vram, cfg.min_vram) {
+                (Some(SizeSpec::Bytes(vram)), Some(SizeSpec::Bytes(min_vram)))
+                    if min_vram > vram =>
+                {
+                    return Err(format!(
+                        "serve.models.{id}.min_vram ({min_vram} bytes) exceeds vram ({vram} bytes)"
+                    ));
+                }
+                (Some(SizeSpec::Percent(vram)), Some(SizeSpec::Percent(min_vram)))
+                    if min_vram > vram =>
+                {
+                    return Err(format!(
+                        "serve.models.{id}.min_vram ({:.1}%) exceeds vram ({:.1}%)",
+                        min_vram * 100.0,
+                        vram * 100.0,
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+}
+
+impl ConfigValue for ServeModelMap {
+    fn parse_set(_raw: &str) -> Result<Self, String> {
+        Err("specify a model field as `serve.models.<id>.<field>=<value>`".to_string())
+    }
+
+    fn to_display(&self) -> String {
+        if self.models.is_empty() {
+            "none".to_string()
+        } else {
+            self.models.keys().cloned().collect::<Vec<_>>().join(",")
+        }
+    }
+
+    fn set_below(slot: &mut Option<Self>, rest: &str, raw: &str) -> Result<(), SetPathError> {
+        let Some((id, field)) = rest.rsplit_once('.') else {
+            return Err(SetPathError::Unknown);
+        };
+        let id = id.trim();
+        if id.is_empty() {
+            return Err(SetPathError::Value("model id cannot be empty".to_string()));
+        }
+
+        let mut patch = ServeModelPatch::default();
+        match field {
+            "path" => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(SetPathError::Value(format!(
+                        "`serve.models.{id}.path` cannot be empty"
+                    )));
+                }
+                patch.path = Some(trimmed.to_string());
+            }
+            "dev" => {
+                let v = Option::<String>::parse_set(raw)
+                    .map_err(SetPathError::Value)?
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                patch.dev = Some(v);
+            }
+            "ctx" => {
+                let v = Option::<SizeSpec>::parse_set(raw).map_err(SetPathError::Value)?;
+                patch.ctx = Some(v);
+            }
+            "parallel" => {
+                let v = Option::<usize>::parse_set(raw).map_err(SetPathError::Value)?;
+                if v == Some(0) {
+                    return Err(SetPathError::Value(
+                        "expected a positive slot count (got 0)".to_string(),
+                    ));
+                }
+                patch.parallel = Some(v);
+            }
+            "vram" => {
+                let v = Option::<SizeSpec>::parse_set(raw).map_err(SetPathError::Value)?;
+                patch.vram = Some(v);
+            }
+            "min_vram" => {
+                let v = Option::<SizeSpec>::parse_set(raw).map_err(SetPathError::Value)?;
+                patch.min_vram = Some(v);
+            }
+            "pin" => {
+                let v = Option::<bool>::parse_set(raw).map_err(SetPathError::Value)?;
+                patch.pin = Some(v);
+            }
+            "priority" => {
+                let v = i32::parse_set(raw).map_err(SetPathError::Value)?;
+                patch.priority = Some(v);
+            }
+            "idle_secs" => {
+                let v = u64::parse_set(raw).map_err(SetPathError::Value)?;
+                patch.idle_secs = Some(v);
+            }
+            _ => return Err(SetPathError::Unknown),
+        }
+
+        let map = slot.get_or_insert_with(Self::default);
+        let entry = map.models.entry(id.to_string()).or_default();
+        patch.apply_to(entry);
+        map.patches.entry(id.to_string()).or_default().merge(patch);
+        Ok(())
+    }
+
+    fn fold(slot: &mut Option<Self>, other: Self) {
+        let map = slot.get_or_insert_with(Self::default);
+        for (id, other_cfg) in other.models {
+            if let Some(patch) = other.patches.get(&id) {
+                let entry = map.models.entry(id.clone()).or_default();
+                patch.apply_to(entry);
+                map.patches.entry(id).or_default().merge(patch.clone());
+            } else {
+                map.patches.remove(&id);
+                map.models.insert(id, other_cfg);
+            }
+        }
+    }
+}
 
 cfg_struct! {
     /// `infr serve` process-level knobs. Per-request sampling is NOT here — it stays on
@@ -79,5 +378,18 @@ cfg_struct! {
         /// is a `413`. `0` is refused in the environment; from the file or `--set` the server
         /// takes its default instead, which is axum's own default body limit.
         max_body_bytes: u64 = 2_097_152,
+        /// Declared multi-model table (`[serve.models.<id>]`), keyed by wire model id. Config file
+        /// and `--set` only (no `INFR_*` env twin).
+        models: ServeModelMap = ServeModelMap::default(),
+        /// Maximum simultaneously resident models per device (`None` = the byte budget decides).
+        max_resident: Option<usize> = None,
+        /// Minimum residency duration in seconds before a loaded model may be parked (`0` = no
+        /// minimum residency hold).
+        min_resident_secs: u64 = 0,
+        /// Batching hold in seconds before switching to another waiting model (`0` = no hold).
+        switch_hold_secs: u64 = 0,
+        /// Optional tighter deadline in seconds for waiting on a model load or generation slot
+        /// (`0` = falls back to `serve.request_timeout_secs`).
+        queue_timeout_secs: u64 = 0,
     }
 }

@@ -4,7 +4,7 @@
 //! routed MoE without `exp_probs_b.bias` or shared expert (default softmax with
 //! `expert_weights_norm = true`, optional sigmoid and `expert_weights_norm = false`,
 //! `expert_feed_forward_length` fallback from `feed_forward_length`), skipped trailing NextN
-//! blocks, chunked prefill bit-identity, and explicit refusals on non-CPU backends.
+//! blocks, chunked prefill bit-identity, and refusal on expert parallelism.
 //!
 //! ```text
 //! cargo test -p infr-llama --test synthetic_mellum --locked
@@ -329,7 +329,7 @@ fn with_constant(model: &SyntheticModel, name: &str, v: f32) -> SyntheticModel {
 }
 
 #[test]
-fn synthetic_mellum_parses_and_refuses_metal_and_ep() {
+fn synthetic_mellum_parses_and_allows_metal_and_refuses_ep() {
     let tmp = TempGguf::write("mellum-refuse", &mellum_model(MellumOpts::default()));
     let loaded = load_with_kv(&tmp, ORACLE_KV).expect("mellum loads");
     let c = loaded.config();
@@ -349,17 +349,20 @@ fn synthetic_mellum_parses_and_refuses_metal_and_ep() {
             "mellum should allow {be}"
         );
     }
-    let ep_err = loaded
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse mellum")
-        .to_string();
-    assert!(
-        ep_err.contains("mellum") && ep_err.contains("not yet implemented"),
-        "unexpected EP refusal: {ep_err}"
-    );
+    #[cfg(vulkan_backend)]
+    {
+        let ep_err = loaded
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse mellum")
+            .to_string();
+        assert!(
+            ep_err.contains("mellum") && ep_err.contains("not yet implemented"),
+            "unexpected EP refusal: {ep_err}"
+        );
+    }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_mellum_vulkan_matches_cpu() {
@@ -623,7 +626,7 @@ fn synthetic_mellum_ablations_move_logits() {
 
 #[test]
 fn synthetic_mellum_cpu_rows_give_the_same_bits_in_any_chunks() {
-    for (label, mut model) in [
+    for (label, model) in [
         (
             "synthetic mellum swa quantized",
             mellum_model(MellumOpts {
@@ -643,11 +646,6 @@ fn synthetic_mellum_cpu_rows_give_the_same_bits_in_any_chunks() {
             }),
         ),
     ] {
-        for (k, v) in &mut model.meta {
-            if k == "tokenizer.ggml.eos_token_id" {
-                *v = Meta::U32(VOCAB as u32);
-            }
-        }
         let tmp = TempGguf::write(label, &model);
         let load = |cfg| {
             infr_llama::SeamModel::load_with(tmp.path(), None, cfg).expect("synthetic model load")

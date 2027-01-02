@@ -160,14 +160,13 @@ pub(super) fn collect_q8_producer(
                 *residual == *a || *residual == *b_in || *dst == *a || *dst == *b_in,
             );
             let width_fuses = env.tuning.rmsnorm_q8_width_fuses(rows_n, dim_n);
-            let kernel_ok = if rows_n == 1 {
-                // At one row, only a build that quantizes the row without looping: the narrow
-                // one up to 256 elements, the wide one above that.
-                (dim_n <= 256 && env.add_rmsnorm_q8_ok)
-                    || (env.tuning.rmsnorm_wide && env.add_rmsnorm_wide_q8_ok)
-            } else {
-                env.add_rmsnorm_q8_ok
-            };
+            let kernel_ok = super::rmsnorm_q8_kernel_ok(
+                env.tuning,
+                rows_n,
+                dim_n,
+                env.add_rmsnorm_q8_ok,
+                env.add_rmsnorm_wide_q8_ok,
+            );
             if rows_n > 0
                 && dim_n > 0
                 && dim_n.is_multiple_of(32)
@@ -200,13 +199,13 @@ pub(super) fn collect_q8_producer(
             let (rows_n, dim_n) = (*rows as usize, *dim as usize);
             let shard_ok = q8_shard_ok(rows_n, dim_n, *x == *dst);
             let width_fuses = env.tuning.rmsnorm_q8_width_fuses(rows_n, dim_n);
-            let kernel_ok = if rows_n == 1 {
-                // At one row, only a build that quantizes the row without looping: the narrow
-                // one up to 256 elements, the wide one above that.
-                dim_n <= 256 || (env.tuning.rmsnorm_wide && env.rmsnorm_wide_q8_ok)
-            } else {
-                env.rmsnorm_q8_ok
-            };
+            let kernel_ok = super::rmsnorm_q8_kernel_ok(
+                env.tuning,
+                rows_n,
+                dim_n,
+                env.rmsnorm_q8_ok,
+                env.rmsnorm_wide_q8_ok,
+            );
             if rows_n > 0
                 && dim_n > 0
                 && dim_n.is_multiple_of(32)

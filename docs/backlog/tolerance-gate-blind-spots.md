@@ -51,10 +51,10 @@ Routed-expert (MoE) models:
   would end the drift risk. The one guard,
   `gpu_seam_tolerance_own_routing_is_the_selection_it_runs`, covers the small-m
   f32 branch only.
-- **Vulkan reads back the selection, not the scores**
-  (`Op::MoeRoute::dst_scores` is refused), so only a CPU run can be a routing
-  reference; Metal refuses `Op::MoeRoute`, so a `ForcedOn::Metal` arm needs it
-  first.
+- **Only a CPU run is a routing reference.** Vulkan can write the scores behind
+  a selection since `b04709564` (`Op::MoeRoute::dst_scores`,
+  `moe_route_dst_scores_matches_cpu_reference`) and Metal runs `Op::MoeRoute`,
+  but the gate reads no GPU's scores back, and `ForcedOn` has no Metal arm.
 - **The dual dense-and-MoE layers** (gemma-4 MoE, DiffusionGemma) take a
   supplied selection through `emit_route`: not run, no such model cached.
 - **A forced run does not run the path from a router's own pick into its

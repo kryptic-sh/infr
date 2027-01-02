@@ -58,8 +58,8 @@ fn moe_ffn_llama4_batched_matches_host() {
             let w = sigmoid(logits[e]) * scale;
             let gs = e * nff * ne;
             let ds = e * ne * nff;
-            // The batched path reads int8-quantized activations (quant_q8_gather for gate/up,
-            // quant_q8 for the down input) — round-trip both so the reference matches.
+            // The batched path reads int8-quantized activations (quant_q8 + gather_rows for
+            // gate/up, quant_q8 for the down input) — round-trip both so the reference matches.
             let xrq = deq_q8(&q8_0(xr));
             let actv: Vec<f32> = (0..nff)
                 .map(|j| {
@@ -180,7 +180,7 @@ fn moe_ffn_llama4_batched_matches_host() {
 /// 64-aligned row count — exercises the batched GEMM's row-tile overread/clip path, the
 /// scenario rows=5 used to cover before the small-m threshold existed), and rows=256
 /// (diffusion-gemma's canvas width). The host reference's int8-activation rounding models the
-/// BATCHED path's `quant_q8`/`quant_q8_gather` step exactly (rows=9, rows=256); for rows=5 the
+/// BATCHED path's `quant_q8`/`gather_rows` step exactly (rows=9, rows=256); for rows=5 the
 /// small-m path skips that quantization (reads `x`/`actv` at full f32 precision via
 /// `linear_native_id_multi`), so the reference only bounds the small-m result from above (its
 /// error is quantization noise being ADDED to the reference, not present in `got`) — still
@@ -227,8 +227,8 @@ fn moe_ffn_batched_fused_scaled_matches_host() {
             idx.sort_by(|&a, &b| probs[b].partial_cmp(&probs[a]).unwrap());
             idx.truncate(n_used);
             let wsum: f32 = idx.iter().map(|&e| probs[e]).sum::<f32>().max(1e-20);
-            // The batched path's expert GEMMs read int8-quantized activations (`quant_q8`/
-            // `quant_q8_gather`, symmetric per-32-block — SAME scheme as the `q8_0` weight
+            // The batched path's expert GEMMs read int8-quantized activations (`quant_q8` +
+            // `gather_rows`, symmetric per-32-block — SAME scheme as the `q8_0` weight
             // helper above), NOT full-precision `x` — unlike the per-token path's
             // `linear_native_id_multi` GEMV, which dequants weights against f32 x directly.
             // Round-trip `xr` (gate/up input) and `actv` (down input) through it so the host
@@ -321,7 +321,7 @@ fn moe_ffn_batched_fused_scaled_matches_host() {
         // Tolerance is looser than the single-quantization-layer precedent tests' 3e-3: this
         // path stacks TWO lossy layers the per-token tests never exercise — Q4_K (4-bit, ~10x
         // coarser than Q8_0) gate/up weights AND int8-quantized activations (`quant_q8`/
-        // `quant_q8_gather`) on ne=256 (8x the precedent tests' ne=32) — verified in isolation
+        // `gather_rows`) on ne=256 (8x the precedent tests' ne=32) — verified in isolation
         // (`matmul_mmq_experts` alone, skewed non-64-aligned expert counts) at ~0.008 max
         // absolute error on comparable data; this loop's ~0.01-0.02 (measured empirically)
         // compounds that through GELU + a second (down) quantization. 2e-2 stays two orders of
@@ -526,8 +526,8 @@ fn moe_ffn_batched_split_q5k_down_matches_host() {
             idx.sort_by(|&a, &b| probs[b].partial_cmp(&probs[a]).unwrap());
             idx.truncate(n_used);
             let wsum: f32 = idx.iter().map(|&e| probs[e]).sum::<f32>().max(1e-20);
-            // The batched path reads int8-quantized activations (quant_q8_gather for gate/up,
-            // quant_q8 for the down input) — round-trip both so the reference matches.
+            // The batched path reads int8-quantized activations (quant_q8 + gather_rows for
+            // gate/up, quant_q8 for the down input) — round-trip both so the reference matches.
             let xrq = deq_q8(&q8_0(xr));
             for &e in &idx {
                 let gs = e * nff * ne;

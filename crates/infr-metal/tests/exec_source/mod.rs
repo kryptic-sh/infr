@@ -3,6 +3,17 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+/// `path` relative to `src`, with `/` separators on every OS, so tests can name a file as
+/// `exec/sparse_sc.rs` whatever `Path::display` gives on Windows.
+fn src_relative(path: &Path, src: &Path) -> String {
+    path.strip_prefix(src)
+        .expect("a path under src")
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// `src/exec.rs` and then every module in `src/exec/`, test files (`_tests` stems) left out, each
 /// with its path under `src/`. Read from disk, so a new module is scraped with no list to keep.
 pub fn exec_files() -> &'static [(String, String)] {
@@ -23,11 +34,27 @@ pub fn exec_files() -> &'static [(String, String)] {
             .chain(modules)
             .map(|path| {
                 let text = std::fs::read_to_string(&path).expect("read the executor's source");
-                let name = path.strip_prefix(&src).expect("a path under src");
-                (name.display().to_string(), text)
+                (src_relative(&path, &src), text)
             })
             .collect()
     })
+}
+
+/// Strip a trailing inline `#[cfg(test)] mod tests` block from a source file, normalizing
+/// CRLF line endings so Windows checkouts (`core.autocrlf=true`) split identically to LF.
+#[allow(
+    dead_code,
+    reason = "shared by kernel_names and policy tests; not every helper is called by both"
+)]
+pub fn strip_inline_test_mod(raw: &str) -> String {
+    let normalized = raw.replace("\r\n", "\n");
+    if normalized.starts_with("#[cfg(test)]\nmod tests") {
+        return String::new();
+    }
+    match normalized.split_once("\n#[cfg(test)]\nmod tests") {
+        Some((prod, _)) => prod.to_string(),
+        None => normalized,
+    }
 }
 
 /// Every non-test `.rs` file recursively under `src/` (excluding `*_tests.rs` files and trailing
@@ -50,13 +77,8 @@ pub fn all_src_files() -> &'static [(String, String)] {
                 let raw = std::fs::read_to_string(&path).expect("read source file");
                 // Inline unit test modules sit at the bottom of a file and may hold synthetic
                 // kernel names for framing tests (e.g. `pcache_blob.rs`).
-                let prod = raw
-                    .split("\n#[cfg(test)]\nmod tests")
-                    .next()
-                    .unwrap_or(&raw)
-                    .to_string();
-                let name = path.strip_prefix(&src).expect("a path under src");
-                (name.display().to_string(), prod)
+                let prod = strip_inline_test_mod(&raw);
+                (src_relative(&path, &src), prod)
             })
             .collect()
     })

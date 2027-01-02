@@ -20,7 +20,7 @@ impl SeamModel {
     }
 
     /// Open a stateful Vulkan GPU session for `arch = "eagle3"`.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     pub fn eagle3_vulkan_session(&self, max_ctx: usize) -> Result<Eagle3Session> {
         let token_embd = self
             .cfg
@@ -31,7 +31,7 @@ impl SeamModel {
     }
 
     /// Open a stateful Metal GPU session for `arch = "eagle3"` (macOS only).
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub fn eagle3_metal_session(&self, max_ctx: usize) -> Result<Eagle3Session> {
         let token_embd = self
             .cfg
@@ -52,7 +52,7 @@ impl SeamModel {
     }
 
     /// Open a stateful Vulkan GPU session for base `arch = "dflash"`.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     pub fn dflash_vulkan_session(&self, max_ctx: usize) -> Result<DflashSession> {
         let token_embd = self
             .cfg
@@ -63,7 +63,7 @@ impl SeamModel {
     }
 
     /// Open a stateful Metal GPU session for base `arch = "dflash"` (macOS only).
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub fn dflash_metal_session(&self, max_ctx: usize) -> Result<DflashSession> {
         let token_embd = self
             .cfg
@@ -80,7 +80,7 @@ impl SeamModel {
     }
 
     /// Open a stateful Vulkan GPU session for `arch = "gemma4-assistant"`.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     pub fn gemma4_assistant_vulkan_session(
         &self,
         max_ctx: usize,
@@ -90,7 +90,7 @@ impl SeamModel {
     }
 
     /// Open a stateful Metal GPU session for `arch = "gemma4-assistant"` (macOS only).
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub fn gemma4_assistant_metal_session(&self, max_ctx: usize) -> Result<Gemma4AssistantSession> {
         let token_embd = self.embd().get().ok();
         Gemma4AssistantSession::open_metal(&self.gguf, &self.cfg, &self.ecfg, token_embd, max_ctx)

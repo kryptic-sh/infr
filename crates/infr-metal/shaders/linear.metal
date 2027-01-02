@@ -821,10 +821,14 @@ inline void linear_q8_0_body(device const float*  x,
         for (uint row = 0; row < 4u; row++) {
             device const uchar* blk =
                 codes + (ulong)(first_row + min(row, nrows - 1u)) * row_b + (ulong)ib * 34ul;
-            device const char* qs = (device const char*)(blk + 2u) + il;
+            device const ushort* b16 = (device const ushort*)blk;
+            device const ushort* qs16 = (device const ushort*)(blk + 2u + il);
             float sumq = 0.0f;
-            for (uint i = 0; i < 8u; i++) sumq += (float)qs[i] * yl[i];
-            sumf[row] += sumq * (float)as_type<half>((ushort)(blk[0] | ((ushort)blk[1] << 8)));
+            for (uint i = 0; i < 4u; i++) {
+                char2 q = as_type<char2>(qs16[i]);
+                sumq += (float)q.x * yl[2u * i] + (float)q.y * yl[2u * i + 1u];
+            }
+            sumf[row] += sumq * (float)as_type<half>(b16[0]);
         }
         yb += NSG * 8u * 32u;
     }

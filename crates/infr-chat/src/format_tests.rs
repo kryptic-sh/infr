@@ -49,6 +49,57 @@ fn harmony_needs_the_template_and_the_vocabulary() {
     assert_eq!(detect(&other), OutputFormat::Tagged);
 }
 
+/// The Cohere2MoE format needs both the template's blocks and the vocabulary's markers.
+#[test]
+fn cohere_needs_the_template_and_the_vocabulary() {
+    let template = "<|START_TEXT|>…<|START_ACTION|>";
+    let cohere = vocabulary(&[
+        "<|START_THINKING|>",
+        "<|END_THINKING|>",
+        "<|START_TEXT|>",
+        "<|END_TEXT|>",
+        "<|START_ACTION|>",
+        "<|END_ACTION|>",
+    ]);
+    let mistral = vocabulary(&["[TOOL_CALLS]", "[ARGS]"]);
+    let harmony = vocabulary(&["<|start|>", "<|channel|>", "<|message|>"]);
+    let detect =
+        |template: &str, tokenizer: &Tokenizer| OutputFormat::detect(Some(template), tokenizer);
+    assert_eq!(detect(template, &cohere), OutputFormat::Cohere2Moe);
+    // The template without the markers, and the markers without the template, keep nothing.
+    assert_eq!(detect(template, &mistral), OutputFormat::Tagged);
+    assert_eq!(detect(template, &harmony), OutputFormat::Tagged);
+    assert_eq!(detect("<|START_TEXT|>…", &cohere), OutputFormat::Tagged);
+    assert_eq!(detect("<|START_ACTION|>…", &cohere), OutputFormat::Tagged);
+    // Another format's template keeps its own reading, which a Cohere vocabulary does not make.
+    assert_eq!(
+        detect("'[TOOL_CALLS]' + name + '[ARGS]' + arguments", &cohere),
+        OutputFormat::Tagged
+    );
+    assert_eq!(
+        detect("<|start|> <|channel|> <|message|>", &cohere),
+        OutputFormat::Tagged
+    );
+}
+
+/// Only a template that writes some marked format's blocks is one worth loading a vocabulary for.
+#[test]
+fn template_may_be_marked_tells_the_marked_templates() {
+    for template in [
+        "'[TOOL_CALLS]' + name + '[ARGS]' + arguments",
+        "<|start|> <|channel|> <|message|>",
+        "<|START_TEXT|>…<|START_ACTION|>",
+    ] {
+        assert!(OutputFormat::template_may_be_marked(template), "{template}");
+    }
+    for template in ["<tool_call>", "<|START_TEXT|>", "<|START_ACTION|>"] {
+        assert!(
+            !OutputFormat::template_may_be_marked(template),
+            "{template}"
+        );
+    }
+}
+
 /// `[CALL_ID]` is written only where the vocabulary has the token too.
 #[test]
 fn a_call_id_needs_the_token_as_well_as_the_template() {

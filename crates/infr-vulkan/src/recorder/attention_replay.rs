@@ -524,16 +524,14 @@ impl<'a> Recorder<'a> {
         // BDA push grows to 60 (k_lo/k_hi/v_lo/v_hi at 44..60); bound stays 44. n_buf stays 7.
         let plen: usize = if bda { 60 } else { 44 };
         let p1_sg = self.native_sg();
-        let k1 = self.be.kernel_params(
+        let p1_params = crate::kernels::attn_decode_kernel_params(
             p1name,
-            p1spv,
-            7,
-            plen as u32,
-            crate::spec::KernelParams::multi(
-                p1_sg,
-                self.capped_warps(p1_sg, crate::kernels::ATTN_DECODE_WG),
-            ),
+            p1_sg,
+            self.capped_warps(p1_sg, crate::kernels::ATTN_DECODE_WG),
         );
+        let k1 = self
+            .be
+            .kernel_params(p1name, p1spv, 7, plen as u32, p1_params);
         // The grid the prologue can write is held to the device's limit here, at the most live
         // chunks a `kv_len` within the recorded capacity (`n_chunks * chunk`) gives it.
         let combine_fast = self.be.tuning().attn_combine_fast;
@@ -798,7 +796,16 @@ impl<'a> Recorder<'a> {
         } else {
             self.be.llc().bytes.unwrap_or(0)
         };
-        let gqa = crate::kernels::attn_decode_gqa_heads(schedule, nh, nkv, hd, window, size, llc);
+        let gqa = crate::kernels::attn_decode_gqa_heads(
+            schedule,
+            nh,
+            nkv,
+            hd,
+            window,
+            size,
+            llc,
+            self.be.tuning().attn_decode_g4_rowsplit,
+        );
 
         let build = crate::kernels::attn_decode_kernel(
             hd,
@@ -806,6 +813,7 @@ impl<'a> Recorder<'a> {
             true,
             gqa,
             self.be.tuning().attn_decode_short_pipeline.covers(hd),
+            self.be.tuning().attn_decode_g4_rowsplit,
         );
         build.map(|(n, s)| (n, s, gqa))
     }

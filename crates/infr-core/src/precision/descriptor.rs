@@ -154,6 +154,11 @@ pub enum Round {
     F16,
     /// Rounded to bfloat16.
     Bf16,
+    /// Scaled by 2^15, rounded to IEEE binary16 and scaled back: binary16's precision with its
+    /// range moved down, for a value of at most 1. Its smallest normal value is 2^-29, where
+    /// [`Self::F16`]'s is 2^-14; from about 2 on it holds only infinity (`attn_flash_cm8`'s
+    /// probabilities).
+    F16Exp15,
 }
 
 /// The elements one int8 activation scale covers.
@@ -362,6 +367,11 @@ pub enum Precision {
         /// probabilities (the flash kernels, `attn_flash_softmax.glsl`). `None` for a kernel
         /// whose softmax covers a row at once.
         kv_tile: Option<u32>,
+        /// Those blocks lie on multiples of `kv_tile` key positions, whatever the row's first
+        /// key, instead of starting at key 0 of a causal row. It is what lets a kernel declare
+        /// `kv_tile` on a sliding-window mask: without it the emulation refuses one, since it
+        /// would not know where the kernel's blocks begin. False without a `kv_tile`.
+        kv_tile_aligned: bool,
     },
 }
 
@@ -416,6 +426,7 @@ impl Precision {
             (Rounds::ActF16RowScaled, Self::Linear { act, .. }) => act == Act::F16RowScaled,
             (Rounds::WeightFp8, Self::Linear { weight, .. }) => weight == Weight::Fp8,
             (Rounds::F16, Self::Linear { act, .. }) => act == Act::F16,
+            (Rounds::Bf16, Self::Linear { act, .. }) => act == Act::Bf16,
             (Rounds::ProbsF16, Self::Attention { p, .. }) => p == Round::F16,
             (Rounds::KvDequantF16, Self::Attention { k, v, .. }) => {
                 k == KvRead::Stored && v == KvRead::Stored
@@ -425,7 +436,7 @@ impl Precision {
                 Self::Attention { .. },
             )
             | (Rounds::ProbsF16 | Rounds::KvDequantF16, Self::Linear { .. }) => false,
-            (Rounds::F16 | Rounds::Kv { .. }, _) => true,
+            (Rounds::F16 | Rounds::Bf16 | Rounds::Kv { .. }, _) => true,
         }
     }
 
@@ -457,6 +468,8 @@ pub enum Rounds {
     WeightFp8,
     /// f32 values stored as f16: a cast, RoPE or a norm writing f16.
     F16,
+    /// f32 values stored as bf16: a cast writing bf16.
+    Bf16,
     /// Values stored into the KV cache in its format `dst` from a source rounded to `src`.
     Kv { src: Round, dst: DType },
     /// A quantized KV cache expanded into an f16 scratch for attention to read.

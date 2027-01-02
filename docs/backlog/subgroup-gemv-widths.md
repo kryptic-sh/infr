@@ -9,9 +9,10 @@ item
 (`docs/kernel-tuning/gemv.md`, "Subgroup width and rows of a `params.glsl`
 kernel", which says how "no slower" is shown and what each driver gave). Open:
 
-- **A wave64-only card (GCN).** Native 64 is its default for this kernel and is
-  timed on none. Under AMD's Windows driver the RX 9060 XT lost 13 to 15% with
-  it on the forced path; `gemv_sg.width=32` runs the emulation to compare with.
+- **A wave64-only card (GCN).** It runs this kernel at 64 lanes, the only width
+  it has since the wave64 emulation was removed (`026213273`), and that is timed
+  on no such card. Under AMD's Windows driver the RX 9060 XT lost 13 to 15% at
+  64 against the emulated 32, on the forced path.
 - **Width 8 on the Xe1.** `decode_gemv_bw` at the default 2 rows reads 13 to 22%
   more GB/s than width 16 on every shape the default route takes (12288x4096:
   13.23 against 11.56), 32 reads 34 to 58% less, and at 4 or 8 rows 8 wins on
@@ -30,13 +31,3 @@ the RX 7900 XTX, RX 9060 XT and Raphael; with
 MX550 and Xe1; with `gemv.kq_fma=false` on the RX 580. The kernel-level A/B is
 `decode_gemv_bw`'s SG columns (`crates/infr-vulkan/tests/decode_gemv_bw.rs`),
 which dispatch the kernel by name whatever the routing.
-
-For the machine-code comparison, the old builds are those of `4a7b1800`, `N` the
-rows (2, 4, 8). The new stems are `native_q6k_sg` and `native_q6k_sg_res`; every
-pipeline takes 3 buffers (4 with the residual) and a 24-byte push block.
-
-| Device path                   | Old stem                   | Old shape                   | New `sg` |
-| ----------------------------- | -------------------------- | --------------------------- | -------- |
-| Width 32                      | `native_q6k_sgN[_res]`     | `Pinned(32)`                | 32       |
-| Intel, whose default is 16    | the same with `_sg16` last | `Pinned(16)`                | 16       |
-| Wave64 path (`wave64 = true`) | the width 32 stem          | `Pinned(32)`, `wave64=true` | 64       |

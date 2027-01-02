@@ -42,10 +42,10 @@ impl<'a> Recorder<'a> {
     /// rows are real (the rest are past the expert's segment and their results are discarded at
     /// the store). `rows·n_used/n_expert` (integer division; sum(counts) == rows·n_used == n_pairs
     /// spread evenly is the EXACT mean, not a bound) selects a BM=32 tile
-    /// (`native_gemm_mmq_*_xp32`) at or below `moe_mmq.bm32_max_avg_rows`, halving the tile's rows.
-    /// The smaller tile's fixed cost per workgroup is spread over less work. Same K-accumulation
-    /// order either way — this is tile GRANULARITY only, so results stay bit-identical to the
-    /// BM=64 path.
+    /// (`native_gemm_mmq_*_xp32`) at or below `moe_mmq.bm32_max_avg_rows` (`0` disables `BM=32`),
+    /// halving the tile's rows. The smaller tile's fixed cost per workgroup is spread over less
+    /// work. Same K-accumulation order either way — this is tile GRANULARITY only, so results stay
+    /// bit-identical to the BM=64 path.
     #[expect(
         clippy::too_many_arguments,
         reason = "bindings, push constants, what picks the kernel and the grid, and the stage label"
@@ -311,10 +311,11 @@ impl<'a> Recorder<'a> {
     }
 
     /// Int8 cooperative-matrix (`WMMA`) batched-MoE `EXPERT_GRID` GEMM
-    /// (`native_gemm_i8cm_kq.comp -DEXPERT_GRID`) for `Q4_K`, `Q6_K`, and `MXFP4`: same bucketed
-    /// expert contract and push layout as [`Self::matmul_mmq_experts_with`], gated behind
-    /// `moe.coopmat_experts` and a verified int8 coopmat fragment layout
-    /// (`VulkanBackend::moe_i8cm_ready`).
+    /// (`native_gemm_i8cm_kq.comp -DEXPERT_GRID`) for `Q4_K`, `Q6_K`, `MXFP4`, `Q5_0` and
+    /// `Q8_0`: same bucketed expert contract and push layout as
+    /// [`Self::matmul_mmq_experts_with`], gated behind `moe.coopmat_experts` (`Q4_K`/`Q6_K`),
+    /// `moe.coopmat_mxfp4` (`MXFP4`) or `moe.coopmat_q5_0_q8_0` (`Q5_0`/`Q8_0`) and a verified
+    /// int8 coopmat fragment layout (`VulkanBackend::moe_i8cm_ready`).
     #[expect(
         clippy::too_many_arguments,
         reason = "bindings, push constants, what picks the kernel and the grid, and the stage label"
@@ -341,23 +342,43 @@ impl<'a> Recorder<'a> {
         if !self.native_k_fits("matmul_i8cm_kq_experts", k) {
             return;
         }
-        let avg_rows = rows.saturating_mul(n_used) / n_expert.max(1);
-        let small_tile = avg_rows <= self.tuning().moe_mmq_bm32_max_avg_rows;
-        let bm: usize = if small_tile { 32 } else { 64 };
-        let bn: usize = MOE_EXPERT_BN;
-        let (name, spv) =
+        let avg_rows = moe_mmq_avg_rows(rows, n_expert, n_used);
+        let small_tile = moe_mmq_small_tile(self.tuning(), avg_rows);
+        // The 16-token tile (`_xp16`) is built for the default coopmat builds only; the cm2
+        // builds stay on the 32/64 tiles, and the grid must match the build that runs.
+        let (name, spv, bm, bn) =
             if crate::kernels::moe_i8cm_kq_coopmat2_ok(self.be.caps(), self.tuning(), dtype) {
-                crate::kernels::native_gemm_i8cm_cm2_kq_xp_spv(dtype, small_tile)
+                let bm = if small_tile { 32 } else { 64 };
+                let (name, spv) = crate::kernels::native_gemm_i8cm_cm2_kq_xp_spv(dtype, small_tile)
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "matmul_i8cm_kq_experts: no cm2 EXPERT_GRID int8 coopmat build for \
+                                 {dtype:?}"
+                        )
+                    });
+                (name, spv, bm, MOE_EXPERT_BN)
             } else {
-                crate::kernels::native_gemm_i8cm_kq_xp_spv(
+                let bm = if crate::kernels::native_gemm_i8cm_kq_xp16_ok(dtype)
+                    && moe_mmq_bm16_ok(self.tuning(), rows, n_expert, n_used)
+                {
+                    16
+                } else if small_tile {
+                    32
+                } else {
+                    64
+                };
+                let (name, spv) = crate::kernels::native_gemm_i8cm_kq_xp_spv(
                     dtype,
-                    small_tile,
+                    bm,
                     self.be.i8cm_build_layout(),
                 )
-            }
-            .unwrap_or_else(|| {
-                panic!("matmul_i8cm_kq_experts: no EXPERT_GRID int8 coopmat build for {dtype:?}")
-            });
+                .unwrap_or_else(|| {
+                    panic!(
+                        "matmul_i8cm_kq_experts: no EXPERT_GRID int8 coopmat build for {dtype:?}"
+                    )
+                });
+                (name, spv, bm, MOE_EXPERT_BN)
+            };
         let Some(gx) = self.expert_grid_x_or_refuse(name, dtype, rows, bm, n, bn) else {
             return;
         };

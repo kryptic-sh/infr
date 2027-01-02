@@ -602,6 +602,10 @@ const NOT_TIMED: &[(&str, &str)] = &[
         "gelu_erf_slice",
         "Rust std has no f32::erf platform baseline",
     ),
+    (
+        "ln_f64",
+        "binary64 logprobs helper; the benchmark harness only times f32 functions",
+    ),
 ];
 
 /// The function a case times: the first word of its name.

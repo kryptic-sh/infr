@@ -42,7 +42,7 @@ impl Gemma4AssistantSession {
         })
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     pub(crate) fn open_vulkan(
         g: &Gguf,
         cfg: &Config,
@@ -58,7 +58,7 @@ impl Gemma4AssistantSession {
         })
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub(crate) fn open_metal(
         g: &Gguf,
         cfg: &Config,
@@ -80,7 +80,7 @@ impl Gemma4AssistantSession {
     }
 
     /// Record dispatched Metal kernels on the underlying backend.
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub fn observe_dispatches(&self, on: bool) {
         if let Some(mtl) = &self.core.metal {
             mtl.observe_dispatches(on);
@@ -88,7 +88,7 @@ impl Gemma4AssistantSession {
     }
 
     /// Return the Metal kernel names dispatched since observation was enabled.
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub fn dispatched_kernel_names(&self) -> Vec<&'static str> {
         self.core
             .metal

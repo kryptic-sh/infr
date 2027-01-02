@@ -97,6 +97,9 @@ cfg_struct! {
         /// `INFR_FUSE_ADD` — reaches the shared fusion pass as
         /// `FusionCfg.linear_add.enabled`, not as a direct read.
         fuse_add: bool = true,
+        /// `INFR_FUSE_SOFTCAP` — reaches the shared fusion pass as
+        /// `FusionCfg.softcap.enabled`, not as a direct read.
+        fuse_softcap: bool = true,
 
         /// `INFR_BDA_CHUNK_ELEMS`: element cap per BDA addressing unit. `None` =
         /// `BDA_CHUNK_UNIT_MAX`. Values below [`MIN_BDA_CHUNK_SIZE`] (`0` and `1`) are
@@ -140,6 +143,9 @@ cfg_struct! {
         kquant_native: bool = true,
         /// `INFR_METAL_Q5K_RT`.
         q5k_rt: bool = true,
+        /// `INFR_METAL_SMM`: register-tiled `simdgroup_float8x8` quantized `Linear` for 4 to 16
+        /// rows with `in_f` divisible by 64.
+        smm: bool = true,
         /// `INFR_METAL_RMSNORM_VEC4`.
         rmsnorm_vec4: bool = true,
         /// `INFR_METAL_CONV1D_PAR`.
@@ -266,6 +272,22 @@ cfg_struct! {
             qkv_fuse: bool = true,
             /// `INFR_GATED_RMSNORM`, ANDed with `caps.gated_rmsnorm` at the site.
             gated_rmsnorm: bool = true,
+            /// `INFR_EXP_SPARSE_SC`: EXPERIMENTAL. DiffusionGemma's self-conditioning soft-embed
+            /// takes only each row's top-`EXP_SPARSE_SC_K` probabilities (`Op::ExpSparseSoft`,
+            /// gathering those embedding rows) instead of the dense `[canvas, vocab]` softmax +
+            /// `sc_embT` GEMM. Off by default; not what the reference computes (the error is
+            /// bounded by the dropped mass times the largest embedding row norm, reported each
+            /// step). No tuning-table row selects it.
+            exp_sparse_sc: bool = false,
+            /// `INFR_EXP_DEVICE_STEP_LOOP`: EXPERIMENTAL. DiffusionGemma's entropy-bound step loop
+            /// runs its acceptance, renoise choice, canvas update and stop test in the backend's
+            /// canvas-step kernel (`Backend::canvas_step`, Vulkan's `dg_canvas_step.comp` where the
+            /// device has `shaderFloat64`) and enqueues step `s + 1` before the host reads step
+            /// `s`'s stop flag, discarding the speculative step on a stop. Off by default: measured
+            /// net ~0 on a full-schedule bench, and the one wasted speculative step per block costs
+            /// more than the host work it removes on a block that stops early (a 7-step block ran 8
+            /// steps: decode 65.7 → 59.4 tok/s, −9.6%). No tuning-table row selects it.
+            exp_device_step_loop: bool = false,
         }
     }
 }

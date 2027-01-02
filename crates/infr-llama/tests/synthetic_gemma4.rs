@@ -301,7 +301,7 @@ fn synthetic_gemma4_refuses_mis_shaped_output_scale_and_shared_kv() {
 }
 
 /// The Vulkan seam against the CPU on the stripped model.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn synthetic_gemma4_vulkan_shared_layers_match_cpu() {
@@ -314,4 +314,126 @@ fn synthetic_gemma4_vulkan_shared_layers_match_cpu() {
         .expect("vulkan prefill");
     let err = max_abs_diff(&want, &got);
     assert!(err < 2e-2, "Vulkan misses the CPU by {err}");
+}
+
+/// Gemma 4 E2B-style per-layer input projections (`inp_gate.weight` and `proj.weight` across all
+/// layers, including KV-sharing layers): `dense_stream_groups` enumerates them, CPU loads cleanly,
+/// and Vulkan streaming under a tight `paging.cache` budget matches the all-resident Vulkan run.
+fn gemma4_ple_model() -> SyntheticModel {
+    const NPL: usize = 32;
+    let mut m = gemma4_stripped();
+    m.meta.push((
+        "gemma4.embedding_length_per_layer_input".to_string(),
+        Meta::U32(NPL as u32),
+    ));
+    m.tensors.push(TensorSpec::new(
+        "per_layer_token_embd.weight",
+        vec![N_LAYER * NPL, VOCAB],
+        Fill::Rand(0.3),
+    ));
+    m.tensors.push(TensorSpec::new(
+        "per_layer_model_proj.weight",
+        vec![NE, N_LAYER * NPL],
+        Fill::Rand(0.2),
+    ));
+    m.tensors.push(TensorSpec::new(
+        "per_layer_proj_norm.weight",
+        vec![NPL],
+        Fill::Gain,
+    ));
+    for l in 0..N_LAYER {
+        m.tensors.push(TensorSpec::new(
+            format!("blk.{l}.inp_gate.weight"),
+            vec![NE, NPL],
+            Fill::Rand(0.25),
+        ));
+        m.tensors.push(TensorSpec::new(
+            format!("blk.{l}.proj.weight"),
+            vec![NPL, NE],
+            Fill::Rand(0.25),
+        ));
+        m.tensors.push(TensorSpec::new(
+            format!("blk.{l}.post_norm.weight"),
+            vec![NE],
+            Fill::Gain,
+        ));
+    }
+    m
+}
+
+#[test]
+fn synthetic_gemma4_ple_runs_cpu() {
+    let model = gemma4_ple_model();
+    let tmp = TempGguf::write("gemma4-ple-cpu", &model);
+    let logits = load(&tmp)
+        .expect("synthetic gemma4 PLE load")
+        .prefill_logits_cpu(PROMPT)
+        .expect("gemma4 PLE cpu prefill");
+    assert_eq!(logits.len(), VOCAB);
+    assert!(logits.iter().all(|v| v.is_finite()));
+}
+
+#[cfg(vulkan_backend)]
+#[test]
+#[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
+fn synthetic_gemma4_ple_vulkan_streams_under_tight_budget_and_matches_resident() {
+    use infr_core::Backend;
+    let Some(vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let combined_gu = vk.capabilities().combined_gu;
+    let gate_up_groups = if combined_gu { 1 } else { 2 };
+    // 3 own-KV layers (attn_q/k/v/output + FFN + inp_gate + proj) + 3 shared-KV layers
+    // (attn_q/output + FFN + inp_gate + proj).
+    let expected_groups =
+        (N_LAYER - SHARED) * (4 + gate_up_groups + 1 + 2) + SHARED * (2 + gate_up_groups + 1 + 2);
+    let tmp = TempGguf::write("gemma4-ple-stream-vk", &gemma4_ple_model());
+
+    let load_with_cfg = |stream: bool| {
+        let mut ec = infr_testkit::env_device_config();
+        if stream {
+            ec.kernels
+                .vulkan
+                .tune
+                .pin("memory.placement", "device_local");
+            ec.paging.cache = Some(infr_core::SizeSpec::Bytes(64 * 1024));
+            ec.paging.dram = Some(infr_core::SizeSpec::Bytes(0));
+        }
+        infr_llama::SeamModel::load_with(tmp.path(), None, std::sync::Arc::new(ec))
+            .expect("synthetic gemma4 PLE load")
+    };
+    let resident = load_with_cfg(false);
+    let streamed = load_with_cfg(true);
+    let want = resident
+        .prefill_logits_vulkan(PROMPT)
+        .expect("resident gemma4 PLE vulkan prefill");
+    let got = streamed
+        .prefill_logits_vulkan(PROMPT)
+        .expect("streamed gemma4 PLE vulkan prefill");
+    assert_eq!(
+        want.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        got.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+        "gemma4 PLE streamed prefill logits diverged from resident"
+    );
+
+    let mut res_sess = resident.vulkan_session(64).expect("resident session");
+    let mut res_ids = Vec::new();
+    resident
+        .generate_vulkan_session_ids(&mut res_sess, PROMPT, 6, |id| res_ids.push(id))
+        .expect("resident gemma4 PLE vulkan gen");
+
+    let mut st_sess = streamed.vulkan_session(64).expect("streamed session");
+    let mut st_ids = Vec::new();
+    streamed
+        .generate_vulkan_session_ids(&mut st_sess, PROMPT, 6, |id| st_ids.push(id))
+        .expect("streamed gemma4 PLE vulkan gen");
+    let totals = st_sess
+        .dense_pager_totals()
+        .expect("gemma4 PLE streamed session must report dense pager totals");
+    assert_eq!(totals.groups, expected_groups);
+    assert!(
+        totals.vram.evictions > 0,
+        "tight budget must evict ({totals:?})"
+    );
+    assert_eq!(st_ids, res_ids);
 }

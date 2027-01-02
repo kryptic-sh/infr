@@ -36,6 +36,8 @@ fn run(
     cfg.device.ubatch = Some(ubatch);
     cfg.device.ubatch_specified = true;
     cfg.debug.cpu_op_hash = Some(tap.to_path_buf());
+    // Keep decoding for all `n_gen` steps even if a synthetic model's argmax lands on EOS.
+    cfg.sampling.ignore_eos = true;
     let model = load(Arc::new(cfg));
     let ids = model
         .generate_cpu_ids(prompt, n_gen, |_| {})

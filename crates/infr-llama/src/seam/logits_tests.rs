@@ -62,6 +62,9 @@ mod tests {
         fn name(&self) -> &str {
             self.inner.name()
         }
+        fn eb_sample_stats(&self) -> bool {
+            self.inner.eb_sample_stats()
+        }
         fn capabilities(&self) -> Capabilities {
             let mut caps = self.inner.capabilities();
             caps.decode_replay = self.replay;
@@ -613,6 +616,7 @@ mod tests {
 
     /// `f` with no forced placement (the tuning decides), and the standalone and in-graph copies
     /// its reads made.
+    #[cfg(vulkan_backend)]
     fn placed_by_tuning<T>(f: impl FnOnce() -> T) -> (T, CopyCounts) {
         FORCE_DIRECT.with(|d| d.set(None));
         COPIES.with(|c| c.set(0));
@@ -885,7 +889,7 @@ mod tests {
     /// `logits.decode_row` picks the placement itself, with no test hook: `direct` never copies,
     /// `auto` copies once per decode step where the device's `Readback` memory is not mapped
     /// device-local, and the rows are the same bits either way.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     #[test]
     #[ignore = "requires a Vulkan GPU and Qwen3-0.6B"]
     fn the_decode_row_tuning_picks_the_placement_with_identical_rows() {
@@ -945,7 +949,7 @@ mod tests {
 
     /// Which placement the device's own `Readback` memory picks, printed for the report; a
     /// placement the device does not pick is still exercised by the tests above.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     #[test]
     #[ignore = "requires a Vulkan GPU"]
     fn readback_placement_follows_the_memory_type() {

@@ -4,7 +4,9 @@
 history (PR #110, PR #96), the owner's review requirements and the Gemma 4
 preprocessing details are in "Carried over from the PR #110 review" at the end
 of this plan. infr has no image input for any model today: no `mmproj` loading,
-no vision encoder, no image parts in `infr serve`.
+no vision encoder, no image parts in `infr serve`. The text decoders of several
+vision models (`qwen2vl`, `qwen3vl`, `hunyuan_vl` and others) run since
+2026-12-29, on text prompts only.
 
 The reference is llama.cpp's `tools/mtmd/` at `ref/llama.cpp` (`5676dfbe0`),
 surveyed on 2026-12-06 by reading, not running: nothing below has been checked
@@ -68,14 +70,16 @@ Vulkan and Metal kernels:
 
 - **Attention without a KV cache, non-causal over its own rows.** The encoder
   attends over one image's patches in both directions. `AttnMask::Canvas`
-  (DiffusionGemma) is the nearest existing mask.
+  (DiffusionGemma, and the embedding models with a full canvas) is the nearest
+  existing mask.
 - **2-D rope:** NEOX with x and y positions per half (Gemma 4), the interleaved
   form (Pixtral, Llama 4, Kimi), and the vision sectioned rope (Qwen-VL).
 - **2-D average pooling** (Gemma 3 and 4) and the **2×2 merge / pixel shuffle**
   (Qwen-VL, InternVL, Llama 4, idefics3): a strided copy may cover the merge.
 - **The patch embedding** as a Linear over patches unfolded on the host, so no
   convolution op is needed until a family has a conv stem (LFM3-VL, MobileNet).
-- **GELU-erf and quick-GELU** if the GELU there is only the tanh form.
+- **Quick-GELU.** The tanh and erf forms exist (`Activation::Gelu`,
+  `Activation::GeluErf`).
 - Linear clamping per tensor (Gemma 4's `clamp_info_map`).
 
 Families that need more than a ViT come later, as their own slices: Qwen2.5-VL's

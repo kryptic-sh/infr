@@ -1130,6 +1130,7 @@ fn gemma4_assistant_cpu_shared_kv_and_step_parity() {
     );
 }
 
+#[cfg(any(vulkan_backend, metal_backend))]
 fn load_model_with_prof(
     tag: &str,
     model: &SyntheticModel,
@@ -1181,7 +1182,7 @@ fn ep_and_autoregressive_decode_refuse_speculative_drafters() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn eagle3_vulkan_matches_cpu() {
@@ -1284,7 +1285,7 @@ fn eagle3_vulkan_matches_cpu() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn dflash_vulkan_matches_cpu() {
@@ -1386,7 +1387,7 @@ fn dflash_vulkan_matches_cpu() {
     println!("dflash-standalone-vk (6 tok): max_abs_diff={diff:e}");
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn gemma4_assistant_vulkan_matches_cpu() {
@@ -1458,7 +1459,7 @@ fn gemma4_assistant_vulkan_matches_cpu() {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[test]
 fn eagle3_metal_matches_cpu() {
     if infr_metal::MetalBackend::new().is_err() {
@@ -1574,7 +1575,7 @@ fn eagle3_metal_matches_cpu() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[test]
 fn gemma4_assistant_metal_matches_cpu() {
     if infr_metal::MetalBackend::new().is_err() {

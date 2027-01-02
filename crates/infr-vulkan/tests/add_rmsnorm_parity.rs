@@ -270,7 +270,7 @@ fn add_rmsnorm_q8_matches_add_then_rmsnorm_q8_bit_for_bit() {
         .kernels
         .vulkan
         .tune
-        .pin("rmsnorm.wide_min_dim", "1024");
+        .pin("rmsnorm.wide_min_dim", "288");
     let be_wide = VulkanBackend::new_with(Arc::new(cfg_wide)).unwrap();
     for dim in [
         288usize, 640, 768, 896, 1024, 1152, 1280, 1536, 2048, 3584, 4096, 5120, 8192,

@@ -45,6 +45,10 @@ const WHOLE: &[Listed] = &[
         "dsv4_cpu_fixture_bench",
     ),
     (
+        "infr-vulkan/src/adapter/adapter_tests/float_cm8.rs",
+        "float_cm8_vs_fma_wide_bench",
+    ),
+    (
         "infr-vulkan/src/kernels/kernels_tests.rs",
         "coopmat_gemm_bench",
     ),
@@ -55,6 +59,10 @@ const WHOLE: &[Listed] = &[
     (
         "infr-vulkan/src/recorder/recorder_tests/attention_nc_fa.rs",
         "attention_prefill_nc_fa_bench",
+    ),
+    (
+        "infr-vulkan/src/recorder/recorder_tests/attention_nc_fa.rs",
+        "attention_prefill_nc_fa_bidir_bench",
     ),
     ("infr-vulkan/tests/attn_dsplit_probe.rs", "dsplit_bench"),
     ("infr-vulkan/tests/attn_ktile_probe.rs", "ktile_bench"),
@@ -102,9 +110,17 @@ const WHOLE: &[Listed] = &[
     ),
     (
         "infr-vulkan/tests/gemm_bench.rs",
+        "moe_expert_down_i8cm_bench",
+    ),
+    (
+        "infr-vulkan/tests/gemm_bench.rs",
         "dense_small_m_row_tile_bench",
     ),
     ("infr-vulkan/tests/gemm_bench.rs", "bm16_crossover_bench"),
+    (
+        "infr-vulkan/tests/gemm_bench.rs",
+        "dense_m256_projection_bench",
+    ),
     (
         "infr-vulkan/tests/gemm_bench.rs",
         "moe_expert_row_tile_bench_real_skew",

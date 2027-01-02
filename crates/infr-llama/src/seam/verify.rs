@@ -261,7 +261,7 @@ pub fn prefill_logits_cpu_session(
 /// Persistent-session speculative VERIFY on the Vulkan seam: one batched forward of `tokens`'
 /// un-cached suffix with the LM head on every suffix row. Leaves `state`'s KV + `cached` covering
 /// all of `tokens`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is a separate input of the run"
@@ -298,7 +298,7 @@ pub fn verify_dense_vulkan_session(
 
 /// [`verify_dense_vulkan_session`] with optional multi-layer residual, post-norm hidden, and
 /// shared-KV tap extraction for specialized drafters.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is a separate input of the run"
@@ -319,7 +319,7 @@ pub fn verify_dense_vulkan_session_with_taps(
     req: Option<&crate::sampling::RequestCtx>,
 ) -> AResult<VerifyOutput> {
     debug_assert_scope_for(vk);
-    pin_model_chunk_cap(cfg, vk);
+    pin_model_chunk_cap(cfg, g, vk);
     let bind = if state.is_some() {
         warm_binder()
     } else {
@@ -384,7 +384,7 @@ pub fn verify_dense_vulkan_session_with_taps(
 
 /// Persistent-session single-step prefill on the Vulkan seam: prefills `tokens` and captures the
 /// frontier row's raw logits without feeding the sampled token back (`cached == tokens`).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is a separate input of the run"
@@ -403,7 +403,7 @@ pub fn prefill_logits_vulkan_session(
     req: Option<&crate::sampling::RequestCtx>,
 ) -> AResult<(Vec<f32>, GenStats)> {
     debug_assert_scope_for(vk);
-    pin_model_chunk_cap(cfg, vk);
+    pin_model_chunk_cap(cfg, g, vk);
     let bind = if state.is_some() {
         warm_binder()
     } else {
@@ -437,7 +437,7 @@ pub fn prefill_logits_vulkan_session(
 
 /// Persistent-session speculative VERIFY on the Metal seam: one batched forward of `tokens`'
 /// un-cached suffix with the LM head on every suffix row.
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is a separate input of the run"
@@ -474,7 +474,7 @@ pub fn verify_dense_metal_session(
 
 /// [`verify_dense_metal_session`] with optional multi-layer residual, post-norm hidden, and
 /// shared-KV tap extraction for specialized drafters.
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is a separate input of the run"
@@ -550,7 +550,7 @@ pub fn verify_dense_metal_session_with_taps(
 
 /// Persistent-session single-step prefill on the Metal seam: prefills `tokens` and captures the
 /// frontier row's raw logits without feeding the sampled token back (`cached == tokens`).
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[expect(
     clippy::too_many_arguments,
     reason = "each argument is a separate input of the run"
@@ -589,34 +589,6 @@ pub fn prefill_logits_metal_session(
         },
     )?;
     Ok((logits, stats))
-}
-
-/// Speculative VERIFY on the Metal seam: one batched forward of `tokens`' un-cached suffix with
-/// the LM head on every suffix row. Returns the [m, vocab] logits plus the graph-execute
-/// seconds, and leaves the session's KV + `cached` covering all of `tokens` — the caller
-/// commits the accepted prefix and the next call's prefix diff overwrites whatever was
-/// speculatively written past it.
-#[cfg(target_os = "macos")]
-#[expect(
-    clippy::too_many_arguments,
-    reason = "each argument is a separate input of the run"
-)]
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
-pub fn verify_dense_metal2(
-    mtl: &infr_metal::MetalBackend,
-    g: &Gguf,
-    cfg: &Config,
-    ec: &EngineConfig,
-    token_embd: TokenEmbd<'_>,
-    ple: Option<&PerLayerEmbd>,
-    tokens: &[u32],
-    state: &mut Option<SeamKv>,
-    want_ctx: usize,
-) -> AResult<(Vec<f32>, f64)> {
-    let out = verify_dense_metal_session(
-        mtl, g, cfg, ec, token_embd, ple, tokens, state, want_ctx, false, None,
-    )?;
-    Ok((out.logits, out.exec_secs))
 }
 
 /// DiffusionGemma validation: a causal prefill of `tokens` (a fresh one-shot forward, no
@@ -738,7 +710,7 @@ pub fn verify_rows_cpu_with_h(
 
 /// [`verify_dense_cpu`]'s Vulkan twin — the same one-shot causal prefill through the production
 /// Vulkan seam, for the CPU/Vulkan cross-backend parity check.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn verify_dense_vulkan(
     vk: &infr_vulkan::VulkanBackend,
@@ -749,7 +721,7 @@ pub fn verify_dense_vulkan(
     ple: Option<&PerLayerEmbd>,
     tokens: &[u32],
 ) -> AResult<Vec<f32>> {
-    let _scope = enter_model_scope(vk, cfg);
+    let _scope = enter_model_scope(vk, cfg, g);
     let mut logits = Vec::new();
     let mut state = None;
     generate_dense_backend(
@@ -777,7 +749,7 @@ pub fn verify_dense_vulkan(
 /// token through the production Vulkan seam, returning `[tokens.len() * vocab]` logits — the
 /// all-positions shape a next-token accuracy comparison against the CPU reference needs. Dense
 /// non-MoE models only, as the VERIFY branch it rides.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn verify_rows_vulkan(
     vk: &infr_vulkan::VulkanBackend,
@@ -788,7 +760,7 @@ pub fn verify_rows_vulkan(
     ple: Option<&PerLayerEmbd>,
     tokens: &[u32],
 ) -> AResult<Vec<f32>> {
-    let _scope = enter_model_scope(vk, cfg);
+    let _scope = enter_model_scope(vk, cfg, g);
     let mut logits = Vec::new();
     let mut state = None;
     generate_dense_backend(
@@ -814,7 +786,7 @@ pub fn verify_rows_vulkan(
 
 /// [`verify_rows_cpu_with_h`]'s Metal twin without the `h` rows: one batched forward of every
 /// token through the production Metal seam, returning `[tokens.len() * vocab]` logits.
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn verify_rows_metal(
     mtl: &infr_metal::MetalBackend,

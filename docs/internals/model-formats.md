@@ -48,6 +48,12 @@ block of a real file both ways and compares bit for bit. Anything else is a new
 `DType` with a host dequant, CPU, Vulkan and Metal kernels, and tolerance rows.
 A conversion that loses precision is never done silently at load.
 
+**A tensor is looked up by scanning the names,** so a load costs about n² name
+comparisons: around 10⁶ for 1,000 tensors, milliseconds against seconds of load.
+An index was declined (2026-11-12): `infr-llama` has more such scans than the
+loader's own, so indexing one place would not remove the cost. It is worth
+reopening only with a measured lookup time on a file of about 2,000 tensors.
+
 ## Hugging Face directories
 
 `Gguf::open` takes the directory, single-file or sharded
@@ -169,7 +175,8 @@ back to the config's width; any other mismatch is refused
 takes the unrounded f32 weight, so the reference carries none of the F16
 rounding. Those f32 weights take twice the host memory of the F16 ones, and the
 fit does not price the CPU. `Capabilities::exl3` names how a backend takes the
-weight; Metal names none and refuses.
+weight; Metal takes it dense in F16, unpadded widths only (no EXL3 model has run
+there yet).
 
 The known limit is memory: the dense weight is `16 / K` times the packed bytes.
 The model above peaked at 2,153,216 KiB of RSS against 471,608 KiB for unsloth's

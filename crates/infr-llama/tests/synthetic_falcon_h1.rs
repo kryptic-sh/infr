@@ -379,17 +379,20 @@ fn synthetic_falcon_h1_parses_and_refuses_ep_backend() {
             "falcon-h1 on {be}"
         );
     }
-    let ep_err = loaded
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse falcon-h1")
-        .to_string();
-    assert!(
-        ep_err.contains("falcon-h1") && ep_err.contains("not yet implemented"),
-        "unexpected EP refusal: {ep_err}"
-    );
+    #[cfg(vulkan_backend)]
+    {
+        let ep_err = loaded
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse falcon-h1")
+            .to_string();
+        assert!(
+            ep_err.contains("falcon-h1") && ep_err.contains("not yet implemented"),
+            "unexpected EP refusal: {ep_err}"
+        );
+    }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn with_q8_0_weights(mut model: SyntheticModel) -> SyntheticModel {
     for t in &mut model.tensors {
         if matches!(t.fill, Fill::Quant(_)) {
@@ -399,7 +402,7 @@ fn with_q8_0_weights(mut model: SyntheticModel) -> SyntheticModel {
     model
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_falcon_h1_vulkan_matches_cpu() {
@@ -638,7 +641,7 @@ fn synthetic_falcon_h1_cpu_rows_give_the_same_bits_in_any_chunks() {
         quant: true,
         ..FalconH1Opts::full()
     };
-    for (label, mut model) in [
+    for (label, model) in [
         (
             "synthetic falcon-h1 full",
             falcon_h1_model(FalconH1Opts::full()),
@@ -649,11 +652,6 @@ fn synthetic_falcon_h1_cpu_rows_give_the_same_bits_in_any_chunks() {
         ),
         ("synthetic falcon-h1 quantized", falcon_h1_model(quant_opts)),
     ] {
-        for (k, v) in &mut model.meta {
-            if k == "tokenizer.ggml.eos_token_id" {
-                *v = Meta::U32(VOCAB as u32);
-            }
-        }
         let tmp = TempGguf::write(label, &model);
         let load_fn =
             |cfg| infr_llama::SeamModel::load_with(tmp.path(), None, cfg).expect("falcon-h1 load");

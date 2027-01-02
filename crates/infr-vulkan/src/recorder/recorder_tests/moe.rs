@@ -745,6 +745,120 @@ fn moe_mmq_tile_choice_respects_tuning_overrides() {
     );
 }
 
+/// `moe_mmq.bm32_max_avg_rows = 0` disables the `BM=32` tile on every route, including the decode
+/// shapes whose mean rows per active expert rounds down to `0`: the mmq and the int8 coopmat
+/// expert GEMM choosers share this rule (`moe_mmq_tile_choice`, `matmul_i8cm_kq_experts`).
+#[test]
+fn moe_mmq_small_tile_disables_bm32_at_zero_even_at_zero_rows() {
+    use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
+    let def = fixture_tuning("unknown");
+    assert_eq!(def.moe_mmq_bm32_max_avg_rows, 24);
+    assert!(moe_mmq_small_tile(&def, 0));
+    assert!(moe_mmq_small_tile(&def, 24));
+    assert!(!moe_mmq_small_tile(&def, 25));
+
+    // One decode row routed to 2 of 8 experts: `1 * 2 / 8` floors to 0, the shape the unguarded
+    // `avg_rows <= threshold` comparison picked BM=32 for.
+    let avg_rows = moe_mmq_avg_rows(1, 8, 2);
+    assert_eq!(avg_rows, 0, "1 row over 8 experts with top-2 floors to 0");
+    assert!(moe_mmq_small_tile(&def, avg_rows));
+
+    let off = fixture_tuning_env("unknown", &[("INFR_TUNE", "moe_mmq.bm32_max_avg_rows=0")]);
+    assert_eq!(off.moe_mmq_bm32_max_avg_rows, 0);
+    assert!(
+        !moe_mmq_small_tile(&off, avg_rows),
+        "0 disables BM=32 even at avg_rows == 0"
+    );
+    assert!(!moe_mmq_small_tile(&off, 0));
+    assert!(!moe_mmq_small_tile(&off, 1));
+
+    let tuned = fixture_tuning_env("unknown", &[("INFR_TUNE", "moe_mmq.bm32_max_avg_rows=8")]);
+    assert!(moe_mmq_small_tile(&tuned, 8));
+    assert!(!moe_mmq_small_tile(&tuned, 9));
+}
+
+/// `moe_mmq.bm16_max_avg_rows` admits the 16-row tile only when set (0 disables, the default)
+/// and at or below the threshold; the `_xp16` kernel build exists on the int8 coopmat
+/// Q4_K/Q6_K expert GEMMs only, while `Q5_0`/`Q8_0` (and `MXFP4`) carry the 64/32-row builds
+/// only.
+#[test]
+fn moe_mmq_bm16_tile_needs_its_threshold_and_an_i8cm_kq_build() {
+    use crate::caps::I8cmLayout;
+    use crate::tuning::tests::{fixture_tuning, fixture_tuning_env};
+    use infr_core::DType::{Mxfp4, Q4K, Q5_0, Q6K, Q8_0};
+
+    let def = fixture_tuning("unknown");
+    assert_eq!(def.moe_mmq_bm16_max_avg_rows, 0);
+    assert!(!moe_mmq_bm16_ok(&def, 256, 128, 8));
+    assert!(
+        !moe_mmq_bm16_ok(&def, 0, 128, 8),
+        "0 disables the 16-row tile"
+    );
+
+    // 256 rows × top-8 over 128 experts is 16 rows per expert (DiffusionGemma's denoise).
+    let on = fixture_tuning_env("unknown", &[("INFR_TUNE", "moe_mmq.bm16_max_avg_rows=16")]);
+    assert!(moe_mmq_bm16_ok(&on, 256, 128, 8));
+    assert!(
+        !moe_mmq_bm16_ok(&on, 272, 128, 8),
+        "17 rows per expert is past the threshold"
+    );
+
+    for (dt, name) in [
+        (Q4K, "native_gemm_i8cm_q4k_xp16"),
+        (Q6K, "native_gemm_i8cm_q6k_xp16"),
+    ] {
+        assert!(crate::kernels::native_gemm_i8cm_kq_xp16_ok(dt));
+        assert_eq!(
+            crate::kernels::native_gemm_i8cm_kq_xp_spv(dt, 16, I8cmLayout::Rdna3Interleaved)
+                .map(|(n, _)| n),
+            Some(name)
+        );
+    }
+    assert!(!crate::kernels::native_gemm_i8cm_kq_xp16_ok(Mxfp4));
+    assert!(
+        crate::kernels::native_gemm_i8cm_kq_xp_spv(Mxfp4, 16, I8cmLayout::Rdna3Interleaved)
+            .is_none()
+    );
+    for (dt, xp, xp32) in [
+        (
+            Mxfp4,
+            "native_gemm_i8cm_mxfp4_xp",
+            "native_gemm_i8cm_mxfp4_xp32",
+        ),
+        (
+            Q5_0,
+            "native_gemm_i8cm_q5_0_xp",
+            "native_gemm_i8cm_q5_0_xp32",
+        ),
+        (
+            Q8_0,
+            "native_gemm_i8cm_q8_0_xp",
+            "native_gemm_i8cm_q8_0_xp32",
+        ),
+    ] {
+        assert!(
+            !crate::kernels::native_gemm_i8cm_kq_xp16_ok(dt),
+            "{dt:?} has no 16-row tile"
+        );
+        assert!(
+            crate::kernels::native_gemm_i8cm_kq_xp_spv(dt, 16, I8cmLayout::Rdna3Interleaved)
+                .is_none(),
+            "{dt:?} has no 16-row tile build"
+        );
+        for (tile, want) in [(64usize, xp), (32, xp32)] {
+            assert_eq!(
+                crate::kernels::native_gemm_i8cm_kq_xp_spv(dt, tile, I8cmLayout::Rdna3Interleaved)
+                    .map(|(n, _)| n),
+                Some(want)
+            );
+            let (gfx12, _) =
+                crate::kernels::native_gemm_i8cm_kq_xp_spv(dt, tile, I8cmLayout::Gfx12Blocked)
+                    .expect("i8cm gfx12 build");
+            assert_eq!(gfx12, format!("{want}_gfx12"));
+        }
+    }
+}
+
 /// `moe_paged_hit` gates the layer's id-GEMV indirect args on every routed expert being resident
 /// in every role's frozen LUT window, and records the miss flag the host reads to decide a
 /// rollback. A full hit writes the exact grids the direct path would dispatch; one NOT_RESIDENT

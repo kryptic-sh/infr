@@ -241,6 +241,14 @@ const ACCESSORS: &[Accessor] = &[
     // SPIR-V for the DiffusionGemma entropy-bound sampler reduction: per-canvas-row
     // argmax/entropy/CDF-sample over `[rows, vocab]` logits — see `shaders/dg_eb_sample.comp`.
     profiled("dg_eb_sample"),
+    // SPIR-V for the DiffusionGemma canvas step (Backend::canvas_step): the entropy-bound
+    // acceptance over f64, the renoise choice, the canvas update and the stop test — see
+    // `shaders/dg_canvas_step.comp`.
+    profiled("dg_canvas_step"),
+    // SPIR-V for the experimental sparse self-conditioning soft-embedding (Op::ExpSparseSoft):
+    // per-row top-K probabilities and weighted embedding-row gather — see
+    // `shaders/exp_sparse_sc.comp`.
+    profiled("exp_sparse_sc"),
     // SPIR-V for the MoE expert-bucketing passes (count / exclusive-scan / scatter).
     profiled("moe_bucket_count"),
     profiled("moe_bucket_scan"),
@@ -348,6 +356,15 @@ const ACCESSORS: &[Accessor] = &[
     // dispatched once at init when an int8 coopmat tier could run, to find which layout this driver
     // gives a 16x16 SINT32 accumulator fragment, and so which int8 coopmat GEMM build it gets.
     profiled("coopmat_i8_layout"),
+    // The 8x8 f32 accumulator-layout probe, dispatched once at init where `attn_flash.cm8` engaged.
+    profiled("coopmat_f32_layout_8x8"),
+    // The 8x8x16 coopmat flash prefill, one build per head dim and heads a workgroup.
+    profiled("attn_flash_cm8_hd128"),
+    profiled("attn_flash_cm8_hd128_g2"),
+    profiled("attn_flash_cm8_hd128_g4"),
+    profiled("attn_flash_cm8_hd256"),
+    profiled("attn_flash_cm8_hd256_g2"),
+    profiled("attn_flash_cm8_hd256_g4"),
     // SPIR-V for per-token 8-bit absmax activation rounding (`act_quant.comp`, `Op::ActQuant`)
     // and its 1024-thread vec4 decode twin (`-DWIDE`).
     profiled("act_quant"),
@@ -459,8 +476,13 @@ const ACCESSORS: &[Accessor] = &[
     // SPIR-V for the 256-thread subgroup row-softmax (`y=softmax(x*scale)`). Used by the recorder's
     // `softmax` (diffusion-gemma's in-graph self-conditioning).
     profiled("softmax"),
-    // SPIR-V for the elementwise add (`y=a+b`).
+    // SPIR-V for the elementwise add (`y=a+b`) and its half-precision all-reduce accumulate twins.
     profiled("add"),
+    profiled("add_f16"),
+    profiled("add_bf16"),
+    // SPIR-V for packed f32 -> f16 / bf16 casts (half-precision all-reduce publish).
+    profiled("cast_f32_to_f16"),
+    profiled("cast_f32_to_bf16"),
     // SPIR-V for the scaled add / axpy (`acc += scale*x`).
     profiled("add_scaled"),
     // SPIR-V for the broadcast bias add (`dst[i] = x[i] + bias[i % n]`; Qwen2 q/k/v projections).
@@ -1137,6 +1159,9 @@ const ACCESSORS: &[Accessor] = &[
     unprofiled("attn_decode_g2_dynac"),
     unprofiled("attn_decode_g4"),
     unprofiled("attn_decode_g4_dynac"),
+    // `-DGQA_G=4 -DG4_ROWSPLIT`: 4×SIMD32 two-phase row-split (`attn_decode.g4_rowsplit`).
+    unprofiled("attn_decode_g4_rowsplit"),
+    unprofiled("attn_decode_g4_rowsplit_dynac"),
     // The same kernel as `attn_decode`, widened by build-time specialization to the two exclusions
     // that actually cost throughput — sliding-window layers (gemma3/gemma4 run SWA on most layers,
     // and their SWA caches are RINGS: position j at row j % (cap/(nkv*hd))) and hd 256/512

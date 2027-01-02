@@ -9,4 +9,8 @@ is tested via `AllReduce::reduce_p2p_with` under a simulated `DEVICE_LOST` and
 timeout hook.
 
 To do: measure the latency cost of the host publish-fence round trip per
-all-reduce on a multi-GPU machine.
+all-reduce on a multi-GPU machine. If it is worth removing, order the ranks with
+the opaque-fd timeline semaphores in `tp_sem.rs` instead, keeping the bound and
+the poisoning. Nothing calls those primitives today and
+`AllReduceMode::P2pSemaphore` is never selected, so if the wait is cheap they
+are dead code to delete.

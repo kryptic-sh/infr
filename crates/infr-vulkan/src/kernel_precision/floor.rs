@@ -17,6 +17,12 @@ pub enum CoopmatUnit {
     /// [`coopmat_rdna4_dot`]. Fitted on the RX 9060 XT under RADV only, and keyed on the
     /// architecture as [`CoopmatUnit::Rdna3`] is (docs/backlog/rdna4-coopmat-accumulate.md).
     Rdna4,
+    /// The matrix unit of Intel's Xe1 (the architecture bucket is `IntelXe1`): its accumulate is
+    /// [`coopmat_xe1_dot`]. Fitted on one card, the Arc A750 (DG2) under Mesa ANV, on f16 and bf16
+    /// operands of 8x8x16 GEMMs; the bucket covers more devices than that. Only the `_cm8` float
+    /// GEMMs take it as their floor ([`order_of`]): no other tile was measured on this unit, so
+    /// those stay on the sequential placeholder.
+    Xe1,
     /// Any other unit, or no unit: unmodelled, so a coopmat tile's floor is the sequential
     /// placeholder.
     Unmodelled,
@@ -29,6 +35,8 @@ impl CoopmatUnit {
             Self::Rdna3
         } else if arch == crate::tuning::arch_name(crate::caps::DeviceArch::AmdRdna4) {
             Self::Rdna4
+        } else if arch == crate::tuning::arch_name(crate::caps::DeviceArch::IntelXe1) {
+            Self::Xe1
         } else {
             Self::Unmodelled
         }
@@ -54,7 +62,7 @@ pub(super) fn order_of(stem: &str, unit: CoopmatUnit, splits: usize) -> Order {
     let coopmat = |splits| match unit {
         CoopmatUnit::Rdna3 => Order::CoopmatRdna3 { splits, fresh_bk },
         CoopmatUnit::Rdna4 => Order::CoopmatRdna4 { splits, fresh_bk },
-        CoopmatUnit::Unmodelled => Order::Sequential,
+        CoopmatUnit::Xe1 | CoopmatUnit::Unmodelled => Order::Sequential,
     };
     match stem {
         "native_gemm_fma_f32" | "native_gemm_fma_f16" | "native_gemm_fma_bf16" => Order::Sequential,
@@ -68,6 +76,17 @@ pub(super) fn order_of(stem: &str, unit: CoopmatUnit, splits: usize) -> Order {
             coopmat(if s.contains("_sk") { splits } else { 1 })
         }
         "native_gemm_warp_f16_sk" => coopmat(splits),
+        "native_gemm_warp_f16_cm8_sg8"
+        | "native_gemm_warp_f16_cm8_sg8_wr"
+        | "native_gemm_warp_bf16_cm8_sg8"
+        | "native_gemm_warp_bf16_cm8_sg8_wr" => match unit {
+            CoopmatUnit::Xe1 => Order::CoopmatXe1 {
+                splits: 1,
+                fresh_bk,
+            },
+            // The WMMA models are of other tiles.
+            CoopmatUnit::Rdna3 | CoopmatUnit::Rdna4 | CoopmatUnit::Unmodelled => Order::Sequential,
+        },
         "native_gemv_f16_anyk" => lane_tree(64, 1, false),
         "native_gemv_f32_v4" | "native_gemv_f32_mrow4_v4" | "native_gemv_f32_mrow8_v4" => {
             lane_tree(64, 4, false)

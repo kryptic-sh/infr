@@ -10,10 +10,9 @@ tables.
   `nvidia-mx550-nc-fa-head-rows`, `-no-dp4a-kq`, `-attn-depth-short`,
   `-gemv-kq-warp`, `-gemm-mmq-wide`, `-mrow-wide-out-f`, `-mmv-q2-warp`,
   `-decode-gqa-ladder` and `-attn-split-rows-x` (each with that prefix).
-- `docs/kernel-tuning.md`: the `mmv_mrow.untiled_int8` sections, the
-  `attn_nc_fa` unroll's "on and off are equal", and `attn_split.rows_x`'s cells.
 - `docs/internals/dispatch.md`, the MX550's slow mode: the `-r 3`, chunk, tg512
-  and per-dispatch figures.
+  and per-dispatch figures (the two later citations there already name
+  `357517f72`).
 - `docs/perf/vulkan-decode.md`: the `1@0;2@1` cells.
 - Backlog items `decode-gqa-left`, `llc-decode-ladder-cells`,
   `decode-attention-replay-anv`, `mx550-streamed-fp32-depth`,

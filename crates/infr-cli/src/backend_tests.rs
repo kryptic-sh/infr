@@ -50,16 +50,21 @@ fn infr_dev_env_parses_same_grammar_as_dev_flag() {
     let msg = format!("{e:#}");
     assert!(msg.contains("INFR_DEV"), "message names the source: {msg}");
     assert!(msg.contains("foo"), "message echoes the bad value: {msg}");
-    // No env at all → Metal on macOS, else first discrete Vulkan GPU.
-    #[cfg(target_os = "macos")]
+    // No env at all → Metal when compiled in, Vulkan when compiled in, else CPU.
+    #[cfg(metal_backend)]
     assert_eq!(
         resolve_backend(None, BackendEnv::default()).unwrap(),
         Backend::Metal
     );
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     assert_eq!(
         resolve_backend(None, BackendEnv::default()).unwrap(),
         Backend::Vulkan(None)
+    );
+    #[cfg(not(any(vulkan_backend, metal_backend)))]
+    assert_eq!(
+        resolve_backend(None, BackendEnv::default()).unwrap(),
+        Backend::Cpu
     );
 }
 
@@ -74,10 +79,12 @@ fn legacy_metal_cpu_flags_are_no_longer_read() {
         &[],
     );
     assert_eq!(cfg.device.dev, None);
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     assert_eq!(selected_backend(&cfg).unwrap(), Backend::Metal);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     assert_eq!(selected_backend(&cfg).unwrap(), Backend::Vulkan(None));
+    #[cfg(not(any(vulkan_backend, metal_backend)))]
+    assert_eq!(selected_backend(&cfg).unwrap(), Backend::Cpu);
 }
 
 #[test]
@@ -150,6 +157,52 @@ fn vulkan_is_refused_before_the_model_loads_on_macos() {
     }
 }
 
+/// In a CPU-only build off macOS, `build_chat_model` refuses Vulkan with a clear CPU-only message
+/// before touching the model file.
+#[cfg(all(not(target_os = "macos"), not(vulkan_backend)))]
+#[test]
+fn vulkan_is_refused_before_the_model_loads_in_cpu_only_build() {
+    let cfg = Arc::new(resolve_cfg(
+        &[("INFR_DEV", "Vulkan0")],
+        PartialConfig::default(),
+        &[],
+    ));
+    let missing = Path::new("/nonexistent/infr-cpu-only-vulkan-refusal.gguf");
+    for is_dg in [true, false] {
+        let Err(err) = build_chat_model(missing, None, is_dg, &cfg) else {
+            panic!("is_dg={is_dg}: the Vulkan backend must be refused in a CPU-only build");
+        };
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("built without Vulkan support"),
+            "is_dg={is_dg}: {msg}"
+        );
+    }
+}
+
+/// In a CPU-only build on macOS, `build_chat_model` refuses Metal with a clear CPU-only message
+/// before touching the model file.
+#[cfg(all(target_os = "macos", not(metal_backend)))]
+#[test]
+fn metal_is_refused_before_the_model_loads_in_cpu_only_build() {
+    let cfg = Arc::new(resolve_cfg(
+        &[("INFR_DEV", "metal")],
+        PartialConfig::default(),
+        &[],
+    ));
+    let missing = Path::new("/nonexistent/infr-cpu-only-metal-refusal.gguf");
+    for is_dg in [true, false] {
+        let Err(err) = build_chat_model(missing, None, is_dg, &cfg) else {
+            panic!("is_dg={is_dg}: the Metal backend must be refused in a CPU-only build");
+        };
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("built without Metal support"),
+            "is_dg={is_dg}: {msg}"
+        );
+    }
+}
+
 #[test]
 fn unset_dev_flag_preserves_the_inherited_infr_dev() {
     // The other half of the precedence `DeviceOpts` has always documented: an UNSET `--dev`
@@ -165,8 +218,165 @@ fn unset_dev_flag_preserves_the_inherited_infr_dev() {
     );
     // …and with neither, the default pick.
     let cfg = resolve_cfg(&[], PartialConfig::default(), &[]);
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     assert_eq!(selected_backend(&cfg).unwrap(), Backend::Metal);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     assert_eq!(selected_backend(&cfg).unwrap(), Backend::Vulkan(None));
+    #[cfg(not(any(vulkan_backend, metal_backend)))]
+    assert_eq!(selected_backend(&cfg).unwrap(), Backend::Cpu);
+}
+
+#[test]
+fn multi_cfg_validation_refuses_conflicts_and_short_device_lists() {
+    // Unset -> Ok(None).
+    let cfg = Config::default();
+    assert_eq!(crate::chat_model::validate_multi_cfg(&cfg).unwrap(), None);
+
+    // Conflicting modes refused on all platforms.
+    let mut cfg = Config::default();
+    cfg.multi.pipeline = Some(vec![0, 1]);
+    cfg.multi.tensor_parallel = Some(vec![0, 1]);
+    let err = crate::chat_model::validate_multi_cfg(&cfg).unwrap_err();
+    assert!(
+        err.to_string().contains("cannot combine multiple [multi]"),
+        "{err:#}"
+    );
+
+    // Too-few devices refused on all platforms.
+    let mut cfg = Config::default();
+    cfg.multi.pipeline = Some(vec![0]);
+    let err = crate::chat_model::validate_multi_cfg(&cfg).unwrap_err();
+    assert!(err.to_string().contains("at least 2 devices"), "{err:#}");
+
+    let mut cfg = Config::default();
+    cfg.multi.tensor_parallel = Some(vec![0]);
+    let err = crate::chat_model::validate_multi_cfg(&cfg).unwrap_err();
+    assert!(err.to_string().contains("at least 2 devices"), "{err:#}");
+
+    let mut cfg = Config::default();
+    cfg.multi.expert_parallel = Some(vec![]);
+    let err = crate::chat_model::validate_multi_cfg(&cfg).unwrap_err();
+    assert!(err.to_string().contains("at least 1 device"), "{err:#}");
+}
+
+#[test]
+fn multi_cfg_validation_checks_backend_spec_and_diffusion() {
+    use infr_llama::{BenchMulti, BenchMultiMode};
+
+    // Diffusion models are always refused when `[multi]` is active.
+    let sample = BenchMulti {
+        mode: BenchMultiMode::Pipeline,
+        devices: vec![0, 1],
+        p2p: true,
+    };
+    assert!(crate::chat_model::validate_multi_arch(None, true, true).is_ok());
+    assert!(crate::chat_model::validate_multi_arch(Some(&sample), false, false).is_ok());
+    for (is_dg, is_td) in [(true, false), (false, true)] {
+        let err = crate::chat_model::validate_multi_arch(Some(&sample), is_dg, is_td).unwrap_err();
+        assert!(err.to_string().contains("diffusion"), "{err:#}");
+    }
+
+    // Without Vulkan (macOS or CPU-only build), any valid `[multi]` config is refused as
+    // Vulkan-unavailable.
+    #[cfg(not(vulkan_backend))]
+    {
+        let mut cfg = Config::default();
+        cfg.multi.pipeline = Some(vec![0, 1]);
+        let err = crate::chat_model::validate_multi_cfg(&cfg).unwrap_err();
+        assert_eq!(err.to_string(), vulkan_unavailable().to_string());
+    }
+
+    // With Vulkan, valid `[multi]` modes succeed on Vulkan and fail on CPU/Metal/spec/diffusion.
+    #[cfg(vulkan_backend)]
+    {
+        let mut cfg = Config::default();
+        cfg.multi.pipeline = Some(vec![0, 1]);
+        let m = crate::chat_model::validate_multi_cfg(&cfg)
+            .unwrap()
+            .expect("pipeline");
+        assert_eq!(m.mode, BenchMultiMode::Pipeline);
+
+        let mut cfg = Config::default();
+        cfg.multi.tensor_parallel = Some(vec![0, 1]);
+        let m = crate::chat_model::validate_multi_cfg(&cfg)
+            .unwrap()
+            .expect("tp");
+        assert_eq!(m.mode, BenchMultiMode::TensorParallel);
+
+        let mut cfg = Config::default();
+        cfg.multi.expert_parallel = Some(vec![0]);
+        let m = crate::chat_model::validate_multi_cfg(&cfg)
+            .unwrap()
+            .expect("ep");
+        assert_eq!(m.mode, BenchMultiMode::ExpertParallel);
+
+        // Incompatible with `--dev cpu` / `--dev metal`.
+        for dev in ["cpu", "metal"] {
+            let mut cfg = Config::default();
+            cfg.device.dev = Some(dev.to_string());
+            cfg.multi.pipeline = Some(vec![0, 1]);
+            let err = crate::chat_model::validate_multi_cfg(&cfg).unwrap_err();
+            assert!(
+                err.to_string().contains("INFR_DEV=cpu / INFR_DEV=metal"),
+                "dev={dev}: {err:#}"
+            );
+        }
+
+        // Incompatible with speculative decoding (`spec.draft` or `spec.ngram`).
+        let mut cfg = Config::default();
+        cfg.multi.tensor_parallel = Some(vec![0, 1]);
+        cfg.spec.draft = Some(PathBuf::from("/nonexistent/draft.gguf"));
+        let err = crate::chat_model::validate_multi_cfg(&cfg).unwrap_err();
+        assert!(err.to_string().contains("speculative decoding"), "{err:#}");
+
+        let mut cfg = Config::default();
+        cfg.multi.expert_parallel = Some(vec![0, 1]);
+        cfg.spec.ngram = true;
+        let err = crate::chat_model::validate_multi_cfg(&cfg).unwrap_err();
+        assert!(err.to_string().contains("speculative decoding"), "{err:#}");
+
+        // `build_chat_model` refuses `[multi]` + diffusion before touching the model file.
+        let mut cfg = Config::default();
+        cfg.multi.pipeline = Some(vec![0, 1]);
+        let missing = Path::new("/nonexistent/infr-multi-dg-refusal.gguf");
+        let Err(err) = build_chat_model(missing, None, true, &Arc::new(cfg)) else {
+            panic!("diffusion-gemma with [multi] must be refused");
+        };
+        assert!(err.to_string().contains("diffusion"), "{err:#}");
+    }
+}
+
+#[test]
+fn prepare_server_bypasses_parallel_seam_when_multi_is_configured() {
+    let vk = Backend::Vulkan(None);
+    let base = Config::default();
+    assert!(
+        crate::cmd::serve::use_parallel_seam(vk.clone(), false, false, &base),
+        "single-GPU Vulkan dense/MoE uses ParallelSeam"
+    );
+    assert!(
+        !crate::cmd::serve::use_parallel_seam(Backend::Cpu, false, false, &base),
+        "CPU never uses ParallelSeam"
+    );
+
+    let mut pipeline_cfg = Config::default();
+    pipeline_cfg.multi.pipeline = Some(vec![0, 1]);
+    assert!(
+        !crate::cmd::serve::use_parallel_seam(vk.clone(), false, false, &pipeline_cfg),
+        "multi.pipeline must bypass single-GPU ParallelSeam"
+    );
+
+    let mut tp_cfg = Config::default();
+    tp_cfg.multi.tensor_parallel = Some(vec![0, 1]);
+    assert!(
+        !crate::cmd::serve::use_parallel_seam(vk.clone(), false, false, &tp_cfg),
+        "multi.tensor_parallel must bypass single-GPU ParallelSeam"
+    );
+
+    let mut ep_cfg = Config::default();
+    ep_cfg.multi.expert_parallel = Some(vec![0, 1]);
+    assert!(
+        !crate::cmd::serve::use_parallel_seam(vk, false, false, &ep_cfg),
+        "multi.expert_parallel must bypass single-GPU ParallelSeam"
+    );
 }

@@ -212,10 +212,7 @@ fn glm5_next_model_with_kda(
             ),
         ),
         ("tokenizer.ggml.merges".into(), Meta::StrArr(Vec::new())),
-        (
-            "tokenizer.ggml.eos_token_id".into(),
-            Meta::U32(VOCAB as u32),
-        ),
+        ("tokenizer.ggml.eos_token_id".into(), Meta::U32(2)),
         ("tokenizer.ggml.add_bos_token".into(), Meta::Bool(false)),
     ];
     if let Some(lb) = kda_lower_bound {
@@ -742,37 +739,30 @@ fn synthetic_glm5_next_cpu_rows_give_the_same_bits_in_any_chunks() {
 }
 
 #[test]
-fn synthetic_glm5_next_refuses_metal_and_ep_backends() {
+fn synthetic_glm5_next_allows_metal_and_refuses_ep_backends() {
     let model = glm5_next_model(false, DType::F32, true, Some(KDA_GATE_LOWER_BOUND), false);
     let tmp = TempGguf::write("glm5-next-refusals", &model);
     let seam = load(&tmp, ORACLE_KV).expect("load");
-    let metal_err = seam
-        .forced_logits(
-            infr_llama::seam::ForcedOn::Metal,
-            |_| {},
-            SHORT_PROMPT,
-            0,
-            infr_llama::seam::PrefillHead::All,
-            None,
-            |_, _| 0,
-        )
-        .expect_err("Metal must refuse glm5-next")
-        .to_string();
-    assert!(
-        metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
-        "{metal_err}"
-    );
-    let ep_err = seam
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse glm5-next")
-        .to_string();
-    assert!(
-        ep_err.contains("glm5-next") && ep_err.contains("not yet implemented"),
-        "{ep_err}"
-    );
+    for be in ["cpu", "vulkan", "metal"] {
+        assert!(
+            infr_llama::seam::refuse_unimplemented_arch_on(seam.config(), be).is_ok(),
+            "glm5-next should allow {be}"
+        );
+    }
+    #[cfg(vulkan_backend)]
+    {
+        let ep_err = seam
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse glm5-next")
+            .to_string();
+        assert!(
+            ep_err.contains("glm5-next") && ep_err.contains("not yet implemented"),
+            "{ep_err}"
+        );
+    }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_glm5_next_vulkan_matches_cpu() {

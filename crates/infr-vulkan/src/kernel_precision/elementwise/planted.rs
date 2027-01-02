@@ -29,6 +29,7 @@ use super::softmax::softcap_reference;
 use super::softmax::softmax_reference;
 use super::softmax::softmax_x;
 use super::*;
+use crate::recorder::Recorder;
 
 // ─── planted faults ───────────────────────────────────────────────────────────────────────────
 
@@ -272,7 +273,7 @@ pub(super) fn run_norm_spv(
     eps: f32,
 ) -> Vec<f32> {
     let dim = w.len();
-    let k = be.kernel_sg(name, spv, 3, 12, SUBGROUP as u32);
+    let k = be.kernel_params(name, spv, 3, 12, Recorder::declared_params_of(be, spv));
     let mut push = [0u8; 12];
     push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
     push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());
@@ -292,7 +293,7 @@ pub(super) fn run_softmax_spv(
     scale: f32,
 ) -> Vec<f32> {
     let rows = x.len() / dim;
-    let k = be.kernel_sg(name, spv, 2, 12, SUBGROUP as u32);
+    let k = be.kernel_params(name, spv, 2, 12, Recorder::declared_params_of(be, spv));
     let mut push = [0u8; 12];
     push[0..4].copy_from_slice(&(rows as u32).to_ne_bytes());
     push[4..8].copy_from_slice(&(dim as u32).to_ne_bytes());

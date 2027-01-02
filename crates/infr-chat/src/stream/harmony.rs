@@ -189,7 +189,13 @@ impl HarmonyStream {
             | Marker::Args
             | Marker::CallId
             | Marker::Think
-            | Marker::ThinkEnd => {}
+            | Marker::ThinkEnd
+            | Marker::ThinkingStart
+            | Marker::ThinkingEnd
+            | Marker::TextStart
+            | Marker::TextEnd
+            | Marker::ActionStart
+            | Marker::ActionEnd => {}
         }
     }
 

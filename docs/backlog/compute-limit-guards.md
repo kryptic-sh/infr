@@ -14,9 +14,17 @@ a pinned width, `maxComputeWorkgroupSubgroups`), and `maxStorageBufferRange`
 by name, the forward that asked for it fails with that error, and the refusal is
 not cached. `Recorder::rmsnorm` asks the same predicate (`KernelLimits::admits`)
 before choosing the 1024-wide `rmsnorm_wide`, so a smaller device decodes on the
-256-thread `rmsnorm`. All of this is tested through test-only overrides (see
-[`device-limit-overrides-only`](device-limit-overrides-only.md)), not on a
-device that actually has such limits. What is left:
+256-thread `rmsnorm`. What is left:
+
+- **No device with such limits has run it.** The refusals are tested by playing
+  such a device on one test thread: `TEST_KERNEL_LIMITS`, `VKB_RANGE_MAX_BYTES`
+  and `TEST_BIND_MAX_BYTES`
+  (`a_workgroup_past_the_device_limit_is_refused_by_name`,
+  `rmsnorm_falls_back_to_the_narrow_kernel_on_a_small_device`,
+  `a_refused_kernel_is_not_cached`,
+  `vkb_refuses_a_sub_tensor_past_the_storage_range`). That a real driver reports
+  them the same way is not shown, and the subgroup-size limit is not played at
+  all.
 
 - **A device under 256 invocations runs no rmsnorm at all.** The fallback is the
   256-thread build, so such a device is refused at the first norm. Vulkan only

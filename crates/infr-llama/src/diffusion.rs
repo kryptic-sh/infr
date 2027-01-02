@@ -13,9 +13,9 @@
 
 pub mod masked;
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 pub use masked::MetalMaskedDiffusionSession;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub use masked::VulkanMaskedDiffusionSession;
 pub use masked::{
     CpuMaskedDiffusionSession, DiffusionAlgorithm, DiffusionSchedule, MaskedDiffusionParams,
@@ -26,6 +26,7 @@ use crate::seam::DenoiseOutcome;
 use crate::seam::model::{DiffusionGemmaSession, SeamModel};
 use crate::{Config, GenStats};
 use anyhow::Result;
+use infr_core::eb_step::{self, StepInput, StepParams, StepState};
 use infr_cpu::eb_sample_rows;
 
 /// The DiffusionGemma session's shape (`seam/model/diffusion_gemma.rs`): causal prefill of the
@@ -33,12 +34,12 @@ use infr_cpu::eb_sample_rows;
 /// exists so the loop's tests can drive a mock, and [`DiffusionGemmaSession`] is its one
 /// implementation.
 ///
-/// `sample_temp_inv`/`u` make a Vulkan session reduce THIS step on the GPU with `Op::EbSample` (see
-/// [`DenoiseOutcome`]) — `sample_temp_inv` is the CURRENT step's sampler temperature divisor
-/// (`denoise_block`'s local `temp_inv`, NOT the 4th arg, which is the PREVIOUS step's
-/// self-conditioning divisor) and `u` is `canvas_tokens.len()` host-drawn uniform `[0,1)` floats
-/// (the seeded CDF-inversion draw — see `Rng::next_f32_01`). CPU/Metal ignore both and always
-/// return `DenoiseOutcome::Logits`.
+/// `sample_temp_inv`/`u` make a GPU session (Vulkan or Metal) reduce THIS step on the GPU with
+/// `Op::EbSample` (see [`DenoiseOutcome`]) — `sample_temp_inv` is the CURRENT step's sampler
+/// temperature divisor (`denoise_block`'s local `temp_inv`, NOT the 4th arg, which is the PREVIOUS
+/// step's self-conditioning divisor) and `u` is `canvas_tokens.len()` host-drawn uniform `[0,1)`
+/// floats (the seeded CDF-inversion draw — see `Rng::next_f32_01`). CPU ignores both and always
+/// returns `DenoiseOutcome::Logits`.
 pub trait DiffusionSession {
     fn prefill(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<()>;
     fn denoise(
@@ -50,10 +51,61 @@ pub trait DiffusionSession {
         sample_temp_inv: f32,
         u: &[f32],
     ) -> Result<DenoiseOutcome>;
+
+    /// Run one block's entropy-bound denoise loop with the acceptance, the canvas update and the
+    /// stop test on the device ([`DeviceBlock`]), or `Ok(None)` where this session does not run
+    /// the loop on its device — the caller then drives the host loop of `denoise_block`.
+    ///
+    /// The default answers `Ok(None)`: a session whose backend cannot run the step kernel (Metal
+    /// has no f64 for the f64 entropy bound), one whose sampler reduces on the host (the CPU), and
+    /// every mock.
+    fn denoise_block_device(
+        &mut self,
+        _model: &SeamModel,
+        _block: DeviceBlock<'_>,
+    ) -> Result<Option<DeviceBlockResult>> {
+        Ok(None)
+    }
 }
 
-/// CPU and Metal ignore `sample_temp_inv` and `u` (the session passes the reducer nothing there)
-/// and always return `DenoiseOutcome::Logits`; Vulkan forwards both.
+/// What one block's device-resident step loop reads (`DiffusionSession::denoise_block_device`):
+/// the same inputs `denoise_block`'s host loop has.
+pub struct DeviceBlock<'a> {
+    /// Canvas rows.
+    pub canvas_len: usize,
+    /// Vocabulary size (the renoise draws' range).
+    pub vocab: usize,
+    /// The entropy-bound sampler's tunables.
+    pub eb: &'a EbConfig,
+    /// The block's generator state at the loop's start: the loop draws the initial canvas and
+    /// every step's `u` and `renoise` from it, in the host loop's order, so the two loops consume
+    /// one stream.
+    pub rng_state: u64,
+    /// 0-based index of the block in the turn.
+    pub block: usize,
+    /// Response tokens committed before this block (see [`StepView::committed_before`]).
+    pub committed_before: usize,
+    /// Per-step view for a live renderer, as in `denoise_block`.
+    pub on_step: Option<&'a mut dyn FnMut(StepView)>,
+    /// The stop latch, polled between steps, as in `denoise_block`.
+    pub aborted: &'a dyn Fn() -> bool,
+}
+
+/// One block's answer from the device step loop.
+pub struct DeviceBlockResult {
+    /// The block's argmax canvas: the last step's argmax (the canvas the block commits).
+    pub canvas: Vec<u32>,
+    /// Steps run.
+    pub steps: usize,
+    /// Whether [`aborted`](DeviceBlock::aborted) stopped the block mid-denoise.
+    pub aborted: bool,
+    /// The generator state after the block's executed steps: the draws of a speculative step a
+    /// stop discarded are NOT in it, so the caller continues the stream the host loop would.
+    pub rng_state: u64,
+}
+
+/// CPU ignores `sample_temp_inv` and `u` (the session passes the reducer nothing there) and always
+/// returns `DenoiseOutcome::Logits`; Vulkan and Metal forward both.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl<B: infr_core::backend::Backend> DiffusionSession for DiffusionGemmaSession<B> {
     fn prefill(&mut self, model: &SeamModel, tokens: &[u32]) -> Result<()> {
@@ -77,6 +129,13 @@ impl<B: infr_core::backend::Backend> DiffusionSession for DiffusionGemmaSession<
             sample_temp_inv,
             Some(u),
         )
+    }
+    fn denoise_block_device(
+        &mut self,
+        model: &SeamModel,
+        block: DeviceBlock<'_>,
+    ) -> Result<Option<DeviceBlockResult>> {
+        self.denoise_block_on_device(model, block)
     }
 }
 
@@ -167,6 +226,37 @@ impl Rng {
     pub(crate) fn next_token(&mut self, vocab: usize) -> u32 {
         (self.next_u64() % vocab as u64) as u32
     }
+    /// The generator's state, which [`restore`](Self::restore) takes back to resume the stream:
+    /// the device step loop's snapshot before a speculative step's draws, restored when that step
+    /// is discarded on a stop.
+    pub(crate) fn state(&self) -> u64 {
+        self.0.state()
+    }
+    /// Continue the stream from a [`state`](Self::state) snapshot.
+    pub(crate) fn restore(&mut self, state: u64) {
+        self.0 = rngr::XorShift64::new(state);
+    }
+}
+
+/// One step's sampler temperature divisor: `t` walks from `t_max` down to `t_min` over the
+/// block's `steps` (`diffusion.cpp:532`), and the sampler divides by it. The host loop of
+/// [`denoise_block`] and the device loop (`DiffusionSession::denoise_block_device`) both take the
+/// schedule from here.
+pub(crate) fn step_temp_inv(eb: &EbConfig, cur_step: usize, steps: usize) -> f32 {
+    let t = eb.t_min + (eb.t_max - eb.t_min) * (cur_step as f32 / steps as f32);
+    1.0 / t
+}
+
+/// One step's randomness, drawn single-threaded BEFORE the reduction (host or device), so the
+/// result does not depend on thread scheduling (`diffusion.cpp:576-580`) — and ahead of the
+/// `denoise` call itself: a session uploads `u` alongside this step's forward dispatch to run the
+/// reducer there (docs/models/diffusion-gemma.md). Per position `u[pos]`, then `renoise[pos]`, in
+/// position order.
+pub(crate) fn draw_step(rng: &mut Rng, vocab: usize, u: &mut [f32], renoise: &mut [u32]) {
+    for pos in 0..u.len() {
+        u[pos] = rng.next_f32_01();
+        renoise[pos] = rng.next_token(vocab);
+    }
 }
 
 /// Reborrow the per-block `on_step` hook with a fresh, shorter lifetime for one `denoise_block`
@@ -182,43 +272,6 @@ fn reborrow_step_hook<'b>(
         Some(cb) => Some(&mut **cb),
         None => None,
     }
-}
-
-/// NaN-safe ascending entropy order (`diffusion.cpp:644`'s sort). Uses `total_cmp` — the GPU
-/// (`DenoiseOutcome::Reduced`) adopts `entropy` verbatim, and a single NaN row would make
-/// `partial_cmp(..).unwrap()` panic mid-generation. `total_cmp` gives a total order (NaN sorts to
-/// the end), turning a numeric glitch back into a merely-degraded step instead of a hard crash.
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
-fn entropy_order(entropy: &[f32]) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..entropy.len()).collect();
-    order.sort_by(|&a, &b| entropy[a].total_cmp(&entropy[b]));
-    order
-}
-
-/// Entropy-bound acceptance (`diffusion.cpp:644-652`): walk positions in ascending-entropy `order`
-/// and accept each whose STRICTLY-EARLIER cumulative entropy stays within `bound`, returning the
-/// per-position `accepted` mask.
-///
-/// The scan stops at the FIRST rejection. This drops nothing the un-broken loop accepted: the
-/// exclusive-prefix sum `cum_e - entropy[pos]` is monotonic non-decreasing from the first position
-/// that exceeds a (positive) `bound`. Shannon entropy is non-negative, so any fp-noise negatives
-/// from the GPU reducer sort to the FRONT of `order` and are summed BEFORE the bound can be
-/// crossed — hence at and after the crossing every remaining term is `>= 0` and the prefix only
-/// grows. A NaN (sorted last by `entropy_order`) makes `cum_e` NaN, the comparison false, and the
-/// loop breaks — identical to the un-broken loop, which also accepts no NaN position.
-#[cfg_attr(feature = "profile", infr_prof::instrument)]
-fn accept_by_entropy_bound(entropy: &[f32], order: &[usize], bound: f32) -> Vec<bool> {
-    let mut accepted = vec![false; entropy.len()];
-    let mut cum_e = 0f64;
-    for &pos in order {
-        cum_e += entropy[pos] as f64;
-        if cum_e - entropy[pos] as f64 <= bound as f64 {
-            accepted[pos] = true;
-        } else {
-            break;
-        }
-    }
-    accepted
 }
 
 /// ONE block's entropy-bound denoise (`diffusion_generate_entropy_bound`, `diffusion.cpp:442-683`)
@@ -244,6 +297,27 @@ fn denoise_block(
     mut on_step: Option<&mut dyn FnMut(StepView)>,
     aborted: &dyn Fn() -> bool,
 ) -> Result<(Vec<u32>, usize, bool)> {
+    // The device loop, where the session has one: the same schedule and the same draws, with the
+    // acceptance, the canvas update and the stop test in the backend's kernel and the next step
+    // enqueued before this step's stop flag is read. The session returns the state of the block's
+    // executed steps only (a speculative step a stop discarded put its draws back), so the
+    // generator the caller threads continues the stream the host loop would.
+    if let Some(done) = session.denoise_block_device(
+        model,
+        DeviceBlock {
+            canvas_len,
+            vocab,
+            eb,
+            rng_state: rng.state(),
+            block,
+            committed_before,
+            on_step: reborrow_step_hook(&mut on_step),
+            aborted,
+        },
+    )? {
+        rng.restore(done.rng_state);
+        return Ok((done.canvas, done.steps, done.aborted));
+    }
     let c = canvas_len;
     let s = eb.max_steps.max(1);
 
@@ -274,12 +348,17 @@ fn denoise_block(
     let eb_trace = model.engine_cfg().prof.diffusion_trace;
 
     // cur_step: S downto 1 (`diffusion.cpp:530`); step_idx = S - cur_step is the 0-based step.
+    let params = StepParams {
+        rows: c,
+        bound: eb.entropy_bound,
+        confidence_threshold: eb.confidence_threshold,
+        stability_threshold: eb.stability_threshold,
+    };
     for cur_step in (1..=s).rev() {
         if aborted() {
             return Ok((argmax_canvas, steps_run, true));
         }
-        let t = eb.t_min + (eb.t_max - eb.t_min) * (cur_step as f32 / s as f32); // line 532
-        let temp_inv = 1.0 / t;
+        let temp_inv = step_temp_inv(eb, cur_step, s); // line 532
 
         // Pre-draw the step's randomness single-threaded BEFORE the reduction (host or GPU), so
         // the result doesn't depend on thread scheduling (`diffusion.cpp:576-580`) — and ahead of
@@ -287,10 +366,7 @@ fn denoise_block(
         // dispatch to run the reducer there (docs/models/diffusion-gemma.md).
         let mut u = vec![0f32; c];
         let mut renoise = vec![0u32; c];
-        for pos in 0..c {
-            u[pos] = rng.next_f32_01();
-            renoise[pos] = rng.next_token(vocab);
-        }
+        draw_step(rng, vocab, &mut u, &mut renoise);
 
         let outcome = session.denoise(
             model,
@@ -306,7 +382,7 @@ fn denoise_block(
             DenoiseOutcome::Logits(logits) => {
                 // Per-position argmax / entropy(softmax(raw*temp_inv)) / one multinomial draw from
                 // that softmax using the pre-drawn `u[pos]` (`diffusion.cpp:583-612`'s `worker`) —
-                // the host reduction, which the CPU and Metal sessions take.
+                // the host reduction, which the CPU session takes.
                 // The arithmetic is `Op::EbSample`'s reference, one row per position.
                 //
                 // Its `exp`/`ln` over a whole vocabulary per position is a large share of a step,
@@ -331,31 +407,32 @@ fn denoise_block(
                 entropy = r.entropy;
                 denoiser = r.sampled;
                 // Presence-only marker for the NEXT call's `sc_on` gate (`Some` = "not the first
-                // step") — the Vulkan `dyn_sc` path this outcome only ever occurs on never reads
-                // the VALUES (the previous step's raw logits are already GPU-resident in
-                // `sc_ping` — see `ScMode::Ping` in `seam/runner/denoise.rs`), so an empty
+                // step") — the GPU `dyn_sc` path (Vulkan & Metal) this outcome only ever occurs on
+                // never reads the VALUES (the previous step's raw logits are already GPU-resident
+                // in `sc_ping` — see `ScMode::Ping` in `seam/runner/denoise.rs`), so an empty
                 // placeholder is correct, not just convenient.
                 sc_buffer = Some(Vec::new());
             }
         }
 
         // Accept the lowest-entropy positions whose STRICTLY-EARLIER cumulative entropy stays
-        // within the MI bound (`diffusion.cpp:644-652`) — NaN-safe sort + early-out scan (see the
-        // helpers' docs).
-        let order = entropy_order(&entropy);
-        let accepted = accept_by_entropy_bound(&entropy, &order, eb.entropy_bound);
-
+        // within the MI bound (`diffusion.cpp:644-652`), pick the renoise tokens and run the
+        // adaptive stop — `infr_core::eb_step`'s reference, which the device step kernel
+        // reproduces (NaN-safe sort + early-out scan; see the module's doc).
+        let step = eb_step::canvas_step(
+            &StepInput {
+                entropy: &entropy,
+                argmax: &argmax_canvas,
+                sampled: &denoiser,
+                renoise: &renoise,
+                prev_argmax: have_prev.then_some(prev_argmax.as_slice()),
+                params,
+            },
+            StepState { held, have_prev },
+        );
         // Renoise: accepted -> sampled token, rest -> fresh random; the OUTPUT canvas is always
         // the argmax, whether or not a position was accepted this step (`diffusion.cpp:654-660`).
-        let mut entropy_sum = 0f32;
-        for pos in 0..c {
-            current_canvas[pos] = if accepted[pos] {
-                denoiser[pos]
-            } else {
-                renoise[pos]
-            };
-            entropy_sum += entropy[pos];
-        }
+        current_canvas = step.canvas;
 
         if let Some(cb) = on_step.as_deref_mut() {
             cb(StepView {
@@ -363,32 +440,34 @@ fn denoise_block(
                 step: steps_run - 1,
                 max_steps: s,
                 canvas: &argmax_canvas,
-                accepted: &accepted,
+                accepted: &step.accepted,
                 committed_before,
             });
         }
 
         // Adaptive stop: argmax stable for `stability_threshold` steps AND confident (mean
         // entropy below the bound) — `diffusion.cpp:662-667`.
-        let stable = have_prev && prev_argmax == argmax_canvas;
-        held = if stable { held + 1 } else { 0 };
-        let mean_entropy = entropy_sum / c as f32;
-        let confident = mean_entropy < eb.confidence_threshold;
+        held = step.state.held;
         prev_argmax.clone_from(&argmax_canvas); // reuse the buffer, no fresh per-step allocation
         have_prev = true;
         prev_temp_inv = temp_inv;
         if eb_trace {
-            let n_accepted = accepted.iter().filter(|&&a| a).count();
             // `debug!`, not `info!`, unlike the other flag-gated diagnostics in this sweep: this
             // one fires once per DENOISE STEP, so at `info` it would bury the request log it shares
             // a stream with. `eb_trace` is already opt-in, so reaching it needs the flag AND
             // `RUST_LOG=debug` — deliberate for a per-step trace.
             tracing::debug!(
-                "[eb_trace] block={block} step={} temp_inv={temp_inv:.6} mean_entropy={mean_entropy:.6} accepted={n_accepted}/{c} held={held} stable={stable} confident={confident}",
+                "[eb_trace] block={block} step={} temp_inv={temp_inv:.6} mean_entropy={:.6} accepted={}/{} held={} stable={} confident={}",
                 steps_run - 1,
+                step.mean_entropy,
+                step.n_accepted,
+                c,
+                step.state.held,
+                step.stable,
+                step.confident,
             );
         }
-        if held >= eb.stability_threshold && confident {
+        if step.stop {
             break;
         }
     }

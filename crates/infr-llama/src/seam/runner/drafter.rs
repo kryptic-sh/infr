@@ -16,7 +16,7 @@ use super::session_init::session_stable;
 use super::weight_order::{DeclareCtx, Declared, LoadCtx, declare_weights, load_weights};
 use crate::seam::BindWeight;
 use crate::seam::binders::cpu_upload_bind;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use crate::seam::binders::vulkan_upload_bind;
 use crate::seam::kv_size::{kv_init_allocs, kv_row_elems, kv_rows_at, kv_side_elems};
 use crate::seam::weights::{FfnW, LayerW, SeamWeights, SessionStable};
@@ -55,7 +55,7 @@ pub fn scatter_d2t_logits(
 
 pub(super) struct DrafterCore {
     pub(super) be: Arc<dyn Backend>,
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub(super) metal: Option<Arc<infr_metal::MetalBackend>>,
     pub(super) c: Config,
     pub(super) stable: Arc<SessionStable>,
@@ -82,7 +82,7 @@ impl DrafterCore {
         let binder = cpu_upload_bind(be.as_ref());
         Self::open_with(
             be.clone(),
-            #[cfg(target_os = "macos")]
+            #[cfg(metal_backend)]
             None,
             &*binder,
             g,
@@ -93,7 +93,7 @@ impl DrafterCore {
         )
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     pub(super) fn open_vulkan(
         g: &Gguf,
         cfg: &Config,
@@ -110,7 +110,7 @@ impl DrafterCore {
         Self::open_with(vk.clone(), &*binder, g, cfg, ec, token_embd, max_ctx)
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     pub(super) fn open_metal(
         g: &Gguf,
         cfg: &Config,
@@ -126,7 +126,7 @@ impl DrafterCore {
         let binder = crate::seam::binders::metal_upload_bind(mtl.as_ref());
         Self::open_with(
             mtl.clone(),
-            Some(mtl),
+            Some(mtl.clone()),
             &*binder,
             g,
             cfg,
@@ -137,7 +137,7 @@ impl DrafterCore {
     }
 
     #[cfg_attr(
-        target_os = "macos",
+        metal_backend,
         expect(
             clippy::too_many_arguments,
             reason = "backend handles, GGUF, configs, optional host embeddings, and max_ctx"
@@ -145,7 +145,7 @@ impl DrafterCore {
     )]
     fn open_with(
         be: Arc<dyn Backend>,
-        #[cfg(target_os = "macos")] metal: Option<Arc<infr_metal::MetalBackend>>,
+        #[cfg(metal_backend)] metal: Option<Arc<infr_metal::MetalBackend>>,
         bind_weight: &BindWeight<'_>,
         g: &Gguf,
         cfg: &Config,
@@ -231,9 +231,9 @@ impl DrafterCore {
         .collect();
         let mut kbufs = Vec::with_capacity(cfg.n_layer);
         let mut vbufs = Vec::with_capacity(cfg.n_layer);
-        for (kb, vb) in kv_sizes {
-            kbufs.push(be.alloc(kb, BufferUsage::KvCache)?);
-            vbufs.push(be.alloc(vb, BufferUsage::KvCache)?);
+        for (l, (kb, vb)) in kv_sizes.into_iter().enumerate() {
+            kbufs.push(be.alloc_kv(kb, l)?);
+            vbufs.push(be.alloc_kv(vb, l)?);
         }
         let embd = if let Some(e) = token_embd {
             Some(e.to_vec())
@@ -248,7 +248,7 @@ impl DrafterCore {
             .ok_or_else(|| anyhow!("missing ffn activation"))?;
         Ok(Self {
             be,
-            #[cfg(target_os = "macos")]
+            #[cfg(metal_backend)]
             metal,
             ne: cfg.n_embd,
             eps: cfg.rms_eps,

@@ -629,9 +629,22 @@ impl GenBackend for ScriptBackend {
             ..Default::default()
         })
     }
+
+    fn generate_ids(
+        &self,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        constraint: Option<&mut infr_llama::grammar::Constraint>,
+        req: &infr_llama::sampling::RequestCtx,
+        on_piece: &mut dyn FnMut(&str),
+    ) -> anyhow::Result<infr_llama::GenStats> {
+        // Use `&self.renderer` directly so mock decodes do not increment `self.renders`.
+        let prompt = self.renderer.decode_ids(prompt_tokens)?;
+        self.generate(&prompt, max_new, constraint, req, on_piece)
+    }
 }
 
-fn params_with(format: Option<infr_server::ResponseFormat>) -> infr_server::GenParams {
+pub(super) fn params_with(format: Option<infr_server::ResponseFormat>) -> infr_server::GenParams {
     infr_server::GenParams {
         response_format: format,
         ..Default::default()
@@ -1352,10 +1365,10 @@ fn a_vulkan_model_with_no_memory_reader_reports_no_memory_rather_than_the_hosts(
 }
 
 /// A model whose backend offers a memory reader.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 struct ReaderChat;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 impl infr_llama::chat::ChatModel for ReaderChat {
     fn render(&self, _messages: &[(&str, &str)]) -> anyhow::Result<String> {
         Ok(String::new())
@@ -1381,7 +1394,7 @@ impl infr_llama::chat::ChatModel for ReaderChat {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 fn a_vulkan_models_memory_reader_is_what_the_status_reports() {
     let gguf = chat_only_gguf();
@@ -1463,7 +1476,7 @@ fn seam_generator_status_is_lock_free_and_reports_its_memory() {
     assert_eq!(status.backend, "metal");
     assert_eq!(status.device.as_deref(), Some("Apple M3 Max"));
     assert_eq!(status.ctx_per_slot, Some(4096));
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     {
         let set = infr_llama::metal_working_set();
         assert_eq!(
@@ -1471,7 +1484,7 @@ fn seam_generator_status_is_lock_free_and_reports_its_memory() {
             set.map(|s| s.budget_bytes)
         );
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(metal_backend))]
     assert_eq!(status.memory, None);
 }
 
@@ -2321,7 +2334,7 @@ fn an_unprotected_address_is_refused_before_the_model_is_resolved() {
     let cfg = Arc::new(Config::default());
     let specified = PartialConfig::default();
     let model = "/no-such-directory/no-such-model.gguf";
-    let served = cmd_serve(model, "0.0.0.0:8080", None, &cfg, &specified);
+    let served = cmd_serve(&[model.to_owned()], "0.0.0.0:8080", None, &cfg, &specified);
     let hosted = cmd_multi(&[model.to_owned()], "[::]:8080", 1, &cfg, &specified);
     for started in [served, hosted] {
         let e = started.unwrap_err().to_string();
@@ -2345,6 +2358,9 @@ mod harmony;
 
 #[path = "mistral_tests.rs"]
 mod mistral;
+
+#[path = "cohere_tests.rs"]
+mod cohere;
 
 #[path = "shutdown_tests.rs"]
 mod shutdown;

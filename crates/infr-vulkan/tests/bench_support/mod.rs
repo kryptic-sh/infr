@@ -22,30 +22,19 @@ pub fn optional_backend() -> Option<VulkanBackend> {
     initialize(true, |_| {})
 }
 
-fn unavailable(error: &infr_core::Error, explicit: bool) -> bool {
-    !explicit
-        && matches!(error, infr_core::Error::Backend(message)
-            if message.starts_with("ash::Entry::load:")
-                || message == "no Vulkan physical devices"
-                || message == "create_instance: Unable to find a Vulkan driver"
-                || message.starts_with("Vulkan is not supported on Apple."))
-}
-
 fn configure(mut cfg: Config, f: impl FnOnce(&mut VulkanCfg)) -> Config {
     f(&mut cfg.kernels.vulkan);
     cfg
 }
 
 fn initialize(optional: bool, f: impl FnOnce(&mut VulkanCfg)) -> Option<VulkanBackend> {
-    let cfg = configure(infr_testkit::env_config(), f);
+    let cfg = Arc::new(configure(infr_testkit::env_config(), f));
     let selected = cfg.device.dev.clone();
-    let be = match VulkanBackend::new_with(Arc::new(cfg)) {
-        Ok(be) => be,
-        Err(error) if optional && unavailable(&error, selected.is_some()) => {
-            infr_testkit::note_skip(&error);
-            return None;
-        }
-        Err(error) => panic!("benchmark Vulkan device initialization: {error}"),
+    let opened = VulkanBackend::new_with(Arc::clone(&cfg));
+    let be = if optional {
+        infr_testkit::gpu_or_skip_noted_in(&cfg, opened)?
+    } else {
+        opened.unwrap_or_else(|error| panic!("benchmark Vulkan device initialization: {error}"))
     };
     let caps = be.capabilities();
     println!(
@@ -161,11 +150,27 @@ pub fn time(
     repetitions: usize,
     op: impl Fn(&Recorder),
 ) -> Result<Timing, String> {
+    time_within(be, label, repetitions, BATCH_BUDGET, op)
+}
+
+/// [`time`] with its own batch budget. A timed batch is filled to its budget (`reps_for` caps
+/// the operations to `budget / elapsed`, never above `MAX_OPERATIONS`), so a slow operation
+/// runs its batch at ~100% of the default budget and the run stops before reporting a mean when
+/// record/submit overhead or variance pushes a batch over it. A bench with such an operation
+/// passes a budget that leaves room for `MAX_OPERATIONS` of it (the LM-head rows at 500 ms).
+pub fn time_within(
+    be: &VulkanBackend,
+    label: &str,
+    repetitions: usize,
+    budget: Duration,
+    op: impl Fn(&Recorder),
+) -> Result<Timing, String> {
     let cold = submit(be, &format!("{label} cold"), 1, &op)?;
     let timing = measure(
         cold,
         be.capabilities().integrated,
         repetitions,
+        budget,
         |operations| submit(be, label, operations, &op),
     )?;
     println!(
@@ -187,26 +192,27 @@ fn measure(
     cold: Batch,
     integrated: bool,
     repetitions: usize,
+    budget: Duration,
     mut submit_batch: impl FnMut(usize) -> Result<Batch, String>,
 ) -> Result<Timing, String> {
     let mut remaining = repetitions;
     let mut elapsed_per_op = cold.elapsed;
     let mut dispatches_per_op = cold.dispatches;
     let mut batches = Vec::new();
-    let mut excessive = cold.elapsed > BATCH_BUDGET;
+    let mut excessive = cold.elapsed > budget;
     while remaining > 0 && !excessive {
         let operations = batch_operations(
             integrated,
             remaining,
             dispatches_per_op,
             elapsed_per_op,
-            BATCH_BUDGET,
+            budget,
         );
         let batch = submit_batch(operations)?;
         remaining -= operations;
         dispatches_per_op = batch.dispatches.div_ceil(operations);
         elapsed_per_op = batch.elapsed / operations as u32;
-        excessive = batch.elapsed > BATCH_BUDGET;
+        excessive = batch.elapsed > budget;
         batches.push(batch);
     }
     let outcome = if excessive {
@@ -288,30 +294,6 @@ mod tests {
     }
 
     #[test]
-    fn optional_backend_only_skips_unrequested_absence() {
-        for message in [
-            "ash::Entry::load: library not found",
-            "no Vulkan physical devices",
-            "create_instance: Unable to find a Vulkan driver",
-            "Vulkan is not supported on Apple. Use the native Metal backend:",
-        ] {
-            let error = infr_core::Error::Backend(message.into());
-            assert!(unavailable(&error, false));
-            assert!(!unavailable(&error, true));
-        }
-        for message in [
-            "invalid INFR_TUNE",
-            "INFR_DEV: no such Vulkan device",
-            "create_device: ERROR_DEVICE_LOST",
-        ] {
-            assert!(!unavailable(
-                &infr_core::Error::Backend(message.into()),
-                false
-            ));
-        }
-    }
-
-    #[test]
     fn deterministic_partitions_and_stop_outcomes() {
         let batch = |operations, millis| Batch {
             operations,
@@ -319,8 +301,10 @@ mod tests {
             elapsed: Duration::from_millis(millis),
         };
         for (integrated, expected) in [(false, vec![2, 1]), (true, vec![1, 1, 1])] {
-            let timing =
-                measure(batch(1, 20), integrated, 3, |n| Ok(batch(n, n as u64 * 20))).unwrap();
+            let timing = measure(batch(1, 20), integrated, 3, BATCH_BUDGET, |n| {
+                Ok(batch(n, n as u64 * 20))
+            })
+            .unwrap();
             assert_eq!(
                 timing
                     .batches
@@ -332,7 +316,7 @@ mod tests {
             assert_eq!(timing.outcome, Outcome::Complete);
             assert_eq!(timing.mean_us(), Some(20_000.0));
         }
-        let cold_stop = measure(batch(1, 51), false, 3, |_| {
+        let cold_stop = measure(batch(1, 51), false, 3, BATCH_BUDGET, |_| {
             panic!("must stop before submission")
         })
         .unwrap();
@@ -341,7 +325,7 @@ mod tests {
         assert_eq!(cold_stop.mean_us(), None);
         for repetitions in [2, 3] {
             let mut calls = 0;
-            let stopped = measure(batch(1, 20), false, repetitions, |n| {
+            let stopped = measure(batch(1, 20), false, repetitions, BATCH_BUDGET, |n| {
                 calls += 1;
                 assert_eq!(calls, 1, "must not submit after excessive batch");
                 Ok(batch(n, 51))
@@ -357,9 +341,35 @@ mod tests {
             );
             assert_eq!(stopped.mean_us(), None);
         }
-        let empty = measure(batch(1, 1), false, 0, |_| panic!("no samples requested")).unwrap();
+        let empty = measure(batch(1, 1), false, 0, BATCH_BUDGET, |_| {
+            panic!("no samples requested")
+        })
+        .unwrap();
         assert_eq!(empty.outcome, Outcome::InsufficientSamples);
         assert_eq!(empty.mean_us(), None);
+    }
+
+    #[test]
+    fn a_raised_batch_budget_holds_a_heavy_operation() {
+        let batch = |operations, millis| Batch {
+            operations,
+            dispatches: operations,
+            elapsed: Duration::from_millis(millis),
+        };
+        // A 200 ms operation cannot fit the shared budget and stops after its cold batch; a
+        // budget that holds `MAX_OPERATIONS` of them completes the requested samples.
+        let stopped = measure(batch(1, 200), false, 3, BATCH_BUDGET, |_| {
+            panic!("must stop before submission")
+        })
+        .unwrap();
+        assert_eq!(stopped.outcome, Outcome::Stopped { remaining: 3 });
+        let held = measure(batch(1, 200), false, 3, Duration::from_millis(500), |n| {
+            Ok(batch(n, n as u64 * 200))
+        })
+        .unwrap();
+        assert_eq!(held.outcome, Outcome::Complete);
+        let mean = held.mean_us().expect("a completed timing has a mean");
+        assert!((mean - 200_000.0).abs() < 1e-3, "mean {mean}");
     }
 
     #[test]

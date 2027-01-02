@@ -194,7 +194,7 @@ impl<'a> Recorder<'a> {
             || crate::buffer::buffers_overlap(b, y));
         let wide = rows == 1
             && self.be.tuning().rmsnorm_wide
-            && dim > 256
+            && dim >= self.be.tuning().rmsnorm_wide_min_dim
             && dim.is_multiple_of(4)
             && (dim <= 1024 || non_aliased)
             && self.be.admits(
@@ -452,14 +452,14 @@ impl<'a> Recorder<'a> {
         eps: f32,
     ) {
         let wide_params = self.wg1024_params();
-        // Prefer the 1024-thread build for any decode width past 256 so each wave32 subgroup
-        // runs `exact_div` once per block instead of looping 4x in a 256-thread workgroup.
-        // Sharded pass 2 (dim > 1024) reads the full row in every shard while other shards write
-        // `y`, so an aliased `y`/`x` falls back to the non-wide single-workgroup build. At
-        // dim <= 1024 `split == 1`, so the wide build is safe.
+        // Gate the 1024-thread wide build on the same `rmsnorm_wide_min_dim` threshold as
+        // `rmsnorm` so pass-1 sums execute in the same order and `y` stays bit-identical when
+        // toggling `rmsnorm.fuse_q8`. Sharded pass 2 (dim > 1024) reads the full row in every
+        // shard while other shards write `y`, so an aliased `y`/`x` falls back to the non-wide
+        // single-workgroup build. At dim <= 1024 `split == 1`, so the wide build is safe.
         let wide = rows == 1
             && self.be.tuning().rmsnorm_wide
-            && dim > 256
+            && dim >= self.be.tuning().rmsnorm_wide_min_dim
             && dim.is_multiple_of(4)
             && (dim <= 1024 || !crate::buffer::buffers_overlap(x, y))
             && self.be.admits(

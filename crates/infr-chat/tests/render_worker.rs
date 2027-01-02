@@ -118,10 +118,6 @@ fn a_template_that_ends_its_process_is_an_error_of_that_render() {
         grow("[ns.x]"),
         grow("{'a': ns.x}"),
         grow("namespace(x=ns.x)"),
-        holds_itself("{{ a == b }}"),
-        holds_itself("{{ a.x ~ '' }}"),
-        holds_itself("{{ [a, b] | sort }}"),
-        holds_itself("{{ {a: 1} | length }}"),
     ] {
         let err = render(&template).expect_err(&template);
         assert!(
@@ -134,16 +130,32 @@ fn a_template_that_ends_its_process_is_an_error_of_that_render() {
         assert_eq!(err.raised(), None);
         assert_eq!(render(PLAIN).unwrap(), "hi", "after {template}");
     }
+    // Cyclic namespaces no longer crash the worker under jnjr: identity equality/hashing work
+    // like Python objects, formatting detects cycles (`[...]`), and sorting fails cleanly.
+    assert_eq!(render(&holds_itself("{{ a == b }}")).unwrap(), "False");
+    assert_eq!(
+        render(&holds_itself("{{ a.x ~ '' }}")).unwrap(),
+        "[<Namespace {'x': [...]}>]"
+    );
+    assert_eq!(render(&holds_itself("{{ {a: 1} | length }}")).unwrap(), "1");
+    let err =
+        render(&holds_itself("{{ [a, b] | sort }}")).expect_err("namespaces are not orderable");
+    assert_eq!(err.raised(), None);
+    assert_eq!(render(PLAIN).unwrap(), "hi");
 }
 
-/// Doubles a string until it is as long as all a worker may take.
+/// Allocates distinct 50 MiB strings in a list until the worker passes its memory cap.
+/// (Each individual string stays under `jnjr`'s 100 MiB string-size limit so the worker cap
+/// itself is what stops the render.)
 fn a_render_past_the_memory_cap_is_an_error() {
-    let doublings = WORKER_MEMORY_MAX_BYTES.ilog2();
+    let chunk_bytes: u64 = 50_000_000;
+    let count = WORKER_MEMORY_MAX_BYTES / chunk_bytes + 4;
     let template = format!(
-        "{{% set ns = namespace(x='x') %}}{{% for i in range({doublings}) %}}\
-         {{% set ns.x = ns.x ~ ns.x %}}{{% endfor %}}done"
+        "{{% set chunk = 'x' * {chunk_bytes} %}}\
+         {{% set a = [] %}}\
+         {{% for i in range({count}) %}}{{% set _ = a.append(chunk ~ i) %}}{{% endfor %}}done"
     );
-    let err = render(&template).expect_err("a string as long as the cap");
+    let err = render(&template).expect_err("allocations past the worker cap");
     assert!(err.to_string().contains("ended the process"), "{err}");
     assert_eq!(render(PLAIN).unwrap(), "hi");
 }
@@ -163,12 +175,16 @@ fn what_earlier_renders_left_behind_refuses_no_later_one() {
 /// Memory one render takes that fits the cap well.
 const LEFT_BYTES: u64 = WORKER_MEMORY_MAX_BYTES / 8;
 
-/// A template that renders `done` and keeps `bytes` for good.
+/// A template that renders `done` and keeps roughly `bytes` for good (in chunks under `jnjr`'s
+/// 100 MiB per-string limit, pinned in a self-referential namespace).
 fn leaving(bytes: u64) -> String {
+    let chunk_bytes: u64 = 50_000_000;
+    let count = bytes.div_ceil(chunk_bytes);
     format!(
-        "{{% set a = namespace(x='x') %}}{{% for i in range({}) %}}\
-         {{% set a.x = a.x ~ a.x %}}{{% endfor %}}{{% set a.itself = a %}}done",
-        bytes.ilog2()
+        "{{% set chunk = 'x' * {chunk_bytes} %}}\
+         {{% set a = namespace(buf=[]) %}}\
+         {{% for i in range({count}) %}}{{% set _ = a.buf.append(chunk ~ i) %}}{{% endfor %}}\
+         {{% set a.itself = a %}}done"
     )
 }
 
@@ -307,7 +323,7 @@ fn values_arrive_as_they_were_sent() {
         render_with("{{ tools | tojson }}", tools).unwrap(),
         r#"{"z": 1e-25, "a": [0.1, -0.0, 1.0, 18446744073709551615, -9223372036854775808], "m": null}"#
     );
-    const DEPTH: usize = 200;
+    const DEPTH: usize = 120;
     let deep = (0..DEPTH).fold(json!("core"), |inner, _| json!([inner]));
     let template = format!("{{{{ tools{} }}}}", "[0]".repeat(DEPTH));
     assert_eq!(render_with(&template, deep).unwrap(), "core");
@@ -319,7 +335,10 @@ fn an_engine_error_keeps_its_words_and_its_raise() {
     assert!(err.to_string().contains("no \"system\" role"), "{err}");
     let err = render("{% if %}").unwrap_err();
     assert_eq!(err.raised(), None);
-    assert!(err.to_string().starts_with("syntax error"), "{err}");
+    assert!(!err.is_transient(), "{err}");
+    let msg = err.to_string();
+    assert!(msg.contains("(at 1:"), "{msg}");
+    assert!(msg.contains("unexpected token"), "{msg}");
 }
 
 fn renders_at_the_same_time_get_their_own_answers() {

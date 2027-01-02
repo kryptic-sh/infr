@@ -4,6 +4,7 @@
 //! the one `infr tune check` runs too; the functions of the same names here call it, print what
 //! it logs, and panic where it returns an error.
 
+use infr_llama::residency::{Residency, ResidencyMode};
 use infr_llama::seam::{ForcedLogits, ForcedOn, PrefillHead, Routing};
 use infr_llama::tolerance::gate;
 pub use infr_llama::tolerance::gate::{
@@ -1051,7 +1052,7 @@ pub fn gpu_config_edit(name: &str) -> fn(&mut EngineConfig) {
 
 /// A Vulkan backend under [`env_cfg`], or `None` without one ([`infr_testkit::gpu_or_skip`]):
 /// the one place the tests open it to check for a device, which panics in a step that opens none.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub fn open_backend() -> Option<infr_vulkan::VulkanBackend> {
     step::refuse_a_device(step::split().map(|s| s.step));
     infr_testkit::gpu_or_skip(infr_vulkan::VulkanBackend::new_with(std::sync::Arc::new(
@@ -1062,11 +1063,11 @@ pub fn open_backend() -> Option<infr_vulkan::VulkanBackend> {
 /// Whether a Vulkan device is available for testing (always `false` on macOS, where
 /// `infr-vulkan` is not compiled; still checks `step::refuse_a_device` first).
 pub fn has_vulkan_device() -> bool {
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     {
         open_backend().is_some()
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(not(vulkan_backend))]
     {
         step::refuse_a_device(step::split().map(|s| s.step));
         false
@@ -1075,7 +1076,7 @@ pub fn has_vulkan_device() -> bool {
 
 /// The device the tests load on, if a Vulkan backend opens: `(integrated, name, backend)`, the
 /// backend being the one opened here, which nothing has allocated on yet.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn test_device() -> Option<(bool, String, infr_vulkan::VulkanBackend)> {
     let vk = open_backend()?;
     let dev = infr_vulkan::VulkanBackend::enumerate_devices(&env_cfg())
@@ -1153,7 +1154,7 @@ pub struct Checked {
 
 /// [`checked_device`]'s reading, with its refusal kept rather than printed: `None`, with a
 /// printed `skip:` line, only without a Vulkan device.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub fn check_room(host_bytes: u64, device_bytes: u64) -> Option<Checked> {
     let Some((integrated, device, vk)) = test_device() else {
         infr_testkit::note_skip(&"no Vulkan device");
@@ -1181,7 +1182,7 @@ pub fn check_room(host_bytes: u64, device_bytes: u64) -> Option<Checked> {
 
 /// `checked_device`'s reading on macOS, where Vulkan is not built: fails if a step bans device
 /// access, otherwise notes no Vulkan device and returns `None`.
-#[cfg(target_os = "macos")]
+#[cfg(not(vulkan_backend))]
 pub fn check_room(_host_bytes: u64, _device_bytes: u64) -> Option<Checked> {
     step::refuse_a_device(step::split().map(|s| s.step));
     infr_testkit::note_skip(&"no Vulkan device");
@@ -1199,12 +1200,12 @@ fn said(key: &str, checked: Checked) -> Option<String> {
 
 /// Whether the device the tests load on is integrated; `true`, the stricter for host memory,
 /// without one.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub fn integrated_device() -> bool {
     test_device().is_none_or(|(integrated, _, _)| integrated)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(not(vulkan_backend))]
 pub fn integrated_device() -> bool {
     true
 }
@@ -1298,17 +1299,35 @@ pub fn gate(key: &str) {
     };
     let reference = reference_case(&case);
     let cache = ref_cache();
+    let residency = env_residency();
     let t_case = std::time::Instant::now();
     let table = table_name(key);
     let runs = runs_for_key(key);
     let plan = gate::runs_under_rope(&runs, &env_rope());
     report_rope_plan(key, &plan);
-    let verdict = gate::check_cached(key, table, &reference, &case, &plan.runs, cache, &mut |e| {
-        println!("{e}")
-    })
+    let verdict = gate::check_with_residency(
+        key,
+        table,
+        &reference,
+        &case,
+        &plan.runs,
+        cache,
+        Some(&residency),
+        &mut |e| println!("{e}"),
+    )
     .unwrap_or_else(|e| panic!("{e:#}"));
+    let stats = residency.stats();
     let time = t_case.elapsed().as_secs_f64();
-    report_check(&verdict, &format!("time {key}: {time:.1}s on {device}"));
+    report_check(
+        &verdict,
+        &format!(
+            "time {key}: {time:.1}s on {device} (residency {}: loads={} reuses={} evictions={})",
+            residency.mode(),
+            stats.loads,
+            stats.reuses,
+            stats.evictions
+        ),
+    );
     settle(key, &verdict);
 }
 
@@ -1543,25 +1562,36 @@ pub fn gate_deep(key: &str) {
     let live = gate::Live {
         model: &case.model,
         on: ForcedOn::Vulkan,
+        residency: None,
     };
     if let Some(why) = short_context(&live, key, &context_calls(&case, &plan.runs)) {
         infr_testkit::note_skip(&format_args!("{key} {why}, on {device}"));
         return;
     }
     report_rope_plan(key, &plan);
+    let residency = env_residency();
     let t_case = std::time::Instant::now();
-    let verdict = gate::check_cached(
+    let verdict = gate::check_with_residency(
         key,
         table,
         &reference,
         &case,
         &plan.runs,
         ref_cache(),
+        Some(&residency),
         &mut |e| println!("{e}"),
     )
     .unwrap_or_else(|e| panic!("{e:#}"));
+    let stats = residency.stats();
     let time = t_case.elapsed().as_secs_f64();
-    let time = format!("time {key} deep (d{depth}): {time:.1}s on {device}");
+    let time = format!(
+        "time {key} deep (d{depth}): {time:.1}s on {device} (residency {}: loads={} reuses={} \
+         evictions={})",
+        residency.mode(),
+        stats.loads,
+        stats.reuses,
+        stats.evictions
+    );
     report_check(&verdict, &time);
     settle(&format!("{key} at depth {depth}"), &verdict);
 }
@@ -1658,12 +1688,13 @@ pub fn reference_case(case: &Case) -> gate::Case {
         || case.model.gguf().shard_handles()[0].path.to_path_buf(),
         std::path::Path::to_path_buf,
     );
-    let model = SeamModel::load_with(
-        &path,
-        None,
-        std::sync::Arc::new(reference_engine_config(env_rope())),
-    )
-    .expect("reference model load");
+    let mut ec = reference_engine_config(env_rope());
+    // The experimental sparse self-conditioning (`INFR_EXP_SPARSE_SC`) is a graph-shape knob:
+    // the reference case builds the same graph as the GPU run (which the emulated shadow holds
+    // it to), so a knob-on gate compares the GPU's sparse path with the CPU reference's.
+    ec.kernels.exp_sparse_sc = env_cfg().kernels.exp_sparse_sc;
+    let model =
+        SeamModel::load_with(&path, None, std::sync::Arc::new(ec)).expect("reference model load");
     gate::Case {
         model,
         prompts: case.prompts.clone(),
@@ -1677,6 +1708,37 @@ pub fn reference_case(case: &Case) -> gate::Case {
         denoise: case.denoise.clone(),
         emulated_only: case.emulated_only,
     }
+}
+
+/// [`ResidencyMode`] for `CI` being set (`ci`) and `INFR_TOL_RESIDENT`'s value (`setting`):
+/// `verify` when `CI` is set and unset, `on` locally when unset, else the named mode (`off`,
+/// `on`, `verify`); an error naming the value for one it does not know.
+pub fn resident_mode(ci: bool, setting: Option<&str>) -> Result<ResidencyMode, String> {
+    match setting {
+        None => Ok(if ci {
+            ResidencyMode::Verify
+        } else {
+            ResidencyMode::On
+        }),
+        Some(raw) => raw
+            .parse::<ResidencyMode>()
+            .map_err(|_| format!("INFR_TOL_RESIDENT={raw:?}: expected off, on or verify")),
+    }
+}
+
+/// [`resident_mode`] of the environment, a malformed setting a panic, returning an owned
+/// [`Residency`] (never a process-wide static, so each test drops its residents at its end).
+pub fn env_residency() -> Residency {
+    let setting = match std::env::var("INFR_TOL_RESIDENT") {
+        Ok(v) => Some(v),
+        Err(std::env::VarError::NotPresent) => None,
+        Err(std::env::VarError::NotUnicode(v)) => {
+            panic!("INFR_TOL_RESIDENT={v:?}: not valid UTF-8")
+        }
+    };
+    let mode = resident_mode(std::env::var_os("CI").is_some(), setting.as_deref())
+        .unwrap_or_else(|e| panic!("{e}"));
+    Residency::new(mode)
 }
 
 /// What the gate does with the reference cache, decided from `CI` and `INFR_TOL_REFCACHE` alone

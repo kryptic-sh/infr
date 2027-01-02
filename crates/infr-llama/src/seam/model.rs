@@ -6,6 +6,7 @@ use crate::*;
 use anyhow::{Context, Result, anyhow};
 use infr_chat::{render_chat_jinja_with, render_chat_user_with_at};
 use infr_core::DType;
+#[cfg(any(vulkan_backend, metal_backend))]
 use infr_core::backend::Backend;
 use infr_cpu::CpuBackend;
 use infr_gguf::Gguf;
@@ -15,33 +16,35 @@ use tknz::{TokenId, Tokenizer};
 mod bench;
 mod cpu;
 mod cpu_session;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 mod ctx_fit;
 mod diffusion_gemma;
 mod drafter;
 mod forced;
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 mod metal;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 mod multi_gpu;
 mod reply;
 mod spec;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 mod vulkan;
 pub use bench::{BENCH_TEXT_BUILTIN, BenchWorkload};
 pub use cpu_session::CpuSession;
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(all(test, vulkan_backend))]
 use ctx_fit::{PreloadHeld, PreloadRetake, explicit_ctx_rung};
 pub use diffusion_gemma::DiffusionGemmaSession;
 pub use drafter::{
     DflashCpuSession, DflashDraftOutput, DflashSession, Eagle3CpuSession, Eagle3Session,
     Eagle3StepOutput, Gemma4AssistantCpuSession, Gemma4AssistantSession, Gemma4AssistantStepOutput,
 };
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 pub use metal::DenseMetalSession;
-#[cfg(target_os = "macos")]
+#[cfg(vulkan_backend)]
+pub use multi_gpu::MultiGpuVulkanSession;
+#[cfg(metal_backend)]
 pub use spec::MetalSpecTarget;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub use spec::VulkanSpecTarget;
 #[cfg(test)]
 use spec::residual_dist;
@@ -50,9 +53,9 @@ pub use spec::{
     ModelDrafter, PromptLookupDrafter, SpecDrafter, SpecStats, SpecTarget, SpecializedDrafter,
     generate_spec_core, spec_accept, spec_accept_stochastic, validate_specialized_draft,
 };
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(all(test, vulkan_backend))]
 use vulkan::open_backend;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub use vulkan::{DenseVulkanSession, VulkanSessionPins};
 
 /// The placement/dispatch choices a Vulkan bench run actually settled on — reported next to the
@@ -82,9 +85,10 @@ pub struct BenchPlacement {
     /// Element dtype the session actually built for its V cache (`f16`, `q8_0`, `turbo3`, ...),
     /// independent of [`kv_k`](Self::kv_k).
     pub kv_v: DType,
-    /// The submit splitter's cap on dispatches per submit; `0` = unlimited (every healthy
-    /// discrete GPU), which does not stop an early submit of a forward. Anything else means the
-    /// submit splitter armed during this run.
+    /// The submit splitter's cap on dispatches per submit in the timed phase (decode's cap when
+    /// only decode was timed, else prefill's); `0` = unlimited (every healthy discrete GPU), which
+    /// does not stop an early submit of a forward. Anything else means the submit splitter armed
+    /// during this run, or started armed.
     pub submit_cap: usize,
     /// Expert layers this run pages through the VRAM pager; `0` = every expert layer resident.
     /// Read off the backend's live pager session, not from a fresh placement decision: a warm load
@@ -97,16 +101,164 @@ pub struct BenchPlacement {
     pub rep_pause: std::time::Duration,
 }
 
+/// Which multi-GPU split a Vulkan benchmark ran.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BenchMultiMode {
+    /// Layer split (`multi.pipeline` / `INFR_PIPELINE`).
+    Pipeline,
+    /// Intra-op weight sharding (`multi.tensor_parallel` / `INFR_TENSOR_PARALLEL`).
+    TensorParallel,
+    /// MoE expert sharding (`multi.expert_parallel` / `INFR_EXPERT_PARALLEL`).
+    ExpertParallel,
+}
+
+impl BenchMultiMode {
+    /// Short human-readable / JSON name of the split mode.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Pipeline => "pipeline",
+            Self::TensorParallel => "tensor_parallel",
+            Self::ExpertParallel => "expert_parallel",
+        }
+    }
+
+    /// Environment variable name for diagnostics (matching `infr run`).
+    pub const fn env_var(self) -> &'static str {
+        match self {
+            Self::Pipeline => "INFR_PIPELINE",
+            Self::TensorParallel => "INFR_TENSOR_PARALLEL",
+            Self::ExpertParallel => "INFR_EXPERT_PARALLEL",
+        }
+    }
+
+    /// Model kind this split serves, for diagnostics (matching `infr run`).
+    pub const fn model_kind(self) -> &'static str {
+        match self {
+            Self::Pipeline | Self::TensorParallel => "dense",
+            Self::ExpertParallel => "MoE",
+        }
+    }
+}
+
+/// Multi-GPU split metadata for a benchmark run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BenchMulti {
+    /// Which split mode ran (`pipeline`, `tensor_parallel`, or `expert_parallel`).
+    pub mode: BenchMultiMode,
+    /// Physical Vulkan device indices in rank/stage order (e.g. `[0, 1]`).
+    pub devices: Vec<usize>,
+    /// Whether P2P dma-buf transfer was enabled in config (`multi.*_p2p`).
+    pub p2p: bool,
+}
+
+impl BenchMulti {
+    /// Resolve the active `[multi]` split from `ec`, using the same precedence as `infr run`:
+    /// `pipeline` > `tensor_parallel` > `expert_parallel`.
+    pub fn from_cfg(ec: &crate::EngineConfig) -> Option<Self> {
+        if let Some(devices) = ec.multi.pipeline.as_deref() {
+            return Some(Self {
+                mode: BenchMultiMode::Pipeline,
+                devices: devices.to_vec(),
+                p2p: ec.multi.pipeline_p2p,
+            });
+        }
+        if let Some(devices) = ec.multi.tensor_parallel.as_deref() {
+            return Some(Self {
+                mode: BenchMultiMode::TensorParallel,
+                devices: devices.to_vec(),
+                p2p: ec.multi.tp_p2p,
+            });
+        }
+        ec.multi.expert_parallel.as_deref().map(|devices| Self {
+            mode: BenchMultiMode::ExpertParallel,
+            devices: devices.to_vec(),
+            p2p: ec.multi.ep_p2p,
+        })
+    }
+
+    /// Validate this split's device list: `pipeline` and `tensor_parallel` require at least 2
+    /// devices; `expert_parallel` requires at least 1 device.
+    pub fn validate(&self) -> Result<()> {
+        let min = match self.mode {
+            BenchMultiMode::Pipeline | BenchMultiMode::TensorParallel => 2,
+            BenchMultiMode::ExpertParallel => 1,
+        };
+        if self.devices.len() < min {
+            anyhow::bail!(
+                "multi.{} ({}) requires at least {min} {}, got {}",
+                self.mode.as_str(),
+                self.mode.env_var(),
+                if min == 1 { "device" } else { "devices" },
+                self.devices.len(),
+            );
+        }
+        Ok(())
+    }
+
+    /// Resolve and validate the active `[multi]` split from `ec`.
+    ///
+    /// Unlike [`from_cfg`](Self::from_cfg), this refuses conflicting `[multi]` modes (more than
+    /// one of `pipeline`, `tensor_parallel`, `expert_parallel` set at once) and invalid device
+    /// counts (`< 2` for `pipeline` / `tensor_parallel`, `< 1` for `expert_parallel`).
+    pub fn resolve(ec: &crate::EngineConfig) -> Result<Option<Self>> {
+        let mut active = Vec::new();
+        if ec.multi.pipeline.is_some() {
+            active.push("multi.pipeline (INFR_PIPELINE)");
+        }
+        if ec.multi.tensor_parallel.is_some() {
+            active.push("multi.tensor_parallel (INFR_TENSOR_PARALLEL)");
+        }
+        if ec.multi.expert_parallel.is_some() {
+            active.push("multi.expert_parallel (INFR_EXPERT_PARALLEL)");
+        }
+        if active.len() > 1 {
+            anyhow::bail!(
+                "cannot combine multiple [multi] modes ({}); choose one of multi.pipeline \
+                 (INFR_PIPELINE), multi.tensor_parallel (INFR_TENSOR_PARALLEL), or \
+                 multi.expert_parallel (INFR_EXPERT_PARALLEL)",
+                active.join(", ")
+            );
+        }
+        match Self::from_cfg(ec) {
+            Some(m) => {
+                m.validate()?;
+                Ok(Some(m))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Short human-readable summary, e.g. `"pipeline Vulkan0,Vulkan1"` (with `", p2p=off"` when
+    /// P2P is disabled).
+    pub fn summary(&self) -> String {
+        let devs = self
+            .devices
+            .iter()
+            .map(|d| format!("Vulkan{d}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let p2p = if self.p2p { "" } else { ", p2p=off" };
+        format!("{} {devs}{p2p}", self.mode.as_str())
+    }
+
+    /// Human-readable tag for `infr bench` text output, e.g. `" [pipeline Vulkan0,Vulkan1]"`
+    /// (with `", p2p=off"` when P2P is disabled).
+    pub fn bench_tag(&self) -> String {
+        format!(" [{}]", self.summary())
+    }
+}
+
 /// The resolved device a benchmark ran on, reported in `infr bench --json`.
 ///
 /// Fields that do not apply to a backend (such as `driver_name` on Metal, or everything other
 /// than `backend` on CPU) are `None`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BenchDevice {
-    /// Physical device index (`VulkanN` index on Vulkan; `None` on Metal and CPU).
+    /// Physical device index (`VulkanN` index on single-device Vulkan; `None` on multi-GPU,
+    /// Metal, and CPU).
     pub index: Option<usize>,
-    /// Reported device name (`VkPhysicalDeviceProperties::deviceName` on Vulkan,
-    /// `MTLDevice.name` on Metal; `None` on CPU).
+    /// Reported device name (`VkPhysicalDeviceProperties::deviceName` on Vulkan, joined with
+    /// `" + "` on multi-GPU, `MTLDevice.name` on Metal; `None` on CPU).
     pub name: Option<String>,
     /// Short vendor name (`"amd"`, `"intel"`, `"nvidia"`, `"other"` on Vulkan, matching
     /// `DeviceFacts::vendor()`; `None` on Metal and CPU).
@@ -119,6 +271,8 @@ pub struct BenchDevice {
     /// Driver version hex string matching `infr tune show --json` (e.g. `"0x6803001"` on
     /// Vulkan; `None` on Metal and CPU).
     pub driver_version: Option<String>,
+    /// Multi-GPU split metadata when `[multi]` was active; `None` on single-device runs.
+    pub multi: Option<BenchMulti>,
 }
 
 impl BenchDevice {
@@ -131,12 +285,13 @@ impl BenchDevice {
             backend: "CPU",
             driver_name: None,
             driver_version: None,
+            multi: None,
         }
     }
 
     /// Device description for a Vulkan bench run, read from `vk`'s resolved `DeviceFacts` and
     /// bound snapshot index.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     pub fn vulkan(vk: &infr_vulkan::VulkanBackend) -> Self {
         let facts = &vk.tuning_report().device;
         Self {
@@ -146,6 +301,68 @@ impl BenchDevice {
             backend: "Vulkan",
             driver_name: facts.driver.clone(),
             driver_version: Some(format!("{:#x}", facts.driver_version)),
+            multi: None,
+        }
+    }
+
+    /// Device description for a multi-GPU Vulkan bench run, aggregating the resolved
+    /// `DeviceFacts` of each physical device in `backends`.
+    #[cfg(vulkan_backend)]
+    pub fn vulkan_multi(multi: BenchMulti, backends: &[&infr_vulkan::VulkanBackend]) -> Self {
+        let facts: Vec<_> = backends
+            .iter()
+            .map(|vk| &vk.tuning_report().device)
+            .collect();
+        let index = if backends.len() == 1 {
+            Some(backends[0].device_index())
+        } else {
+            None
+        };
+        let name = if facts.is_empty() {
+            None
+        } else {
+            Some(
+                facts
+                    .iter()
+                    .map(|f| f.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" + "),
+            )
+        };
+        let vendor = facts.first().map(|first| {
+            let v0 = first.vendor();
+            if facts.iter().all(|f| f.vendor() == v0) {
+                v0.to_string()
+            } else {
+                facts
+                    .iter()
+                    .map(|f| f.vendor())
+                    .collect::<Vec<_>>()
+                    .join("+")
+            }
+        });
+        let driver_name = facts.first().and_then(|first| {
+            let d0 = first.driver.as_deref()?;
+            facts
+                .iter()
+                .all(|f| f.driver.as_deref() == Some(d0))
+                .then(|| d0.to_string())
+        });
+        let driver_version = facts.first().and_then(|first| {
+            let v0 = first.driver_version;
+            facts
+                .iter()
+                .all(|f| f.driver_version == v0)
+                .then(|| format!("{v0:#x}"))
+        });
+        Self {
+            index,
+            name,
+            vendor,
+            backend: "Vulkan",
+            driver_name,
+            driver_version,
+            multi: Some(multi),
         }
     }
 
@@ -158,8 +375,18 @@ impl BenchDevice {
             backend: "Metal",
             driver_name: None,
             driver_version: None,
+            multi: None,
         }
     }
+}
+
+/// Monotonic per-process identifier for each loaded or mutated [`SeamModel`] instance, so a
+/// [`crate::residency::Residency`] resident never confuses two distinct model instances or a
+/// clean model with one that had a defect planted into it via [`SeamModel::plant`].
+static NEXT_MODEL_INSTANCE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn next_model_instance_id() -> u64 {
+    NEXT_MODEL_INSTANCE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// A **GPU-free** model for the CPU reference backend. Holds only what the agnostic CPU compute
@@ -169,6 +396,7 @@ impl BenchDevice {
 /// forward time. Dense Qwen3/Llama, Gemma 3, Gemma 4 (dense + E2B), qwen3moe, and qwen35
 /// (`MixerW::DeltaNet`) all drive this same struct.
 pub struct SeamModel {
+    instance_id: u64,
     gguf: Gguf,
     cfg: Config,
     /// The ENGINE configuration every seam path this model drives reads its knobs from —
@@ -230,9 +458,16 @@ pub(crate) struct SlotPool {
     pub(crate) slots: Vec<Option<crate::seam::SeamKv>>,
     last_used: Vec<u64>,
     /// Per slot, the tenant whose request last wrote its cached tokens
-    /// ([`crate::parallel::visible_score`]); `None` is the shared, untenanted cache.
+    /// ([`visible_score`]); `None` is the shared, untenanted cache.
     tenants: Vec<Option<u32>>,
     tick: u64,
+}
+
+/// A slot's prefix score as the request of `tenant` may use it: the slot's cached tokens are
+/// visible only to the tenant they were written under (`None` is the one shared, untenanted cache),
+/// so another tenant's slot offers nothing to continue or to seed from.
+pub(crate) fn visible_score(slot_tenant: Option<u32>, tenant: Option<u32>, score: usize) -> usize {
+    if slot_tenant == tenant { score } else { 0 }
 }
 
 /// Pure continuation-slot selection (the "this conversation continuing" arm of [`SlotPool::pick`],
@@ -283,8 +518,10 @@ trait SlotRoom {
 }
 
 /// Slots of one size, the context the session was opened with: a GPU session's.
+#[cfg(any(vulkan_backend, metal_backend, test))]
 struct SameSize;
 
+#[cfg(any(vulkan_backend, metal_backend, test))]
 impl SlotRoom for SameSize {
     fn open(
         &mut self,
@@ -306,8 +543,16 @@ impl SlotRoom for SameSize {
 /// its own concrete pairing through a type alias (`DenseVulkanSession`, `DenseMetalSession`)
 /// so every call site is unchanged.
 pub struct DenseSession<B, X = ()> {
+    #[cfg_attr(
+        not(any(vulkan_backend, metal_backend)),
+        allow(dead_code, reason = "only read by GPU sessions and tests")
+    )]
     pub(crate) be: B,
     pub(crate) pool: SlotPool,
+    #[cfg_attr(
+        not(any(vulkan_backend, metal_backend)),
+        allow(dead_code, reason = "only read by GPU sessions and tests")
+    )]
     pub(crate) max_ctx: usize,
     /// The ENGINE configuration this session was OPENED with — cloned from the [`SeamModel`] that
     /// opened it, so every later call on the session (which must agree with the buffers placement
@@ -315,6 +560,10 @@ pub struct DenseSession<B, X = ()> {
     /// cloned per token (R6).
     pub(crate) cfg: std::sync::Arc<crate::EngineConfig>,
     /// Backend-specific extension state (see the struct doc); `()` for the backends with none.
+    #[cfg_attr(
+        not(vulkan_backend),
+        allow(dead_code, reason = "only read by Vulkan session pins")
+    )]
     pub(crate) ext: X,
 }
 
@@ -337,6 +586,7 @@ impl<B, X> DenseSession<B, X> {
     /// may have re-clamped the window against live free memory
     /// (`crate::seam::reclamp_ctx_to_live_room`). Call unconditionally after a runner invocation
     /// (even on `Err`) because cold init stores `SeamKv` before the prompt-fit check and decode.
+    #[cfg(any(vulkan_backend, metal_backend, test))]
     pub(crate) fn refresh_max_ctx(&mut self, slot: usize) {
         if let Some(kv) = self.pool.slots[slot].as_ref() {
             self.max_ctx = kv.max_ctx();
@@ -377,7 +627,7 @@ impl SlotPool {
 
     /// The single-conversation slot (the bench/spec drivers, which manage one token stream and
     /// never contend): slot 0, created empty on first use.
-    #[cfg(target_os = "macos")]
+    #[cfg(metal_backend)]
     fn single(&mut self) -> &mut Option<crate::seam::SeamKv> {
         if self.slots.is_empty() {
             self.slots.push(None);
@@ -399,6 +649,7 @@ impl SlotPool {
     /// extension (`prompt` extends `cached` verbatim) before reusing the slot's state, and
     /// zero-resets it otherwise. A suboptimal pick for qwen35 just costs an extra full
     /// re-prefill; it can never reuse a wrong recurrent state.
+    #[cfg(any(vulkan_backend, metal_backend, test))]
     pub(crate) fn pick(
         &mut self,
         be: &dyn infr_core::backend::Backend,
@@ -439,7 +690,7 @@ impl SlotPool {
             prompt: &[u32],
             tenant: Option<u32>,
         ) -> usize {
-            crate::parallel::visible_score(
+            visible_score(
                 tenants[i],
                 tenant,
                 slots[i].as_ref().map_or(0, |s| s.prefix_score(prompt)),
@@ -587,6 +838,7 @@ impl SeamModel {
         let per_layer_embd = build_per_layer_embd(&g, &cfg)?;
         warn_ctx_cap(&cfg, &ecfg);
         Ok(Self {
+            instance_id: next_model_instance_id(),
             gguf: g,
             cfg,
             ecfg,
@@ -610,6 +862,7 @@ impl SeamModel {
     /// this BEFORE anything sizes, prices or admits against it, so the KV fit, the spill and
     /// refusal rungs and every reply budget see the capped window. Silent: the load already said
     /// so once (`warn_ctx_cap`).
+    #[cfg(any(vulkan_backend, metal_backend, test))]
     pub(crate) fn session_ctx(&self, want: usize) -> usize {
         session_ctx(&self.cfg, want)
     }
@@ -618,6 +871,13 @@ impl SeamModel {
     /// opens shares.
     pub fn engine_config(&self) -> &std::sync::Arc<crate::EngineConfig> {
         &self.ecfg
+    }
+
+    /// Unique per-process identifier for this loaded model instance. Assigned at construction and
+    /// reassigned whenever `Self::plant` mutates the model, so a resident cache never serves a
+    /// clean model's weights to a planted one (or vice versa).
+    pub fn instance_id(&self) -> u64 {
+        self.instance_id
     }
 
     pub fn config(&self) -> &Config {
@@ -684,6 +944,7 @@ impl SeamModel {
 
     /// gemma4-E2B per-layer embedding tensors — threaded into the seam runners by callers that
     /// drive `generate_dense_vulkan_session` directly (`crate::parallel::ParallelSeam`).
+    #[cfg(any(test, vulkan_backend))]
     pub(crate) fn per_layer_embd(&self) -> Option<&PerLayerEmbd> {
         self.per_layer_embd.as_ref()
     }
@@ -705,6 +966,7 @@ impl SeamModel {
     #[cfg(feature = "mutations")]
     pub fn plant(&mut self, bug: crate::mutation::Planted) {
         crate::mutation::plant(&mut self.cfg, bug);
+        self.instance_id = next_model_instance_id();
     }
 
     /// The `n` token ids [`BenchWorkload::LlamaBench`] feeds as a prompt: drawn uniformly from
@@ -878,13 +1140,13 @@ mod spec_accept_stochastic_tests;
 #[path = "model/pick_continuation_tests.rs"]
 mod pick_continuation_tests;
 
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(all(test, vulkan_backend))]
 mod max_vram_tests;
 
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(all(test, vulkan_backend))]
 mod vram_fill_tests;
 
-#[cfg(all(test, not(target_os = "macos")))]
+#[cfg(all(test, vulkan_backend))]
 #[path = "model/explicit_ctx_tests.rs"]
 mod explicit_ctx_tests;
 

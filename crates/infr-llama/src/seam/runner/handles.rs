@@ -130,6 +130,19 @@ pub(super) fn bind_layer_io<'a>(
     }
 }
 
+/// The entropy-bound sampler op a denoise graph folds in (`BuildArgs::eb_sample`): the per-step
+/// `draws` Input and the `[rows]` outputs the driver binds its session buffers to. `max`/`z` are
+/// the row's `max z` and `Z` outputs (`BuildArgs::eb_stats`), present where the backend writes
+/// them (Vulkan; the CPU reference too).
+pub(super) struct EbSampleHandles {
+    pub(super) draws: TensorId,
+    pub(super) argmax: TensorId,
+    pub(super) entropy: TensorId,
+    pub(super) sampled: TensorId,
+    pub(super) max: Option<TensorId>,
+    pub(super) z: Option<TensorId>,
+}
+
 /// Handles into one freshly-built decode graph that the driver re-binds each step.
 pub struct DecodeHandles {
     pub(super) hidden: TensorId,
@@ -155,6 +168,15 @@ pub struct DecodeHandles {
     // device weight bound from `SeamKv::sc_embt`, NOT from the ordinary `weights` upload loop.
     pub(super) sc_logits: Option<TensorId>,
     pub(super) sc_embt: Option<TensorId>,
+    // The experimental sparse SC plan's dropped-mass Output (`Op::ExpSparseSoft`'s
+    // `dst_dropped`, bound from the plan's own readback buffer): `Some` only when the plan was
+    // built with `gpu_sc: Some(true)` and `sparse_sc` on.
+    pub(super) sc_dropped: Option<TensorId>,
+    /// The fused SC plan's (`BuildArgs::sc_fused`) two `[batch]` f32 Inputs: the previous step's
+    /// `Op::EbSample` row `max` and `Z`, which the denoise call site binds to that step's
+    /// `EbBufs::max`/`z`. `None` unless `gpu_sc == Some(true) && sc_fused`.
+    pub(super) sc_max: Option<TensorId>,
+    pub(super) sc_z: Option<TensorId>,
     // Vulkan-only perf (`dyn_sc_scale`'s doc on `build_graph`): the 1-element Input the SC
     // subgraph's `Op::Softmax` reads its scale from instead of a baked constant. `Some` only when
     // `build_graph` was called with `gpu_sc: Some(true)` AND `dyn_sc_scale: true`; `None` otherwise
@@ -216,6 +238,9 @@ pub struct DecodeHandles {
     // The teacher-forced harness's routing handles (`RouteTap`), one per router-selected layer
     // the graph holds, in layer order. Empty on every other build.
     pub(super) route: Vec<RouteHandles>,
+    /// The folded entropy-bound sampler op (`BuildArgs::eb_sample`) on a DiffusionGemma denoise
+    /// graph, `None` on every other build.
+    pub(super) eb: Option<EbSampleHandles>,
     /// The declared weight handles, in declaration order.
     pub(super) weights: Vec<TensorId>,
     /// The `wbufs` slot each handle in `weights` binds.

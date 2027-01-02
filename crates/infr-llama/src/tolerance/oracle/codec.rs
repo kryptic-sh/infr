@@ -5,8 +5,9 @@ use anyhow::{Result, anyhow, bail, ensure};
 /// A [`ForcedLogits`] of the CPU reference in a defined encoding, field by field, little-endian:
 /// `vocab`, `prefill_rows`, the chunk starts, the positions, the sequence, the logits' bits, the
 /// routing (a tag, then its layers, `n_used`, `n_expert`, ids and scores' bits), the graph shape
-/// (`combined_gu`, `gated_rmsnorm` and `canvas_in_graph` as a byte each, then the chunk height
-/// behind a tag). An error
+/// (`combined_gu`, `gated_rmsnorm`, `canvas_in_graph`, `sparse_sc`, `sc_softmax_linear` and
+/// `embed_transpose` as a byte each, then the chunk height behind a tag) — the shape
+/// `GraphShape::of` reads off the run's backend, the model file and the configuration. An error
 /// for a run that built kernels, used the packed int8 dot or reported what its dispatches computed
 /// in: the CPU does none of these, and none is read back.
 pub fn encode(f: &ForcedLogits) -> Result<Vec<u8>> {
@@ -52,6 +53,9 @@ pub fn encode(f: &ForcedLogits) -> Result<Vec<u8>> {
     out.push(f.shape.combined_gu.into());
     out.push(f.shape.gated_rmsnorm.into());
     out.push(f.shape.canvas_in_graph.into());
+    out.push(f.shape.sparse_sc.into());
+    out.push(f.shape.sc_softmax_linear.into());
+    out.push(f.shape.embed_transpose.into());
     match f.shape.ubatch {
         None => out.push(0),
         Some(rows) => {
@@ -119,6 +123,21 @@ pub fn decode(b: &[u8]) -> Result<ForcedLogits> {
         1 => true,
         t => bail!("canvas_in_graph byte {t}"),
     };
+    let sparse_sc = match r.take(1)?[0] {
+        0 => false,
+        1 => true,
+        t => bail!("sparse_sc byte {t}"),
+    };
+    let sc_softmax_linear = match r.take(1)?[0] {
+        0 => false,
+        1 => true,
+        t => bail!("sc_softmax_linear byte {t}"),
+    };
+    let embed_transpose = match r.take(1)?[0] {
+        0 => false,
+        1 => true,
+        t => bail!("embed_transpose byte {t}"),
+    };
     let ubatch = match r.take(1)?[0] {
         0 => None,
         1 => Some(r.usize()?),
@@ -164,6 +183,9 @@ pub fn decode(b: &[u8]) -> Result<ForcedLogits> {
             combined_gu,
             gated_rmsnorm,
             canvas_in_graph,
+            sparse_sc,
+            sc_softmax_linear,
+            embed_transpose,
             ubatch,
         },
     })

@@ -78,6 +78,7 @@ impl VulkanBackend {
     }
 
     /// First memory type compatible with `type_bits` (from a buffer's requirements) and `props`.
+    #[cfg(test)]
     pub(crate) fn find_memory_type(
         &self,
         type_bits: u32,
@@ -489,6 +490,7 @@ impl VulkanBackend {
             own_addr,
             act_bytes: 0,
             non_coherent,
+            pace: crate::pacing::PaceCell::default(),
         })
     }
 

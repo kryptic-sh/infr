@@ -267,6 +267,7 @@ fn grouped_output_projection_composes_from_linear_and_copystrided() {
 // 1e-5 of the term sum.
 
 /// A valid K-quant bank of `n_elems` weights: random quant and scale bits, small super-scales.
+#[cfg(vulkan_backend)]
 fn kq_bank(dt: DType, n_elems: usize, seed: u64) -> Vec<u8> {
     let (epb, bpb) = infr_gguf::block_layout(dt);
     let mut rng = rngr::Lcg64::new(seed);
@@ -291,6 +292,7 @@ fn kq_bank(dt: DType, n_elems: usize, seed: u64) -> Vec<u8> {
 
 /// Each 32-block's `min` (`−dmin·mn`; 0 for Q6_K): the dequant of the bank with its quant bits
 /// cleared.
+#[cfg(vulkan_backend)]
 fn kq_block_mins(dt: DType, bank: &[u8]) -> Vec<f32> {
     let (epb, bpb) = infr_gguf::block_layout(dt);
     let quant_bytes = match dt {
@@ -308,6 +310,7 @@ fn kq_block_mins(dt: DType, bank: &[u8]) -> Vec<f32> {
 }
 
 /// Upload `inputs` (f32) and `weights` (raw bytes), execute `g` on `be`, and download `outs`.
+#[cfg(vulkan_backend)]
 fn run_bytes(
     be: &dyn Backend,
     g: &Graph,
@@ -347,6 +350,7 @@ fn run_bytes(
 }
 
 /// A one-Linear graph: `[m, in_f]` input through `out_f` rows of `bank` from element `w_off`.
+#[cfg(vulkan_backend)]
 fn kq_linear_run(
     be: &dyn Backend,
     dt: DType,
@@ -372,6 +376,7 @@ fn kq_linear_run(
 }
 
 /// Which int8 coopmat tile a Linear should take through the adapter, when the device runs it.
+#[cfg(vulkan_backend)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum KqTile {
     Large,
@@ -381,6 +386,7 @@ enum KqTile {
 /// Activations whose blocks cycle through four kinds: two with a mean of either sign (a block
 /// summing to zero would hide the min term), one near zero mean, one whose amax puts its scale in
 /// the f16 subnormal range.
+#[cfg(vulkan_backend)]
 fn kq_activations(m: usize, in_f: usize) -> Vec<f32> {
     (0..m * in_f)
         .map(|i| {
@@ -398,6 +404,7 @@ fn kq_activations(m: usize, in_f: usize) -> Vec<f32> {
 /// One prefill-shaped K-quant Linear on Vulkan, held to the int8-activation bound above. On a
 /// device that runs the int8 coopmat GEMM the Linear must have taken it, at `tile`; elsewhere the
 /// bound is checked on the device's own GEMM and the test says so.
+#[cfg(vulkan_backend)]
 fn kquant_linear_within_int8_bound(
     dt: DType,
     (m, in_f, out_f, w_off): (usize, usize, usize, usize),
@@ -507,40 +514,48 @@ fn kquant_linear_within_int8_bound(
 
 /// The medium tile: a token count off every tile, a weight 64 rows into its tensor, a grid well
 /// under twice any GPU's compute units.
+#[cfg(vulkan_backend)]
 const KQ_MEDIUM: (usize, usize, usize, usize) = (200, 1024, 512, 64 * 1024);
 /// The large tile: a grid of 384 large tiles, past twice the compute units of any GPU up to 192.
+#[cfg(vulkan_backend)]
 const KQ_LARGE: (usize, usize, usize, usize) = (512, 512, 12288, 0);
 
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn kquant_linear_q4k_within_int8_bound() {
     kquant_linear_within_int8_bound(DType::Q4K, KQ_MEDIUM, KqTile::Medium);
 }
 
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn kquant_linear_q4k_large_tile_within_int8_bound() {
     kquant_linear_within_int8_bound(DType::Q4K, KQ_LARGE, KqTile::Large);
 }
 
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn kquant_linear_q5k_within_int8_bound() {
     kquant_linear_within_int8_bound(DType::Q5K, KQ_MEDIUM, KqTile::Medium);
 }
 
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn kquant_linear_q5k_large_tile_within_int8_bound() {
     kquant_linear_within_int8_bound(DType::Q5K, KQ_LARGE, KqTile::Large);
 }
 
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn kquant_linear_q6k_within_int8_bound() {
     kquant_linear_within_int8_bound(DType::Q6K, KQ_MEDIUM, KqTile::Medium);
 }
 
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn kquant_linear_q6k_large_tile_within_int8_bound() {
@@ -555,6 +570,7 @@ fn kquant_linear_q6k_large_tile_within_int8_bound() {
 
 /// `src` copied into the internal `dst` (`rows` x `n`), the way a layer's norm fills the scratch
 /// the next projections read.
+#[cfg(vulkan_backend)]
 fn kq_copy(g: &mut Graph, src: TensorId, dst: TensorId, rows: usize, n: usize) {
     g.push(Op::CopyStrided {
         src,
@@ -568,6 +584,7 @@ fn kq_copy(g: &mut Graph, src: TensorId, dst: TensorId, rows: usize, n: usize) {
     });
 }
 
+#[cfg(vulkan_backend)]
 fn kq_lin(
     g: &mut Graph,
     x: TensorId,
@@ -591,6 +608,7 @@ fn kq_lin(
 /// Three Linears on one input quantize it once and match three Linears that each quantize; a
 /// Linear after the input was rewritten quantizes again; a Linear after a multi-row GEMV on the
 /// same input (whose memo names the GEMV's own scratch) does not trust it.
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn kquant_quant_memo_matches_per_projection_quantization() {
@@ -724,7 +742,7 @@ fn kquant_quant_memo_matches_per_projection_quantization() {
 /// plain and fused `Linear+Add`) and F16 (`m = 8..=65`, crossing `m = 16 -> 17` and `64 -> 65`)
 /// bands, under both `gemm.fma_wide_min_m = 65` (`NcGemm::Fma`) and `gemm.fma_wide_min_m = 9`
 /// (`NcGemm::FmaWide`) with `gemm.float_coopmat = false`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore]
 fn float_prefill_f32_and_f16_crossover_parity() {

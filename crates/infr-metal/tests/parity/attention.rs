@@ -332,6 +332,292 @@ fn attention_flash2_hd256_matches_reference() {
     assert_parity(&g, &bound, dst, rows * nh * hd, 5e-3);
 }
 
+// Partial final query tile (rows = 13: one full 8-row tile + one 5-row partial tile) across all
+// three cooperative flash head dims, including sliding-window, past-causal tail rows inside the
+// loaded 8-key fragment, and 8-row causal/window diagonal masked non-finite V on the
+// register-resident `attnflash2_f16kv_hd64` path.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_flash2_partial_tile_register_acc_parity() {
+    let (rows, kv_len, nh, nkv, pos) = (13usize, 200usize, 16usize, 4usize, 187usize);
+    let mtl = MetalBackend::new().expect("metal backend");
+    let cpu = CpuBackend::new();
+    // Tight bounds (~8x the f16-operand error here) so dropping even one live key fails.
+    for (idx, (hd, kernel, mask, tol)) in [
+        (
+            64usize,
+            "attnflash2_f16kv_hd64",
+            AttnMask::Causal,
+            1.5e-4f32,
+        ),
+        (
+            64usize,
+            "attnflash2_f16kv_hd64",
+            AttnMask::SlidingWindow(96),
+            1.5e-4f32,
+        ),
+        (
+            128usize,
+            "attnflash2_f16kv_hd128",
+            AttnMask::Causal,
+            1e-4f32,
+        ),
+        (
+            256usize,
+            "attnflash2_f16kv_hd256",
+            AttnMask::Causal,
+            1e-4f32,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+        let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        g.push(Op::Attention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask,
+            pos: pos as u32,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        let seed = 410 + idx as u64 * 10;
+        let bound = vec![
+            (q, f32_bytes(&rand_f32(rows * nh * hd, seed))),
+            (kc, f16_bytes(&rand_f32(kv_len * nkv * hd, seed + 1))),
+            (vc, f16_bytes(&rand_f32(kv_len * nkv * hd, seed + 2))),
+        ];
+        let out_n = rows * nh * hd;
+        mtl.observe_dispatches(true);
+        let got = run(&mtl, &g, &bound, dst, out_n);
+        mtl.assert_kernel_dispatched(kernel);
+        mtl.observe_dispatches(false);
+        let want = run(&cpu, &g, &bound, dst, out_n);
+        assert_close(
+            &want,
+            &got,
+            tol,
+            &format!("hd={hd} mask={mask:?} ({kernel})"),
+        );
+    }
+
+    // Verify masked non-finite V rows cannot contaminate live rows on the hd=64 register path.
+    // Using rows = 11, pos = 187 sets hi_max = 198 inside block ic = 192, so Q*K^T actually loads
+    // the masked tail keys 198..200 in the same 8-key fragment as the partial tile's live keys.
+    let (hd, tail_rows, cache_rows) = (64usize, 11usize, 200usize);
+    let mut g = Graph::new();
+    let q = g.input(TensorDesc::new(vec![tail_rows, nh, hd], DType::F32));
+    let kc = g.input(TensorDesc::new(vec![cache_rows, nkv, hd], DType::F16));
+    let vc = g.input(TensorDesc::new(vec![cache_rows, nkv, hd], DType::F16));
+    let dst = g.output(TensorDesc::new(vec![tail_rows, nh, hd], DType::F32));
+    g.push(Op::Attention {
+        q,
+        k_cache: kc,
+        v_cache: vc,
+        dst,
+        rows: tail_rows as u32,
+        kv_len: kv_len as u32,
+        n_head: nh as u32,
+        n_kv: nkv as u32,
+        head_dim: hd as u32,
+        scale: 1.0 / (hd as f32).sqrt(),
+        mask: AttnMask::SlidingWindow(96),
+        pos: pos as u32,
+        sinks: None,
+        key_bias: None,
+        comp: None,
+    });
+    let q_bytes = f32_bytes(&rand_f32(tail_rows * nh * hd, 450));
+    let k_bytes = f16_bytes(&rand_f32(cache_rows * nkv * hd, 451));
+    let v_base = rand_f32(cache_rows * nkv * hd, 452);
+    let dead: Vec<usize> = (64..92).chain(198..200).collect();
+    let make_v = |plant: f32| {
+        let mut v = v_base.clone();
+        for &row in &dead {
+            let start = row * nkv * hd;
+            v[start..start + nkv * hd].fill(plant);
+        }
+        f16_bytes(&v)
+    };
+    let tail_out_n = tail_rows * nh * hd;
+    for plant in [f32::INFINITY, f32::NAN] {
+        let bound = vec![
+            (q, q_bytes.clone()),
+            (kc, k_bytes.clone()),
+            (vc, make_v(plant)),
+        ];
+        mtl.observe_dispatches(true);
+        let got = run(&mtl, &g, &bound, dst, tail_out_n);
+        mtl.assert_kernel_dispatched("attnflash2_f16kv_hd64");
+        mtl.observe_dispatches(false);
+        assert!(
+            got.iter().all(|x| x.is_finite()),
+            "hd=64 partial tile planted {plant}: non-finite output"
+        );
+        let want = run(&cpu, &g, &bound, dst, tail_out_n);
+        assert_close(
+            &want,
+            &got,
+            1.5e-4,
+            &format!("hd=64 nonfinite plant={plant}"),
+        );
+    }
+    let a = run(
+        &mtl,
+        &g,
+        &[
+            (q, q_bytes.clone()),
+            (kc, k_bytes.clone()),
+            (vc, make_v(0.5)),
+        ],
+        dst,
+        tail_out_n,
+    );
+    let b = run(
+        &mtl,
+        &g,
+        &[(q, q_bytes), (kc, k_bytes), (vc, make_v(-0.25))],
+        dst,
+        tail_out_n,
+    );
+    for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+        assert!(x.is_finite() && y.is_finite(), "elem {i} non-finite");
+        assert_eq!(x.to_bits(), y.to_bits(), "elem {i} moved on dead V change");
+    }
+
+    // 8-row diagonal non-finite V isolation on hd=64: each planted key is live for exactly one
+    // row in tile 1 and masked for the other seven rows in that same tile.
+    let diag_cases = [
+        (
+            "hd=64 causal diagonal (key 199 live only for row 15)",
+            AttnMask::Causal,
+            199usize,
+            0usize..15,
+            15usize,
+            460u64,
+        ),
+        (
+            "hd=64 window diagonal (key 129 live only for row 8)",
+            AttnMask::SlidingWindow(64),
+            129usize,
+            9usize..16,
+            8usize,
+            470u64,
+        ),
+    ];
+    for (what, mask, planted_key, clean_rows, live_row, seed) in diag_cases {
+        let (d_rows, d_kv_len, d_pos, d_cache_rows) = (16usize, 200usize, 184usize, 208usize);
+        let mut dg = Graph::new();
+        let dq = dg.input(TensorDesc::new(vec![d_rows, nh, hd], DType::F32));
+        let dkc = dg.input(TensorDesc::new(vec![d_cache_rows, nkv, hd], DType::F16));
+        let dvc = dg.input(TensorDesc::new(vec![d_cache_rows, nkv, hd], DType::F16));
+        let ddst = dg.output(TensorDesc::new(vec![d_rows, nh, hd], DType::F32));
+        dg.push(Op::Attention {
+            q: dq,
+            k_cache: dkc,
+            v_cache: dvc,
+            dst: ddst,
+            rows: d_rows as u32,
+            kv_len: d_kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask,
+            pos: d_pos as u32,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        let dq_bytes = f32_bytes(&rand_f32(d_rows * nh * hd, seed));
+        let dk_bytes = f16_bytes(&rand_f32(d_cache_rows * nkv * hd, seed + 1));
+        let dv_base = rand_f32(d_cache_rows * nkv * hd, seed + 2);
+        let make_dv = |plant: f32| {
+            let mut v = dv_base.clone();
+            let start = planted_key * nkv * hd;
+            v[start..start + nkv * hd].fill(plant);
+            f16_bytes(&v)
+        };
+        let d_out_n = d_rows * nh * hd;
+        let row_elems = nh * hd;
+        for plant in [f32::INFINITY, f32::NAN] {
+            let bound = vec![
+                (dq, dq_bytes.clone()),
+                (dkc, dk_bytes.clone()),
+                (dvc, make_dv(plant)),
+            ];
+            mtl.observe_dispatches(true);
+            let got = run(&mtl, &dg, &bound, ddst, d_out_n);
+            mtl.assert_kernel_dispatched("attnflash2_f16kv_hd64");
+            mtl.observe_dispatches(false);
+            let want = run(&cpu, &dg, &bound, ddst, d_out_n);
+            for r in clean_rows.clone() {
+                let lo = r * row_elems;
+                let hi = lo + row_elems;
+                assert!(
+                    got[lo..hi].iter().all(|x| x.is_finite()),
+                    "{what}: planted {plant}, clean row {r} became non-finite"
+                );
+                assert_close(
+                    &want[lo..hi],
+                    &got[lo..hi],
+                    1.5e-4,
+                    &format!("{what} r={r}"),
+                );
+            }
+            let l_lo = live_row * row_elems;
+            let l_hi = l_lo + row_elems;
+            assert!(
+                got[l_lo..l_hi].iter().any(|x| !x.is_finite()),
+                "{what}: planted {plant}, live row {live_row} stayed finite"
+            );
+        }
+        let a = run(
+            &mtl,
+            &dg,
+            &[
+                (dq, dq_bytes.clone()),
+                (dkc, dk_bytes.clone()),
+                (dvc, make_dv(0.5)),
+            ],
+            ddst,
+            d_out_n,
+        );
+        let b = run(
+            &mtl,
+            &dg,
+            &[(dq, dq_bytes), (dkc, dk_bytes), (dvc, make_dv(-0.25))],
+            ddst,
+            d_out_n,
+        );
+        for r in clean_rows {
+            let lo = r * row_elems;
+            let hi = lo + row_elems;
+            for (i, (x, y)) in a[lo..hi].iter().zip(&b[lo..hi]).enumerate() {
+                assert!(x.is_finite() && y.is_finite(), "{what} r={r} elem {i}");
+                assert_eq!(
+                    x.to_bits(),
+                    y.to_bits(),
+                    "{what} r={r} elem {i} moved on masked V change"
+                );
+            }
+        }
+    }
+}
+
 // hd=256 decode (gemma): the NSG=16 vector flash instantiation, sliding window active (gemma's
 // local layers decode with window clipping — the shape the sweep found on the split fallback).
 #[test]
@@ -403,6 +689,258 @@ fn attention_flash2_sliding_window_parity() {
         (vc, f16_bytes(&rand_f32(kv_len * nkv * hd, 193))),
     ];
     assert_parity(&g, &bound, dst, rows * nh * hd, 5e-3);
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_flash2_wrapped_swa_ring_parity() {
+    struct RingCase {
+        what: &'static str,
+        kernel: &'static str,
+        not_kernel: &'static str,
+        rows: usize,
+        nh: usize,
+        nkv: usize,
+        hd: usize,
+        pos: usize,
+        window: usize,
+        cap_rows: usize,
+        seed: u64,
+    }
+    let cases = [
+        RingCase {
+            what: "hd256 wrapped partial tile",
+            kernel: "attnflash2_f16kv_hd256",
+            not_kernel: "attnvec_f16kv_hd256",
+            rows: 37,
+            nh: 8,
+            nkv: 2,
+            hd: 256,
+            pos: 520,
+            window: 128,
+            cap_rows: 256,
+            seed: 701,
+        },
+        RingCase {
+            what: "hd128 wrapped",
+            kernel: "attnflash2_f16kv_hd128",
+            not_kernel: "attnvec_f16kv_hd128",
+            rows: 17,
+            nh: 16,
+            nkv: 4,
+            hd: 128,
+            pos: 520,
+            window: 128,
+            cap_rows: 256,
+            seed: 702,
+        },
+        RingCase {
+            what: "c128 wrapped 4-row",
+            kernel: "attnflash2_c128_f16kv_hd128",
+            not_kernel: "attnflash2_f16kv_hd128",
+            rows: 4,
+            nh: 64,
+            nkv: 16,
+            hd: 128,
+            pos: 520,
+            window: 128,
+            cap_rows: 256,
+            seed: 703,
+        },
+        RingCase {
+            what: "hd64 wrapped",
+            kernel: "attnflash2_f16kv_hd64",
+            not_kernel: "attnvec_f16kv_hd64",
+            rows: 17,
+            nh: 16,
+            nkv: 4,
+            hd: 64,
+            pos: 520,
+            window: 128,
+            cap_rows: 256,
+            seed: 704,
+        },
+        RingCase {
+            what: "hd256 exact-capacity slot reuse",
+            kernel: "attnflash2_f16kv_hd256",
+            not_kernel: "attnvec_f16kv_hd256",
+            rows: 32,
+            nh: 8,
+            nkv: 2,
+            hd: 256,
+            pos: 257,
+            window: 96,
+            cap_rows: 128,
+            seed: 705,
+        },
+        RingCase {
+            what: "hd256 unaligned ring fallback",
+            kernel: "attnvec_f16kv_hd256",
+            not_kernel: "attnflash2_f16kv_hd256",
+            rows: 17,
+            nh: 16,
+            nkv: 4,
+            hd: 256,
+            pos: 210,
+            window: 64,
+            cap_rows: 200,
+            seed: 706,
+        },
+    ];
+    let mtl = MetalBackend::new().expect("metal backend");
+    let cpu = CpuBackend::new();
+    for c in &cases {
+        let kv_len = c.pos + c.rows;
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(vec![c.rows, c.nh, c.hd], DType::F32));
+        let kc = g.input(TensorDesc::new(vec![c.cap_rows, c.nkv, c.hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![c.cap_rows, c.nkv, c.hd], DType::F16));
+        let dst = g.output(TensorDesc::new(vec![c.rows, c.nh, c.hd], DType::F32));
+        g.push(Op::Attention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: c.rows as u32,
+            kv_len: kv_len as u32,
+            n_head: c.nh as u32,
+            n_kv: c.nkv as u32,
+            head_dim: c.hd as u32,
+            scale: 1.0 / (c.hd as f32).sqrt(),
+            mask: AttnMask::SlidingWindow(c.window),
+            pos: c.pos as u32,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        let bound = vec![
+            (q, f32_bytes(&rand_f32(c.rows * c.nh * c.hd, c.seed))),
+            (
+                kc,
+                f16_bytes(&rand_f32(c.cap_rows * c.nkv * c.hd, c.seed + 1)),
+            ),
+            (
+                vc,
+                f16_bytes(&rand_f32(c.cap_rows * c.nkv * c.hd, c.seed + 2)),
+            ),
+        ];
+        mtl.observe_dispatches(true);
+        let got = run(&mtl, &g, &bound, dst, c.rows * c.nh * c.hd);
+        mtl.assert_kernel_dispatched(c.kernel);
+        let dispatched = mtl.dispatched_kernel_names();
+        assert!(
+            !dispatched.contains(&c.not_kernel),
+            "{}: routing also dispatched {}",
+            c.what,
+            c.not_kernel
+        );
+        mtl.observe_dispatches(false);
+        let want = run(&cpu, &g, &bound, dst, c.rows * c.nh * c.hd);
+        for (i, (w, m)) in want.iter().zip(&got).enumerate() {
+            let err = (w - m).abs() / w.abs().max(1.0);
+            assert!(
+                err <= 1.5e-4,
+                "{}: elem {i}: cpu={w} metal={m} rel_err={err} > 1.5e-4",
+                c.what
+            );
+        }
+    }
+
+    // Wrapped ring non-finite masked V + finite neutrality checks on hd=256 and hd=64.
+    // pos=300, rows=17, window=96, cap_rows=256: live logical keys are 205..317 -> physical
+    // slots 205..256 and 0..61. Physical slots 192..205 sit in the wrapped window-floor edge
+    // block (ic=192, ic_row=192) and 61..64 sit past the wrapped causal tail (ic=256, ic_row=0).
+    for (hd, nh, nkv, kernel, not_kernel, seed) in [
+        (
+            256usize,
+            16usize,
+            4usize,
+            "attnflash2_f16kv_hd256",
+            "attnvec_f16kv_hd256",
+            707u64,
+        ),
+        (
+            64usize,
+            16usize,
+            4usize,
+            "attnflash2_f16kv_hd64",
+            "attnvec_f16kv_hd64",
+            708u64,
+        ),
+    ] {
+        let (rows, pos, window, cap_rows) = (17usize, 300usize, 96usize, 256usize);
+        let kv_len = pos + rows;
+        let row_elems = nkv * hd;
+        let dead: Vec<usize> = (192..205).chain(61..64).collect();
+        let make_run = |plant: f32| {
+            let mut g = Graph::new();
+            let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+            let kc = g.input(TensorDesc::new(vec![cap_rows, nkv, hd], DType::F16));
+            let vc = g.input(TensorDesc::new(vec![cap_rows, nkv, hd], DType::F16));
+            let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+            g.push(Op::Attention {
+                q,
+                k_cache: kc,
+                v_cache: vc,
+                dst,
+                rows: rows as u32,
+                kv_len: kv_len as u32,
+                n_head: nh as u32,
+                n_kv: nkv as u32,
+                head_dim: hd as u32,
+                scale: 1.0 / (hd as f32).sqrt(),
+                mask: AttnMask::SlidingWindow(window),
+                pos: pos as u32,
+                sinks: None,
+                key_bias: None,
+                comp: None,
+            });
+            let mut v = rand_f32(cap_rows * row_elems, seed + 2);
+            for &j in &dead {
+                v[j * row_elems..(j + 1) * row_elems].fill(plant);
+            }
+            let bound = vec![
+                (q, f32_bytes(&rand_f32(rows * nh * hd, seed))),
+                (kc, f16_bytes(&rand_f32(cap_rows * row_elems, seed + 1))),
+                (vc, f16_bytes(&v)),
+            ];
+            (g, bound, dst)
+        };
+        for plant in [f32::INFINITY, f32::NAN] {
+            let (g, bound, dst) = make_run(plant);
+            mtl.observe_dispatches(true);
+            let got = run(&mtl, &g, &bound, dst, rows * nh * hd);
+            mtl.assert_kernel_dispatched(kernel);
+            let dispatched = mtl.dispatched_kernel_names();
+            assert!(
+                !dispatched.contains(&not_kernel),
+                "wrapped masked-V hd{hd}: routing also dispatched {not_kernel}"
+            );
+            mtl.observe_dispatches(false);
+            let want = run(&cpu, &g, &bound, dst, rows * nh * hd);
+            for (i, (w, m)) in want.iter().zip(&got).enumerate() {
+                assert!(
+                    m.is_finite(),
+                    "wrapped masked-V hd{hd} plant {plant} elem {i}: got {m}"
+                );
+                let err = (w - m).abs() / w.abs().max(1.0);
+                assert!(
+                    err <= 1.5e-4,
+                    "wrapped masked-V hd{hd} plant {plant} elem {i}: cpu={w} metal={m} err={err} > 1.5e-4"
+                );
+            }
+        }
+        let (ga, ba, da) = make_run(0.5);
+        let (gb, bb, db) = make_run(-0.25);
+        let a = run(&mtl, &ga, &ba, da, rows * nh * hd);
+        let b = run(&mtl, &gb, &bb, db, rows * nh * hd);
+        for (i, (x, y)) in a.iter().zip(&b).enumerate() {
+            assert!(
+                x.is_finite() && y.is_finite() && x.to_bits() == y.to_bits(),
+                "wrapped masked-V hd{hd} neutrality elem {i}: {x} vs {y}"
+            );
+        }
+    }
 }
 
 // ── docs/backlog/masked-v-nan-left.md, Metal flash & vector masked-V guards ──────────────────
@@ -764,6 +1302,74 @@ fn attention_prefill_flash_masked_nonfinite_v() {
             dead: vec![128, 383],
             seed: 614,
         },
+        // The bidirectional build: the key just below the canvas floor shares an edge block with
+        // live keys, interior blocks lie between, and the last 8-key fragment reads past kv_len.
+        MaskedVCase {
+            what: "attnflash2_canvas_f16kv_hd256 canvas lo 70",
+            kernel: "attnflash2_canvas_f16kv_hd256",
+            not_kernel: "attention_canvas_f16kv",
+            rows: 17,
+            kv_len: 326,
+            nh: 8,
+            nkv: 2,
+            hd: 256,
+            pos: 0,
+            mask: AttnMask::Canvas { lo: 70 },
+            dt: DType::F16,
+            cache_rows: 336,
+            dead: std::iter::once(69).chain(326..336).collect(),
+            seed: 615,
+        },
+        // GQA-packed split-KV causal flash (hd 64/128 split, hd 256 unsplit): pin routing and mask
+        // parity past abs_max (in-block diagonal V isolation is in attention_gqa.rs).
+        MaskedVCase {
+            what: "attnflash2_gqa_f16kv_hd64 causal split",
+            kernel: "attnflash2_gqa_f16kv_hd64",
+            not_kernel: "attnflash2_f16kv_hd64",
+            rows: 4,
+            kv_len: 4100,
+            nh: 32,
+            nkv: 8,
+            hd: 64,
+            pos: 4096,
+            mask: AttnMask::Causal,
+            dt: DType::F16,
+            cache_rows: 4112,
+            dead: (4100..4104).collect(),
+            seed: 616,
+        },
+        MaskedVCase {
+            what: "attnflash2_gqa_f16kv_hd128 causal split",
+            kernel: "attnflash2_gqa_f16kv_hd128",
+            not_kernel: "attnflash2_c128_f16kv_hd128",
+            rows: 4,
+            kv_len: 4100,
+            nh: 16,
+            nkv: 8,
+            hd: 128,
+            pos: 4096,
+            mask: AttnMask::Causal,
+            dt: DType::F16,
+            cache_rows: 4112,
+            dead: (4100..4104).collect(),
+            seed: 617,
+        },
+        MaskedVCase {
+            what: "attnflash2_gqa_f16kv_hd256 causal unsplit",
+            kernel: "attnflash2_gqa_f16kv_hd256",
+            not_kernel: "attnflash2_gqa_reduce_f32",
+            rows: 16,
+            kv_len: 4097,
+            nh: 64,
+            nkv: 16,
+            hd: 256,
+            pos: 4081,
+            mask: AttnMask::Causal,
+            dt: DType::F16,
+            cache_rows: 4112,
+            dead: (4097..4104).collect(),
+            seed: 618,
+        },
     ];
     for c in &cases {
         assert!(!c.dead.is_empty(), "{}: nothing planted", c.what);
@@ -795,11 +1401,19 @@ fn attention_prefill_flash_masked_nonfinite_v() {
             }
             // The reference never reads the dead keys, so it is the same output the kernel owes.
             let want = c.run_on(&CpuBackend::new(), plant);
+            // GQA uses a tighter tolerance chosen to catch a single wrong key; the older
+            // cooperative builds keep the existing bound because their worst error was not
+            // re-measured here.
+            let tol = if c.kernel.starts_with("attnflash2_gqa_") {
+                5e-5
+            } else {
+                5e-3
+            };
             for (i, (w, m)) in want.iter().zip(&got).enumerate() {
                 let err = (w - m).abs() / w.abs().max(1.0);
                 assert!(
-                    err <= 5e-3,
-                    "{}: planted {plant}, elem {i}: cpu={w} metal={m} rel_err={err} > 5e-3",
+                    err <= tol,
+                    "{}: planted {plant}, elem {i}: cpu={w} metal={m} rel_err={err} > {tol}",
                     c.what
                 );
             }
@@ -1311,6 +1925,245 @@ fn attention_canvas_split8_hd256_matches_reference() {
     assert_parity(&g, &bound, dst, rows * nh * hd, 5e-3);
 }
 
+/// One bidirectional `head_dim = 256` case for [`attention_canvas_flash2_hd256_matches_reference`].
+struct CanvasFlashCase {
+    what: &'static str,
+    rows: usize,
+    nh: usize,
+    nkv: usize,
+    pos: usize,
+    kv_len: usize,
+    /// Rows the K/V caches hold (at least `kv_len`).
+    cache_rows: usize,
+    mask: AttnMask,
+    with_sinks: bool,
+    /// The kernel the routing must pick.
+    kernel: &'static str,
+    seed: u64,
+}
+
+/// Bidirectional `head_dim = 256` attention (DiffusionGemma's sliding-window canvas layers) on the
+/// cooperative flash kernel `attnflash2_canvas_f16kv_hd256`, for every bidirectional mask, with
+/// and without sinks: one row and many, partial last query tiles, `kv_len` off the 8- and 64-row
+/// block sizes, windows that start mid-block, and interior blocks. Q is rounded to f16 before
+/// binding, so the kernel's f16 cast of it is exact and the result must match the CPU reference
+/// as tightly as the split kernels do. A cache without the rows the kernel's 8-row K fragments
+/// read past `kv_len` falls back to the split kernel.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_canvas_flash2_hd256_matches_reference() {
+    const FLASH: &str = "attnflash2_canvas_f16kv_hd256";
+    const SPLIT: &str = "attention_canvas_f16kv";
+    let case = |what, rows, nh, nkv, pos, kv_len, cache_rows, mask, with_sinks, kernel, seed| {
+        CanvasFlashCase {
+            what,
+            rows,
+            nh,
+            nkv,
+            pos,
+            kv_len,
+            cache_rows,
+            mask,
+            with_sinks,
+            kernel,
+            seed,
+        }
+    };
+    let alibi = AttnMask::BidirectionalAlibi {
+        max_bias_bits: 8.0f32.to_bits(),
+    };
+    let cases = [
+        case(
+            "canvas, DiffusionGemma shape (128 rows, kv_len 135)",
+            128,
+            16,
+            8,
+            7,
+            135,
+            144,
+            AttnMask::Canvas { lo: 40 },
+            false,
+            FLASH,
+            820u64,
+        ),
+        case(
+            "canvas, partial last tile, kv_len 200",
+            17,
+            8,
+            2,
+            0,
+            200,
+            208,
+            AttnMask::Canvas { lo: 0 },
+            false,
+            FLASH,
+            823,
+        ),
+        case(
+            "canvas, interior blocks, kv_len 301",
+            16,
+            8,
+            2,
+            0,
+            301,
+            304,
+            AttnMask::Canvas { lo: 3 },
+            false,
+            FLASH,
+            826,
+        ),
+        case(
+            "canvas, one row, sinks",
+            1,
+            128,
+            8,
+            0,
+            70,
+            72,
+            AttnMask::Canvas { lo: 5 },
+            true,
+            FLASH,
+            829,
+        ),
+        case(
+            "bidirectional swa 50, windows start mid-block",
+            100,
+            2,
+            1,
+            13,
+            113,
+            120,
+            AttnMask::BidirectionalSwa(50),
+            false,
+            FLASH,
+            832,
+        ),
+        case(
+            "bidirectional swa 50, sinks",
+            24,
+            8,
+            4,
+            40,
+            150,
+            152,
+            AttnMask::BidirectionalSwa(50),
+            true,
+            FLASH,
+            835,
+        ),
+        case(
+            "bidirectional left window 37",
+            9,
+            16,
+            2,
+            60,
+            150,
+            152,
+            AttnMask::BidirectionalLeftWindow(37),
+            false,
+            FLASH,
+            838,
+        ),
+        case(
+            "bidirectional alibi, sinks",
+            12,
+            16,
+            16,
+            0,
+            77,
+            80,
+            alibi,
+            true,
+            FLASH,
+            841,
+        ),
+        case(
+            "canvas floor at kv_len, sinks: every row is empty",
+            16,
+            8,
+            2,
+            0,
+            80,
+            80,
+            AttnMask::Canvas { lo: 80 },
+            true,
+            FLASH,
+            847,
+        ),
+        case(
+            "canvas, cache without the rows past kv_len",
+            128,
+            16,
+            8,
+            7,
+            135,
+            135,
+            AttnMask::Canvas { lo: 40 },
+            false,
+            SPLIT,
+            844,
+        ),
+    ];
+    let hd = 256usize;
+    let be = MetalBackend::new().expect("metal backend");
+    let cpu = CpuBackend::new();
+    let fits = be.kernel_fits(FLASH, 128);
+    for c in cases {
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(vec![c.rows, c.nh, hd], DType::F32));
+        let kc = g.input(TensorDesc::new(vec![c.cache_rows, c.nkv, hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![c.cache_rows, c.nkv, hd], DType::F16));
+        let sk = c
+            .with_sinks
+            .then(|| g.weight(TensorDesc::new(vec![c.nh], DType::F32)));
+        let dst = g.output(TensorDesc::new(vec![c.rows, c.nh, hd], DType::F32));
+        g.push(Op::Attention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: c.rows as u32,
+            kv_len: c.kv_len as u32,
+            n_head: c.nh as u32,
+            n_kv: c.nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask: c.mask,
+            pos: c.pos as u32,
+            sinks: sk,
+            key_bias: None,
+            comp: None,
+        });
+        let q_f16: Vec<f32> = rand_f32(c.rows * c.nh * hd, c.seed)
+            .into_iter()
+            .map(|x| half::f16::from_f32(x).to_f32())
+            .collect();
+        let cache_n = c.cache_rows * c.nkv * hd;
+        let mut bound = vec![
+            (q, f32_bytes(&q_f16)),
+            (kc, f16_bytes(&rand_f32(cache_n, c.seed + 1))),
+            (vc, f16_bytes(&rand_f32(cache_n, c.seed + 2))),
+        ];
+        if let Some(sk_id) = sk {
+            let sinks: Vec<f32> = (0..c.nh).map(|h| [1.5, -2.0, 0.5, 3.0][h % 4]).collect();
+            bound.push((sk_id, f32_bytes(&sinks)));
+        }
+        let out_n = c.rows * c.nh * hd;
+        let want = run(&cpu, &g, &bound, dst, out_n);
+        be.observe_dispatches(true);
+        let got = run(&be, &g, &bound, dst, out_n);
+        match (&fits, c.kernel) {
+            (Err(why), FLASH) => infr_testkit::not_exercised(
+                "attention_canvas_flash2_hd256_matches_reference",
+                &format!("{}: {why}", c.what),
+            ),
+            _ => be.assert_kernel_dispatched(c.kernel),
+        }
+        be.observe_dispatches(false);
+        assert_close(&want, &got, 1e-4, c.what);
+    }
+}
+
 /// `Op::Attention { sinks }` — deepseek4's `attn_sinks`. Two regimes: a DOMINANT sink (which
 /// suppresses every real key, so an implementation that left the sink out of the denominator would
 /// return the sink-free output) and a NEGLIGIBLE one (which must leave the output alone). The
@@ -1679,4 +2532,466 @@ fn attention_reads_fused_kv_write_parity() {
         (vc, zero_cache),
     ];
     assert_parity(&g, &bound, dst, rows * nh * hd, 2e-3);
+}
+
+// ---- head_dim = 512 (Gemma 4 / DiffusionGemma global layers, DeepSeek V4 / V4.1) ----
+
+/// Causal `head_dim = 512` across decode (8-way split-KV `attnsplit_hd512_*` on both F16 and F32
+/// caches), wide short prefill (plain `attention_f16kv` with `MAX_DPL = 16`), and wide long
+/// prefill (`attnsplit_hd512_f16kv`).
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_causal_hd512_decode_and_prefill_parity() {
+    let be = MetalBackend::new().expect("metal backend");
+    let cpu = CpuBackend::new();
+    let cases = [
+        // Decode (rows=1, kv_len=200): routes to attnsplit_hd512_f16kv.
+        (
+            "hd512 decode f16",
+            1usize,
+            200usize,
+            8usize,
+            2usize,
+            199usize,
+            DType::F16,
+            "attnsplit_hd512_f16kv",
+            701u64,
+        ),
+        // Decode over F32 cache: routes to attnsplit_hd512_f32.
+        (
+            "hd512 decode f32",
+            1,
+            200,
+            8,
+            2,
+            199,
+            DType::F32,
+            "attnsplit_hd512_f32",
+            704,
+        ),
+        // Wide short prefill (rows*nh = 128, kv_len < 128): routes to plain attention_f16kv.
+        (
+            "hd512 wide short prefill f16",
+            16,
+            24,
+            8,
+            2,
+            8,
+            DType::F16,
+            "attention_f16kv",
+            707,
+        ),
+        // Wide long prefill (rows*nh = 128, kv_len >= 128): routes to attnsplit_hd512_f16kv.
+        (
+            "hd512 wide long prefill f16",
+            16,
+            136,
+            8,
+            2,
+            120,
+            DType::F16,
+            "attnsplit_hd512_f16kv",
+            710,
+        ),
+    ];
+    for (what, rows, kv_len, nh, nkv, pos, kv, expected_kern, seed) in cases {
+        let hd = 512usize;
+        let cache = |v: &[f32]| {
+            if kv == DType::F16 {
+                f16_bytes(v)
+            } else {
+                f32_bytes(v)
+            }
+        };
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], kv));
+        let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], kv));
+        let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        g.push(Op::Attention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask: AttnMask::Causal,
+            pos: pos as u32,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        let bound = vec![
+            (q, f32_bytes(&rand_f32(rows * nh * hd, seed))),
+            (kc, cache(&rand_f32(kv_len * nkv * hd, seed + 1))),
+            (vc, cache(&rand_f32(kv_len * nkv * hd, seed + 2))),
+        ];
+        let out_n = rows * nh * hd;
+        let want = run(&cpu, &g, &bound, dst, out_n);
+        be.observe_dispatches(true);
+        let got = run(&be, &g, &bound, dst, out_n);
+        be.assert_kernel_dispatched(expected_kern);
+        be.observe_dispatches(false);
+        assert_close(&want, &got, 1e-4, what);
+    }
+}
+
+/// Bidirectional `head_dim = 512` (`AttnMask::Canvas` — DiffusionGemma's global layers — over F16
+/// and F32 caches, plus `BidirectionalSwa`, `BidirectionalAlibi`, `BidirectionalLeftWindow`, and
+/// per-head sinks): routes `rows < 4`, `kv_len < 512`, and F32 caches to
+/// `attention_canvas_hd512_*`, and `rows >= 4 && kv_len >= 512` on F16 caches (including exact
+/// tiles `rows = 4` and partial tails `rows = 10, 17`) to the 4-query-row tiled
+/// `attention_canvas_hd512_q4_f16kv`, matching the CPU reference.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_bidir_hd512_matches_reference() {
+    let be = MetalBackend::new().expect("metal backend");
+    let cpu = CpuBackend::new();
+    let cases = [
+        (
+            "hd512 canvas f16 rows=1 kv_len=136",
+            1usize,
+            136usize,
+            AttnMask::Canvas { lo: 40 },
+            DType::F16,
+            false,
+            "attention_canvas_hd512_f16kv",
+            720u64,
+        ),
+        (
+            "hd512 canvas f16 rows=4 kv_len=136 stays on 8-split",
+            4,
+            136,
+            AttnMask::Canvas { lo: 40 },
+            DType::F16,
+            false,
+            "attention_canvas_hd512_f16kv",
+            721,
+        ),
+        (
+            "hd512 canvas f16 rows=17 kv_len=136 stays on 8-split",
+            17,
+            136,
+            AttnMask::Canvas { lo: 40 },
+            DType::F16,
+            false,
+            "attention_canvas_hd512_f16kv",
+            722,
+        ),
+        (
+            "hd512 canvas f16 rows=1 kv_len=512",
+            1,
+            512,
+            AttnMask::Canvas { lo: 40 },
+            DType::F16,
+            false,
+            "attention_canvas_hd512_f16kv",
+            723,
+        ),
+        (
+            "hd512 canvas f16 rows=4 kv_len=512",
+            4,
+            512,
+            AttnMask::Canvas { lo: 40 },
+            DType::F16,
+            false,
+            "attention_canvas_hd512_q4_f16kv",
+            724,
+        ),
+        (
+            "hd512 canvas f16 rows=10 tail kv_len=520",
+            10,
+            520,
+            AttnMask::Canvas { lo: 40 },
+            DType::F16,
+            false,
+            "attention_canvas_hd512_q4_f16kv",
+            725,
+        ),
+        (
+            "hd512 canvas f16 rows=17 kv_len=520",
+            17,
+            520,
+            AttnMask::Canvas { lo: 40 },
+            DType::F16,
+            false,
+            "attention_canvas_hd512_q4_f16kv",
+            726,
+        ),
+        (
+            "hd512 canvas f32 rows=17 kv_len=512",
+            17,
+            512,
+            AttnMask::Canvas { lo: 40 },
+            DType::F32,
+            false,
+            "attention_canvas_hd512_f32",
+            727,
+        ),
+        (
+            "hd512 bidir swa f16 rows=1 kv_len=512",
+            1,
+            512,
+            AttnMask::BidirectionalSwa(32),
+            DType::F16,
+            false,
+            "attention_canvas_hd512_f16kv",
+            728,
+        ),
+        (
+            "hd512 bidir swa f16 rows=4 kv_len=512",
+            4,
+            512,
+            AttnMask::BidirectionalSwa(32),
+            DType::F16,
+            false,
+            "attention_canvas_hd512_q4_f16kv",
+            729,
+        ),
+        (
+            "hd512 bidir swa f16 rows=10 tail kv_len=520",
+            10,
+            520,
+            AttnMask::BidirectionalSwa(32),
+            DType::F16,
+            false,
+            "attention_canvas_hd512_q4_f16kv",
+            730,
+        ),
+        (
+            "hd512 bidir swa f16 rows=17 kv_len=520",
+            17,
+            520,
+            AttnMask::BidirectionalSwa(32),
+            DType::F16,
+            false,
+            "attention_canvas_hd512_q4_f16kv",
+            731,
+        ),
+        (
+            "hd512 bidir alibi+sinks f16 rows=10 kv_len=512",
+            10,
+            512,
+            AttnMask::BidirectionalAlibi {
+                max_bias_bits: 8.0f32.to_bits(),
+            },
+            DType::F16,
+            true,
+            "attention_canvas_hd512_q4_f16kv",
+            732,
+        ),
+        (
+            "hd512 bidir left window f16 rows=10 kv_len=512",
+            10,
+            512,
+            AttnMask::BidirectionalLeftWindow(48),
+            DType::F16,
+            false,
+            "attention_canvas_hd512_q4_f16kv",
+            733,
+        ),
+    ];
+    let (nh, nkv, hd) = (4usize, 1usize, 512usize);
+    for (what, rows, kv_len, mask, kv, with_sinks, expected_kern, seed) in cases {
+        let cache = |v: &[f32]| {
+            if kv == DType::F16 {
+                f16_bytes(v)
+            } else {
+                f32_bytes(v)
+            }
+        };
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], kv));
+        let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], kv));
+        let sk = with_sinks.then(|| g.weight(TensorDesc::new(vec![nh], DType::F32)));
+        let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        g.push(Op::Attention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask,
+            pos: 0,
+            sinks: sk,
+            key_bias: None,
+            comp: None,
+        });
+        let mut bound = vec![
+            (q, f32_bytes(&rand_f32(rows * nh * hd, seed))),
+            (kc, cache(&rand_f32(kv_len * nkv * hd, seed + 1))),
+            (vc, cache(&rand_f32(kv_len * nkv * hd, seed + 2))),
+        ];
+        if let Some(sk_id) = sk {
+            bound.push((sk_id, f32_bytes(&[1.5, -2.0, 0.5, 3.0])));
+        }
+        let out_n = rows * nh * hd;
+        let want = run(&cpu, &g, &bound, dst, out_n);
+        be.observe_dispatches(true);
+        let got = run(&be, &g, &bound, dst, out_n);
+        be.assert_kernel_dispatched(expected_kern);
+        be.observe_dispatches(false);
+        assert_close(&want, &got, 1e-4, what);
+    }
+}
+
+/// `head_dim > 512` is still cleanly refused with `Error::Unsupported` on both causal and
+/// bidirectional attention (shader `MAX_HD` / `MAXHD` cap is 512).
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_hd_above_512_is_refused() {
+    let be = MetalBackend::new().expect("metal backend");
+    for (what, mask) in [
+        ("causal", AttnMask::Causal),
+        ("canvas", AttnMask::Canvas { lo: 0 }),
+    ] {
+        let (rows, kv_len, nh, nkv, hd) = (2usize, 4usize, 2usize, 1usize, 544usize);
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+        let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        g.push(Op::Attention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask,
+            pos: 0,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        let q_buf = be
+            .alloc(rows * nh * hd * 4, BufferUsage::Activations)
+            .unwrap();
+        let k_buf = be
+            .alloc(kv_len * nkv * hd * 2, BufferUsage::Activations)
+            .unwrap();
+        let v_buf = be
+            .alloc(kv_len * nkv * hd * 2, BufferUsage::Activations)
+            .unwrap();
+        let d_buf = be
+            .alloc(rows * nh * hd * 4, BufferUsage::Activations)
+            .unwrap();
+        let mut binds = Bindings::new();
+        binds.bind(q, q_buf.as_ref());
+        binds.bind(kc, k_buf.as_ref());
+        binds.bind(vc, v_buf.as_ref());
+        binds.bind(dst, d_buf.as_ref());
+        let plan = be.compile(&g).unwrap();
+        let err = be
+            .execute(plan.as_ref(), &binds)
+            .expect_err(&format!("{what}: hd=544 must be refused"));
+        assert!(
+            matches!(err, infr_core::Error::Unsupported(_)),
+            "{what}: expected Error::Unsupported, got {err:?}"
+        );
+    }
+}
+
+/// Deep-tail precision and large-V interior MMA overflow checks for `2^15`-scaled `half` P in
+/// cooperative `attnflash2` (`hd = 64` register-O path and `hd = 128` threadgroup-O path):
+///
+/// 1. **32,768-key long tail at ~17.5 nats:** one dominant key at `j = 0` (`V = 0`) and 32,767
+///    tail keys (`V = +1`). Unscaled `half` drops every tail key below `2^-25` to `0`, losing
+///    `~8.22e-4` of `O`. With `2^15` scaling (`FLASH2_P_EXP_BIAS = 15.0f`), each tail weight is
+///    `~8.22e-4` in normal `half`, so the tolerance `5e-5` cleanly separates scaled from unscaled.
+/// 2. **`|V| = 8.0` on an interior block (`ic = 0`):** `32768 * 8 = 262144 > 65504`, so if
+///    `half8x8 * half8x8 -> float8x8` formed products in `half` instead of `f32`, the output would
+///    overflow to `inf`/`NaN`.
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn attention_flash2_deep_tail_and_large_v_parity() {
+    let be = MetalBackend::new().expect("metal backend");
+    let cpu = CpuBackend::new();
+    // rows > 16 keeps kv_len = 32768 on attnflash2_f16kv_hd* rather than attnflash2_gqa_f16kv_hd*.
+    let (rows, nh, nkv) = (17usize, 8usize, 1usize);
+    let run_case = |hd: usize, kernel: &str, kv_len: usize, dom_k: f32, v0: f32, v_tail: f32| {
+        let mut g = Graph::new();
+        let q = g.input(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        let kc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+        let vc = g.input(TensorDesc::new(vec![kv_len, nkv, hd], DType::F16));
+        let dst = g.output(TensorDesc::new(vec![rows, nh, hd], DType::F32));
+        g.push(Op::Attention {
+            q,
+            k_cache: kc,
+            v_cache: vc,
+            dst,
+            rows: rows as u32,
+            kv_len: kv_len as u32,
+            n_head: nh as u32,
+            n_kv: nkv as u32,
+            head_dim: hd as u32,
+            scale: 1.0 / (hd as f32).sqrt(),
+            mask: AttnMask::Causal,
+            pos: (kv_len - rows) as u32,
+            sinks: None,
+            key_bias: None,
+            comp: None,
+        });
+        let mut q_data = vec![0.0f32; rows * nh * hd];
+        for r in 0..rows * nh {
+            q_data[r * hd] = 1.0;
+        }
+        let mut k_data = vec![0.0f32; kv_len * nkv * hd];
+        k_data[0] = dom_k;
+        let mut v_data = vec![v_tail; kv_len * nkv * hd];
+        v_data[..hd].fill(v0);
+        let bound = vec![
+            (q, f32_bytes(&q_data)),
+            (kc, f16_bytes(&k_data)),
+            (vc, f16_bytes(&v_data)),
+        ];
+        let want = run(&cpu, &g, &bound, dst, rows * nh * hd);
+        be.observe_dispatches(true);
+        let got = run(&be, &g, &bound, dst, rows * nh * hd);
+        be.assert_kernel_dispatched(kernel);
+        be.observe_dispatches(false);
+        (want, got)
+    };
+    for (hd, kernel, dom_k_tail, dom_k_large) in [
+        (64usize, "attnflash2_f16kv_hd64", 140.0f32, 8.0f32),
+        (128usize, "attnflash2_f16kv_hd128", 198.0f32, 11.0f32),
+    ] {
+        let (want, got) = run_case(hd, kernel, 32768, dom_k_tail, 0.0, 1.0);
+        let max_err = want
+            .iter()
+            .zip(&got)
+            .map(|(&w, &m)| {
+                assert!(m.is_finite(), "tail hd={hd}: non-finite metal output {m}");
+                (w - m).abs()
+            })
+            .fold(0.0f32, f32::max);
+        eprintln!("attention_flash2_deep_tail hd={hd} max_err={max_err:.6e}");
+        assert!(max_err <= 5e-5, "tail hd={hd}: {max_err:.6e} > 5e-5");
+
+        let (want, got) = run_case(hd, kernel, 256, dom_k_large, 8.0, -4.0);
+        let max_rel = want
+            .iter()
+            .zip(&got)
+            .map(|(&w, &m)| {
+                assert!(m.is_finite(), "large_v hd={hd}: non-finite output {m}");
+                (w - m).abs() / w.abs().max(1.0)
+            })
+            .fold(0.0f32, f32::max);
+        eprintln!("attention_flash2_large_v hd={hd} max_rel={max_rel:.6e}");
+        assert!(max_rel <= 1e-4, "large_v hd={hd}: {max_rel:.6e} > 1e-4");
+    }
 }

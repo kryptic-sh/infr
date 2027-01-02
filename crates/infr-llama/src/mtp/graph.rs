@@ -1,5 +1,6 @@
 //! The head's 1-layer forward as backend-generic [`Graph`]s, single-step and chained.
 
+use super::weights::head_weight_count;
 use super::*;
 
 /// The head graph's tensor handles `MtpHeadSession::forward` binds/reads each call.
@@ -58,7 +59,7 @@ fn i32d(n: usize) -> TensorDesc {
 /// The head's weight handles.
 struct HeadWeights {
     /// Every handle, in [`upload_mtp_head_bufs`]'s push order.
-    all: [TensorId; 16],
+    all: Vec<TensorId>,
     attn_norm: TensorId,
     q: TensorId,
     k: TensorId,
@@ -67,9 +68,7 @@ struct HeadWeights {
     k_norm: TensorId,
     o: TensorId,
     ffn_norm: TensorId,
-    gate: TensorId,
-    up: TensorId,
-    down: TensorId,
+    ffn: FfnHandles,
     eh_proj: TensorId,
     enorm: TensorId,
     hnorm: TensorId,
@@ -77,32 +76,99 @@ struct HeadWeights {
     lm_head: TensorId,
 }
 
+/// The FFN's weight handles: the dense SwiGLU triple, or the routed bank and its optional shared
+/// expert.
+#[derive(Clone, Copy)]
+enum FfnHandles {
+    Dense {
+        gate: TensorId,
+        up: TensorId,
+        down: TensorId,
+    },
+    Moe {
+        router: TensorId,
+        gate_exps: TensorId,
+        up_exps: TensorId,
+        down_exps: TensorId,
+        shared: Option<SharedExpertHandles>,
+    },
+}
+
+/// The shared expert's handles: `gate_inp` is `None` on an ungated sum (never a qwen35moe file).
+#[derive(Clone, Copy)]
+struct SharedExpertHandles {
+    gate_inp: Option<TensorId>,
+    gate: TensorId,
+    up: TensorId,
+    down: TensorId,
+}
+
 impl HeadWeights {
     /// Declare the weights from `wspecs`; the order MUST match [`upload_mtp_head_bufs`]'s push
     /// order exactly.
-    fn declare(g: &mut Graph, wspecs: &[(DType, usize)]) -> Self {
-        let all: [TensorId; 16] = std::array::from_fn(|i| {
-            let (dt, n) = wspecs[i];
-            g.weight(TensorDesc::new(vec![n], dt))
-        });
-        let [
-            attn_norm,
-            q,
-            k,
-            v,
-            q_norm,
-            k_norm,
-            o,
-            ffn_norm,
-            gate,
-            up,
-            down,
-            eh_proj,
-            enorm,
-            hnorm,
-            head_norm,
-            lm_head,
-        ] = all;
+    fn declare(g: &mut Graph, cfg: &crate::Config, wspecs: &[(DType, usize)]) -> Self {
+        assert_eq!(
+            wspecs.len(),
+            head_weight_count(cfg),
+            "build_mtp_graph: wspecs must hold one entry per head weight"
+        );
+        let all: Vec<TensorId> = wspecs
+            .iter()
+            .map(|&(dt, n)| g.weight(TensorDesc::new(vec![n], dt)))
+            .collect();
+        let mut handles = all.iter().copied();
+        let mut next = || {
+            handles
+                .next()
+                .expect("wspecs hold one entry per head weight")
+        };
+        let attn_norm = next();
+        let q = next();
+        let k = next();
+        let v = next();
+        let q_norm = next();
+        let k_norm = next();
+        let o = next();
+        let ffn_norm = next();
+        let ffn = match cfg.moe {
+            None => FfnHandles::Dense {
+                gate: next(),
+                up: next(),
+                down: next(),
+            },
+            Some(_) => {
+                let router = next();
+                let gate_exps = next();
+                let up_exps = next();
+                let down_exps = next();
+                let shared = if cfg.shexp_ff > 0 {
+                    let gate_inp = if cfg.shexp_gated { Some(next()) } else { None };
+                    let gate = next();
+                    let up = next();
+                    let down = next();
+                    Some(SharedExpertHandles {
+                        gate_inp,
+                        gate,
+                        up,
+                        down,
+                    })
+                } else {
+                    None
+                };
+                FfnHandles::Moe {
+                    router,
+                    gate_exps,
+                    up_exps,
+                    down_exps,
+                    shared,
+                }
+            }
+        };
+        let eh_proj = next();
+        let enorm = next();
+        let hnorm = next();
+        let head_norm = next();
+        let lm_head = next();
         Self {
             all,
             attn_norm,
@@ -113,9 +179,7 @@ impl HeadWeights {
             k_norm,
             o,
             ffn_norm,
-            gate,
-            up,
-            down,
+            ffn,
             eh_proj,
             enorm,
             hnorm,
@@ -134,8 +198,6 @@ struct Scratch {
     resid: TensorId,
     hn: TensorId,
     qg: TensorId,
-    q: TensorId,
-    gate_a: TensorId,
     k: TensorId,
     v: TensorId,
     q16: TensorId,
@@ -147,6 +209,18 @@ struct Scratch {
     actbuf: TensorId,
     hn2: TensorId,
     layer_out: TensorId,
+    /// The routed-expert branch's scratch; `Some` exactly when `cfg.moe` is.
+    moe: Option<MoeScratch>,
+}
+
+/// What an MoE head's FFN needs beyond [`Scratch`].
+struct MoeScratch {
+    /// `Op::MoeFfn`'s routed output (`ne` wide), the input of the shared-expert combine.
+    routed: TensorId,
+    /// The shared expert's own FFN output.
+    shexp_out: TensorId,
+    /// The shared expert's raw per-token gate logit ([`MtpSharedExpert::gate_inp`]).
+    shexp_gate: Option<TensorId>,
 }
 
 impl Scratch {
@@ -154,7 +228,24 @@ impl Scratch {
         let ne = cfg.n_embd;
         let qrow = cfg.n_head * cfg.head_dim;
         let kvrow = cfg.n_kv * cfg.head_dim;
-        let nff = cfg.n_ff;
+        // The dense FFN's width, or the shared expert's where it is wider (as the trunk sizes it).
+        let nff = cfg.n_ff.max(cfg.shexp_ff);
+        let moe = if cfg.moe.is_some() {
+            let routed = g.internal(f32_2d(rows, ne));
+            let shexp_out = g.internal(f32_2d(rows, ne));
+            let shexp_gate = if cfg.shexp_gated {
+                Some(g.internal(f32_2d(rows, 1)))
+            } else {
+                None
+            };
+            Some(MoeScratch {
+                routed,
+                shexp_out,
+                shexp_gate,
+            })
+        } else {
+            None
+        };
         // Fields are evaluated in the order written, which is the order of the tensor ids.
         Self {
             e_norm: g.internal(f32_2d(rows, ne)),
@@ -163,8 +254,6 @@ impl Scratch {
             resid: g.internal(f32_2d(rows, ne)),
             hn: g.internal(f32_2d(rows, ne)),
             qg: g.internal(f32_2d(rows, 2 * qrow)),
-            q: g.internal(f32_2d(rows, qrow)),
-            gate_a: g.internal(f32_2d(rows, qrow)),
             k: g.internal(f32_2d(rows, kvrow)),
             v: g.internal(f32_2d(rows, kvrow)),
             q16: g.internal(f16_2d(rows, qrow)),
@@ -176,6 +265,7 @@ impl Scratch {
             actbuf: g.internal(f32_2d(rows, nff)),
             hn2: g.internal(f32_2d(rows, ne)),
             layer_out: g.internal(f32_2d(rows, ne)),
+            moe,
         }
     }
 }
@@ -197,12 +287,15 @@ struct Step {
 /// head norm.
 ///
 /// The layer follows the trunk's qwen35 `c.attn_out_gate` branch (`seam/runner/attention.rs`),
-/// except that the trunk reads `qg` in place while the head first copies the q and gate halves out
-/// with a per-head `CopyStrided`. `qwen35.cpp`'s `graph_mtp` is the reference this ports.
+/// reading `qg` in place via `x_stride`, `gate_stride`, and `gate_block_width`. `qwen35.cpp`'s
+/// `graph_mtp` is the reference this ports.
 fn emit_step(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scratch, step: &Step) {
     emit_bridge(g, cfg, w, s, step);
     emit_attention(g, cfg, w, s, step);
-    emit_ffn(g, cfg, w, s, step.rows);
+    match w.ffn {
+        FfnHandles::Dense { .. } => emit_ffn(g, cfg, w, s, step.rows),
+        FfnHandles::Moe { .. } => emit_ffn_moe(g, cfg, w, s, step.rows),
+    }
     // h_mtp = rmsnorm(layer_out, shared_head_norm) — `graph_mtp`'s `head_norm_w`
     // (`res->t_h_nextn`, ALSO
     // fed back as the next draft step's `h_target` when self-chaining — see `draft`'s doc).
@@ -296,8 +389,8 @@ fn emit_attention(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scrat
         dim: ne as u32,
         eps,
     });
-    // interleaved q+gate projection (`graph_mtp`'s q+gate split). The per-head copy of each half
-    // is the head's own: the trunk reads `qg` in place.
+    // interleaved q+gate projection (`graph_mtp`'s q+gate split), read in place by `QkNormRope`
+    // and `GatedAct` via `x_stride`, `gate_stride`, and `gate_block_width` like the trunk.
     g.push(Op::Linear {
         x: s.hn,
         weight: w.q,
@@ -307,28 +400,6 @@ fn emit_attention(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scrat
         out_f: (qrow * 2) as u32,
         w_off: 0,
     });
-    for h in 0..nh {
-        g.push(Op::CopyStrided {
-            src: s.qg,
-            src_off: (h * 2 * hd) as u32,
-            src_stride: (nh * 2 * hd) as u32,
-            dst: s.q,
-            dst_off: (h * hd) as u32,
-            dst_stride: (nh * hd) as u32,
-            rows: rows as u32,
-            n: hd as u32,
-        });
-        g.push(Op::CopyStrided {
-            src: s.qg,
-            src_off: (h * 2 * hd + hd) as u32,
-            src_stride: (nh * 2 * hd) as u32,
-            dst: s.gate_a,
-            dst_off: (h * hd) as u32,
-            dst_stride: (nh * hd) as u32,
-            rows: rows as u32,
-            n: hd as u32,
-        });
-    }
     g.push(Op::Linear {
         x: s.hn,
         weight: w.k,
@@ -386,7 +457,7 @@ fn emit_attention(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scrat
         bias: None,
     });
     g.push(Op::QkNormRope {
-        x: s.q,
+        x: s.qg,
         weight: w.q_norm,
         positions: step.positions,
         dst: s.q16,
@@ -397,7 +468,7 @@ fn emit_attention(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scrat
         theta,
         eps,
         freq_factors: None,
-        x_stride: 0,
+        x_stride: (nh * 2 * hd) as u32,
         x_off: 0,
         x_head_stride: 0,
     });
@@ -421,7 +492,7 @@ fn emit_attention(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scrat
     // sigmoid out-gate BEFORE the o-projection — `seam/runner/attention.rs`'s `c.attn_out_gate`
     // branch, `graph_mtp`'s attention block.
     g.push(Op::GatedAct {
-        gate: s.gate_a,
+        gate: s.qg,
         up: s.attn,
         dst: s.attn,
         rows: rows as u32,
@@ -429,8 +500,8 @@ fn emit_attention(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scrat
         act: Activation::Sigmoid,
         up_off: 0,
         up_stride: 0,
-        gate_stride: 0,
-        gate_block_width: 0,
+        gate_stride: (nh * 2 * hd) as u32,
+        gate_block_width: (2 * hd) as u32,
         swiglu_clamp: None,
     });
     g.push(Op::Linear {
@@ -454,6 +525,9 @@ fn emit_attention(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scrat
 
 /// The dense SwiGLU FFN and its residual, into `layer_out` — `graph_mtp`'s FFN block.
 fn emit_ffn(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scratch, rows: usize) {
+    let FfnHandles::Dense { gate, up, down } = w.ffn else {
+        unreachable!("emit_ffn is the dense FFN; an MoE head takes emit_ffn_moe")
+    };
     let ne = cfg.n_embd;
     let nff = cfg.n_ff;
     let eps = cfg.rms_eps;
@@ -470,7 +544,7 @@ fn emit_ffn(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scratch, ro
     });
     g.push(Op::Linear {
         x: s.hn2,
-        weight: w.gate,
+        weight: gate,
         dst: s.gbuf,
         m: rows as u32,
         in_f: ne as u32,
@@ -479,7 +553,7 @@ fn emit_ffn(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scratch, ro
     });
     g.push(Op::Linear {
         x: s.hn2,
-        weight: w.up,
+        weight: up,
         dst: s.ubuf,
         m: rows as u32,
         in_f: ne as u32,
@@ -501,7 +575,7 @@ fn emit_ffn(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scratch, ro
     });
     g.push(Op::Linear {
         x: s.actbuf,
-        weight: w.down,
+        weight: down,
         dst: s.sub,
         m: rows as u32,
         in_f: nff as u32,
@@ -509,6 +583,148 @@ fn emit_ffn(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scratch, ro
         w_off: 0,
     });
     // ffn residual — `graph_mtp`'s FFN residual.
+    g.push(Op::Add {
+        a: s.resid,
+        b: s.sub,
+        dst: s.layer_out,
+        n: (rows * ne) as u32,
+    });
+}
+
+/// The `qwen35moe` FFN — the routed experts (`Op::MoeFfn`) plus, where the file ships one, the
+/// sigmoid-gated shared expert (`Op::MoeSharedExpertAdd`) — and its residual, into `layer_out`.
+/// The trunk's `emit_moe` (`seam/runner/ffn.rs`) is what this mirrors, op for op: the pre-FFN
+/// `post_attention_norm`, one `Op::MoeFfn` over the router + stacked banks, the shared expert's
+/// split SwiGLU, the gated sum, then the residual.
+fn emit_ffn_moe(g: &mut Graph, cfg: &crate::Config, w: &HeadWeights, s: &Scratch, rows: usize) {
+    let FfnHandles::Moe {
+        router,
+        gate_exps,
+        up_exps,
+        down_exps,
+        shared,
+    } = w.ffn
+    else {
+        unreachable!("emit_ffn_moe is the MoE FFN; a dense head takes emit_ffn")
+    };
+    let mc = cfg.moe.expect("an MoE head's FFN implies Config::moe");
+    let ms = s
+        .moe
+        .as_ref()
+        .expect("an MoE head declares the MoE scratch");
+    let ne = cfg.n_embd;
+    let eps = cfg.rms_eps;
+    let moe_ne = cfg.moe_n_embd();
+    g.push(Op::RmsNorm {
+        x: s.resid,
+        weight: w.ffn_norm,
+        dst: s.hn2,
+        rows: rows as u32,
+        dim: ne as u32,
+        eps,
+    });
+    // With a shared expert the routed branch lands in `routed` rather than writing `sub`
+    // directly, as the trunk's `emit_moe` does.
+    let routed_dst = if shared.is_some() { ms.routed } else { s.sub };
+    g.push(Op::MoeFfn {
+        x: s.hn2,
+        router_x: s.hn2,
+        router,
+        gate_exps,
+        up_exps,
+        down_exps,
+        in_scale: None,
+        down_scale: None,
+        fused_gate_up: false,
+        ungated: false,
+        router_ne: 0,
+        dst: routed_dst,
+        ne: moe_ne as u32,
+        n_expert: mc.n_expert as u32,
+        n_used: mc.n_used as u32,
+        n_ff_exp: mc.n_ff_exp as u32,
+        scale: mc.scale,
+        act: Activation::Silu, // qwen35moe's routed experts are SwiGLU
+        gating: mc.gating,
+        norm_w: mc.norm_w,
+        weight_before: mc.weight_before,
+        ep_band: None, // the head is one device; EP lowers the trunk's graph, not this one
+        exp_probs_b: None,
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
+        n_expert_groups: mc.n_expert_groups,
+        n_expert_groups_used: mc.n_expert_groups_used,
+        swiglu_clamp: None,
+        expert_ids: None,
+    });
+    if let Some(sh) = shared {
+        let sff = cfg.shexp_ff as u32;
+        if let Some(gi) = sh.gate_inp {
+            // qwen35moe: the per-token sigmoid gate logit (`Op::Linear` `out_f = 1`).
+            g.push(Op::Linear {
+                x: s.hn2,
+                weight: gi,
+                dst: ms
+                    .shexp_gate
+                    .expect("a gated shared expert declares its gate scratch"),
+                m: rows as u32,
+                in_f: ne as u32,
+                out_f: 1,
+                w_off: 0,
+            });
+        }
+        g.push(Op::Linear {
+            x: s.hn2,
+            weight: sh.gate,
+            dst: s.gbuf,
+            m: rows as u32,
+            in_f: ne as u32,
+            out_f: sff,
+            w_off: 0,
+        });
+        g.push(Op::Linear {
+            x: s.hn2,
+            weight: sh.up,
+            dst: s.ubuf,
+            m: rows as u32,
+            in_f: ne as u32,
+            out_f: sff,
+            w_off: 0,
+        });
+        g.push(Op::GatedAct {
+            gate: s.gbuf,
+            up: s.ubuf,
+            dst: s.actbuf,
+            rows: rows as u32,
+            nff: sff,
+            act: Activation::Silu,
+            up_off: 0,
+            up_stride: 0,
+            gate_stride: 0,
+            gate_block_width: 0,
+            swiglu_clamp: None,
+        });
+        g.push(Op::Linear {
+            x: s.actbuf,
+            weight: sh.down,
+            dst: ms.shexp_out,
+            m: rows as u32,
+            in_f: sff,
+            out_f: ne as u32,
+            w_off: 0,
+        });
+        // `sub = routed + sigmoid(gate) · shexp` (or the plain sum when the file has no gate).
+        g.push(Op::MoeSharedExpertAdd {
+            moe: ms.routed,
+            shexp: ms.shexp_out,
+            gate: ms.shexp_gate,
+            dst: s.sub,
+            rows: rows as u32,
+            n: ne as u32,
+        });
+    }
     g.push(Op::Add {
         a: s.resid,
         b: s.sub,
@@ -615,7 +831,7 @@ pub(super) fn build_mtp_graph(
     let positions = g.input(i32d(rows));
     let k_cache = g.input(f16d(max_ctx * kvrow));
     let v_cache = g.input(f16d(max_ctx * kvrow));
-    let w = HeadWeights::declare(&mut g, wspecs);
+    let w = HeadWeights::declare(&mut g, cfg, wspecs);
 
     // `logits`: omitted entirely on the KV-only catch-up path (`want_logits == false`).
     // Fused variant: `logits` never leaves the device (Internal scratch, read straight into
@@ -718,7 +934,7 @@ pub(super) fn build_mtp_draft_chain_graph(
     let k_cache = g.input(f16d(max_ctx * kvrow));
     let v_cache = g.input(f16d(max_ctx * kvrow));
     // The same weights `build_mtp_graph` uses, every step below against these SAME handles.
-    let w = HeadWeights::declare(&mut g, wspecs);
+    let w = HeadWeights::declare(&mut g, cfg, wspecs);
     let w_embd = g.weight(TensorDesc::new(vec![vocab * ne], embed_dtype));
 
     let mut pos_s_vec = Vec::with_capacity(n_steps);

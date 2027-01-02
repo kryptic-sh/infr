@@ -106,16 +106,16 @@ impl<'a> Recorder<'a> {
 
     /// [`Self::matmul_mmq_at`] on the two-code activations (`quant_q8_lo`): one dispatch of the
     /// dtype's `-DACT_LO` tile (`crate::kernels::native_gemm_mmq_lo_spv`), which dots both codes
-    /// against each staged weight tile. Whether the second code's term is added after the
-    /// first's or both codes are joined before the running sum depends on the format (`Q4_0` and
-    /// `IQ4_XS` join them before the running sum). `lo` is `[qa, dact, sact, qlo, slo]`.
+    /// against each staged weight tile, their terms taken as `form` says (`Q4_0` and `IQ4_XS`
+    /// join them before the running sum). `lo` is `[qa, dact, sact, qlo, slo]`.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant, and what picks the kernel"
     )]
-    pub fn matmul_mmq_lo_at(
+    pub(crate) fn matmul_mmq_lo_at(
         &self,
         dtype: infr_core::DType,
+        form: crate::kernels::LoForm,
         lo: [&dyn Buffer; 5],
         arena_addr: u64,
         w_base: usize,
@@ -127,7 +127,7 @@ impl<'a> Recorder<'a> {
         if !self.native_k_fits("matmul_mmq_lo_at", k) {
             return;
         }
-        let (name, spv) = crate::kernels::native_gemm_mmq_lo_spv(dtype)
+        let (name, spv) = crate::kernels::native_gemm_mmq_lo_spv(dtype, form)
             .expect("matmul_mmq_lo_at: dtype gated by native_gemm_mmq_lo_spv");
         let [qa, dact, sact, qlo, slo] = lo;
         let needs_sact = infr_core::tensor::moe_mmq_needs_sact(dtype);
@@ -316,6 +316,7 @@ impl<'a> Recorder<'a> {
         &self,
         dtype: infr_core::DType,
         tile: crate::kernels::MmqWideTile,
+        form: crate::kernels::LoForm,
         lo: [&dyn Buffer; 5],
         arena_addr: u64,
         w_base: usize,
@@ -329,7 +330,7 @@ impl<'a> Recorder<'a> {
             dtype,
             tile,
             [qa, dact, sact],
-            Some([qlo, slo]),
+            Some((form, [qlo, slo])),
             arena_addr,
             w_base,
             c,
@@ -348,7 +349,7 @@ impl<'a> Recorder<'a> {
         dtype: infr_core::DType,
         tile: crate::kernels::MmqWideTile,
         codes: [&dyn Buffer; 3],
-        lo: Option<[&dyn Buffer; 2]>,
+        lo: Option<(crate::kernels::LoForm, [&dyn Buffer; 2])>,
         arena_addr: u64,
         w_base: usize,
         c: &dyn Buffer,
@@ -356,17 +357,16 @@ impl<'a> Recorder<'a> {
         k: usize,
         n: usize,
     ) {
-        let (name, spv) = crate::kernels::native_gemm_mmq_wide_spv(dtype, tile, lo.is_some())
+        let form = lo.map(|(form, _)| form);
+        let (name, spv) = crate::kernels::native_gemm_mmq_wide_spv(dtype, tile, form)
             .unwrap_or_else(|| {
-                panic!(
-                    "matmul_mmq_wide: no build for ({dtype:?}, {tile:?}, lo={})",
-                    lo.is_some()
-                )
+                panic!("matmul_mmq_wide: no build for ({dtype:?}, {tile:?}, lo={form:?})")
             });
         let bm = tile.bm().expect("enabled tile has bm");
         let bn = tile.bn().expect("enabled tile has bn");
         let w_align = match dtype {
             infr_core::DType::Q4K
+            | infr_core::DType::Q5K
             | infr_core::DType::Q6K
             | infr_core::DType::Tq1_0
             | infr_core::DType::Iq4Xs
@@ -392,7 +392,10 @@ impl<'a> Recorder<'a> {
         let [qa, dact, sact] = codes;
         let has_sact = matches!(
             dtype,
-            infr_core::DType::Q4K | infr_core::DType::Q5_1 | infr_core::DType::Q4_1
+            infr_core::DType::Q4K
+                | infr_core::DType::Q5K
+                | infr_core::DType::Q5_1
+                | infr_core::DType::Q4_1
         );
         let mut bufs = Vec::with_capacity(6);
         bufs.push(Self::vkb(qa));
@@ -400,7 +403,7 @@ impl<'a> Recorder<'a> {
         if has_sact {
             bufs.push(Self::vkb(sact));
         }
-        if let Some([qlo, slo]) = lo {
+        if let Some((_, [qlo, slo])) = lo {
             bufs.push(Self::vkb(qlo));
             if has_sact {
                 bufs.push(Self::vkb(slo));

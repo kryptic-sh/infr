@@ -32,3 +32,21 @@ Only the GEMM tiles are near today's shapes.
 The replay partial pass is held to the limit at record time, from the capacity
 the recording is made for, so it is refused by that capacity and not by the
 depth the conversation has reached.
+
+At real shapes (read in the code 2026-11-26; RADV's x limit is 4,294,967,295, so
+nothing here can show a failure):
+
+- the int8 coopmat prefill GEMMs reach 114,688 groups at an 8192-row chunk of a
+  28,672-wide FFN, and the f16 coopmat ones 57,344 there, so they pass the limit
+  only above such a chunk. `matmul_native_cm8` (the Arc opt-in tier, on ANV,
+  which enforces the minimum) can pass it at a multi-row `lm_head`;
+- the flash prefill's combine (`mpad * nh`) reaches 524,288 at 8192 rows of 64
+  heads, and the split-KV combine (`rows * nh * 4`) passes the limit above
+  16,383 `rows * nh`;
+- `moe_ep_band_remap` indexes by `gl_GlobalInvocationID.x`, so it needs a shader
+  change. Correctly sized, it passes the limit only past 4,194,240 assignments.
+  Its resized grid ran a real model only at world 1 (Qwen3-30B-A3B Q4_K_M, the
+  same greedy text); world 2 has `ep_matches_single_device_synthetic` only.
+
+The fix for most is `dispatch_wide` plus rebuilding the flat index in the
+shader.

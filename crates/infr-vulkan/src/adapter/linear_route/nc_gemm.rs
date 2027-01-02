@@ -34,6 +34,7 @@ pub(in crate::adapter) fn nc_prefill_gemm(
         out_f,
         rec,
         memo_prev,
+        ..
     } = call;
     // The dp4a mmq arm's route is decided up front: the dense single-code tile is the one with
     // the `-DUSE_RES` residual epilogue, and a fused caller must fall back unfused before any
@@ -45,7 +46,8 @@ pub(in crate::adapter) fn nc_prefill_gemm(
         && crate::kernels::native_gemm_dp4a_kq_lo_spv(dt).is_some()
         && crate::kernels::dp4a_kq_lo_shared_bytes(dt)
             <= be_.caps().max_shared_memory_bytes as usize;
-    let mmq_lo = crate::kernels::native_gemm_mmq_lo_spv(dt).is_some();
+    let mmq_lo =
+        crate::kernels::native_gemm_mmq_lo_spv(dt, crate::kernels::LoForm::Split).is_some();
     let lo = be_.tuning().gemm_mmq_lo(dt)
         && (kq_lo || mmq_lo || !infr_core::tensor::moe_mmq_needs_sact(dt));
     let kq = if lo && !kq_lo && mmq_lo { false } else { kq };
@@ -159,6 +161,7 @@ pub(in crate::adapter) fn nc_prefill_gemm(
                         rec.matmul_mmq_wide_lo_at(
                             dt,
                             be_.tuning().gemm_mmq_wide,
+                            wide_lo_form(be_.tuning(), dt),
                             [q, d, s, ql, sl],
                             w_addr,
                             w_off,
@@ -170,6 +173,7 @@ pub(in crate::adapter) fn nc_prefill_gemm(
                     } else {
                         rec.matmul_mmq_lo_at(
                             dt,
+                            lo_form(be_.tuning(), dt),
                             [q, d, s, ql, sl],
                             w_addr,
                             w_off,
@@ -307,12 +311,43 @@ pub(in crate::adapter) fn dp4a_kq_ok(
         && m.div_ceil(tile.tokens) * (out_f / tile.rows) <= Recorder::MAX_GROUP_COUNT_X as usize
 }
 
+/// `gemm.mmq_lo_joint`: how the dense 64x64 mmq tile takes two codes per activation. A format
+/// without a joint build (`Q4_0`, `IQ4_XS`) keeps [`crate::kernels::LoForm::Split`].
+pub(in crate::adapter) fn lo_form(
+    t: &crate::tuning::Tuning,
+    dt: infr_core::DType,
+) -> crate::kernels::LoForm {
+    let form = if t.gemm_mmq_lo_joint {
+        crate::kernels::LoForm::Joint
+    } else {
+        crate::kernels::LoForm::Split
+    };
+    if crate::kernels::native_gemm_mmq_lo_spv(dt, form).is_some() {
+        form
+    } else {
+        crate::kernels::LoForm::Split
+    }
+}
+
+/// [`lo_form`] for the wide tile `gemm.mmq_wide` picks: `LoForm::Split` where that tile has no
+/// joint build for `dt`.
+fn wide_lo_form(t: &crate::tuning::Tuning, dt: infr_core::DType) -> crate::kernels::LoForm {
+    let form = lo_form(t, dt);
+    if crate::kernels::native_gemm_mmq_wide_spv(dt, t.gemm_mmq_wide, Some(form)).is_some() {
+        form
+    } else {
+        crate::kernels::LoForm::Split
+    }
+}
+
 /// Does the non-coopmat tier's dp4a GEMM take the wide, low-register `native_gemm_mmq_wide` tile
 /// (`gemm.mmq_wide`)? Requires `gemm.mmq_wide != off`, `m >= gemm.mmq_wide_min_m`, `in_f` aligned
 /// to 128 (`PQ2_0`, `Q1_0`, `PTQ1_0`), 256 (`TQ1_0`, `IQ4_XS`), or 64 (all other formats),
-/// `out_f % bn == 0`, `w_off` aligned to 256 (`Q4_K`, `Q6_K`, `TQ1_0`, `IQ4_XS`), 128 (`PQ2_0`,
-/// `Q1_0`, `PTQ1_0`), 64 (`Q2_0`, `PQ1_0`), or 32 (`Q5_0`, `Q5_1`, `Q8_0`, `Q4_0`, `IQ4_NL`,
-/// `MXFP4`), a compiled build for `(dt, tile, lo)`, and shared memory within the device's
+/// `out_f % bn == 0`, `w_off` aligned to 256 (`Q4_K`, `Q5_K`, `Q6_K`, `TQ1_0`, `IQ4_XS`,
+/// `IQ2_S`, `IQ3_S`), 128
+/// (`PQ2_0`, `Q1_0`, `PTQ1_0`), 64 (`Q2_0`, `PQ1_0`), or 32 (`Q5_0`, `Q5_1`, `Q8_0`, `Q4_0`,
+/// `Q4_1`, `IQ4_NL`, `MXFP4`), a compiled build for `(dt, tile, lo)`, and shared memory within
+/// the device's
 /// `max_shared_bytes`.
 #[expect(
     clippy::too_many_arguments,
@@ -331,8 +366,10 @@ pub(in crate::adapter) fn mmq_wide_ok(
     let Some(bn) = t.gemm_mmq_wide.bn() else {
         return false;
     };
+    let lo = lo.then(|| wide_lo_form(t, dt));
     let w_align = match dt {
         infr_core::DType::Q4K
+        | infr_core::DType::Q5K
         | infr_core::DType::Q6K
         | infr_core::DType::Tq1_0
         | infr_core::DType::Iq4Xs

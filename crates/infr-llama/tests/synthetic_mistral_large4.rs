@@ -69,7 +69,7 @@ const MIXED_FIXTURES: [&str; 2] = [
 
 const ORACLE_MAX_ABS: f32 = 1e-4;
 const ORACLE_KV: &str = "f32";
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const VULKAN_MAX_ABS: f32 = 2e-4;
 
 #[derive(Clone)]
@@ -1045,12 +1045,7 @@ fn mistral_large4_cpu_rows_give_the_same_bits_in_any_chunks() {
             },
         ),
     ] {
-        let mut model = mistral_large4_model(&spec);
-        for (k, v) in &mut model.meta {
-            if k == "tokenizer.ggml.eos_token_id" {
-                *v = Meta::U32(VOCAB as u32);
-            }
-        }
+        let model = mistral_large4_model(&spec);
         let tmp = TempGguf::write(&format!("ml4-rows-{tag}"), &model);
         let load_fn = |cfg| {
             infr_llama::SeamModel::load_with(tmp.path(), None, cfg).expect("synthetic model load")
@@ -1066,7 +1061,7 @@ fn mistral_large4_cpu_rows_give_the_same_bits_in_any_chunks() {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn mistral_large4_vulkan_matches_cpu() {

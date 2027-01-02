@@ -9,7 +9,7 @@ use super::*;
 /// them; this test pins the equivalence on a real generation. Self-spec (draft == target)
 /// keeps it to one model download; the accept/commit machinery is identical to a small-draft
 /// pair (the driver never knows the models are the same file).
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[test]
 fn metal_spec_decode_matches_target_only_greedy() {
     let path = need_model!(qwen3_06b(), "Qwen3-0.6B");
@@ -45,7 +45,7 @@ fn metal_spec_decode_matches_target_only_greedy() {
     );
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[test]
 fn metal_decode_chain_matches_per_token_greedy() {
     let path = need_model!(qwen3_06b(), "Qwen3-0.6B");
@@ -67,7 +67,7 @@ fn metal_decode_chain_matches_per_token_greedy() {
     assert_eq!(chained, per_token, "chained Metal decode diverged");
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[test]
 fn metal_decode_chain_matches_per_token_sampling() {
     let path = need_model!(qwen3_06b(), "Qwen3-0.6B");
@@ -102,7 +102,7 @@ fn metal_decode_chain_matches_per_token_sampling() {
 /// contract through `DenseMetalSession`'s slot pool — fork shares the one weight upload
 /// (Arc), seeding is the backend-generic `copy_buffer`, and every slot switch re-records the
 /// decode replay tape (its fingerprint covers the bound KV/IO buffer addresses).
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[test]
 fn metal_seam_multi_slot_prefix_sharing() {
     let path = need_model!(qwen3_06b(), "Qwen3-0.6B");
@@ -168,7 +168,7 @@ fn metal_seam_multi_slot_prefix_sharing() {
 /// Plain Llama RoPE must produce the same multi-token continuation through Metal's default decode
 /// replay and its forced-static path. This specifically guards against replaying token 0's baked
 /// RoPE position on later decode steps; static Metal is the same-precision oracle.
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[test]
 fn metal_llama_replay_matches_static() {
     let path = need_model!(llama32_1b(), "Llama-3.2-1B");
@@ -207,7 +207,7 @@ fn metal_llama_replay_matches_static() {
 /// reason in `seam_vulkan_matches_cpu`'s doc. The KV formats round differently, so an exact match
 /// needs a prompt whose reply has no near tie: a changed prompt or date can fail here without a
 /// defect (`docs/backends/metal.md`, "Quantized KV caches").
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[test]
 fn metal_kv_scratch_paths_are_coherent() {
     let path = need_model!(llama32_1b(), "Llama-3.2-1B");

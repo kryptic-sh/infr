@@ -35,3 +35,6 @@ have not been re-measured.
 
 Shape parameters that need a new kernel build are in
 [`kernel-shapes-needing-builds`](kernel-shapes-needing-builds.md).
+
+The Raphael's short turns at 4k are planned in
+[scalar-flash-attention](../plan/scalar-flash-attention.md).

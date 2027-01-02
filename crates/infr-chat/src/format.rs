@@ -3,7 +3,7 @@
 use tknz::Tokenizer;
 
 use crate::harmony::template_is_harmony;
-use crate::markers::{Marker, MarkerIds};
+use crate::markers::{COHERE_MARKERS, Marker, MarkerIds};
 use crate::{ToolCall, ToolSchemas};
 
 /// The form a model's template teaches it to write a tool call in, which decides how a call is
@@ -21,6 +21,10 @@ pub enum OutputFormat {
     /// OpenAI's harmony: every message of a reply opens with a header naming its channel, and a
     /// call is a message to `functions.NAME`.
     Harmony,
+    /// Cohere2MoE / North Code: reasoning in `<|START_THINKING|>`…`<|END_THINKING|>`, text in
+    /// `<|START_TEXT|>`…`<|END_TEXT|>`, and a call in `<|START_ACTION|>[{"tool_name": …,
+    /// "parameters": …}]<|END_ACTION|>`.
+    Cohere2Moe,
 }
 
 impl OutputFormat {
@@ -43,6 +47,12 @@ impl OutputFormat {
             Some(ids) if template_is_harmony(template) && ids.id(Marker::Message).is_some() => {
                 Self::Harmony
             }
+            Some(ids)
+                if Self::template_is_cohere(template)
+                    && COHERE_MARKERS.iter().all(|&m| ids.id(m).is_some()) =>
+            {
+                Self::Cohere2Moe
+            }
             _ => Self::Tagged,
         }
     }
@@ -55,10 +65,20 @@ impl OutputFormat {
             .all(|m| template.contains(m.token_text()))
     }
 
+    /// Whether `template` writes Cohere2MoE's reply blocks: [`Self::detect`]'s half that needs no
+    /// vocabulary, for a caller that would have to load one.
+    pub fn template_is_cohere(template: &str) -> bool {
+        [Marker::TextStart, Marker::ActionStart]
+            .iter()
+            .all(|m| template.contains(m.token_text()))
+    }
+
     /// Whether `template` is one [`Self::detect`] may read as other than [`Self::Tagged`], which
     /// needs no vocabulary, for a caller that would have to load one.
     pub fn template_may_be_marked(template: &str) -> bool {
-        Self::template_is_mistral(template) || template_is_harmony(template)
+        Self::template_is_mistral(template)
+            || template_is_harmony(template)
+            || Self::template_is_cohere(template)
     }
 
     /// The prompt text that opens a call, for a reply that must be one.
@@ -67,6 +87,7 @@ impl OutputFormat {
             Self::Tagged => "<tool_call>\n",
             Self::Mistral { .. } => Marker::ToolCalls.token_text(),
             Self::Harmony => "<|channel|>commentary to=functions.",
+            Self::Cohere2Moe => Marker::ActionStart.token_text(),
         }
     }
 
@@ -75,13 +96,15 @@ impl OutputFormat {
         match self {
             Self::Tagged | Self::Mistral { .. } => "",
             Self::Harmony => "<|channel|>final<|message|>",
+            Self::Cohere2Moe => Marker::TextStart.token_text(),
         }
     }
 
     /// What the reply's reader is to be given ahead of the reply to `prompt`: the part of the
     /// reply's opening that `prompt` already holds. `None` where there is none. For
     /// [`Self::Tagged`] that is the `<think>` a template opens; for harmony, the header the
-    /// prompt ends in.
+    /// prompt ends in; for Cohere2MoE, the reasoning block the prompt opens, its start and, where
+    /// thinking is off, its end too.
     pub fn reply_prefill(self, prompt: &str) -> Option<String> {
         match self {
             Self::Tagged | Self::Mistral { .. } => {
@@ -99,6 +122,20 @@ impl OutputFormat {
                         })
                 })
             }
+            Self::Cohere2Moe => {
+                let prompt = prompt.trim_end();
+                let (start, end) = (Marker::ThinkingStart, Marker::ThinkingEnd);
+                let closed = prompt
+                    .strip_suffix(end.token_text())
+                    .is_some_and(|rest| rest.ends_with(start.token_text()));
+                if closed {
+                    Some([start.as_str(), end.as_str()].concat())
+                } else {
+                    prompt
+                        .ends_with(start.token_text())
+                        .then(|| start.as_str().to_owned())
+                }
+            }
         }
     }
 
@@ -108,6 +145,7 @@ impl OutputFormat {
             Self::Tagged => "<tool_call>",
             Self::Mistral { .. } => Marker::ToolCalls.as_str(),
             Self::Harmony => "\u{FDD7}commentary to=functions.",
+            Self::Cohere2Moe => Marker::ActionStart.as_str(),
         }
     }
 
@@ -118,6 +156,7 @@ impl OutputFormat {
             Self::Tagged => crate::parse_hermes_tool_calls(text, tools),
             Self::Mistral { .. } => crate::stream::parse_marked(text, tools),
             Self::Harmony => crate::stream::parse_harmony(text, tools, false),
+            Self::Cohere2Moe => crate::stream::parse_cohere(text, tools),
         }
     }
 
@@ -134,6 +173,7 @@ impl OutputFormat {
             }
             Self::Mistral { .. } => crate::stream::parse_marked_first(text, tools),
             Self::Harmony => crate::stream::parse_harmony(text, tools, true),
+            Self::Cohere2Moe => crate::stream::parse_cohere_first(text, tools),
         }
     }
 }

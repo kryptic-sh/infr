@@ -281,7 +281,7 @@ fn qwen35_hadamard_folded_matches_unfolded_on_cpu() {
 
 /// The Vulkan half of `qwen35_hadamard_folded_matches_unfolded_on_cpu`: the folded model on the
 /// device scores like the CPU reference of the same file.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn qwen35_hadamard_folded_vulkan_matches_cpu() {
@@ -670,7 +670,7 @@ fn norm_weights_reach_the_backend_as_f32_from_f16_and_bf16_files() {
 /// leaves every tensor its own unit where it does not. The synthetic llama's q/k/v are made
 /// q8_0 so the q/k/v concatenation applies at all (it needs a native quantized dtype); neither
 /// cached GPU model takes either concatenation.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 fn weight_upload_units_follow_the_runner_concatenations() {
     use infr_core::WeightSource;
@@ -981,6 +981,9 @@ fn shared_expert_gate_up_fuses_into_one_weight_and_linear() {
         fn name(&self) -> &str {
             self.inner.name()
         }
+        fn eb_sample_stats(&self) -> bool {
+            self.inner.eb_sample_stats()
+        }
         fn capabilities(&self) -> Capabilities {
             let mut caps = self.inner.capabilities();
             caps.combined_gu = self.combined_gu;
@@ -1206,6 +1209,9 @@ fn moe_graph_emission_classifies_router_ops_across_architectures() {
     impl Backend for SpyCpu {
         fn name(&self) -> &str {
             self.inner.name()
+        }
+        fn eb_sample_stats(&self) -> bool {
+            self.inner.eb_sample_stats()
         }
         fn capabilities(&self) -> Capabilities {
             self.inner.capabilities()
@@ -1606,6 +1612,9 @@ fn mla_absorbed_weights_upload_and_pricing_match_route() {
     impl Backend for RouteBackend {
         fn name(&self) -> &str {
             "route-test"
+        }
+        fn eb_sample_stats(&self) -> bool {
+            self.cpu.eb_sample_stats()
         }
         fn capabilities(&self) -> Capabilities {
             let mut c = self.cpu.capabilities();

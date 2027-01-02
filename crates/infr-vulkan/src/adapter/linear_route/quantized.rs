@@ -1,12 +1,16 @@
 //! `Op::Linear` on a native quantized weight.
 
-use super::coopmat_gemm::coopmat_gemm;
+use super::coopmat_gemm::{cm8_gemm_ok, coopmat_gemm};
 use super::f32_prefill::mrow_tier_of;
-use super::mrow::{MrowArm, moe_verify_keep_float, mrow_arm, untiled_int8_chunk};
+use super::float_cm8::float_cm8_ok;
+use super::mrow::{
+    MrowArm, moe_verify_keep_float, mrow_arm, untiled_int8_chunk, untiled_int8_two_code,
+};
 use super::nc_gemm::{dp4a_kq_ok, nc_prefill_gemm};
 use super::nc_tier::{NcGemm, NcTier, gemm_route_caps, nc_gemm_choice};
 use super::q8::{
-    Q8_LO_TAGS_MMQ, Q8_TAGS_DECODE, Q8_TAGS_MMQ, Q8_TAGS_VERIFY, Q8Act, quant_q8_pooled,
+    Q8_LO_TAGS_MMQ, Q8_LO_TAGS_VERIFY, Q8_TAGS_DECODE, Q8_TAGS_MMQ, Q8_TAGS_VERIFY, Q8Act,
+    alloc_q8_lo_pooled, alloc_q8_pooled, quant_q8_pooled,
 };
 use super::*;
 
@@ -50,7 +54,8 @@ pub(super) type QuantCall<'a, 'r> = LinearCall<'a, 'r, QuantWeight<'a>>;
 ///  • the tiers whose kernel binds the weight buffer — every one of them opt-in: the `_cm8`
 ///    warptile, the fp8, bf16 and int8 Q8_0 coopmat GEMMs (the last has an arena-addressed build,
 ///    compiled for its parity test only) — are skipped, and the Linear takes the next tier down
-///    (the non-coopmat tier where `_cm8` would run);
+///    (the non-coopmat tier where `_cm8` would run). The bf16 `_cm8` GEMM of `gemm.float_cm8`
+///    reads by address and is not one of them;
 ///  • the narrow Q4_K dp4a GEMM reads the slot through the arena-addressed build of the same
 ///    shader (`matmul_mmq_at`);
 ///  • a tiled GEMM it cannot take (a weight past the u32 addressing cap) keeps the per-row GEMV,
@@ -66,7 +71,7 @@ pub(in crate::adapter) fn quant_linear(
     call: QuantCall<'_, '_>,
     pool: &mut ScratchPool,
     mmv_memo: &mut Option<MmvMemo>,
-) -> Result<()> {
+) -> Result<bool> {
     let QuantCall {
         be_,
         graph,
@@ -109,10 +114,10 @@ pub(in crate::adapter) fn quant_linear(
     // decode int8-quantized. The int8 bands' own gates (an accelerated dot, a weight size
     // floor, an output width cutoff) likewise say nothing about what decode took.
     if kq_gemv_route(call, pool, mmv_memo)? {
-        return Ok(());
+        return Ok(false);
     }
     if q2_warp_route(call, pool, mmv_memo)? {
-        return Ok(());
+        return Ok(false);
     }
     // The multi-row GEMVs index the weight in u32 and are not chunked, so a weight past the
     // addressing cap leaves this tier for the chunked per-row GEMV (`mrow_arm` declines it).
@@ -129,7 +134,7 @@ pub(in crate::adapter) fn quant_linear(
     let nc_tier = NcTier::with_caps(be_, &route_caps);
     let mrow_tier = mrow_tier_of(nc_tier, graph, m);
     if mrow_route(call, mrow_tier, pool, mmv_memo)? {
-        return Ok(());
+        return Ok(false);
     }
     let gemm_ok = m > 1
         && !moe_verify_keep_float(be_.tuning(), graph, m)
@@ -147,15 +152,17 @@ pub(in crate::adapter) fn quant_linear(
     // on `rows`, so they are a drop-in, just without any weight-reuse-across-rows win).
     // Bit-identical to before when caps are all true.
     // ── 8x8x16 coopmat prefill GEMM tier (Intel Arc/ANV XMX; `caps.f16_coopmat_8x8()` is
-    // true only when the device enumerates the 8x8x16 f16 shape AND `gemm.cm8` is on —
-    // NEVER on RADV, which enumerates 16x16x16 and keeps the full tier below untouched).
-    // Only `native_gemm_warp`'s `_cm8` builds exist at this shape: one fixed
+    // true only when the device enumerates the 8x8x16 f16 shape AND a parameter with `_cm8`
+    // builds is on — NEVER on RADV, which enumerates 16x16x16 and keeps the full tier below
+    // untouched). `cm8_gemm_ok` therefore reads `gemm.cm8` too, the parameter of this tier.
+    // `native_gemm_warp`'s `_cm8` builds are the only quantized GEMMs at this shape: one fixed
     // NARROW_N+BM32 tile (BN=128, BK=64 → n%128, k%64). Anything it can't cover (dtype
     // without a `_cm8` build, non-dividing shape, or coopmat disabled) keeps falling to
     // the nc_mmq/nc_fma tier — the Arc default this knob A/Bs against.
     // Its kernel binds the weight as a descriptor, so a streamed slot (no buffer) never takes it.
     let cm8_ok = cm8_gemm_ok(
         be_.caps(),
+        be_.tuning(),
         &route_caps,
         dt,
         gemm_ok,
@@ -163,7 +170,19 @@ pub(in crate::adapter) fn quant_linear(
         in_f,
         out_f,
     );
+    // The BF16 half of `gemm.float_cm8`: any shape `mrow_route` left, resident or streamed (it
+    // reads by address).
+    let bf16_cm8_ok = float_cm8_ok(
+        be_.caps(),
+        &be_.cfg().kernels.vulkan,
+        be_.tuning(),
+        graph,
+        route_caps.as_ref(),
+        dt,
+        (m, in_f, out_f),
+    );
     let is_gemm = cm8_ok
+        || bf16_cm8_ok
         || (gemm_ok
             && route_caps.is_none()
             && be_.caps().f16_coopmat()
@@ -175,8 +194,8 @@ pub(in crate::adapter) fn quant_linear(
     // init/capabilities.rs) — but HAS packed int8 dot, and prefill GEMMs previously fell all the
     // way to the per-row scalar GEMVs (the field-measured 10-30x prefill gap; decode was already
     // at parity).
-    // This tier remains the Arc DEFAULT; the opt-in `cm8_ok` XMX tier above takes only
-    // the Linears it covers, and only under `gemm.cm8`.
+    // This tier remains the Arc DEFAULT; the opt-in `cm8_ok` and `bf16_cm8_ok` XMX tiers above
+    // take only the Linears they cover, and only under `gemm.cm8` and `gemm.float_cm8`.
     // Three arms (`nc_gemm_choice`), same padded-dst convention as `is_gemm`:
     //  • `NcGemm::KqFma`: the tuning parameter `gemm.kq_fma` (off unless set; see its rule)
     //    and a weight it covers (`kq_fma_covers`, `native_gemm_kq_fma_block`'s formats) → the fp32
@@ -213,7 +232,7 @@ pub(in crate::adapter) fn quant_linear(
         // whose own kernels declined the breaching weight above. A resident tiled GEMM past
         // that band stays loud.
         rec.linear_native_routed_at(dt, w.addr, w_off, xb, y, m, in_f, out_f);
-        return Ok(());
+        return Ok(false);
     }
     if tiled && crate::recorder::bda_weight_breaches(dt, in_f, out_f, vk) {
         return Err(be(format!(
@@ -224,7 +243,7 @@ pub(in crate::adapter) fn quant_linear(
         )));
     }
     if is_gemm {
-        coopmat_gemm(call, cm8_ok, pool, mmv_memo)?;
+        return coopmat_gemm(call, cm8_ok, bf16_cm8_ok, pool, mmv_memo);
     } else if let Some(kind) = nc {
         // Non-coopmat prefill GEMM tier (see the NON-COOPMAT doc above), reading the weight by
         // address.
@@ -237,7 +256,7 @@ pub(in crate::adapter) fn quant_linear(
             "vulkan adapter: no Linear kernel reads a {dt:?} weight"
         )));
     }
-    Ok(())
+    Ok(false)
 }
 
 /// The K-quant GEMVs: `gemv.kq_warp`, on fp32 activations or, with `gemv.kq_warp_act = exp_int8`,
@@ -495,9 +514,52 @@ fn mrow_route(
         return Ok(true);
     }
     // Past the bands, on a shape the tiled tier cannot take: the same int8 kernel and activation
-    // prepass over the rows in chunks (`untiled_int8_chunk`), not the per-row f32 GEMV, so a phase
+    // prepass over all the rows (`untiled_int8_chunk`), not the per-row f32 GEMV, so a phase
     // without a cooperative matrix tier does not mix data types.
     if let Some(chunk) = untiled_int8_chunk(mrow_tier, graph, dt, m, in_f, out_f) {
+        if untiled_int8_two_code(be_.tuning(), dt) {
+            let q8 = alloc_q8_pooled(pool, be_, m, in_f, Q8_TAGS_VERIFY)?;
+            let (qlo, slo) = alloc_q8_lo_pooled(pool, be_, m, in_f, Q8_LO_TAGS_VERIFY)?;
+            let memo = MmvMemo::mmq(
+                *x,
+                m,
+                in_f,
+                "mmvr_lo",
+                q8.qa,
+                q8.dact,
+                q8.sact,
+                Some((qlo, slo)),
+            );
+            let (dact, sact) = (pool[&q8.dact].as_ref(), pool[&q8.sact].as_ref());
+            if !MmvMemo::can_reuse(memo_prev, memo) {
+                rec.quant_q8_lo(
+                    xb,
+                    pool[&q8.qa].as_ref(),
+                    dact,
+                    sact,
+                    pool[&qlo].as_ref(),
+                    pool[&slo].as_ref(),
+                    m,
+                    in_f,
+                );
+            }
+            *mmv_memo = Some(memo);
+            rec.linear_mmv_mrow_row_tiles_at(
+                dt,
+                crate::recorder::RowTileCodes::Two {
+                    qlo: pool[&qlo].as_ref(),
+                },
+                w.addr,
+                w_off,
+                pool[&q8.qa].as_ref(),
+                dact,
+                y,
+                m,
+                in_f,
+                out_f,
+            );
+            return Ok(true);
+        }
         let (q8, _) = quant_q8_pooled(
             rec,
             pool,
@@ -794,10 +856,11 @@ pub(in crate::adapter) fn linear_q8_consumer_for(
         });
     }
     if untiled_int8_chunk(mrow_tier, graph, dt, m, in_f, out_f).is_some() {
+        let lo = untiled_int8_two_code(tuning, dt);
         return Some(Q8Consumer {
             tags: Q8_TAGS_VERIFY,
-            lo_tags: None,
-            memo_tag: "mmvr",
+            lo_tags: lo.then_some(Q8_LO_TAGS_VERIFY),
+            memo_tag: if lo { "mmvr_lo" } else { "mmvr" },
             alloc_rows: m,
         });
     }
@@ -807,8 +870,27 @@ pub(in crate::adapter) fn linear_q8_consumer_for(
         && !moe_verify_keep_float(tuning, graph, m)
         && out_f.is_multiple_of(64)
         && in_f.is_multiple_of(32);
-    let cm8_ok = cm8_gemm_ok(caps, &route_caps, dt, gemm_ok, resident_buf, in_f, out_f);
+    let cm8_ok = cm8_gemm_ok(
+        caps,
+        tuning,
+        &route_caps,
+        dt,
+        gemm_ok,
+        resident_buf,
+        in_f,
+        out_f,
+    );
+    let bf16_cm8_ok = float_cm8_ok(
+        caps,
+        vk,
+        tuning,
+        graph,
+        route_caps.as_ref(),
+        dt,
+        (m, in_f, out_f),
+    );
     let is_gemm = cm8_ok
+        || bf16_cm8_ok
         || (gemm_ok && route_caps.is_none() && caps.f16_coopmat() && native_dense_supported(dt));
     let nc = nc_gemm_choice(nc_tier, graph, dt, gemm_ok, m, in_f, out_f, w_off);
     if (is_gemm || nc.is_some()) && breaches {
@@ -817,7 +899,7 @@ pub(in crate::adapter) fn linear_q8_consumer_for(
 
     // 5. Coopmat tiled GEMM (`coopmat_gemm`).
     if is_gemm {
-        if resident_buf && cm8_ok {
+        if bf16_cm8_ok || (resident_buf && cm8_ok) {
             return None;
         }
         let f8_wide = out_f.is_multiple_of(256) && in_f.is_multiple_of(32);
@@ -891,7 +973,8 @@ pub(in crate::adapter) fn linear_q8_consumer_for(
         let kq_lo = kq
             && crate::kernels::native_gemm_dp4a_kq_lo_spv(dt).is_some()
             && crate::kernels::dp4a_kq_lo_shared_bytes(dt) <= caps.max_shared_memory_bytes as usize;
-        let mmq_lo = crate::kernels::native_gemm_mmq_lo_spv(dt).is_some();
+        let mmq_lo =
+            crate::kernels::native_gemm_mmq_lo_spv(dt, crate::kernels::LoForm::Split).is_some();
         let lo = tuning.gemm_mmq_lo(dt)
             && (kq_lo || mmq_lo || !infr_core::tensor::moe_mmq_needs_sact(dt));
         return Some(Q8Consumer {

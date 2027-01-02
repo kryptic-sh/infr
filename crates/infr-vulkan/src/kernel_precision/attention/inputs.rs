@@ -116,26 +116,36 @@ pub(super) fn ramp_inputs(case: &AttnCase, seed: u64) -> AttnInputs {
     inp
 }
 
-/// The latent attention operands: Q `[rows, nh, nope + rope]` (f32, its rope half zero), the
-/// latent cache `[cap, lora + rope]` in f16, and the f32 absorption and output weights.
+/// The latent attention operands: Q `[rows, nh, nope + rope]` (f32, its rope half zero unless
+/// `freq_factors` is exercised), the latent cache `[cap, lora + rope]` in f16, the f32 absorption
+/// and output weights, and optional `freq_factors` / `key_bias`.
 pub(super) struct MlaInputs {
     pub(super) q: Vec<f32>,
     pub(super) cache: Vec<f32>,
     pub(super) wk: Vec<f32>,
     pub(super) wv: Vec<f32>,
+    pub(super) freq_factors: Option<Vec<f32>>,
+    pub(super) key_bias: Option<Vec<f32>>,
     pub(super) cap: usize,
 }
 
-/// Seeded latent attention operands. The rope half of Q is zero, so the rotation the kernel
-/// applies to it (a transcendental pair, as the elementwise rope's) leaves it zero, and the scores
-/// are the absorbed query's dot with the latent half alone. The weights are scaled so the absorbed
-/// query is about Q's size.
+/// Seeded latent attention operands. When `ff` is false the rope half of Q is zero, so the
+/// rotation leaves it zero and the scores are the absorbed query's dot with the latent half alone;
+/// when `ff` is true `q_pe` is populated and `freq_factors` carries YaRN divisors so the rotation
+/// path runs end to end. When `bias` is true `key_bias` carries finite score biases and `-inf`
+/// masks on a subset of earlier keys. The weights are scaled so the absorbed query is about Q's
+/// size.
 pub(super) fn mla_inputs(case: &AttnCase, seed: u64) -> MlaInputs {
+    let (ff, bias) = match case.kind {
+        Kind::Mla { ff, bias, .. } => (ff, bias),
+        _ => (false, false),
+    };
     let mut rng = Lcg::new(seed ^ (case.rows * 7919 + case.kv) as u64);
     let qd = MLA_NOPE + MLA_ROPE;
     let mut q = vec![0.0f32; case.rows * case.nh * qd];
+    let q_fill = if ff { qd } else { MLA_NOPE };
     for head in q.chunks_mut(qd) {
-        for x in &mut head[..MLA_NOPE] {
+        for x in &mut head[..q_fill] {
             *x = uniform_f16(&mut rng, QK_SPREAD);
         }
     }
@@ -152,11 +162,35 @@ pub(super) fn mla_inputs(case: &AttnCase, seed: u64) -> MlaInputs {
     let wv = (0..case.nh * MLA_LORA * MLA_VHD)
         .map(|_| rng.value(false, 1.0) / (MLA_LORA as f32).sqrt())
         .collect();
+    let freq_factors = ff.then(|| {
+        (0..MLA_ROPE / 2)
+            .map(|p| 1.0 + (p % 8) as f32 * 5.0)
+            .collect()
+    });
+    let key_bias = bias.then(|| {
+        let mut kb = Vec::with_capacity(case.rows * case.kv);
+        for row in 0..case.rows {
+            let own = case.pos() + row;
+            for j in 0..case.kv {
+                let v = uniform(&mut rng, 2.0, Round::None);
+                // Mask a fraction of earlier keys with `-inf` while keeping each row's own key
+                // live, exercising both finite additive bias and `-inf` score masking.
+                kb.push(if (j + row) % 13 == 5 && j < own {
+                    f32::NEG_INFINITY
+                } else {
+                    v
+                });
+            }
+        }
+        kb
+    });
     MlaInputs {
         q,
         cache,
         wk,
         wv,
+        freq_factors,
+        key_bias,
         cap,
     }
 }

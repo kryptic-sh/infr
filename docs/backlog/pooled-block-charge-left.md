@@ -73,8 +73,7 @@ about to commit, before the allocation it admits. Left:
   once more and fails only if it fails again. Anything in the product that reads
   the room right after freeing a large session (a serve that swaps models) sees
   the same lag; not investigated.
-- Not run on Windows, Metal (which has no gpu-allocator) or any driver other
-  than RADV.
+- Not run on Windows or any driver other than RADV. Metal has no such pool.
 
 Known issue:
 [RADV's memory usage figure lags a process's own frees](../known-issues.md#radvs-memory-usage-figure-lags-a-processs-own-frees).

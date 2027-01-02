@@ -1727,6 +1727,24 @@ pub(super) const MMV: &[Entry] = &[
         "native_mmv_mrow_q8_0_m16",
         &["-DFMT_Q8_0", "-DMRV=MMV_MROW_M16_ROWS"],
     ),
+    // Any number of rows in one dispatch: a `Linear` past the bands that no GEMM tile fits
+    // (`Recorder::linear_mmv_mrow_chunked_at`; Qwen3.5's 16-output `ssm_alpha` and `ssm_beta`).
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q8_0_m16_rt",
+        &["-DFMT_Q8_0", "-DMRV=MMV_MROW_M16_ROWS", "-DROW_TILES"],
+    ),
+    // The same on two activation codes, where the phase's GEMMs run on two (`gemm.mmq_lo`).
+    (
+        "native_mmv_mrow",
+        "native_mmv_mrow_q8_0_m16_rt_lo",
+        &[
+            "-DFMT_Q8_0",
+            "-DMRV=MMV_MROW_M16_ROWS",
+            "-DROW_TILES",
+            "-DACT_LO",
+        ],
+    ),
     ("native_mmv_mrow", "native_mmv_mrow_q4_0", &["-DFMT_Q4_0"]),
     (
         "native_mmv_mrow",

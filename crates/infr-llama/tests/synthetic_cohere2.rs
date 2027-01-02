@@ -4,7 +4,7 @@
 //! `cohere2`, `dense_first = true` + RoPE-on-dense-prefix on `cohere2moe`), `logit_scale`
 //! multiplication on output logits, dense leading blocks + routed MoE + `0.5 * (moe + shexp)`
 //! shared-expert averaging, skipped trailing NextN blocks, chunked prefill bit-identity, and
-//! explicit refusals on non-CPU backends.
+//! refusal on expert parallelism.
 //!
 //! ```text
 //! cargo test -p infr-llama --test synthetic_cohere2 --locked
@@ -612,7 +612,7 @@ fn read_oracle_fixture(rel_path: &str) -> (Vec<u32>, Vec<f32>) {
 }
 
 #[test]
-fn synthetic_cohere2_and_cohere2moe_parse_and_refuse_metal_and_ep() {
+fn synthetic_cohere2_and_cohere2moe_parse_and_allow_metal_and_refuse_ep() {
     let c2_tmp = TempGguf::write("cohere2-refuse", &cohere2_model(Cohere2Opts::default()));
     let c2 = load_with_kv(&c2_tmp, ORACLE_KV).expect("cohere2 loads");
     let c = c2.config();
@@ -629,14 +629,17 @@ fn synthetic_cohere2_and_cohere2moe_parse_and_refuse_metal_and_ep() {
             "cohere2 should allow {be}"
         );
     }
-    let ep_err = c2
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse cohere2")
-        .to_string();
-    assert!(
-        ep_err.contains("cohere2") && ep_err.contains("not yet implemented"),
-        "unexpected EP refusal: {ep_err}"
-    );
+    #[cfg(vulkan_backend)]
+    {
+        let ep_err = c2
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse cohere2")
+            .to_string();
+        assert!(
+            ep_err.contains("cohere2") && ep_err.contains("not yet implemented"),
+            "unexpected EP refusal: {ep_err}"
+        );
+    }
 
     let c2m_tmp = TempGguf::write(
         "cohere2moe-refuse",
@@ -660,17 +663,20 @@ fn synthetic_cohere2_and_cohere2moe_parse_and_refuse_metal_and_ep() {
             "cohere2moe should allow {be}"
         );
     }
-    let ep_moe_err = c2m
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse cohere2moe")
-        .to_string();
-    assert!(
-        ep_moe_err.contains("cohere2moe") && ep_moe_err.contains("not yet implemented"),
-        "unexpected EP refusal: {ep_moe_err}"
-    );
+    #[cfg(vulkan_backend)]
+    {
+        let ep_moe_err = c2m
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse cohere2moe")
+            .to_string();
+        assert!(
+            ep_moe_err.contains("cohere2moe") && ep_moe_err.contains("not yet implemented"),
+            "unexpected EP refusal: {ep_moe_err}"
+        );
+    }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_cohere2_and_cohere2moe_vulkan_matches_cpu() {
@@ -808,7 +814,7 @@ fn synthetic_cohere2_and_cohere2moe_vulkan_matches_cpu() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[test]
 fn synthetic_cohere2_metal_matches_cpu() {
     if infr_metal::MetalBackend::new().is_err() {
@@ -1098,7 +1104,7 @@ fn synthetic_cohere2_and_cohere2moe_ablations_move_logits() {
 
 #[test]
 fn synthetic_cohere2_and_cohere2moe_cpu_rows_give_the_same_bits_in_any_chunks() {
-    for (label, mut model) in [
+    for (label, model) in [
         (
             "synthetic cohere2 f32",
             cohere2_model(Cohere2Opts::default()),
@@ -1128,11 +1134,6 @@ fn synthetic_cohere2_and_cohere2moe_cpu_rows_give_the_same_bits_in_any_chunks() 
             }),
         ),
     ] {
-        for (k, v) in &mut model.meta {
-            if k == "tokenizer.ggml.eos_token_id" {
-                *v = Meta::U32(VOCAB as u32);
-            }
-        }
         let tmp = TempGguf::write(label, &model);
         let load = |cfg| {
             infr_llama::SeamModel::load_with(tmp.path(), None, cfg).expect("synthetic model load")

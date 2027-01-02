@@ -471,16 +471,21 @@ fn synthetic_mistral3_refuses_what_it_would_run_differently() {
             without_meta(plain_model(), &key("attention.layer_norm_rms_epsilon")),
             "layer_norm_rms_epsilon missing",
         ),
-        (extra("blk.0.attn_q.scale", vec![1]), "weight scales"),
     ];
     for (i, (model, want)) in cases.into_iter().enumerate() {
         let why = config_err(&format!("m3-refuse-{i}"), &model);
         assert!(why.contains(want), "case {i}: want {want:?} in {why:?}");
     }
-    // What sits next to a refusal loads: a causal file that says so, and a ramp corner of 0.
+    // What sits next to a refusal loads: a causal file that says so, a ramp corner of 0, and
+    // per-tensor `.scale` weights (applied during graph build/load).
     let causal = kv("attention.causal", Meta::Bool(true));
     let zero = yarn(base(), &[("yarn_beta_fast", 0.0), ("yarn_beta_slow", 0.0)]);
-    for (tag, model) in [("m3-causal", causal), ("m3-beta-0", zero)] {
+    let q_scale = extra("blk.0.attn_q.scale", vec![1]);
+    for (tag, model) in [
+        ("m3-causal", causal),
+        ("m3-beta-0", zero),
+        ("m3-q-scale", q_scale),
+    ] {
         let tmp = TempGguf::write(tag, &model);
         let g = infr_gguf::Gguf::open(tmp.path()).expect("open synthetic GGUF");
         infr_llama::Config::from_gguf(&g).expect(tag);

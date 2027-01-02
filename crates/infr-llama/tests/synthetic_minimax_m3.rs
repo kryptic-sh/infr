@@ -57,7 +57,7 @@ const FIXTURES: [&str; 2] = [
 ];
 
 const ORACLE_MAX_ABS: f32 = 1e-4;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const VULKAN_MAX_ABS: f32 = 1e-3;
 // `llama.cpp`'s `minimax-m3.cpp` requires `--flash-attn on` to enable MSA, and `llama-graph.cpp`'s
 // `build_attn` (used for the non-MSA dense layers) casts `F32` K/V to `F16` under Flash Attention
@@ -627,7 +627,7 @@ fn minimax_m3_parses_config() {
     assert!(cfg.can_truncate_to_depth());
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "needs a Vulkan GPU"]
 fn minimax_m3_vulkan_matches_cpu() {

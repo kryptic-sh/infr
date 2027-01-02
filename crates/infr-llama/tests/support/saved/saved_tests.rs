@@ -19,6 +19,7 @@ use infr_llama::tolerance::gate::{
 };
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -185,6 +186,7 @@ fn report() -> PrecisionReport {
         acc: Acc::F32,
         q_scaled: true,
         kv_tile: Some(64),
+        kv_tile_aligned: true,
     };
     let tag = |index, role, prec| DispatchTag {
         phase: Phase::Prefill,
@@ -314,12 +316,16 @@ fn fixed() -> Fixed {
                 combined_gu: true,
                 gated_rmsnorm: true,
                 canvas_in_graph: true,
+                sparse_sc: true,
+                sc_softmax_linear: true,
+                embed_transpose: true,
                 ubatch: Some(32),
             },
         },
         tail: GreedyTail {
             ids: vec![5, 6],
             chained: 1,
+            chain_declined: 6,
             chain_allowed: Some(8),
             submit_cap: 2,
             recordings: 3,
@@ -724,6 +730,37 @@ fn cases_of_one_run_are_saved_and_removed_beside_each_other() {
             result.expect("a saver");
         }
     });
+}
+
+/// A removal race is answered with a "not there" kind on Unix, but Windows says "access denied"
+/// and macOS "invalid argument" from a `mkdir` whose parent is going: each is retried, and
+/// anything else is reported at once.
+#[test]
+fn the_kinds_a_removal_race_answers_with_are_retried() {
+    for (kind, retried) in [
+        (ErrorKind::NotFound, true),
+        (ErrorKind::PermissionDenied, cfg!(windows)),
+        (ErrorKind::InvalidInput, cfg!(target_os = "macos")),
+        (ErrorKind::AlreadyExists, false),
+    ] {
+        assert_eq!(
+            being_removed(&std::io::Error::from(kind)),
+            retried,
+            "{kind:?}"
+        );
+    }
+}
+
+/// Windows answers a removal race with `ERROR_SHARING_VIOLATION` while another process still has
+/// the file or directory open, a raw code that std reports as `Uncategorized`: it is the raw code
+/// that marks the race there, and elsewhere that code is no race at all.
+#[test]
+fn a_raw_sharing_violation_is_a_removal_race_on_windows() {
+    assert_eq!(
+        being_removed(&std::io::Error::from_raw_os_error(32)),
+        cfg!(windows),
+        "raw error 32"
+    );
 }
 
 /// A store whose run or case directory is a link out of it, to a directory that holds a file

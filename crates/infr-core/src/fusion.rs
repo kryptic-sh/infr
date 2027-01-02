@@ -27,6 +27,9 @@
 //! 6. **`MoeSharedExpertAdd → Add(residual)`** ([`FusionCfg::shared_expert_add`]) — fold the
 //!    shared-expert combine's following residual add into its epilogue (`dst = residual +
 //!    combine`), eliding the standalone `Add` (qwen35moe / llama4).
+//! 7. **`Linear(dst) → Softcap(x = dst, dst = dst)`** ([`FusionCfg::softcap`]) — fold an in-place
+//!    final-logit softcap (`cap · tanh(y / cap)`) into the matmul epilogue, eliding the standalone
+//!    `Softcap` (Vulkan's warp-tile epilogue).
 //!
 //! ## Live-range bounding (a correctness fix, applied to ALL backends)
 //!
@@ -54,6 +57,16 @@ pub struct LinearAddCfg<'a> {
     /// epilogue, and any route without one keeps the pair unfused); the Metal backend keeps this
     /// `false` (its fused residual kernels are decode-only); the CPU backend sets it `true`.
     pub allow_prefill: bool,
+}
+
+/// Per-pattern config for [`FusionCfg::softcap`].
+pub struct SoftcapCfg<'a> {
+    /// Fuse only when the `Linear` weight's dtype passes this predicate — the backend's
+    /// fused-softcap epilogue coverage (Vulkan's `native_gemm_warp` n128 A_GLOBAL builds).
+    pub weight_ok: &'a dyn Fn(DType) -> bool,
+    /// `false` disables this pass entirely — the backend's escape hatch (Vulkan
+    /// `kernels.vulkan.fuse_softcap` / `INFR_FUSE_SOFTCAP`).
+    pub enabled: bool,
 }
 
 /// Which KV-write fusion patterns a backend implements.
@@ -147,6 +160,8 @@ pub struct FusionCfg<'a> {
     pub shared_expert_add: bool,
     /// `RmsNorm(dst) → ActQuant(in-place on dst)` fusion.
     pub rmsnorm_act_quant: bool,
+    /// `Linear(dst) → Softcap(in-place on dst)` epilogue fusion.
+    pub softcap: Option<SoftcapCfg<'a>>,
     /// The DeepSeek MLA/indexer folds.
     pub mla_indexer: MlaIndexerFolds,
 }
@@ -236,6 +251,8 @@ pub struct FusionPlan {
     pub shared_expert_add_dst_is_a: HashSet<usize>,
     /// `RmsNorm` op idx → absorbed `ActQuant` op idx. The absorbed `ActQuant` is at `idx + 1`.
     pub rmsnorm_act_quant: HashMap<usize, usize>,
+    /// `Linear` op idx → (softcap dst, cap) of the absorbed in-place `Op::Softcap` at `idx + 1`.
+    pub softcap: HashMap<usize, (TensorId, f32)>,
     /// Op indices the executor elides (absorbed `Add`s, `WriteKv`s, `RmsNorm`s and `ActQuant`s).
     /// `RmsNorm` op idx → fused MLA key-row write (absorbs the preceding `CopyStrided` and the
     /// five following copies/Rope/WriteKv).
@@ -273,6 +290,9 @@ pub fn plan_fusions(graph: &Graph, cfg: &FusionCfg) -> FusionPlan {
     }
     if cfg.rmsnorm_act_quant {
         plan_rmsnorm_act_quant(graph, &mut plan);
+    }
+    if let Some(c) = cfg.softcap.as_ref().filter(|c| c.enabled) {
+        plan_softcap(graph, c, &mut plan);
     }
     if cfg.mla_indexer.mla_kv {
         plan_mla_kv_norm_rope(graph, &liveness, &mut plan);
@@ -565,6 +585,52 @@ fn plan_rmsnorm_act_quant(graph: &Graph, plan: &mut FusionPlan) {
             continue;
         }
         plan.rmsnorm_act_quant.insert(i, i + 1);
+        plan.skip.insert(i + 1);
+    }
+}
+
+/// `Linear(dst) → Softcap(x = dst, dst = dst)`: fold an in-place final-logit softcap
+/// (`y = cap · tanh(y / cap)`) into the matmul epilogue. Only the IMMEDIATELY following softcap
+/// fuses, and it must read and write the Linear's own `dst` (in place): the fused dispatch then
+/// writes the same tensor at the same point of the graph, so no consumer can observe an
+/// un-softcapped value. The Linear's `dst` may be an `Internal` scratch or a graph `Output`.
+fn plan_softcap(graph: &Graph, cfg: &SoftcapCfg, plan: &mut FusionPlan) {
+    for (i, op) in graph.ops.iter().enumerate() {
+        if plan.skip.contains(&i) || plan.skip.contains(&(i + 1)) {
+            continue;
+        }
+        let Op::Linear {
+            dst,
+            weight,
+            m,
+            out_f,
+            ..
+        } = op
+        else {
+            continue;
+        };
+        let Some(Op::Softcap {
+            x,
+            dst: sc_dst,
+            cap,
+            n,
+        }) = graph.ops.get(i + 1)
+        else {
+            continue;
+        };
+        if *x != *dst || *sc_dst != *dst {
+            continue;
+        }
+        if *m == 0 || (*m as usize).checked_mul(*out_f as usize) != Some(*n as usize) {
+            continue;
+        }
+        if graph.desc(*dst).dtype != DType::F32 {
+            continue;
+        }
+        if !(cfg.weight_ok)(graph.desc(*weight).dtype) {
+            continue;
+        }
+        plan.softcap.insert(i, (*sc_dst, *cap));
         plan.skip.insert(i + 1);
     }
 }
@@ -1594,6 +1660,7 @@ mod tests {
                     shared_expert_add: false,
                     rmsnorm_act_quant: false,
                     mla_indexer: MlaIndexerFolds::default(),
+                    softcap: None,
                 },
             )
         };
@@ -1663,6 +1730,7 @@ mod tests {
                 shared_expert_add: false,
                 rmsnorm_act_quant: false,
                 mla_indexer: MlaIndexerFolds::default(),
+                softcap: None,
             },
         );
         assert!(no_prefill.linear_add.is_empty());
@@ -1681,6 +1749,7 @@ mod tests {
                 shared_expert_add: false,
                 rmsnorm_act_quant: false,
                 mla_indexer: MlaIndexerFolds::default(),
+                softcap: None,
             },
         );
         assert_eq!(with_prefill.linear_add.get(&0), Some(&(res, out)));
@@ -1815,6 +1884,7 @@ mod tests {
                 shared_expert_add: false,
                 rmsnorm_act_quant: false,
                 mla_indexer: MlaIndexerFolds::default(),
+                softcap: None,
             },
         )
     }
@@ -1993,6 +2063,7 @@ mod tests {
                 shared_expert_add: false,
                 rmsnorm_act_quant: false,
                 mla_indexer: MlaIndexerFolds::default(),
+                softcap: None,
             },
         );
         assert_eq!(p.linear_add.keys().collect::<Vec<_>>(), [&0]);
@@ -2021,6 +2092,7 @@ mod tests {
                 shared_expert_add: false,
                 rmsnorm_act_quant: true,
                 mla_indexer: MlaIndexerFolds::default(),
+                softcap: None,
             },
         );
         assert_eq!(p.add_rms_norm, HashMap::from([(0, 1)]));
@@ -2066,6 +2138,7 @@ mod tests {
                 shared_expert_add: false,
                 rmsnorm_act_quant: enabled,
                 mla_indexer: MlaIndexerFolds::default(),
+                softcap: None,
             },
         )
     }
@@ -2287,6 +2360,7 @@ mod tests {
                 shared_expert_add: false,
                 rmsnorm_act_quant: false,
                 mla_indexer: MlaIndexerFolds::default(),
+                softcap: None,
             },
         )
     }
@@ -2426,6 +2500,7 @@ mod tests {
             shared_expert_add: false,
             rmsnorm_act_quant: false,
             mla_indexer: MlaIndexerFolds::default(),
+            softcap: None,
         };
         let mut g = Graph::new();
         let x = g.input(TensorDesc::new(vec![4, 8], DType::F32));
@@ -2490,6 +2565,7 @@ mod tests {
             shared_expert_add: false,
             rmsnorm_act_quant: false,
             mla_indexer: MlaIndexerFolds::default(),
+            softcap: None,
         };
         let mut g = Graph::new();
         let x = g.internal(TensorDesc::new(vec![4, 8], DType::F32));
@@ -2515,6 +2591,163 @@ mod tests {
         assert!(plan.skip.is_empty());
     }
 
+    /// A prefill `Linear(m, out_f) → Softcap(x = dst, dst = dst)` pair — the final-logit softcap
+    /// shape — with `dst` an `Output` tensor as the LM head writes it.
+    fn softcap_graph(in_f: u32, out_f: u32, m: u32, dst_dtype: DType) -> Graph {
+        let mut g = Graph::new();
+        let x = g.input(TensorDesc::new(vec![m as usize, in_f as usize], DType::F32));
+        let w = g.weight(TensorDesc::new(
+            vec![out_f as usize, in_f as usize],
+            DType::F16,
+        ));
+        let dst = g.output(TensorDesc::new(
+            vec![m as usize * out_f as usize],
+            dst_dtype,
+        ));
+        g.push(Op::Linear {
+            x,
+            weight: w,
+            dst,
+            m,
+            in_f,
+            out_f,
+            w_off: 0,
+        });
+        g.push(Op::Softcap {
+            x: dst,
+            dst,
+            cap: 30.0,
+            n: m * out_f,
+        });
+        g
+    }
+
+    /// `Linear(dst) → Softcap(x = dst, dst = dst)` folds into the matmul epilogue: the plan records
+    /// the softcap's cap under the Linear and elides the softcap, and a softcap that does not
+    /// immediately follow the Linear, is not in place on the Linear's dst, writes a non-f32 dst, or
+    /// covers another element count stays split.
+    #[test]
+    fn softcap_folds_an_in_place_pair_and_rejects_unsafe_shapes() {
+        let all: &dyn Fn(DType) -> bool = &|_| true;
+        let cfg = |weight_ok: &'static dyn Fn(DType) -> bool, enabled: bool| FusionCfg {
+            linear_add: None,
+            kv_write: None,
+            add_rms_norm: false,
+            moe_add: false,
+            shared_expert_add: false,
+            rmsnorm_act_quant: false,
+            softcap: Some(SoftcapCfg { weight_ok, enabled }),
+            mla_indexer: MlaIndexerFolds::default(),
+        };
+        let g = softcap_graph(8, 8, 2, DType::F32);
+        let dst = g.ops[0].io().1[0];
+        let on = plan_fusions(&g, &cfg(all, true));
+        assert_eq!(on.softcap.get(&0), Some(&(dst, 30.0)));
+        assert!(on.skip.contains(&1));
+
+        // Disabled, nothing is planned and both ops dispatch.
+        let off = plan_fusions(&g, &cfg(all, false));
+        assert!(off.softcap.is_empty());
+        assert!(off.skip.is_empty());
+
+        // A weight dtype without the backend's epilogue build stays split.
+        let no_dtype: &'static dyn Fn(DType) -> bool = &|_| false;
+        let none = plan_fusions(&g, &cfg(no_dtype, true));
+        assert!(none.softcap.is_empty());
+        assert!(none.skip.is_empty());
+
+        // The softcap covering another element count than the Linear writes is not the pair.
+        let mut bad_n = g.clone();
+        if let Op::Softcap { n, .. } = &mut bad_n.ops[1] {
+            *n -= 1;
+        }
+        assert!(plan_fusions(&bad_n, &cfg(all, true)).softcap.is_empty());
+
+        // A softcap writing to another tensor than it reads is not in place on the Linear's dst.
+        let mut out_of_place = g.clone();
+        let other = out_of_place.output(TensorDesc::new(vec![16], DType::F32));
+        if let Op::Softcap { dst, .. } = &mut out_of_place.ops[1] {
+            *dst = other;
+        }
+        assert!(
+            plan_fusions(&out_of_place, &cfg(all, true))
+                .softcap
+                .is_empty()
+        );
+
+        // A softcap reading a tensor other than the Linear's dst does not consume its output.
+        let mut other_x = g.clone();
+        let inp = other_x.input(TensorDesc::new(vec![16], DType::F32));
+        if let Op::Softcap { x, dst, .. } = &mut other_x.ops[1] {
+            *x = inp;
+            *dst = inp;
+        }
+        assert!(plan_fusions(&other_x, &cfg(all, true)).softcap.is_empty());
+
+        // A softcap not immediately following its Linear (another op between them) is not the pair.
+        let mut non_adjacent = g.clone();
+        let between = non_adjacent.output(TensorDesc::new(vec![16], DType::F32));
+        let sc = non_adjacent.ops.remove(1);
+        non_adjacent.push(Op::Add {
+            a: dst,
+            b: dst,
+            dst: between,
+            n: 16,
+        });
+        non_adjacent.push(sc);
+        let split = plan_fusions(&non_adjacent, &cfg(all, true));
+        assert!(split.softcap.is_empty());
+        assert!(split.skip.is_empty());
+
+        // A non-f32 dst (the epilogue writes f32 logits) stays split.
+        let f16_dst = softcap_graph(8, 8, 2, DType::F16);
+        let split = plan_fusions(&f16_dst, &cfg(all, true));
+        assert!(split.softcap.is_empty());
+        assert!(split.skip.is_empty());
+    }
+
+    /// The `softcap` hatch comes from the backend config (`INFR_FUSE_SOFTCAP`): the shipped
+    /// default plans the fold, and `0` (or an empty value) clears the field so both ops dispatch.
+    #[test]
+    fn softcap_hatch_comes_from_the_config() {
+        let all: &dyn Fn(DType) -> bool = &|_| true;
+        let plan = |enabled: bool| {
+            let g = softcap_graph(8, 8, 2, DType::F32);
+            plan_fusions(
+                &g,
+                &FusionCfg {
+                    linear_add: None,
+                    kv_write: None,
+                    add_rms_norm: false,
+                    moe_add: false,
+                    shared_expert_add: false,
+                    rmsnorm_act_quant: false,
+                    softcap: Some(SoftcapCfg {
+                        weight_ok: all,
+                        enabled,
+                    }),
+                    mla_indexer: MlaIndexerFolds::default(),
+                },
+            )
+        };
+        let d = Config::default();
+        assert!(d.kernels.vulkan.fuse_softcap);
+        assert_eq!(plan(d.kernels.vulkan.fuse_softcap).softcap.len(), 1);
+        for raw in ["", "0"] {
+            let layer =
+                crate::config::env::parse(&|k| (k == "INFR_FUSE_SOFTCAP").then(|| raw.to_string()))
+                    .expect("INFR_FUSE_SOFTCAP");
+            let cfg = Config::load_from_layers(&[layer]);
+            assert!(
+                !cfg.kernels.vulkan.fuse_softcap,
+                "INFR_FUSE_SOFTCAP={raw:?} must clear its fusion field"
+            );
+            let off = plan(cfg.kernels.vulkan.fuse_softcap);
+            assert!(off.softcap.is_empty());
+            assert!(off.skip.is_empty());
+        }
+    }
+
     fn plan_kv(g: &Graph) -> FusionPlan {
         plan_fusions(
             g,
@@ -2526,6 +2759,7 @@ mod tests {
                 shared_expert_add: false,
                 rmsnorm_act_quant: false,
                 mla_indexer: MlaIndexerFolds::default(),
+                softcap: None,
             },
         )
     }
@@ -3153,6 +3387,7 @@ mod tests {
             shared_expert_add: false,
             rmsnorm_act_quant: false,
             mla_indexer: MlaIndexerFolds::default(),
+            softcap: None,
         };
         let plan = |g: &Graph, mode| crate::fusion::plan_fusions(g, &cfg(mode));
         let rope_graph = |x_stride: u32,
@@ -3442,6 +3677,7 @@ mod tests {
                 shared_expert_add: enabled,
                 rmsnorm_act_quant: false,
                 mla_indexer: MlaIndexerFolds::default(),
+                softcap: None,
             },
         )
     }
@@ -3457,6 +3693,7 @@ mod tests {
                 shared_expert_add: false,
                 rmsnorm_act_quant: false,
                 mla_indexer,
+                softcap: None,
             },
         )
     }
@@ -4157,6 +4394,7 @@ mod tests {
                     rope_gain: true,
                     ..Default::default()
                 },
+                softcap: None,
             },
         );
         assert!(plan.rope_gain.is_empty());
@@ -4271,6 +4509,7 @@ mod tests {
                     mla_kv: true,
                     ..Default::default()
                 },
+                softcap: None,
             },
         );
         assert!(plan.mla_kv.is_empty());
@@ -4331,6 +4570,7 @@ mod tests {
                         indexer_mask: true,
                         ..Default::default()
                     },
+                    softcap: None,
                 },
             );
             assert!(

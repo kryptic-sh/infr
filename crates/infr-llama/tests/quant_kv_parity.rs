@@ -35,26 +35,26 @@
 //!
 //! Run: `INFR_DEV=Vulkan0 cargo test -p infr-llama --test quant_kv_parity -- --ignored`
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use half::f16;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use infr_core::DType;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use infr_core::backend::{Backend, Buffer, BufferUsage};
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use infr_cpu::kvquant;
 use infr_testkit::NearTie;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use infr_vulkan::VulkanBackend;
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const BLOCK: usize = 32;
 
 /// A seeded generator of values spread over several orders of magnitude.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 struct Lcg(rngr::Lcg64);
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 impl Lcg {
     fn next(&mut self) -> f32 {
         let bits = self.0.next_u64();
@@ -78,7 +78,7 @@ const NEAR_TIE_BLOCKS: [(&str, NearTie, u32, usize); 6] = [
     ("iq4_nl", NearTie::Iq4Nl, 24, 400),
 ];
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn source() -> Vec<f32> {
     let block = |head: &[f32]| {
         let mut b = head.to_vec();
@@ -129,14 +129,14 @@ fn source() -> Vec<f32> {
     x
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn upload(be: &VulkanBackend, bytes: &[u8], usage: BufferUsage) -> Box<dyn Buffer> {
     let b = be.alloc(bytes.len(), usage).unwrap();
     be.upload(b.as_ref(), bytes).unwrap();
     b
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn download(be: &VulkanBackend, b: &dyn Buffer, len: usize) -> Vec<u8> {
     let mut v = vec![0u8; len];
     be.download(b, &mut v).unwrap();
@@ -144,7 +144,7 @@ fn download(be: &VulkanBackend, b: &dyn Buffer, len: usize) -> Vec<u8> {
 }
 
 /// The source as the store reads it: `(bytes, the f32 values the host quantizes)`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn as_read(x: &[f32], f16_src: bool) -> (Vec<u8>, Vec<f32>) {
     if f16_src {
         let h: Vec<f16> = x.iter().map(|&v| f16::from_f32(v)).collect();
@@ -159,13 +159,13 @@ fn as_read(x: &[f32], f16_src: bool) -> (Vec<u8>, Vec<f32>) {
 
 /// The fixture must hold at least this many `q8_0` rounding ties of each kind (the even code
 /// toward zero, or away from it).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const MIN_TIES_PER_KIND: usize = 20;
 
 /// The `q8_0` rounding ties in `read`, by kind: `[even code toward zero, even code away from
 /// zero]`. A tie is a block product `v * (1 / (amax / 127))`, in f32 as the host computes it, that
 /// is exactly half way between two integers.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn q8_ties(read: &[f32]) -> [usize; 2] {
     let mut ties = [0usize; 2];
     for blk in read.chunks(BLOCK) {
@@ -184,7 +184,7 @@ fn q8_ties(read: &[f32]) -> [usize; 2] {
 
 /// `got` equal to `want`, block by block (`bb` bytes each); the first block that differs is
 /// printed with both of its byte strings and the source block.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn assert_blocks_equal(got: &[u8], want: &[u8], read: &[f32], bb: usize, what: &str) {
     assert_eq!(got.len(), want.len(), "{what}: lengths");
     for (b, (g, w)) in got.chunks(bb).zip(want.chunks(bb)).enumerate() {
@@ -196,7 +196,7 @@ fn assert_blocks_equal(got: &[u8], want: &[u8], read: &[f32], bb: usize, what: &
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn the_gpu_kv_stores_match_the_host_quantizers() {

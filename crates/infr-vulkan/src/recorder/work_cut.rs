@@ -11,7 +11,7 @@ use super::*;
 /// creates nothing.
 #[derive(Default)]
 pub struct WatchStamps {
-    pool: vk::QueryPool,
+    pool: crate::shared::StampQueryPool,
     covered: Vec<Watched>,
 }
 
@@ -22,14 +22,21 @@ impl WatchStamps {
     /// Timed dispatches one recorder can hold; past it a dispatch is simply not timed.
     const PAIRS: u32 = 64;
 
-    pub(super) fn destroy(&mut self, device: &ash::Device) {
-        if self.pool != vk::QueryPool::null() {
-            // SAFETY: the pool was created by `watch_stamp` on this device, and no submitted work
-            // still writes it: every caller has waited for the buffers that did, or never submitted
-            // them.
-            unsafe { device.destroy_query_pool(self.pool, None) };
-            self.pool = vk::QueryPool::null();
-        }
+    pub(super) fn take_pool(&mut self) -> Option<vk::QueryPool> {
+        let pool = std::mem::replace(&mut self.pool, crate::shared::StampQueryPool::NULL).pool;
+        self.covered.clear();
+        (pool != vk::QueryPool::null()).then_some(pool)
+    }
+
+    /// Return the watch pool to `shared`'s reusable stamp pool.
+    ///
+    /// # Safety
+    ///
+    /// No pending GPU submission references `self.pool`.
+    pub(super) unsafe fn release(&mut self, shared: &crate::VulkanShared) {
+        let pool = std::mem::replace(&mut self.pool, crate::shared::StampQueryPool::NULL);
+        // SAFETY: caller guarantees no pending GPU submission references `pool`.
+        unsafe { shared.release_stamp_query_pool(pool) };
         self.covered.clear();
     }
 }
@@ -54,16 +61,16 @@ pub(super) fn account_work(
 /// Read without waiting: the fence has signalled, and a pair the GPU never wrote (dropped work,
 /// which `account_segment` reports first) is simply not used.
 fn account_watched(shared: &crate::VulkanShared, w: &mut WatchStamps) {
-    if w.pool == vk::QueryPool::null() {
+    if w.pool.is_null() {
         return;
     }
     if let Some(period) = shared.segment_ts_period {
         let mut ticks = vec![[0u64; 2]; 2 * w.covered.len()];
-        // SAFETY: `w.pool` is live until `destroy` below; `ticks` asks for two queries per entry of
-        // `covered`, which `watch_stamp` holds to `PAIRS`.
+        // SAFETY: `w.pool` is live until `release` below; `ticks` asks for two queries per entry
+        // of `covered`, which `watch_stamp` holds to `PAIRS`.
         let read = unsafe {
             shared.device.get_query_pool_results(
-                w.pool,
+                w.pool.pool,
                 0,
                 &mut ticks,
                 vk::QueryResultFlags::TYPE_64 | vk::QueryResultFlags::WITH_AVAILABILITY,
@@ -81,7 +88,8 @@ fn account_watched(shared: &crate::VulkanShared, w: &mut WatchStamps) {
             }
         }
     }
-    w.destroy(&shared.device);
+    // SAFETY: `account_watched` is called only after the segment's fence has signalled.
+    unsafe { w.release(shared) };
 }
 
 impl<'a> Recorder<'a> {
@@ -217,6 +225,12 @@ impl<'a> Recorder<'a> {
                 return;
             }
         };
+        if self.failed.borrow().is_some() {
+            // A failed recording is never submitted: skip recording into the doomed command buffer
+            // so validation does not flag unbarriered cut ranges that skip rollover.
+            self.be.note_work_split(pieces);
+            return;
+        }
         // Same layout as `k.pipeline`: the descriptors and push constants bound for it stay bound.
         // SAFETY: `self.cmd` is this recorder's open command buffer on `device`, and `twin` was
         // built on `device` and stays cached in `self.be.shared.base_pipelines` until teardown.
@@ -327,11 +341,13 @@ impl<'a> Recorder<'a> {
             // Never submitted, so nothing is using its stamps; a lost device poisoned the
             // backend, which then frees nothing (see `gpu_wait`).
             if !shared.poisoned() {
-                if old_stamps != vk::QueryPool::null() {
-                    // SAFETY: no submitted command buffer writes into the pool.
-                    unsafe { device.destroy_query_pool(old_stamps, None) };
+                // SAFETY: `old` failed to submit (and `!shared.poisoned()` rules out
+                // `ERROR_DEVICE_LOST`), so no submitted command buffer writes into `old_stamps` or
+                // `old_watch`.
+                unsafe {
+                    shared.release_stamp_query_pool(old_stamps);
+                    old_watch.release(shared);
                 }
-                old_watch.destroy(device);
             }
             return Err(e);
         }
@@ -439,34 +455,33 @@ impl<'a> Recorder<'a> {
             if w.covered.len() as u32 >= WatchStamps::PAIRS {
                 return false;
             }
-            if w.pool == vk::QueryPool::null() {
-                // SAFETY: the device is the backend's, alive while `self.be` is borrowed; the
-                // create info is a temporary.
-                let created = unsafe {
-                    device.create_query_pool(
-                        &vk::QueryPoolCreateInfo::default()
-                            .query_type(vk::QueryType::TIMESTAMP)
-                            .query_count(2 * WatchStamps::PAIRS),
-                        None,
-                    )
-                };
+            if w.pool.is_null() {
                 // Untimed is a supported state: the estimate keeps its prior.
-                let Ok(qp) = created else { return false };
+                let Some(qp) = self
+                    .be
+                    .shared
+                    .acquire_stamp_query_pool(2 * WatchStamps::PAIRS)
+                else {
+                    return false;
+                };
                 // SAFETY: the recorder's open command buffer (a recorder is one thread's); the
-                // pool is new, of this many queries.
-                unsafe { Self::reset_queries(self.be, self.cmd.get(), qp, 2 * WatchStamps::PAIRS) };
+                // pool has at least `2 * WatchStamps::PAIRS` queries and no pending submission
+                // names it.
+                unsafe {
+                    Self::reset_queries(self.be, self.cmd.get(), qp.pool, 2 * WatchStamps::PAIRS)
+                };
                 w.pool = qp;
             }
         }
         let slot = 2 * w.covered.len() as u32 + u32::from(closing.is_some());
         // SAFETY: `self.cmd` is this recorder's open command buffer on `device`; `w.pool` was
-        // created above (or on the opening call) with `2 * WatchStamps::PAIRS` reset queries, and
-        // `w.covered.len() < WatchStamps::PAIRS` so `slot` is in bounds.
+        // acquired above (or on the opening call) with at least `2 * WatchStamps::PAIRS` reset
+        // queries, and `w.covered.len() < WatchStamps::PAIRS` so `slot` is in bounds.
         unsafe {
             device.cmd_write_timestamp(
                 self.cmd.get(),
                 vk::PipelineStageFlags::BOTTOM_OF_PIPE,
-                w.pool,
+                w.pool.pool,
                 slot,
             );
         }

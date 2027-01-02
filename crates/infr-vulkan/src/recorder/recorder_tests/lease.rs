@@ -31,6 +31,7 @@ fn run_every_path(be: &VulkanBackend, buf: &dyn infr_core::backend::Buffer) {
     record().discard().expect("discard");
     drop(record());
     let replay = be.recorder_persistent().expect("recorder");
+    replay.seed_barrier();
     replay.zero(buf, BYTES / 4);
     let replay = replay.finish_record().expect("record");
     replay.replay().expect("replay");
@@ -55,13 +56,13 @@ fn every_way_a_recording_ends_gives_its_buffer_back() {
 #[ignore = "requires a Vulkan-capable GPU"]
 fn several_segments_in_flight_have_buffers_of_their_own() {
     let be = backend();
-    let buf = buffer(&be);
-    let submit = || {
+    let (first_buf, second_buf) = (buffer(&be), buffer(&be));
+    let submit = |buf: &dyn infr_core::backend::Buffer| {
         let rec = be.recorder().expect("recorder");
-        rec.zero(buf.as_ref(), BYTES / 4);
+        rec.zero(buf, BYTES / 4);
         rec.finish_nowait().expect("submit")
     };
-    let (first, second) = (submit(), submit());
+    let (first, second) = (submit(first_buf.as_ref()), submit(second_buf.as_ref()));
     assert_eq!(be.shared.cmd_pools.idle() + 2, be.shared.cmd_pools.live());
     second.wait().expect("the second");
     first.wait().expect("the first");
@@ -217,6 +218,19 @@ fn a_recording_after_warm_up_creates_no_command_pool() {
         run_every_path(&be, buf.as_ref());
     }
     assert_eq!(be.shared.cmd_pools.created(), made);
+}
+
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_recording_after_warm_up_creates_no_stamp_query_pool() {
+    let be = backend();
+    let buf = buffer(&be);
+    run_every_path(&be, buf.as_ref());
+    let made = be.shared.stamp_query_pools.created();
+    for _ in 0..50 {
+        run_every_path(&be, buf.as_ref());
+    }
+    assert_eq!(be.shared.stamp_query_pools.created(), made);
 }
 
 #[test]

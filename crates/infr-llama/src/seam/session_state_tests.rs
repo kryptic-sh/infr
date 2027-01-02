@@ -219,7 +219,7 @@ fn seeded_kv_prefix_decodes_like_its_source_cpu() {
     );
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn seeded_kv_prefix_decodes_like_its_source_vulkan() {
@@ -260,6 +260,9 @@ impl FailingKvCopyBackend {
 impl Backend for FailingKvCopyBackend {
     fn name(&self) -> &str {
         self.inner.name()
+    }
+    fn eb_sample_stats(&self) -> bool {
+        self.inner.eb_sample_stats()
     }
     fn capabilities(&self) -> infr_core::backend::Capabilities {
         self.inner.capabilities()

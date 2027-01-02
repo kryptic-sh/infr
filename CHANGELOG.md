@@ -8,6 +8,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Breaking
 
+- **`infr_llama::grammar::ToolConstrainer::constraint` and
+  `OaiRenderer::tool_constraint` gained `single_tool_call: bool`** — the
+  Cohere2MoE forced-call grammar honours `parallel_tool_calls` through it
+  (#239).
+- **`infr bench` runs and prints the MTP arm only with `--mtp`** — plain
+  `infr bench` matches `llama-bench` (which has no MTP option) and loads no MTP
+  head, so a head-bearing model's default output no longer prints the `mtp<n>`
+  segment or the `mtp_ts`/`mtp_ratio`/`alpha`/`draft_pct`/`verify_pct`/
+  `catchup_pct`/`mtp_workload` JSON fields; `--mtp` restores them and is refused
+  by name for `-n 0`, `--pg`, `[multi]`, the CPU backend, diffusion-gemma, or a
+  GGUF without a loadable MTP head. A plain bench no longer fails on a model
+  whose MTP head infr refuses to load (#230).
+- **`infr_core::precision::Precision::Attention` and
+  `infr_cpu::emulation::AttnEmu` gained `kv_tile_aligned: bool`**, and
+  **`infr_core::precision::Round` gained `F16Exp15`** (a value scaled by 2^15,
+  rounded to f16 and scaled back) (#227).
+- **`infr_llama::seam::GreedyTail` gained `pub chain_declined: u64`** — the
+  steps a generation ran alone because no chain fitted yet (#225).
+- **`infr_vulkan::RecordedCmd::replay` and `replay_n` return the replay's host
+  time** (`Result<Duration>`) instead of `Result<()>` (#225).
 - **Removed `kernels.vulkan.gemm_warp` (`INFR_GEMM_WARP`),
   `kernels.vulkan.mmq_fallback` (`INFR_MMQ_FALLBACK`), `kernels.vulkan.f32_mrow`
   (`INFR_F32_MROW`), and `kernels.vulkan.f32_v4` (`INFR_F32_V4`)** — replaced by
@@ -113,6 +133,281 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`attn_decode.g4_rowsplit` Vulkan tuning parameter** (default `false`;
+  enabled on discrete Intel Arc Xe1 (DG2) under Mesa ANV via
+  `intel-xe1-discrete-decode-g4-rowsplit`) selecting two-phase row-split 4-head
+  decode attention (`attn_decode_g4_rowsplit{,_dynac}`, 4×SIMD32, 1 head per
+  subgroup) at head dim 128 without SWA. Resolves `false` without pinned SIMD32
+  or on wave64. Arc A750 `tg64` is 1.013×–1.320× as fast on Qwen3-8B,
+  ERNIE-4.5-0.3B-PT (to 32k), and Ternary-Bonsai-8B (to 32k) (#213).
+- **Opt-in F16/BF16 matrix prefill GEMMs for Intel Arc Alchemist**
+  (`gemm.float_cm8`, default `false`): `native_gemm_warp_f16_cm8_sg8` and
+  `native_gemm_warp_bf16_cm8_sg8` run float-weight prefill on the 8x8x16
+  cooperative-matrix tile at a subgroup of 8, for any shape the multi-row GEMV
+  band does not take, on grids of at least `gemm.float_cm8_min_grid` tiles
+  (default `64`). Quantized weights never follow it. Added
+  `infr_core::Capabilities::bf16_coopmat_8x8()` (#229).
+- **Metal GQA-packed split-KV cooperative flash attention**
+  (`attnflash2_gqa_f16kv_hd{64,128,256}` and `attnflash2_gqa_reduce_f32`) for
+  small-batch causal `f16` attention (`rows in 2..=16`, `pos + rows >= 4096`, or
+  `>= 8192` for `9..=16`-row `hd <= 128` launches with `rows * n_head >= 128`
+  and `2..=3`-row `hd == 256` launches, unwrapped cache, `window == 0`) (#226).
+- **Constrained decoding for the Cohere2MoE dialect**: a forced `tool_choice`
+  (`"required"` or a named function) and `response_format` are now lark grammars
+  over the format's markers instead of a `400` — the calls array between
+  `<|START_ACTION|>`/`<|END_ACTION|>` (one call, or several as
+  `parallel_tool_calls` allows) and a `response_format` answer as JSON between
+  `<|START_TEXT|>`/`<|END_TEXT|>` or as the calls block; the forced path emits
+  every call of its block (#239).
+- **Cohere2MoE (North Mini Code) tool-call dialect** in chat serving:
+  `OutputFormat::Cohere2Moe` detects a template writing `<|START_TEXT|>` and
+  `<|START_ACTION|>` with those control tokens in its vocabulary; the decoder
+  keeps `<|START_THINKING|>`/`<|END_THINKING|>`, `<|START_TEXT|>`/`<|END_TEXT|>`
+  and `<|START_ACTION|>`/`<|END_ACTION|>` as noncharacters (U+FDDC–U+FDE1), and
+  the reader turns
+  `<|START_ACTION|>[{"tool_call_id", "tool_name", "parameters"}]<|END_ACTION|>`
+  into tool calls, a text block into content and the thinking block into
+  reasoning. The tool-call grammar for a forced `tool_choice` or
+  `response_format` is not built yet and is refused by name (#239).
+- **MTP**: `qwen35moe` MTP head support — a `qwen35moe` file with
+  `nextn_predict_layers = 1` (e.g. `ornith-ai/Ornith-1.5-35B-A3B-GGUF`) now
+  loads its head and self-speculates under `INFR_MTP=1`: the head's FFN is the
+  routed-expert bank (`ffn_gate_inp`, `ffn_gate_exps`, `ffn_up_exps`,
+  `ffn_down_exps`) plus the sigmoid-gated shared expert (`ffn_gate_inp_shexp`,
+  `ffn_gate_shexp`, `ffn_up_shexp`, `ffn_down_shexp`). Checked on a synthetic
+  qwen35moe fixture on CPU and Vulkan; untested on Metal, and the real
+  Ornith-1.5-35B file is still to be run (#230).
+- **Matrix-unit prefill attention for Intel Arc Alchemist (`attn_flash.cm8`)** —
+  prompt attention on the card's XMX units for 128- and 256-wide heads, off by
+  default except on discrete Intel Xe1 (below) (#227).
+- **Experimental sparse self-conditioning for DiffusionGemma (`exp_sparse_sc`,
+  off by default)** — `Op::ExpSparseSoft` and `exp_sparse_sc.comp` keep each
+  row's top-K self-conditioning probabilities (`EXP_SPARSE_SC_K`) and gather
+  those K embedding rows instead of the `[256, 262144]` GEMM, behind
+  `kernels.exp_sparse_sc` (`INFR_EXP_SPARSE_SC`); the dropped mass and its bound
+  are logged per step. On the RX 7900 XTX, knob-on ran 4.54 to 3.53 s device
+  time and gen128 28.6 to 36.6 t/s with identical text at temperature 0. Metal
+  runs a host fallback until its kernel is ported; the accuracy decision is open
+  in the backlog (#224).
+- **DiffusionGemma bench excludes one-time session setup** —
+  `DiffusionGemmaSession::prepare` builds the per-session state (host
+  `token_embd` table, `sc_embT` or host self-cond weights, denoise plans,
+  `sc_ping`, entropy-bound reducer plan) ahead of the first timed step;
+  `infr bench` calls it before the clock, prints `| setup X.XXs`, and
+  `DgBenchResult`, `--json` and `infr compare`'s `dg-e2e` output carry
+  `setup_secs`. `DenoiseCache` now keeps one plan per self-conditioning state so
+  plans are not rebuilt when SC toggles; generated output is unchanged (#224).
+- **Metal pooled intermediate buffers and direct-bound F32 outputs
+  (DiffusionGemma S4c)** — F32 graph outputs that do not alias an input are now
+  written straight into the caller's buffer (no 134 MiB destination allocation
+  or copy-back for DiffusionGemma's `[128, 262144]` logits), and internal device
+  destinations are reused across forwards from a pool that drops buffers idle
+  for more than `POOL_IDLE_FORWARDS_MAX` forwards, skipping the per-forward CPU
+  zero-fill. `attention_canvas_hd512_q4_f16kv` now runs only at `kv_len >= 512`;
+  shorter contexts, whose K/V already fits in cache, stay on
+  `attention_canvas_hd512_f16kv`, which was faster there (#224).
+- **Metal split-K F16 linear for deep-K shapes (DiffusionGemma S4d)** — added
+  float-staged `linear_f16_cmm_ks` + `cmm_ks_reduce_unscaled`, which split the K
+  dimension of DiffusionGemma's `sc_embT` projection
+  (`[128, 262144] × [262144, 2816]`) across 8 partial planes so the GPU fills
+  instead of running a few long threadgroups; activations stay exact `float` (no
+  half rounding of softmax probabilities). `DEC16_F16` now decodes with `half4`
+  loads. The LM head and other shallow-K linears keep `linear_f16_cmm` (#224).
+- **Metal bidirectional cooperative flash attention for `head_dim = 256` canvas
+  layers (DiffusionGemma S4e)** — added `attnflash2_canvas_f16kv_hd256` (the
+  shared `attnflash2_body` with bidirectional kv ranges for all 4 mask types,
+  ALiBi bias, and optional per-head `sinks`), so the 25 sliding-window canvas
+  layers run one cooperative flash kernel instead of the 8-way split
+  `attention_canvas_f16kv` when `rows * n_head >= 128` and `kv_len >= 64`; also
+  hoisted each lane's `q` slice into registers in `ATTNSPLIT_CANVAS_KERNEL`
+  (#224).
+- **Metal zero-copy F32 graph-input binding and 4-row tiled `head_dim = 512`
+  canvas attention (DiffusionGemma S4b)** — direct-bound `DType::F32`
+  `TensorKind::Input` `MTLBuffer`s in `MetalBackend::execute` (eliminating the
+  41 ms/step host copy in `Softmax` + `EbSample` on `[128, 262144]` `sc_ping`
+  while preserving `ensure_host` / `write_back` safety), and added
+  `attention_canvas_hd512_q4_f16kv` (4 query rows per threadgroup, 2 KV splits
+  per row, 16 KiB `half` K/V + merge staging) cutting bidirectional `hd = 512`
+  K/V DRAM bandwidth by 4× (#224).
+- **Metal grouped `cmm_id` MoE for `fused_gate_up`, `down_scale`, and 6 quant
+  formats (DiffusionGemma S4a)** — lifted the `!fused_gate_up` and
+  `down_scale.is_none()` exclusions from Metal's expert-grouped cooperative GEMM
+  path (`crates/infr-metal/src/exec/moe.rs`), added single-dispatch
+  `out_f = 2 * nffx` fused gate+up grouped execution and epilogue-folded
+  `down_scale[e]`, and instantiated `*_cmm_id` / `*_cmm_id_w` for `Q4_K`,
+  `Q6_K`, `Q8_0`, `Q5_0`, `Q5_K`, and `Q4_0` with `ulong` per-expert byte
+  offsets (targeting 68.2% of M3 Max DiffusionGemma GPU time; also accelerates
+  Gemma 4 26B-A4B on Metal, #224).
+- **Persistent `DiffusionGemmaSession` reuse in `infr bench` and Metal F16
+  `sc_embT` verification (DiffusionGemma S3)** — exposed
+  `DiffusionGemmaSession::reset()` (clearing KV and ping validity while
+  preserving `sc_embt`, `denoise_cache`, `sc_ping`, and `eb_plan`) and updated
+  `infr bench` to reuse one session across repetitions on CPU, Vulkan, and Metal
+  (avoiding rebuilding the 1.48 GB soft-embedding weight per rep), plus
+  extracted `select_float_linear` and added cross-platform/Metal tests
+  confirming `sc_embT` hits native F16 kernels (#224).
+- **Metal GPU `dg_eb_sample` kernel and `ScMode::Ping` self-conditioning
+  (DiffusionGemma S1–S2)** — added a 256-thread-per-row `dg_eb_sample` MSL
+  compute kernel in `infr-metal` (mirroring Vulkan's 3-pass argmax / entropy /
+  forward-CDF reduction), switched Metal DiffusionGemma sessions from
+  `ScMode::Uploaded` to GPU-resident `ScMode::Ping`, and enabled GPU `EbPlan`
+  reduction on Metal, eliminating per-step `[canvas, vocab]` host download, CPU
+  `temp_inv` premultiply, and re-upload (#224).
+- **Per-device residency ledger, shares, placement verification, and failure
+  paths (Model Manager Slice M3)** — added per-device residency tracking
+  (`crates/infr-server/src/manager/ledger.rs`) with `share_bytes` co-residency
+  vs. whole-device exclusive LRU eviction (awaiting in-flight sibling teardown
+  via `wait_while_parking`), recorded `PlacementFingerprint` reload verification
+  refusing drifted reloads, poisoned/park-timeout `suspect` device isolation
+  with permanent `leaked_bytes` accounting, and per-device `devices` reporting
+  on `GET /status`.
+- **Asymmetric EP `<= 4` CU offload guardrail and dGPU + iGPU docs (Slice S3)**
+  — added a startup warning in `open_ep_backend` when primary-offload mode
+  targets an integrated offload GPU with `1..=4` CUs (noting CPU AVX-512/VNNI
+  offload may be faster on DDR5 while honoring explicit user config), and
+  documented `multi.expert_parallel_split` and the dGPU + iGPU MoE offload
+  workflow in `docs/config.md`, `infr.example.toml`, and `docs/setup.md`.
+- **Multi-model `infr serve` and `[serve.models.<id>]` configuration (Model
+  Manager Slice M2b)** — added keyed `[serve.models.<id>]` config tables
+  (`path`, `dev`, `ctx`, `parallel`, `vram`, `min_vram`, `pin`, `priority`,
+  `idle_secs`) reachable via TOML and `--set`, top-level `serve.max_resident`,
+  `serve.min_resident_secs`, `serve.switch_hold_secs`, and
+  `serve.queue_timeout_secs` (bounding prepare, wait-for-model, and slot wait
+  without cutting short generation), multi-model `infr serve A B` with per-model
+  sampling defaults and eager-pinned vs lazy-unpinned loading, and updated
+  `docs/config.md`, `infr.example.toml`, and `docs/server.md`.
+- **Server lazy model loading, idle parking, and wait-for-model stage (Model
+  Manager Slice M2a)** — added `ModelLoader`, `ModelPolicy`, `ParkReason`,
+  serialized `spawn_blocking` lazy loading (`Declared -> Loading -> Resident`),
+  the cancellable wait-for-model stage (`waiting_model` RAII tracking, `503`
+  `FailureKind::ModelLoadFailed` with retry backoff), the `acquire_many_owned`
+  park invariant with in-flight teardown protection (`ParkingGuard`),
+  `Slot::drop`-anchored `idle_sweeper`, omitted `context_length` for
+  non-resident models in `/v1/models`, and residency fields/series in `/status`
+  and `/metrics`.
+- **Primary-only dense/attention/KV execution with MoE offload ranks (Asymmetric
+  EP Slice S2)** — added `ExpertParallelBackend::new_primary_offload` and
+  `EpBuffer::primary_only` (`crates/infr-vulkan/src/ep/primary_offload.rs`),
+  running dense, attention, KV cache, norm, embedding, and LM-head ops solely on
+  rank 0 while offload ranks compile and execute only their sharded `Op::MoeFfn`
+  bands over `dma-buf` P2P / host-bounce with zero KV allocated on offload
+  ranks, auto-enabled when `multi.expert_parallel_split = "auto"` pairs a
+  discrete rank 0 with integrated offload ranks.
+- **Vulkan joint two-code `mmq_wide` tiles (`gemm.mmq_joint_lo`)** — added
+  single-pass joint two-code quantized prefill MMQ tiles across `Q4_1`, `Q4_K`,
+  `Q5_0`, `Q5_1`, `Q5_K`, `Q6_K`, and `Q8_0` with emulated precision bounds
+  (#217).
+- **Metal register-tiled small-M linear kernel (`smm`)** — added a
+  register-tiled small-M (`M = 2..=8`) Metal linear kernel family covering
+  quantized, i-quant, and float formats with parity tests (#222).
+- **Metal wide RMSNorm kernel (`prefer_rmsnorm_wide`)** — added a wider
+  threadgroup RMSNorm kernel on Apple Silicon for large hidden dimensions
+  (#220).
+- **Asymmetric expert parallel bands (`multi.expert_parallel_split` /
+  `INFR_MULTI_EP_SPLIT`, Slice S1)** — generalized `ExpertParallelBackend`,
+  `lower_ep_graph`, and `expert_parallel_binder` from equal `E / W` bands to
+  arbitrary contiguous per-rank bands (lifting `n_expert % world == 0`), adding
+  `"equal"`, explicit counts (`24,8` / `[24, 8]`), and `"auto"` VRAM-first
+  dGPU→iGPU band planning with live 2-rank `[6, 2]` vs 1-rank `[8]` Vulkan GPU
+  parity.
+- **Shared system-memory `dma-buf` P2P fallback tier** — added
+  `P2pPlacement::HostSysmem` (`HOST_VISIBLE | HOST_COHERENT`,
+  non-`DEVICE_LOCAL`) and `p2p_export_and_import_pair` in `infr-vulkan`,
+  negotiating direct VRAM P2P → shared sysmem `dma-buf` (zero CPU copy) → CPU
+  host-bounce across `tp_allreduce`, `PipelineBackend`, and
+  `infr doctor [--json]`.
+- **Server `ModelManager` and `ManagedModel` lifecycle split (Model Manager
+  Slice M1)** — split `ModelEntry` in `infr-server` into always-present
+  metadata/semaphores and a resident engine behind `ModelManager` /
+  `ManagedModel` (`ModelState::{Declared, Parked, Loading, Resident, Failed}`),
+  preserving exact-id routing, default fallback, and `ReplicaGroup`
+  load-balancing with zero behavior change.
+- **`infr doctor [--json]` diagnostics and multi-GPU P2P probe** — prints
+  build/host/CPU/SIMD/RAM info, compiled backends, Vulkan/Metal GPU
+  capabilities, a live 64 KiB `DmaBuf` P2P export→import matrix across GPU
+  pairs, Linux PCIe/ReBAR/IOMMU hints, and multi-GPU mode guidance when P2P
+  falls back to host-bounce (plus P2P troubleshooting docs in `docs/setup.md`).
+- **Per-device residency ledger, budgets, and lease protection (Model Manager
+  Slice T3)** — added `DeviceKey`, `ResidencyBudget`, `DeviceLedger`,
+  `Residency::with_budget` / `with_device_budget` /
+  `with_max_residents_per_device`, `device_ledger`, and `evict_unleased` in
+  `infr_llama::residency`, protecting actively leased residents from eviction
+  and evicting unleased residents in deterministic LRU order outside the lock.
+- **Per-run dispatch config reuse in `infr_llama::residency` (Model Manager
+  Slice T2)** — split construction-time config from per-run dispatch knobs via
+  `VulkanBackend::set_run_cfg` and `construction_config`, collapsing all 12
+  tolerance-gate `GPU_CONFIGS` into 3 resident Vulkan backends per device/model
+  while verifying bit-for-bit identity against fresh backends.
+- **Multi-KV-set (`fork` / MTP checkpoint) support on `PipelineBackend`** —
+  added layer-aware `Backend::alloc_kv(bytes, layer)` so forked slots, MTP
+  checkpoints, DeepSeek V4 compressed buffers, and depth snapshots allocate each
+  layer's KV buffer directly on its owning pipeline stage while still refusing
+  cross-stage copies and misplaced KV buffers.
+- **Model residency core (`infr_llama::residency`, Model Manager Slice T1)** —
+  keeps a loaded backend and `BoundWeights` alive across prompts and greedy runs
+  of the same model instance and configuration
+  (`ResidencyMode::{Off, On, Verify}`, `INFR_TOL_RESIDENT`), resets per-run
+  Vulkan state (`used_kernels`, `kv_spill`, `precision`, decode replay,
+  telemetry) between runs, and inverts the tolerance gate loop (configurations
+  outside, prompts inside) with bit-for-bit verification.
+- **Multi-GPU Vulkan EP, TP, and pipeline support for `gpt-oss` gated biases and
+  attention sinks** — band-sharded `ffn_{gate,up,down}_exps.bias` alongside
+  expert weights in `ExpertParallelBackend` while keeping `ffn_gate_inp.bias`
+  and `attn_sinks.weight` replicated, added column-sharded `attn_sinks.weight`
+  support in tensor parallel and owning-stage forwarding in pipeline parallel,
+  and lifted the `gpt-oss` EP and dense multi-GPU load guards (verified with
+  2-rank vs 1-rank EP GPU parity).
+- **Expanded `infr launch` harness presets and `exec` escape hatch** — added
+  built-in `infr launch` presets for `aider`, `goose`, `qwen`, `openhands`,
+  `hermes`, `pi`, `omp`, `crush`, and `vibe` (using env/flags or owner-only
+  temporary config overlays via `HERMES_HOME`, `PI_CODING_AGENT_DIR`,
+  `PI_CONFIG_DIR`, `XDG_CONFIG_HOME`, and `VIBE_HOME`), plus
+  `infr launch exec <model> -- <cmd...>` exporting standard OpenAI, Anthropic,
+  and `INFR_*` environment variables for any custom harness (#223).
+- **Pure CPU-only builds (`vulkan` / `metal` Cargo feature gates)** — made
+  `infr-vulkan` and `infr-metal` optional default-on features in `infr-llama`
+  and `infr-cli`, so `cargo build --release -p infr-cli --no-default-features`
+  builds a pure CPU-only `infr` binary on Linux, macOS, and Windows with zero
+  Vulkan SDK, `glslc`, or Metal SDK dependencies (`docs/feature-gates.md`,
+  #221).
+- **Multi-GPU (`[multi]`) support in `infr serve` and interactive chat** — added
+  `MultiGpuVulkanSession` and `MultiGpuVulkanChat` with persistent weight/KV
+  reuse and tenant-scoped KV resets, validated `[multi]` configs via shared
+  `BenchMulti::resolve`, wired `[multi]` into `build_chat_model` for interactive
+  `infr run` and `infr serve`, and bypassed single-GPU `ParallelSeam` when a
+  `[multi]` split is configured.
+- **Load-balanced model replicas in `infr multi`** — multiple distinct-device
+  specs sharing a model ID (`infr multi model.gguf@Vulkan0 model.gguf@Vulkan1`)
+  now group into one logical model with least-loaded + round-robin request
+  routing (deprioritizing poisoned replicas), deduplicated `/v1/models`, and
+  aggregated Prometheus `/metrics` without duplicate label series.
+- **Vulkan multi-GPU performance optimizations (`multi-gpu-perf` S1–S5)** —
+  parallelized per-rank segment and all-reduce execution across GPUs in TP and
+  EP (`multi::run_ranks_parallel`), consolidated P2P gather copies + ascending
+  peer-order `f32` Add reduction into one command buffer/submit/fence wait per
+  rank (plus parallelized host-bounce transfers), enabled GPU-resident decode
+  fast paths (`decode_replay`, `gpu_sample`, `argmax_rows`, `embed_gather` on
+  TP/EP, `gpu_penalties` on Pipeline), sharded fused QKV and Gate+Up projections
+  (`WBytes::Concat` and flat fused weights) in TP, and added opt-in
+  `multi.allreduce_dtype` (`INFR_MULTI_ALLREDUCE_DTYPE`, default `f32`, opt-in
+  `f16`/`bf16`) half-precision wire transport with `f32` accumulation.
+- **Multi-GPU (`[multi]`) support in `infr bench`** — wired `multi.pipeline`,
+  `multi.tensor_parallel`, and `multi.expert_parallel` (with `*_p2p` flags and
+  `infr run` precedence/validation rules) into `infr bench`, uploading weights
+  once into a persistent `SeamKv` across `pp`/`tg`/`pg`/`depth` reps and
+  reporting `device.multi` in `--json` output while keeping single-device JSON
+  byte-identical (#219).
+- **Windows GNU (`x86_64-pc-windows-gnu`) toolchain support and CI job** —
+  formatted all 35 non-`%Z` C99 `strftime` conversions in pure Rust from
+  `CalendarTm` on Windows (delegating only C89 `%Z` to `strftime` and computing
+  `%z` from local-vs-UTC `CalendarTm`, avoiding `msvcrt.dll` CRT aborts),
+  enabled `windows-gnu` alongside `msvc` and `gnullvm` in `infr-plat`, and added
+  a `windows-gnu` CI job mirroring the MSVC build/test flow (#216).
+- **Metal `head_dim = 512` bidirectional and causal split-KV attention** — added
+  dedicated `NSG=8, MAXHD=512` MSL kernels (`attention_canvas_hd512_{f32,f16kv}`
+  and `attnsplit_hd512_{f32,f16kv}`) using 16 registers/lane and 16.06 KiB
+  threadgroup memory (leaving `head_dim <= 256` kernels untouched), unblocking
+  DiffusionGemma and Gemma 4 global attention layers on Apple Silicon (#215).
 - **Metal text-diffusion support and M0 synthetic parity tests** — added
   `text_diffusion_logits_metal`, `MetalMaskedDiffusionSession`,
   `TextDiffusionChat::new_metal`, and `infr` CLI Metal routing for
@@ -881,6 +1176,276 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Metal builds DiffusionGemma's `sc_embT` weight on the GPU** and gathers the
+  canvas rows there, so a session start no longer makes the host f32
+  `token_embd` table or the host f16 copy. On an M3 Max with the 26B the weight
+  takes 0.11 s instead of 1.09-1.12 s, and bench setup about 1.0 s instead of
+  2.0-2.6 s (#224).
+- **Metal prefill fuses the half-cast row scale into its producers** — the
+  per-row scale (`row_scale_f16`) ahead of a quantized matrix prefill is now
+  written by the norm or gated activation before it (`rmsnorm_srow_f32`,
+  `gatedactfused_srow_f32`) and reused across projections of the same input,
+  with the same bits. Medians on an M3 Pro: `+1.8%`–`4.4%` at `pp24`,
+  `+3.7%`–`7.6%` at `pp32`, `+2.6%`–`6.3%` at `pp64`, `+1.0%`–`2.0%` at `pp512`,
+  `+1.0%`–`2.3%` at `pp2048`; flat at depth 32768 (#247).
+- **Paged batched int8 MoE arm hoists the Q8 activation quantize** — each input
+  row is quantized once (`quant_q8` into the arm's row buffer) and the packed
+  slots gathered by `bucket_rows` through the resident arm's shared
+  `QuantRowGather` instead of the fused `quant_q8_gather`. On DiffusionGemma
+  `Q4_K_M` (`INFR_CACHE=8g` paged, RX 7900 XTX RADV) `quant_q8_gather`
+  `240.9/247.5 ms` became `quant_q8` `35.9/36.4 ms` + `gather_rows`
+  `32.5/32.2 ms`, device total `8.35/8.47` → `8.34/8.29 s` (#224).
+- **Vulkan `native_gemm_mmq_wide` gains a `Q5_K` arm** — the wide-tile MMQ
+  prefill GEMM now covers `Q5_K` (builds `native_gemm_mmq_wide_q5k_128x64`,
+  `_128x64_lo`, `_128x64_lo_joint`, `_128x128` and `_128x128_lo`), selected
+  beside `Q4_K`/`Q6_K` at `in_f % 64 == 0` and `w_off % 256 == 0`, so a `Q5_K`
+  dense `Linear` no longer falls to the 64x64 `native_gemm_mmq_q5k` tile where
+  `gemm.mmq_wide` is on; bit-identical to the 64x64 tile on the four shapes ×
+  three builds tested on RADV (#246).
+- **Metal `DEC16_Q5_0`/`Q5_1`/`Q4_0`/`Q4_1` decode:** replaced the `bi & 1u`
+  branch and `hi4` ternary with branch-free shifts, unrolled the 8-iteration
+  loop, and folded the `-16`/`-8` offset into a single exact f32 FMA (only the
+  sign of zero can differ; `gemma-3-1b-it-Q4_K_M` on M3 Pro: `linear_q5_0_cmm`
+  `-8.3%`, `pp512@d0` `+5.1%`, `pp2048@d0` `+4.8%`, `pp512@d4096` `+4.7%`,
+  `pp512@d16384` `+3.7%`, `pp512@d32768` `+3.2%` by medians; decode flat)
+  (#250).
+- **Metal DeltaNet tiles four value columns per simdgroup**: the
+  `deltanet_f32_t` and `deltanet_norm_f32_t` kernels now hold 4 value columns
+  (`float4`) per simdgroup and index keys as `j * 32 + lane` for coalesced
+  `q`/`k` reads and norm stores (means on `ccfe753ac`: 0.8B `+3.1%`–`8.3%`
+  prefill, `+0.8%`–`1.4%` decode; 4B `+2.9%`–`3.9%` prefill, `+0.9%` decode; M3
+  Pro) (#249).
+- **Qwen3.5 prompts stay int8 on discrete Intel Arc Alchemist cards**: the
+  untiled int8 row is now on there under Mesa ANV, so its two small SSM
+  projections no longer run as f32 inside an int8 prefill (speed within 2% on an
+  Arc A750). Where `gemm.mmq_lo` is on for Q8_0, integrated Xe1 included, they
+  use two activation codes (#243).
+- **Metal `Q8_0`/`Q5_0`/`Q5_1` weight decode:** switched `DEC16_Q8_0`,
+  `DEC16_Q5_0`, `DEC16_Q5_1`, and `linear_q8_0_body` to 2-byte aligned `ushort`
+  loads (`Llama32-1B-Q8`: `pp2048@d0` `+2.1%`, `pp512@d4096` `+1.5%`,
+  `pp512@d16384` `+0.8%`, `pp512@d32768` `+0.5%` on M3 Pro; `pp512@d0` and
+  `gemma-3-1b` reps overlap; decode flat) (#241).
+- **Metal cooperative GEMM (`cmm`/`cmm_ks`):** token tiles now run fastest for
+  `m <= 512`, `any_scaled` is reduced through `simd_any` in the unused `shraw`
+  tail, and the final barrier is skipped on full unscaled tiles (`+0.8%`–`2.6%`
+  `pp512@d0`, `+0.7%`–`2.3%` `pp48`/`pp64`/`pp100`, `+0.1%`–`0.7%`
+  `pp2048`/`pp8192` by medians on M3 Pro) (#244).
+- **Vectorized the Q5_0 `dqblk` decode on Vulkan** (`native_decode.glsl`): the
+  16-byte `qs` body now loads as one `rw4` quad with a `bitfieldExtract` per
+  element instead of the byte-at-a-time 32-iteration loop. The decode is
+  bit-identical, pinned by the new ignored GPU guard
+  `q5_0_dqblk_copies_the_host_dequant_bit_for_bit` against the host dequant. On
+  the RX 7900 XTX the dense `m = 256` FFN-down call went 76.5/76.9 → 63.9/63.9
+  µs a call, DiffusionGemma 26B's `native_gemm_warp_q5_0_n128_ag` 81.8 → 70.8
+  µs/call and the MoE decode `native_idm_q5_0` 169.5 → 152.8 µs/call (#224).
+- **K-aware split-K depth gate for the coopmat prefill GEMM on Vulkan**
+  (`split_k.min_k_per_split`, `0..=65536`, default `0`; set to `1152` by the new
+  `radv-rdna3-split-k-depth` row on discrete RDNA3 under Mesa RADV): a grid
+  above half the split-K window must keep `k / splits` at or above the
+  parameter, while a grid at or below half the window still always splits. With
+  the default `0` the plan is unchanged. On the RX 7900 XTX DiffusionGemma 26B's
+  88-workgroup `k = 2112` dense FFN down shapes take the direct A_GLOBAL tile
+  (gen128 29.9 vs 30.2 t/s, device total 4.36 vs 4.32 s, 68,116 → 66,568
+  dispatches), while `k = 4096`/`8192` and the 64-workgroup shapes keep their
+  split (#224).
+- **Q5_0/Q8_0 int8 cooperative-matrix expert tier on Vulkan**
+  (`moe.coopmat_q5_0_q8_0`, default off; on for discrete RDNA3 RADV through
+  `radv-rdna3-moe-coopmat-legacy`): batched MoE `expert_down` for Q5_0/Q8_0
+  expert banks now runs int8 coopmat `EXPERT_GRID` kernels
+  (`native_gemm_i8cm_q5_0_xp`/`_xp32`, `_q8_0_xp`/`_xp32`) instead of dp4a. On
+  the RX 7900 XTX DiffusionGemma `expert_down` went 11.50 → 10.54 ms/step
+  (−8.3%), gen128 29.4 → 29.8 t/s, whole-run device total 4.45 → 4.39 s; the
+  parameter also covers Q5_0/Q8_0 gate/up banks (unmeasured) (#224).
+- **DiffusionGemma LM-head `softcap` folds into the warp-tile GEMM epilogue on
+  Vulkan** (`kernels.vulkan.fuse_softcap` / `INFR_FUSE_SOFTCAP`, default on): an
+  in-place `Softcap` on a `Linear`'s `dst` becomes one dispatch on the plain
+  BM=64 `A_GLOBAL` n128 route (`native_gemm_warp_*_n128_ag_softcap` twins);
+  other routes keep the split op. On the RX 7900 XTX the `softcap` row drops
+  from 503 µs a call (53 calls, 0.55 ms/step) to the epilogue's ~0.15–0.20
+  ms/step, whole-run device total 4.42/4.45 → 4.41/4.41 s, 50 fewer dispatches
+  (#224).
+- **Metal quantized split-K cooperative GEMM (`linear_*_cmm_ks`)** extended from
+  `m < 16` to `m <= 64` (partial scratch `<= 1.25 MiB` via `TARGET_TGS=160` in
+  `policy::quant_cmm_ksplit`, cap-gated at 128 threads) with `CMM_UNROLL` on
+  `CMMKS_KERNEL_TYPED`'s fixed tile loops (`pp24..pp64`: `+2.1%` to `+39.9%`
+  across five models; `pp32@d4096`: `+8.6%` Qwen3-1.7B, `+9.2%` Llama32-1B-Q8;
+  `pp128` flat at `1.000x–1.002x` on M3 Pro) (#238).
+- **MTP**: speculative verify runs MoE layers for a `qwen35moe` trunk (every
+  other MoE arch keeps the refusal), and refuses a verify batch taller than the
+  placement scope's small-m expert row cap (`MOE_SMALL_M_CHUNK_MAX_ROWS`) by
+  name instead of scheduling one at that height (#230).
+- **Metal `attnflash2` prefill (`f16` KV, `hd 64/128/256`, `c128`, `canvas`)**:
+  base-2 softmax (`exp2`), `2^15`-scaled `half` `P` (`FLASH2_P_EXP_BIAS=15.0f`,
+  summing stored `half2` into `S`) for `half`×`half`→`f32` P·V, paired QK^T with
+  two barriers per KV step (plus one post-loop barrier), and `q_reg[hd/8]` in
+  registers for `hd=64` (`pp512@d32768`: `+5.0%` Llama32-1B-Q8, `+5.0%`
+  Qwen3-1.7B, `+1.7%` gemma-3-1b, `+3.2%` Qwen3.5-0.8B; `Qwen3-0.6B`
+  `pp4@d16384`: `+3.3%`, `pp16@d4096`: `+3.6%` on M3 Pro) (#235).
+- **Experimental DiffusionGemma device step loop
+  (`kernels.exp_device_step_loop`, off by default)** — `dg_canvas_step.comp`
+  runs the entropy-bound acceptance, renoise choice, canvas update and stop test
+  on the card, with step s+1 enqueued before step s's stop flag is read and the
+  RNG snapshotted so a stop discards the speculative step's draws. Measured net
+  is ~0 on a full 48-step schedule and −9.6% decode on an early-stopping 7-step
+  block (one discarded step), so the host loop stays the default;
+  `docs/known-issues.md` gains RADV's ordered `double` comparison accepting NaN
+  (#224).
+- **Metal's `dg_eb_sample` reads the logits once and writes the row `max`/`Z`
+  statistics**: the shader is now the one-read simdgroup kernel (a rescan of
+  only the drawn chunk for the sample) and writes `Op::EbSample`'s optional
+  `dst_max`/`dst_z`, so `MetalBackend::eb_sample_stats()` is true; Metal's
+  denoise plan keeps the split `Op::Softmax` + `Op::Linear` until its fused
+  self-conditioning port lands (#224).
+- **Metal split-KV decode attention for `f16` `head_dim = 256`**
+  (`attnvec_split_f16kv_hd256`, `attnvec_dyn_split_f16kv_hd256`,
+  `attnvec_split_reduce_f32`): splits 32-key blocks across
+  `(32 / n_head).clamp(2, 32)` threadgroups per head for `1 <= n_head <= 8`,
+  `window == 0 || >= 2048` (`gemma-3-1b` `tg128@d32768`: `+23.8%`,
+  `Qwen3.5-0.8B`: `+23.1%` on M3 Pro) (#234).
+- **DiffusionGemma session start on the GPU (`embed_transpose`)**: the first
+  step builds `sc_embT` from the resident Q6_K `token_embd` on the card through
+  a dequant-and-transpose kernel, and the canvas rows are gathered in the
+  denoise graph instead of the host, so Vulkan no longer materialises the 2.95
+  GB f32 table; the build line drops from 1.01 s to 0.131 s (7.49 ms dispatch)
+  and bench setup from 1.27 to 0.35 s on the RX 7900 XTX (DiffusionGemma S1,
+  #224).
+- **Fused DiffusionGemma self-conditioning softmax (`Op::SoftmaxLinear`,
+  `native_gemm_fma_wide_f16_t64_sc`/`_t128_sc`)** — the next step's
+  self-conditioning softmax is computed inside the `sc_embT` GEMM, normalised by
+  the previous step's `dg_eb_sample` row `max` and `Z`; `softmax_dyn` and the
+  268 MB probability buffer are gone. The seam refuses a fused step whose
+  previous call did not reduce at the same sampler temperature (or whose logits
+  were seeded). On the RX 7900 XTX, gen128 29.2 → 29.8 t/s and whole-run device
+  4.46 → 4.38 s (~1.7 ms/step); folding `softcap` into the LM-head epilogue is
+  still open in the backlog (DiffusionGemma S4, #224).
+- **Tiled canvas attention for `hd512` on RDNA3 RADV (`attn_nc_fa.canvas_tile`,
+  `radv-rdna3-canvas-attn-tile`)** — an `attn_nc_fa_bidir_hd512_r32` build
+  (BM=32) takes the Canvas mask at hd 257..=512 and rows ≥ 32. On the RX 7900
+  XTX the hd512 calls drop from 325 to 300 µs at kv 257 (−0.12 ms/step) and from
+  1091 to 972 µs at kv 1025 (−0.59 ms/step), with bit-identical output
+  (DiffusionGemma S8) (#224).
+- **`attn_flash.cm8` is on by default on discrete Intel Xe1 (Arc A750/A770,
+  `intel-xe1-discrete-attn-flash-cm8`)** — prefill attention of head dims 128
+  and 256 now runs on the cards' 8x8x16 f16 XMX units under Mesa ANV, every
+  other device keeping the generic default off (#227). On an Intel Arc A770 with
+  Mesa 26.2.4 ANV (`Qwen3-1.7B Q4_K_M`, ABBA) `pp512@d32768` rose 421.9 → 755.2
+  t/s (+79.0%) and `pp512@d16384` 738.2 → 1206.3 t/s (+63.4%), and on an Arc
+  A750 (Mesa 26.3.3 ANV, `Qwen3-0.6B Q4_K_M`) `pp512@d16384` is 1.27× and
+  `pp512@d32768` 1.46× faster; one `infr run` on `Qwen3-1.7B` stays
+  byte-identical. Its output is not `attn_nc_fa`'s bit for bit, and greedy text
+  changes on gemma-3-1b (`docs/kernel-tuning/attention.md`).
+- **Metal cooperative flash on wrapped sliding-window rings**
+  (`attnflash2_f16kv_*`, including `attnflash2_f16kv_rego_t` and
+  `attnflash2_c128_f16kv_hd128`): runs on launches with `rows * n_head >= 256`
+  when `cap_rows` is a multiple of the KV block (`64`/`128`) and covers the
+  call's live key span, avoiding the vector kernel `attnvec_f16kv_*` at depth
+  (e.g. `gemma-3-1b` `pp512@d4096`–`d32768`: `+9.6%` to `+13.4%` on M3 Pro)
+  (#231).
+- **Swizzled warp GEMM grid and direct whole-pad output for DiffusionGemma's
+  `m = 256` LM head (DiffusionGemma S7)** — `native_gemm_warp.comp` walks the M
+  tiles of one N column in groups of four so the 64-row tiles of `m = 256` share
+  each weight column in L2, and a GEMM whose destination buffer holds its whole
+  64-row pad is written directly (no padded temp or `copy_buffer`). The LM head
+  `2816 × 262144` Q6_K call drops from 8.12 to 6.99 ms; gen128 28.5 → 29.4 t/s
+  and whole-run device 4.54 → 4.45 s on the RX 7900 XTX (#224).
+- **Faster `head_dim = 64` Metal flash attention (`attnflash2_f16kv_hd64`)** —
+  keeps both `O` fragments in registers, pairs `Q·Kᵀ` loads, and uses separate
+  score/probability scratch buffers for a two-barrier loop (+5.5–5.6%
+  `pp512@d16k`, +7.0% `pp512@d32k` on Apple M3 Pro) (#228).
+- **One-read `dg_eb_sample` folded into the denoise step (DiffusionGemma S2)** —
+  `Op::EbSample` now runs inside the denoise graph (one submit and one small
+  readback per step, sampler buffers allocated once per session) and gained
+  optional `dst_max`/`dst_z` row statistics outputs (CPU and Vulkan; Metal
+  refuses them for now). The Vulkan shader makes one coalesced pass over its
+  chunks plus a short second pass over only the drawn chunk. On the RX 7900 XTX
+  `dg_eb_sample` drops from 5.9 ms to 0.60 ms a call and the host `dl` from 6.0
+  ms to 0 (gen128 27.1 → 28.3 t/s, whole-run device 4.78 → 4.62 s) (#224).
+- **Q5_0 A_GLOBAL warp family (`gemm_warp.q5_0_ag`,
+  `radv-rdna3-dense-q5-0-ag`)** — Q5_0 dense GEMMs gain the A_GLOBAL warp tile
+  that Q8_0 already had, gated on by the new row for discrete RDNA3 RADV only
+  (other devices keep the staged tile). The Q5_0 dense FFN-down calls drop from
+  197.6 µs to 72.1 µs plus a 5.8 µs reduce (3.36 → 1.33 ms/step; steady-step
+  gen128 27.1 → 27.4 t/s on the RX 7900 XTX) (#224).
+- **MoE Q8 activation quantize hoisted and a 16-row expert tile on RDNA3 RADV
+  (`moe_mmq.bm16_max_avg_rows`, `radv-rdna3-moe-xp16`)** — the resident batched
+  MoE arm quantizes each input row once and gathers the packed slots instead of
+  `quant_q8_gather` per row and expert (bit-identical), and the i8cm Q4_K/Q6_K
+  expert GEMM gains a 16-row build selected at 16 average rows per expert; on
+  the RX 7900 XTX this saves about 3.3 ms per DiffusionGemma step (gen128 26.2 →
+  27.15 t/s) (#224).
+- **Metal counters profiling charges each dispatch to its own kernel
+  (`prof.metal_device_time=counters`)** — every dispatch now gets a sampled
+  stage-boundary timestamp pair named for the kernel that ran (`row_scale_f16`,
+  `linear_q4k_cmm`, `cmm_ks_reduce`), instead of charging the whole op to the
+  first labelled dispatch; a row's count is its dispatch count, and spill
+  buffers are sized from the dispatch count. The host-encode table names ops in
+  both modes (#224).
+- **Added `rmsnorm.fuse_q8_max_rows` (default `max`) and capped discrete RDNA3
+  under RADV at `1` (`radv-rdna3-rmsnorm-fuse-q8-max-rows`)** — multi-row
+  prefill (`pp2`–`pp16`) on RX 7900 XTX now uses unfused `rmsnorm` + `quant_q8`
+  (`+1.9%` to `+9.6%` across Qwen3-0.6B/1.7B/8B `Q4_K_M`) while single-row
+  decode keeps sharded `rmsnorm_wide_q8` and 2-CU iGPUs keep multi-row fusion.
+- **Replaced `ring` with `rustls-graviola` for HTTPS in `infr-hub`** — switched
+  `reqwest` to `rustls-tls-webpki-roots-no-provider` with
+  `rustls_graviola::default_provider()`, eliminating the last `cc` / C /
+  external-assembly build dependency across the workspace.
+- **Optimized `native_mmv_q2_warp` and enabled `mmv_mw.q2_warp = "nr2"` on
+  discrete RDNA3 RADV** — added precomputed activation sub-block sums (`sum_a`)
+  with unsigned 2-bit unpack (`mmv_unpack_q2_u`), switched `-DK16`
+  `Q2_0`/`PQ2_0` to branchless 1-lane-per-64-element `NW4`+`NW` loads, and added
+  `radv-rdna3-mmv-q2-warp`. On RX 7900 XTX, `tg128@d0` rises `+16.5%`
+  (`Bonsai-1.7B-Q1_0`), `+10.0%` (`2-2B-Q2_0`), `+8.2%` (`2-2B-PQ2_0`), `+6.2%`
+  (`27B-PQ2_0`), and `+4.9%` (`2-2B-PTQ1_0`).
+- **Split `moe.coopmat_mxfp4` off from `moe.coopmat_experts` and enabled
+  `Q4_K`/`Q6_K` coopmat experts on discrete RDNA3 RADV** — added
+  `moe.coopmat_mxfp4` (`bool`, default `false`) so
+  `radv-rdna3-moe-coopmat-experts` enables `Q4_K`/`Q6_K` int8 cooperative-matrix
+  experts without regressing `MXFP4`. On RX 7900 XTX (`Qwen3.6-35B-A3B`),
+  `pp512@d0` rises `+6.75%` (`4,404` to `4,701 t/s`) and `pp2048@d0` `+4.88%`
+  (`4,968` to `5,211 t/s`).
+- **Vulkan small-M `Q5_K` MoE experts on `native_mmv_idm_q5k`** — enabled
+  `DType::Q5K` in `small_m_int8_dtype_ok` so `rows > 1` resident and paged
+  `Q5_K` routed experts run on the multi-row int8 `dp4a` id-GEMV
+  (`native_mmv_idm_q5k` / `native_mmv_idm_q5k_paged`) instead of float
+  `native_idm_q5k_sg2`. On RX 7900 XTX (`Qwen3.6-35B-A3B`), `Q5_K` expert
+  dispatch drops `2.13×` (`72.0` to `33.8 us/ea`) and `pp2`/`pp4`/`pp8` rise
+  `+2.3%` to `+4.7%`.
+- **Cross-block vector accumulators and 4-token L1 tiling for Bonsai CPU
+  kernels** — unified x86_64 `Q2_0`, `PQ2_0`, `PTQ1_0`, `Q1_0`, and `PQ1_0` onto
+  cross-block `f32` vector accumulators (`__m256` on AVX2/AVX-VNNI, `__m512` on
+  AVX-512BW/AVX-512 VNNI) and 4-token batched tiling across `q8x32` and `q8_256`
+  (`TQ2_0`, `TQ1_0`) while preserving exact `reference = true` cross-tier
+  bit-identity. On Ryzen 9 9950X3D, `pp512` rises `+88.4%` (`1.88×`) on
+  `Ternary-Bonsai-2-2B` (`Q2_0`), `+108.1%` (`2.08×`) on `Ternary-Bonsai-8B`
+  (`Q2_0`), and `+109.4%` (`2.09×`) on `Ternary-Bonsai-2.5-27B` (`PQ2_0`), with
+  `tg128` `+4.8%` to `+5.7%`.
+- **AVX-512 VNNI & pure-512-bit AVX-512BW `Q8_0` CPU dot kernels** — added
+  AVX-512 VNNI dispatch (`vec_dot_q8_0_vnni` and 512-bit `vec_dot_q8_0_dec_vnni`
+  with `+128` XOR bias and vector `bsums` subtraction) and rewrote the AVX-512BW
+  `Q8_0` paths with pure 512-bit abs/sign, parallel 8-sub-block reduction, and
+  4-token in-order `f32` accumulation (preserving exact L2 bit-identity). On
+  Ryzen 9 9950X3D (`Llama-3.2-1B-Instruct-Q8_0`), `pp512` rises from `356.2` to
+  `705.0 t/s` (`+97.9%`, `1.98×`) and `pp2048` from `336.0` to `625.4 t/s`
+  (`+86.1%`, `1.86×`).
+- **Replaced `llguidance`, `toktrie`, and `derivre` with `mskr`** — JSON Schema,
+  regex, and Lark grammar-constrained decoding in `infr-llama` now run on our
+  pure-Rust `mskr` (`0.2.0`, `features = ["tknz"]`) crate, deleting
+  `grammar/caps.rs` and `grammar/shape.rs`, dropping 22 packages from
+  `Cargo.lock` (272 total alongside `tknz` and `jnjr`), and retiring both
+  `llguidance` entries from `docs/known-issues.md`.
+- **Replaced `minijinja` and `minijinja-contrib` with `jnjr`** — chat template
+  compilation and rendering in `infr-chat` now run on our pure-Rust `jnjr`
+  (`0.1.0`, `features = ["serde"]`) crate, deleting all 6 `minijinja` shim
+  modules (`generation.rs`, `pyformat.rs`, `pynum.rs`, `pystr.rs`, `pyvalue.rs`,
+  `tojson.rs`), removing `minijinja`, `minijinja-contrib`, and `memo-map` from
+  `Cargo.lock`, and closing all 48 previously recorded Python `KNOWN_GAPS` in
+  `jinja2_text.json`.
+- **Expanded dense per-layer weight streaming to all eligible linear
+  projections** — `dense_stream_groups` (now in `seam/stream_groups.rs`) now
+  streams LFM3 short-conv (`shortconv.{in_proj,out_proj}`), Qwen3.5 DeltaNet /
+  KDA / Mamba-2 linear projections, Gemma 4 per-layer input (`inp_gate`,
+  `proj`), and MLA + indexer linear projections (while keeping load-time
+  rewritten and non-`Linear` tensors resident).
 - **Migrated `infr-metal` from legacy `metal` (`0.33`) and `objc` (`0.2`) to
   `objc2-metal`** — switched to minimal-feature `objc2` (`0.6.5`), `objc2-metal`
   (`0.3.2`), and `objc2-foundation` (`0.3.2`) matching `crcbl-mtl`, eliminating
@@ -1032,6 +1597,69 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **The MoE prefill chunk cap now follows the arm that serves the chunk** — a
+  device without an accelerated int8 dot was held at
+  `MOE_SMALL_M_CHUNK_MAX_ROWS` rows even when its MoE experts run on the batched
+  fp32 K-quant expert GEMM, capping e.g. `pp512` on a Vega 7;
+  `seam::moe_expert_arm` now picks the batched int8 arm, the batched fp32
+  K-quant arm (`Backend::moe_experts_kq_fma`, Vulkan answering through the
+  lowering's own `batched_kq_fma_ok`), or the small-m path the cap still bounds
+  (#248).
+- **`prof.ops=true` no longer prints a `[prof:vulkan]` table per submit or slows
+  expert-parallel decode** — per-op rows fold into one process-wide collector
+  per backend and unit across every submit and print once at exit, instead of a
+  fresh table per finished segment (56,121 stderr lines and 4.8× slower decode
+  on a 2× Arc A770 EP world); the missing-stamp and dropped-timestamp warnings
+  fire once per run, and the per-segment timestamp readback stays (#245).
+- **`multi.expert_parallel_split = "auto"` no longer gives an integrated GPU a
+  share of the experts when the discrete ranks cover them all** — when the
+  discrete ranks' headroom fits every expert, the auto plan splits them across
+  the discrete ranks alone and drops the integrated rank from the EP world
+  (logging the dropped `Vulkan<idx>`), so the cross-driver all-reduce no longer
+  bounces through host memory and collapses prefill; the overflow spill path and
+  the `Equal`/`Counts` splits are unchanged (#245).
+- **`infr launch hrdr` no longer leaves hrdr's replies capped at the server's
+  2048-token default** — the temporary `config.toml` overlay now writes hrdr's
+  top-level `max_tokens` from the launch reservation (`HRDR_MAX_TOKENS`, capped
+  by half the slot context and `serve.max_reply_tokens`), keeping a value the
+  user's config already sets; `serve.max_reply_tokens = 0` now means the
+  server's default for every harness overlay instead of a one-token reply
+  (#240).
+- **`moe_mmq.bm32_max_avg_rows = 0` no longer selects the BM=32 expert tile on
+  the int8 coopmat expert GEMM** (it falls to BM=64, or `_xp16` where that
+  tile's threshold admits it): a decode shape with zero mean rows per active
+  expert still picked BM=32 there, though the parameter documents `0` as
+  disabling it. Both routes now share one `moe_mmq_small_tile` helper (#224).
+- **A slow prompt no longer slows the reply after it on discrete GPUs** — a
+  prefill that kept the GPU busy for over a second made every later decode step
+  run in several submits and ended chained decode for the rest of the process.
+  Decode is now split only when its own steps are that slow, and a chain holds
+  only as many steps as fit in half a second; integrated GPUs, slow discrete
+  ones and a set `submit.initial_dispatches` work as before. `infr bench`
+  reports the timed phase's cap (decode's for a decode-only run) (#225).
+- **Vulkan multi-GPU (`[multi]`) TP/EP all-reduce caching, Gemma-4 MoE EP grid
+  sizing, and `dma-buf` P2P import** — cached `Arc<AllReduce>` across plans on
+  `TensorParallelBackend` and `ExpertParallelBackend` (latching host-bounce on
+  P2P refusal and serializing `reduce` via `reduce_lock`, fixing the ~120 ms/tok
+  per-forward re-initialization), sized batched MoE expert M-tile grids by
+  `n_pairs = rows * n_used` when `ep_band` is active (fixing blank EP decode
+  output on `gemma-4-26B-A4B`), and iterated all `vkGetMemoryFdPropertiesKHR`
+  memory-type bits in `p2p_import` for `DmaBuf` handles (#219).
+- **Removed ~2.74 GiB activation over-reserve on `hd=256` flash and `act_arena`
+  MoE/DeltaNet models** — `dense_act_reserve_for_kv` now skips the dense
+  `nonfa_s` score matrix when `Backend::attn_flash_hd256` is active (pricing the
+  flash-fold + split-K shortfall instead) and keeps `add_op_local` MoE routing
+  and DeltaNet split-scan scratch to one live layer inside `phase_peak` under
+  `act_arena = true`. Keeps `Qwen3.6-35B-A3B-UD-Q4_K_M` fully resident (`0/40`
+  experts paged, `ubatch 1024`) through `d32k` on 24 GiB RX 7900 XTX, lifting
+  `pp512@d32768` from `564` to `2,895.8 t/s` (`5.13×`) and `pp32768@d0` from
+  `1,117` to `3,865.9 t/s` (`3.46×`).
+- **Vulkan `rmsnorm_q8` / `add_rmsnorm_q8` wide-build gate aligned with
+  `rmsnorm.wide_min_dim`** — gated both fused wide builds and all four adapter
+  Q8 fusion predicates on `dim >= rmsnorm.wide_min_dim`, keeping
+  `rmsnorm.fuse_q8` bit-identical to unfused `rmsnorm` / `add_rmsnorm` +
+  `quant_q8` below `wide_min_dim` without dispatching the narrow looping kernel
+  at intermediate single-row widths.
 - **Refuse missing `attn_v.weight` on split-QKV models outside `gemma4` and
   `dflash`** — `SessionStable::has_wv` is now gated by architecture rather than
   tensor presence alone, so non-`gemma4` split-QKV models missing
@@ -6616,7 +7244,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   Q4_K decode is not bit-identical to int8: it no longer quantizes the
   activations to int8, so it is held to the tolerance gate, not a bit-identity
   check. On the same card (reference cache on, `INFR_TOL_REFCACHE` unset):
-
   - `gpu_seam_tolerance` with the row on: 14 tests run, 14 passed, 13 skipped.
   - The gate's Float class (`forced::vulkan_float`) builds a byte-identical
     kernel list before (`main` at `dfbd289d`) and after this change, on
@@ -6950,7 +7577,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   (`ATTN_DECODE_MAX_CHUNK`), which `attn_decode.comp`'s shared score slab holds.
 - **Metal's flash prefill no longer turns a row into NaN from a masked key's
   V.** The f16 flash kernels (`attnflash_f16kv`, `attnflash2_f16kv_*`, the C=128
-  build) and the q8_0 one multiplied every key of their KV block by P, including
+  build) and the q8*0 one multiplied every key of their KV block by P, including
   keys no query row of the tile can read, so a non-finite V there (`0 × inf`)
   poisoned the whole row where the CPU reference never reads it. Those keys now
   stage a V of zero (`flash_v_frag` in `attention.metal`; the staging loop of
@@ -6961,7 +7588,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   scale for q8_0) and asserts a finite result matching the CPU reference, then
   that two different finite values there leave the output bit-identical. Two
   cases stay open and are recorded in the backlog: a key the diagonal masks for
-  part of a tile, and the `attnvec_*` decode family.
+  part of a tile, and the `attnvec*\*` decode family.
 - **The default-context fit and the placement that follows it now price the same
   prefill chunk, and a spill is priced from the footprint the retake actually
   holds.** The fit accepted a context if any height on the prefill ladder
@@ -7489,10 +8116,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `--set kernels.vulkan.tune.attn_nc_fa.pv_unroll8=false`) turns it off; no
   table row sets it.
 - **Tuning parameter `gemm.dp4a_kq`: the dp4a K-quant prefill GEMM, per device
-  class.** It decides whether the non-coopmat tier's Q4_K, Q5_K and Q6_K prefill
+  class.** It decides whether the non-coopmat tier's Q4*K, Q5_K and Q6_K prefill
   GEMMs above the dp4a tile's row floor (`DP4A_KQ_MIN_ROWS`) take the
   register-blocked `native_gemm_dp4a_kq.comp` or the per-dtype
-  `native_gemm_mmq_*` tile, on one int8 code or two (`gemm.mmq_lo`) alike, so a
+  `native_gemm_mmq*\*` tile, on one int8 code or two (`gemm.mmq_lo`) alike, so a
   tuning-table row can turn it off for a device class. On by default, as before,
   except on integrated Intel Xe1 under Mesa ANV, where a row turns it off (see
   Changed). `INFR_TUNE=gemm.dp4a_kq=false` turns it off.
@@ -8238,7 +8865,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - **The CPU prefill `Op::Linear` is cache-blocked for the CPU it runs on, on the
   packed AVX-512 VNNI GEMM (Q4_K, Q5_K, Q6_K) and on new decode-once per-row
   kernels for Q6_K and Q5_0 (x86-64, AVX2 and up) and Q8_0 and Q4_K (x86-64,
-  AVX2 below AVX-512).** With AVX-512, Q4_K keeps its 8- and 2-row tiles and
+  AVX2 below AVX-512).** With AVX-512, Q4*K keeps its 8- and 2-row tiles and
   Q8_0 its batch kernel on the fixed schedule (below). A packed task holds
   several 8-row groups and runs them over the tokens a block at a time, so the
   block's activations are read from L2 once per group; a decode-once task
@@ -8246,27 +8873,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   where the batch kernels decoded a row on every call. The tokens go through the
   whole weight in spans sized to the smallest last-level cache instance. The
   sizes come from `infr_plat::cache` (above, under Added) for the compute pool's
-  thread count, and `kernels.cpu.prefill_*` force them;
-  `RUST_LOG=infr_cpu=debug` logs each route's chosen sizes once per route,
-  format and weight shape (`cpu prefill blocks: …`). The other per-row kernels
-  keep their schedule unless forced. Output is bit-identical under every
-  blocking. Six alternated rounds each: on a Ryzen 9 9950X3D Qwen3-1.7B Q4_K_M
-  pp2048 went from 643.3 to 656.0 t/s, about 2%, as in two earlier runs (+1.6%,
-  +2.0%; pp512 read 1081.9 to 1131.1, but the old build's rounds spread wide
-  there and the earlier runs gave +0.5% and +2.0%), and gemma-3-1b-it Q4_K_M
-  from 593.8 to 644.8 t/s at pp512 and 517.7 to 589.3 at pp2048 (+8.6%, +13.8%;
-  its Q5_0 projections); on a Ryzen 5 7600 gemma-3-1b-it from 212.4 to 228.1 and
-  200.8 to 215.6 (+7.4%, +7.3%); on an AVX2-only Intel i7-1355U gemma-3-1b-it
-  from 79.23 to 84.63 and 74.35 to 80.78 (+6.8%, +8.7%) and Qwen3-1.7B from
-  46.35 to 47.32 and 34.35 to 35.72 (+2.1%, +4.0%). Q8_0 below AVX-512 trades a
-  small loss on short prompts for a larger gain on long ones, which is where
-  prefill speed matters more: Llama-3.2-1B-Instruct Q8_0 on the i7-1355U went
-  from 78.25 to 77.74 t/s at pp512 (−0.65%) and 61.05 to 64.04 at pp2048
-  (+4.9%), and on the 9950X3D held to AVX2 (`INFR_CPU_MAX_TIER=avx2`) from 395.6
-  to 410.9 and 334.6 to 356.2 (+3.9%, +6.5%). At AVX-512 the route lost at both
-  sizes on the 7600 (pp512 118.2 to 114.9, pp2048 104.1 to 102.1), so Q8_0 keeps
-  the batch kernel's fixed schedule there, with the same kernels and bits as
-  before.
+  thread count, and `kernels.cpu.prefill*\*`force them;`RUST_LOG=infr_cpu=debug`
+  logs each route's chosen sizes once per route, format and weight shape
+  (`cpu prefill blocks: …`). The other per-row kernels keep their schedule
+  unless forced. Output is bit-identical under every blocking. Six alternated
+  rounds each: on a Ryzen 9 9950X3D Qwen3-1.7B Q4_K_M pp2048 went from 643.3 to
+  656.0 t/s, about 2%, as in two earlier runs (+1.6%, +2.0%; pp512 read 1081.9
+  to 1131.1, but the old build's rounds spread wide there and the earlier runs
+  gave +0.5% and +2.0%), and gemma-3-1b-it Q4_K_M from 593.8 to 644.8 t/s at
+  pp512 and 517.7 to 589.3 at pp2048 (+8.6%, +13.8%; its Q5_0 projections); on a
+  Ryzen 5 7600 gemma-3-1b-it from 212.4 to 228.1 and 200.8 to 215.6 (+7.4%,
+  +7.3%); on an AVX2-only Intel i7-1355U gemma-3-1b-it from 79.23 to 84.63 and
+  74.35 to 80.78 (+6.8%, +8.7%) and Qwen3-1.7B from 46.35 to 47.32 and 34.35 to
+  35.72 (+2.1%, +4.0%). Q8_0 below AVX-512 trades a small loss on short prompts
+  for a larger gain on long ones, which is where prefill speed matters more:
+  Llama-3.2-1B-Instruct Q8_0 on the i7-1355U went from 78.25 to 77.74 t/s at
+  pp512 (−0.65%) and 61.05 to 64.04 at pp2048 (+4.9%), and on the 9950X3D held
+  to AVX2 (`INFR_CPU_MAX_TIER=avx2`) from 395.6 to 410.9 and 334.6 to 356.2
+  (+3.9%, +6.5%). At AVX-512 the route lost at both sizes on the 7600 (pp512
+  118.2 to 114.9, pp2048 104.1 to 102.1), so Q8_0 keeps the batch kernel's fixed
+  schedule there, with the same kernels and bits as before.
 - **AMD RDNA4 cards resolve as their own architecture, `AmdRdna4`**, instead of
   `AmdRdna3`. The bucket is told apart by `VK_EXT_shader_float8` in the device's
   extension list, checked before the mixed-signedness packed-dot bit RDNA4
@@ -8296,7 +8922,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   integrated GPU, on an RX 7900 XTX under the AMD Windows driver and on a Raptor
   Lake-U integrated GPU under Mesa 26.3.1 ANV
   (`attention_prefill_nc_fa_pv_unroll_is_bit_identical`). Measured on an RX 580
-  (RADV POLARIS10, Mesa 26.2.7): Qwen2.5-Coder-3B Q4_K_M pp512 124.0 to 124.4
+  (RADV POLARIS10, Mesa 26.2.7): Qwen2.5-Coder-3B Q4*K_M pp512 124.0 to 124.4
   t/s over three alternated runs and pp2048 122.85 to 124.3 over two (the
   contributor's figures). Under the AMD Windows driver 2.0.353, the full unroll
   against the 8-key loop, with
@@ -8308,13 +8934,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   path, pp512 9536.52 to 9421.52 (−1.21%) and pp2048 8997.90 to 8711.75
   (−3.18%). On a Raptor Lake-U integrated GPU (Intel Xe1, Mesa 26.3.1-arch1.3
   ANV on the i915 kernel driver), the tree with the pre-PR `attn_nc_fa.comp`
-  against this one, with no config file and no `INFR_*` tuning set, so at the
-  built-in table (which on that class turns on `gemm.mmq_lo` through the
-  `intel-xe-lp-anv-integrated-mmq-lo` row), with
-  `infr bench --dev Vulkan0 -p {512,2048} -n 0 -r 3 unsloth/Qwen3-1.7B-GGUF:Q4_K_M`
-  over three alternated rounds under `agent-lock perf` (load average 0.1–3.3):
-  pp512 80.26 to 80.48 t/s (+0.28%) and pp2048 76.60 to 77.22 (+0.81%), means of
-  the three rounds.
+  against this one, with no config file and no `INFR*\*`tuning set, so at the
+  built-in table (which on that class turns on`gemm.mmq_lo`through
+  the`intel-xe-lp-anv-integrated-mmq-lo`row),
+  with`infr bench --dev Vulkan0 -p {512,2048} -n 0 -r 3 unsloth/Qwen3-1.7B-GGUF:Q4_K_M`over
+  three alternated rounds under`agent-lock perf` (load average 0.1–3.3): pp512
+  80.26 to 80.48 t/s (+0.28%) and pp2048 76.60 to 77.22 (+0.81%), means of the
+  three rounds.
 - **A MoE model's prefill chunk on a Vulkan device that uses no packed int8 dot
   is capped at `infr_core::tensor::MOE_SMALL_M_CHUNK_CAP` rows**, as a model
   whose expert widths the batched expert GEMMs cannot cover now is (see Fixed).
@@ -8851,16 +9477,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   23.8 and 23.8 to 27.5 and 27.4; LFM3-1.7B Q4_K_M (new in this release) pp512
   236.7 and 236.8, tg128 26.7 and 26.7 (llama.cpp on the same files and device:
   187.04 / 25.46 and 195.95 / 25.27). What changed:
-  - **K-quant prefill GEMM.** Q4_K, Q5_K and Q6_K Linears past 64 rows (except
+  - **K-quant prefill GEMM.** Q4*K, Q5_K and Q6_K Linears past 64 rows (except
     on Intel Xe1 under ANV, row above) take a new register-blocked int8-dot GEMM
     (`native_gemm_dp4a_kq.comp`: 128 tokens by 64 weight rows per workgroup, 8
     by 8 outputs per thread, two 32-element k blocks per barrier pair, on the
-    int8 coopmat GEMM's staging) where the per-dtype `native_gemm_mmq_*` tile
+    int8 coopmat GEMM's staging) where the per-dtype `native_gemm_mmq*\*`tile
     computed 4 by 4 outputs per thread and synchronized every k block. The
     integer sums are the old kernel's; only the float association of the
     per-block scaling moved. Per call on Qwen3-1.7B pp512: the fused gate/up
-    13.6 to 8.0 ms, the Q6_K `ffn_down` 8.0 to 4.1 ms, the 2048-wide projections
-    2.3 to 1.3 ms. Turn it off with `INFR_TUNE=gemm.dp4a_kq=false`.
+    13.6 to 8.0 ms, the Q6_K`ffn_down`8.0 to 4.1 ms, the 2048-wide projections
+    2.3 to 1.3 ms. Turn it off with`INFR_TUNE=gemm.dp4a_kq=false`.
   - **Non-coopmat prefill attention (`attn_nc_fa.comp`)** register-blocks the
     score and output tiles, runs the softmax on every thread and keeps the
     output accumulator in registers: 6.5 to 2.3 ms per call on Qwen3-1.7B pp512.

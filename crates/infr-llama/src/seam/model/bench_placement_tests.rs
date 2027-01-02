@@ -78,6 +78,7 @@ pub fn tiny_llama_gguf(tag: &str) -> infr_testkit::gguf::TempGguf {
 /// `BenchPlacement` must report the K and V cache formats the session
 /// actually built — including explicit `kv.type_k`/`kv.type_v`, an unset config (f16: the
 /// precision is never lowered on its own) and a live session whose formats differ from it.
+#[cfg(vulkan_backend)]
 #[test]
 fn bench_placement_reports_explicit_and_live_kv_formats() {
     let gguf = tiny_llama_gguf("bench-placement-kv");
@@ -222,6 +223,9 @@ fn slot_pool_pick_preserves_source_slot_on_seed_from_error() {
     impl Backend for FailingSeedBackend {
         fn name(&self) -> &str {
             self.inner.name()
+        }
+        fn eb_sample_stats(&self) -> bool {
+            self.inner.eb_sample_stats()
         }
         fn capabilities(&self) -> Capabilities {
             self.inner.capabilities()

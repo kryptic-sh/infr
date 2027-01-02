@@ -11,8 +11,12 @@ use infr_core::tensor::TensorDesc;
 mod act_arena;
 #[path = "adapter_tests/attn_choice.rs"]
 mod attn_choice;
+#[path = "adapter_tests/attn_cm8.rs"]
+mod attn_cm8;
 #[path = "adapter_tests/exl3_fold.rs"]
 mod exl3_fold;
+#[path = "adapter_tests/float_cm8.rs"]
+mod float_cm8;
 #[path = "adapter_tests/fusion.rs"]
 mod fusion;
 #[path = "adapter_tests/gemm_choice.rs"]
@@ -61,6 +65,8 @@ mod replay_cap;
 mod shader_bounds;
 #[path = "adapter_tests/tap_units.rs"]
 mod tap_units;
+#[path = "adapter_tests/tile8_routes.rs"]
+mod tile8_routes;
 
 /// A device without cooperative matrices (the only kind that takes the non-coopmat tier), with
 /// the packed int8 dot on or off.

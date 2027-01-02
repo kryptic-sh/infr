@@ -562,24 +562,28 @@ fn op_limits_are_refused_by_name() {
         );
     }
 
-    // Copy: only identity copies and F32→F16 convert.
-    let copy = |sdt: DType, ddt: DType| {
+    // Copy: only dense identity copies and F32→F16 convert.
+    let copy_n = |sdt: DType, ddt: DType, n: usize| {
         let mut g = Graph::new();
-        let src = g.input(TensorDesc::new(vec![8], sdt));
-        let dst = g.output(TensorDesc::new(vec![8], ddt));
+        let src = g.input(TensorDesc::new(vec![n], sdt));
+        let dst = g.output(TensorDesc::new(vec![n], ddt));
         g.push(Op::Copy {
             src,
             src_off: 0,
             dst,
             dst_off: 0,
-            n: 8,
+            n: n as u32,
         });
         run_zeroed(&be_, &g, &[])
     };
-    copy(DType::F16, DType::F16).expect("an identity copy must run");
-    copy(DType::F32, DType::F16).expect("the F32→F16 conversion must run");
-    refused(copy(DType::F16, DType::F32), "Op::Copy F16→F32");
-    refused(copy(DType::I32, DType::F32), "Op::Copy I32→F32");
+    copy_n(DType::F16, DType::F16, 8).expect("an identity copy must run");
+    copy_n(DType::F32, DType::F16, 8).expect("the F32→F16 conversion must run");
+    refused(copy_n(DType::F16, DType::F32, 8), "Op::Copy F16→F32");
+    refused(copy_n(DType::I32, DType::F32, 8), "Op::Copy I32→F32");
+    refused(
+        copy_n(DType::Q8_0, DType::Q8_0, 32),
+        "Op::Copy requires a dense dtype",
+    );
 
     // QkNorm: standalone norm kernels require matching x and dst dtypes (an F32→F16 mismatch
     // would otherwise write F32 bytes into an F16 buffer).
@@ -1191,22 +1195,33 @@ fn biased_route() -> Graph {
 }
 
 #[test]
-fn the_multi_device_check_refuses_a_router_bias() {
-    let e = check_multi_device_fields(&biased_route())
-        .expect_err("a router bias")
+fn the_multi_device_check_accepts_router_bias_and_refuses_situ() {
+    check_multi_device_fields(&biased_route()).expect("multi-device backends accept router_b");
+    check_multi_device_fields(&oai_moe_graph(OAI).0)
+        .expect("multi-device backends accept SwigluOai and per-expert biases");
+    let situ = oai_moe_graph(OaiMoe {
+        act: Activation::Situ {
+            beta: 1.0,
+            linear_beta: 1.0,
+        },
+        ..OAI
+    })
+    .0;
+    let e = check_multi_device_fields(&situ)
+        .expect_err("Activation::Situ must be refused on multi-device")
         .to_string();
     assert!(
-        e.contains("vulkan adapter: multi-device:") && e.contains("router_b"),
+        e.contains("vulkan adapter: multi-device") && e.contains("Activation::Situ"),
         "{e}"
     );
     check_multi_device_fields(&Graph::new()).expect("a graph without any");
 }
 
-/// The multi-device backends, over two handles to one device, refuse a router bias at compile;
-/// the one-device backend takes it.
+/// The multi-device backends, over two handles to one device, accept a router bias at compile
+/// (while still refusing `Activation::Situ`).
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
-fn each_multi_device_backend_refuses_a_router_bias_at_compile() {
+fn each_multi_device_backend_accepts_router_bias_and_refuses_situ_at_compile() {
     let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
         return; // no GPU — self-skip
     };
@@ -1219,13 +1234,23 @@ fn each_multi_device_backend_refuses_a_router_bias_at_compile() {
     let ep = crate::ExpertParallelBackend::new(two(), 2, false).expect("ep");
     let tp = crate::TensorParallelBackend::new(two(), 2, 2, 2, false).expect("tp");
     let pipeline = crate::PipelineBackend::new(two(), vec![0, 1], false).expect("pipeline");
+    let situ = oai_moe_graph(OaiMoe {
+        act: Activation::Situ {
+            beta: 1.0,
+            linear_beta: 1.0,
+        },
+        ..OAI
+    })
+    .0;
     let backends: [&dyn Backend; 3] = [&ep, &tp, &pipeline];
     for b in backends {
-        let Err(e) = b.compile(&biased_route()) else {
-            panic!("{} compiled a router bias", b.name());
+        b.compile(&biased_route())
+            .unwrap_or_else(|e| panic!("{} refused a router bias: {e}", b.name()));
+        let Err(e) = b.compile(&situ) else {
+            panic!("{} compiled Activation::Situ", b.name());
         };
         assert!(
-            e.to_string().contains("multi-device:") && e.to_string().contains("router_b"),
+            e.to_string().contains("multi-device") && e.to_string().contains("Activation::Situ"),
             "{}: {e}",
             b.name()
         );
@@ -1332,7 +1357,7 @@ fn what_one_device_does_not_compute_is_refused_at_compile() {
                 ep_band: true,
                 ..OAI
             },
-            "uses Activation::SwigluOai, which the expert-parallel route does not compute",
+            "gate_exps_b must hold 64 f32 values",
         ),
         (
             OaiMoe {
@@ -1395,7 +1420,7 @@ fn what_one_device_does_not_compute_is_refused_at_compile() {
 }
 
 /// With a MoE pager installed, `Activation::SwigluOai` and the router/expert biases compile
-/// cleanly (while invalid combinations such as `ep_band` are still refused).
+/// cleanly (while mismatched bias lengths under `ep_band` are still refused).
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
 fn paged_experts_compile_the_newer_fields() {
@@ -1414,7 +1439,7 @@ fn paged_experts_compile_the_newer_fields() {
     });
     refused(
         be_.compile(&ep_g).map(drop),
-        "uses Activation::SwigluOai, which the expert-parallel route does not compute",
+        "gate_exps_b must hold 64 f32 values",
     );
 }
 

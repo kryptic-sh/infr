@@ -3,7 +3,7 @@
 //! embedding scale + SWA/NoPE + pre-RoPE QK-norm + sandwich norms (`afmoe`), leading dense SiLU
 //! blocks + routed MoE (`exp_probs_b.bias`, multi-function gating, `expert_weights_norm`,
 //! `expert_weights_scale`) summed with an ungated shared SwiGLU expert, chunked prefill
-//! bit-identity, and explicit refusals on non-CPU backends.
+//! bit-identity, and refusal on expert parallelism.
 //!
 //! ```text
 //! cargo test -p infr-llama --test synthetic_minicpm5_afmoe --locked
@@ -595,7 +595,7 @@ fn with_constant(model: &SyntheticModel, name: &str, v: f32) -> SyntheticModel {
 }
 
 #[test]
-fn synthetic_minicpm5_moe_and_afmoe_parse_and_refuse_metal_and_ep() {
+fn synthetic_minicpm5_moe_and_afmoe_parse_and_allow_metal_and_refuse_ep() {
     let mc_tmp = TempGguf::write(
         "minicpm5-refuse",
         &minicpm5_moe_model(Minicpm5Opts::default()),
@@ -612,14 +612,17 @@ fn synthetic_minicpm5_moe_and_afmoe_parse_and_refuse_metal_and_ep() {
             "minicpm5_moe should allow {be}"
         );
     }
-    let ep_mc_err = mc
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse minicpm5_moe")
-        .to_string();
-    assert!(
-        ep_mc_err.contains("minicpm5_moe") && ep_mc_err.contains("not yet implemented"),
-        "unexpected EP refusal: {ep_mc_err}"
-    );
+    #[cfg(vulkan_backend)]
+    {
+        let ep_mc_err = mc
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse minicpm5_moe")
+            .to_string();
+        assert!(
+            ep_mc_err.contains("minicpm5_moe") && ep_mc_err.contains("not yet implemented"),
+            "unexpected EP refusal: {ep_mc_err}"
+        );
+    }
 
     let af_tmp = TempGguf::write("afmoe-refuse", &afmoe_model(AfmoeOpts::default()));
     let af = load_with_kv(&af_tmp, ORACLE_KV).expect("afmoe loads");
@@ -639,17 +642,20 @@ fn synthetic_minicpm5_moe_and_afmoe_parse_and_refuse_metal_and_ep() {
             "afmoe should allow {be}"
         );
     }
-    let ep_af_err = af
-        .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
-        .expect_err("EP must refuse afmoe")
-        .to_string();
-    assert!(
-        ep_af_err.contains("afmoe") && ep_af_err.contains("not yet implemented"),
-        "unexpected EP refusal: {ep_af_err}"
-    );
+    #[cfg(vulkan_backend)]
+    {
+        let ep_af_err = af
+            .generate_ep_ids(&[0], SHORT_PROMPT, 1, |_| {})
+            .expect_err("EP must refuse afmoe")
+            .to_string();
+        assert!(
+            ep_af_err.contains("afmoe") && ep_af_err.contains("not yet implemented"),
+            "unexpected EP refusal: {ep_af_err}"
+        );
+    }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_minicpm5_moe_and_afmoe_vulkan_matches_cpu() {
@@ -1043,7 +1049,7 @@ fn synthetic_minicpm5_moe_and_afmoe_ablations_move_logits() {
 
 #[test]
 fn synthetic_minicpm5_moe_and_afmoe_cpu_rows_give_the_same_bits_in_any_chunks() {
-    for (label, mut model) in [
+    for (label, model) in [
         (
             "synthetic minicpm5_moe sigmoid quantized",
             minicpm5_moe_model(Minicpm5Opts {
@@ -1085,11 +1091,6 @@ fn synthetic_minicpm5_moe_and_afmoe_cpu_rows_give_the_same_bits_in_any_chunks() 
             }),
         ),
     ] {
-        for (k, v) in &mut model.meta {
-            if k == "tokenizer.ggml.eos_token_id" {
-                *v = Meta::U32(VOCAB as u32);
-            }
-        }
         let tmp = TempGguf::write(label, &model);
         let load = |cfg| {
             infr_llama::SeamModel::load_with(tmp.path(), None, cfg).expect("synthetic model load")

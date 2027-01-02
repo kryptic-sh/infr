@@ -122,6 +122,20 @@ native_gemm_i8cm_q4k_xp_gfx12
   1 type float16_t
   1 type int16_t
 
+native_gemm_i8cm_q4k_xp16
+native_gemm_i8cm_q4k_xp16_gfx12
+  1 call unpackHalf2x16
+  1 const BK_STEP=2u
+  1 const BT=16u
+  1 const BW=64u
+  1 const FRAG=16u
+  1 const KSCALES=1u
+  1 const SB_WORDS=36u
+  2 coopmat int
+  2 coopmat int8_t
+  1 type float16_t
+  1 type int16_t
+
 native_gemm_i8cm_q4k_xp32
 native_gemm_i8cm_q4k_xp32_gfx12
   1 call unpackHalf2x16
@@ -131,6 +145,34 @@ native_gemm_i8cm_q4k_xp32_gfx12
   1 const FRAG=16u
   1 const KSCALES=1u
   1 const SB_WORDS=36u
+  2 coopmat int
+  2 coopmat int8_t
+  1 type float16_t
+  1 type int16_t
+
+native_gemm_i8cm_q5_0_xp
+native_gemm_i8cm_q5_0_xp_gfx12
+  1 call unpackHalf2x16
+  1 const BK_STEP=2u
+  1 const BT=64u
+  1 const BW=64u
+  1 const FRAG=16u
+  1 const KSCALES=1u
+  1 const Q5_0_BYTES=22u
+  2 coopmat int
+  2 coopmat int8_t
+  1 type float16_t
+  1 type int16_t
+
+native_gemm_i8cm_q5_0_xp32
+native_gemm_i8cm_q5_0_xp32_gfx12
+  1 call unpackHalf2x16
+  1 const BK_STEP=2u
+  1 const BT=32u
+  1 const BW=64u
+  1 const FRAG=16u
+  1 const KSCALES=1u
+  1 const Q5_0_BYTES=22u
   2 coopmat int
   2 coopmat int8_t
   1 type float16_t
@@ -150,6 +192,20 @@ native_gemm_i8cm_q6k_xp_gfx12
   1 type float16_t
   1 type int16_t
 
+native_gemm_i8cm_q6k_xp16
+native_gemm_i8cm_q6k_xp16_gfx12
+  1 call unpackHalf2x16
+  1 const BK_STEP=2u
+  1 const BT=16u
+  1 const BW=64u
+  1 const FRAG=16u
+  1 const KSCALES=2u
+  1 const SB_BYTES=210u
+  4 coopmat int
+  2 coopmat int8_t
+  1 type float16_t
+  1 type int16_t
+
 native_gemm_i8cm_q6k_xp32
 native_gemm_i8cm_q6k_xp32_gfx12
   1 call unpackHalf2x16
@@ -160,6 +216,34 @@ native_gemm_i8cm_q6k_xp32_gfx12
   1 const KSCALES=2u
   1 const SB_BYTES=210u
   4 coopmat int
+  2 coopmat int8_t
+  1 type float16_t
+  1 type int16_t
+
+native_gemm_i8cm_q8_0_xp
+native_gemm_i8cm_q8_0_xp_gfx12
+  1 call unpackHalf2x16
+  1 const BK_STEP=2u
+  1 const BT=64u
+  1 const BW=64u
+  1 const FRAG=16u
+  1 const KSCALES=1u
+  1 const Q8_0_BYTES=34u
+  2 coopmat int
+  2 coopmat int8_t
+  1 type float16_t
+  1 type int16_t
+
+native_gemm_i8cm_q8_0_xp32
+native_gemm_i8cm_q8_0_xp32_gfx12
+  1 call unpackHalf2x16
+  1 const BK_STEP=2u
+  1 const BT=32u
+  1 const BW=64u
+  1 const FRAG=16u
+  1 const KSCALES=1u
+  1 const Q8_0_BYTES=34u
+  2 coopmat int
   2 coopmat int8_t
   1 type float16_t
   1 type int16_t

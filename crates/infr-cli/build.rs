@@ -38,6 +38,16 @@ fn rerun_if_exists(path: &Path) {
 }
 
 fn main() {
+    println!("cargo::rustc-check-cfg=cfg(vulkan_backend)");
+    println!("cargo::rustc-check-cfg=cfg(metal_backend)");
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    if std::env::var_os("CARGO_FEATURE_VULKAN").is_some() && target_os != "macos" {
+        println!("cargo::rustc-cfg=vulkan_backend");
+    }
+    if std::env::var_os("CARGO_FEATURE_METAL").is_some() && target_os == "macos" {
+        println!("cargo::rustc-cfg=metal_backend");
+    }
+
     println!("cargo:rerun-if-changed=build.rs");
     let manifest_dir = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap_or_default());
     let mut sha = "unknown".to_string();

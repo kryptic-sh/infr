@@ -171,6 +171,80 @@ pub(super) const GATHER: &[Entry] = &[
         "embed_gather_ptq1_0",
         &["-DFMT_TQ1_0", "-DTQ1_0_QK=128"],
     ),
+    // DiffusionGemma's `sc_embT` build (`Backend::build_sc_embt`): dequantize + transpose a
+    // resident `token_embd` table into the f16 `[ne, vocab]` weight, one .spv per table format
+    // (the same roster as embed_gather's).
+    ("embed_transpose", "embed_transpose_f32", &["-DFMT_F32"]),
+    ("embed_transpose", "embed_transpose_q8_0", &["-DFMT_Q8_0"]),
+    ("embed_transpose", "embed_transpose_bf16", &["-DFMT_BF16"]),
+    ("embed_transpose", "embed_transpose_f16", &["-DFMT_F16"]),
+    ("embed_transpose", "embed_transpose_q4_0", &["-DFMT_Q4_0"]),
+    ("embed_transpose", "embed_transpose_q4_1", &["-DFMT_Q4_1"]),
+    ("embed_transpose", "embed_transpose_q5_0", &["-DFMT_Q5_0"]),
+    ("embed_transpose", "embed_transpose_q5_1", &["-DFMT_Q5_1"]),
+    ("embed_transpose", "embed_transpose_q2k", &["-DFMT_Q2K"]),
+    ("embed_transpose", "embed_transpose_q3k", &["-DFMT_Q3K"]),
+    ("embed_transpose", "embed_transpose_q4k", &["-DFMT_Q4K"]),
+    ("embed_transpose", "embed_transpose_q5k", &["-DFMT_Q5K"]),
+    ("embed_transpose", "embed_transpose_q6k", &["-DFMT_Q6K"]),
+    ("embed_transpose", "embed_transpose_iq4nl", &["-DFMT_IQ4NL"]),
+    ("embed_transpose", "embed_transpose_iq4xs", &["-DFMT_IQ4XS"]),
+    ("embed_transpose", "embed_transpose_mxfp4", &["-DFMT_MXFP4"]),
+    ("embed_transpose", "embed_transpose_nvfp4", &["-DFMT_NVFP4"]),
+    ("embed_transpose", "embed_transpose_tq1_0", &["-DFMT_TQ1_0"]),
+    ("embed_transpose", "embed_transpose_tq2_0", &["-DFMT_TQ2_0"]),
+    (
+        "embed_transpose",
+        "embed_transpose_iq1s",
+        &["-DFMT_IQ1S", "-DUSE_GRID"],
+    ),
+    (
+        "embed_transpose",
+        "embed_transpose_iq1m",
+        &["-DFMT_IQ1M", "-DUSE_GRID"],
+    ),
+    (
+        "embed_transpose",
+        "embed_transpose_iq2xxs",
+        &["-DFMT_IQ2XXS", "-DUSE_GRID"],
+    ),
+    (
+        "embed_transpose",
+        "embed_transpose_iq2xs",
+        &["-DFMT_IQ2XS", "-DUSE_GRID"],
+    ),
+    (
+        "embed_transpose",
+        "embed_transpose_iq2s",
+        &["-DFMT_IQ2S", "-DUSE_GRID"],
+    ),
+    (
+        "embed_transpose",
+        "embed_transpose_iq3xxs",
+        &["-DFMT_IQ3XXS", "-DUSE_GRID"],
+    ),
+    (
+        "embed_transpose",
+        "embed_transpose_iq3s",
+        &["-DFMT_IQ3S", "-DUSE_GRID"],
+    ),
+    ("embed_transpose", "embed_transpose_q2_0", &["-DFMT_Q2_0"]),
+    (
+        "embed_transpose",
+        "embed_transpose_pq2_0",
+        &["-DFMT_Q2_0", "-DQ2_0_QK=128u"],
+    ),
+    ("embed_transpose", "embed_transpose_q1_0", &["-DFMT_Q1_0"]),
+    (
+        "embed_transpose",
+        "embed_transpose_pq1_0",
+        &["-DFMT_Q1_0", "-DQ1_0_QK=64u"],
+    ),
+    (
+        "embed_transpose",
+        "embed_transpose_ptq1_0",
+        &["-DFMT_TQ1_0", "-DTQ1_0_QK=128"],
+    ),
     // I32 lookup-table row gather (Op::GatherI32): DeepSeek V4's token-id → expert-id
     // `ffn_gate_tid2eid` selection. Format-free (integers are copied), so one build.
     ("gather_i32", "gather_i32", &[]),
@@ -202,4 +276,10 @@ pub(super) const GATHER: &[Entry] = &[
     // DiffusionGemma (docs/models/diffusion-gemma.md): fused per-row entropy-bound
     // sampler reduction — argmax/entropy/CDF-sample over [rows, vocab] logits on-GPU.
     ("dg_eb_sample", "dg_eb_sample", &[]),
+    // DiffusionGemma's canvas step (Backend::canvas_step): the entropy-bound acceptance, the
+    // renoise choice, the canvas update and the stop test over one 256-row workgroup.
+    ("dg_canvas_step", "dg_canvas_step", &[]),
+    // Experimental sparse self-conditioning soft-embedding (Op::ExpSparseSoft, the
+    // kernels.exp_sparse_sc knob): row top-K probabilities + weighted embedding-row gather.
+    ("exp_sparse_sc", "exp_sparse_sc", &[]),
 ];

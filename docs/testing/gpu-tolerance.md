@@ -294,8 +294,14 @@ not measured with it.
 asked for `GREEDY_STEPS` greedy tokens. That count is one more than a whole
 number of chained submits at the shipped `spec.decode_chain`, so on a device
 that chains the call ends with a single replayed step after its last chain: the
-hand-off from a chain to one replay inside a call. It is a constant of its own;
-the forced runs keep `N_DECODE`, which the rows were measured at.
+hand-off from a chain to one replay inside a call. A discrete device bounds a
+chain by the pace of its KV cache and runs the first step on a new cache alone
+(`docs/internals/dispatch.md`, "The chain's time bound"), which would put that
+single step at the front and end the call on a chain. So where the backend
+declined a chain, `greedy_tail_vulkan` empties the session and generates again
+on the same caches, which have a pace by then; that second run is the one
+compared, and a chain declined in it fails the check. The count is a constant of
+its own; the forced runs keep `N_DECODE`, which the rows were measured at.
 
 - **chained**: `SeamModel::greedy_tail_vulkan` on the configuration as it is,
   which calls the function `generate_dense_vulkan` is
@@ -335,20 +341,28 @@ left behind, which the chain itself never hands back.
   (`GenStats::n_chained`) and never reached a chain
   (`GenStats::decode_chain_allowed` unset); the chained one reports exactly the
   count its length and the chain imply, and a full-length one must hold both
-  chained tokens and a token that is not, or the hand-off was not exercised. The
-  chain is the shorter of `spec.decode_chain` and the bound the generation's own
-  backend reported where the runner clamped it (`GreedyTail::chain_allowed`),
-  not a fresh backend's: the Vulkan submit splitter tightens its cap as it
-  measures forwards, and a backend that splits its decode allows a chain of 1.
-  Where the run's backend allowed less than 2, no chained run is compared, and
-  the check says so in what it did not exercise, naming the bound and the
-  splitter's cap; where it allowed 2 or more and the count is wrong, the check
-  fails. Whether a model chains is a property the test states of the case
-  (`Case::chains`), as `Case::batched_prefill` is: the synthetic models are
-  marked as not chaining (their token embedding is gathered on the host, so
-  every step has host work before the next) and must then chain nothing. A case
-  none of whose runs is in `GREEDY_CONFIGS` fails, instead of passing with
-  nothing compared.
+  chained tokens and a token that is not, or the hand-off was not exercised. No
+  chain of it may be declined (`GreedyTail::chain_declined`): the step a
+  declined chain leaves alone would pass for the one after the last chain. So a
+  discrete card needs steps of at most 62 ms to be sure to pass: up to 250 ms a
+  slower step shortens the chain, and chains of 3, 5, 6 or 7 leave no single
+  step at the end of 33 (those of 2 and 4 do); over 250 ms the chain is
+  declined, and from 1 s on the step arms decode's cap instead, and the chain
+  counts as not exercised. A pace that moves so far during the generation that
+  its chains differ in length fails too. Other work on the card slows the steps
+  as well, so run this with the card to itself. The chain is the shorter of
+  `spec.decode_chain` and the bound the generation's own backend reported where
+  the runner clamped it (`GreedyTail::chain_allowed`), not a fresh backend's:
+  the Vulkan submit splitter tightens its cap as it measures forwards, and a
+  backend that splits its decode allows a chain of 1. Where the run's backend
+  allowed less than 2, no chained run is compared, and the check says so in what
+  it did not exercise, naming the bound and the splitter's cap; where it allowed
+  2 or more and the count is wrong, the check fails. Whether a model chains is a
+  property the test states of the case (`Case::chains`), as
+  `Case::batched_prefill` is: the synthetic models are marked as not chaining
+  (their token embedding is gathered on the host, so every step has host work
+  before the next) and must then chain nothing. A case none of whose runs is in
+  `GREEDY_CONFIGS` fails, instead of passing with nothing compared.
 - **The three choose the same tokens, and each tail row is the stepped run's row
   at that position bit for bit.** One device compared with itself: no tolerance,
   no table row, and a tuning change that moves the arithmetic moves all three
@@ -385,12 +399,13 @@ left behind, which the chain itself never hands back.
 - **Fine bugs, through the tokens.** The token rule sees far less than the logit
   rows (the table below); the forced runs are what catch those.
 - **A chain, on a device whose submit splitter arms.** Once the backend measures
-  a forward that tightens its splitter (on a device that has never split, a
-  forward past the splitter's danger threshold; on a slow-class device seeded to
-  split prefill only, any tightening at all), that backend allows a chain of 1
-  for the rest of its life, so the greedy check compares no chained decode in
-  that run. On a device where it always arms during the generation, such as the
-  NVIDIA MX550 on the gate's float configurations
+  a forward that tightens the cap its decode is under (on a discrete device that
+  has never split, a decode step past the splitter's danger threshold, whatever
+  a prefill took; on a slow-class device seeded to split prefill only, any
+  tightening at all), that backend allows a chain of 1 for the rest of its life,
+  so the greedy check compares no chained decode in that run. On a device where
+  it always arms during the generation, such as the NVIDIA MX550 on the gate's
+  float configurations
   ([`mx550-float-forward`](../backlog/mx550-float-forward.md) in the backlog),
   chaining is never exercised; the verdict names that run among what it did not
   exercise. (Recorded 2026-11-30, when the check began taking the chain bound
@@ -1296,15 +1311,15 @@ What the filter does not select:
   `moe_fill_parity`, `moe_id_gemv_new_formats_parity`, `moe_id_gemv_real_dims`,
   `moe_mmq_fp4_parity`, `moe_mmq_q2_0_parity`, `moe_mmq_q6k_parity`,
   `moe_res_epilogue_parity`, `moe_shared_expert_add_parity`, `moe_tier_parity`,
-  `mul_sigmoid_q8_parity`, `paged_early_submit`, `quant_emulation_parity`,
-  `replay_error_teardown`, `replay_only_refusal`, `rmsnorm_act_quant_parity`,
-  `rmsnorm_q8_parity`, `sample_topk`, `shortconv_q8_parity`,
-  `silu_mul_q8_parity`, `small_m_bench`, `streamed_nc_gemm`,
-  `strided_bias_parity`, `two_code_linear`, `warp_gemm_parity`,
-  `weight_addr_parity`, `weight_before_silu_parity` and `weight_dequant_parity`.
-  These run with the full gate's suite. `weight_addr_parity` has tests behind
-  the `parity` cargo feature, which only a run with
-  `--features infr-vulkan/parity` builds.
+  `mul_sigmoid_q8_parity`, `paged_early_submit`, `q5_0_dequant_parity`,
+  `quant_emulation_parity`, `replay_error_teardown`, `replay_only_refusal`,
+  `rmsnorm_act_quant_parity`, `rmsnorm_q8_parity`, `sample_topk`,
+  `shortconv_q8_parity`, `silu_mul_q8_parity`, `small_m_bench`,
+  `streamed_nc_gemm`, `strided_bias_parity`, `two_code_linear`,
+  `warp_gemm_parity`, `weight_addr_parity`, `weight_before_silu_parity` and
+  `weight_dequant_parity`. These run with the full gate's suite.
+  `weight_addr_parity` has tests behind the `parity` cargo feature, which only a
+  run with `--features infr-vulkan/parity` builds.
 - `infr-llama`'s ignored tests whose names match none of the filter: "The other
   ignored GPU tests" below.
 

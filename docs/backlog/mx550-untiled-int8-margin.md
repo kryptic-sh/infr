@@ -14,7 +14,10 @@ so the spread is unknown. Both the bound and `kl_max` moved: the bound is
 `kl_max` rose 2.4 times. (The `false` arm's lifted row, position 155, raises
 only that row's own bound.) The A/B (+1.8% to +7.0% prefill) is on the device
 page; the accuracy record is in `docs/kernel-tuning.md` under
-`mmv_mrow.untiled_int8`.
+`mmv_mrow.untiled_int8`. All of these figures are from when the Q8_0 rows went
+in chunks of 16; they now take the row-tile build `native_mmv_mrow_q8_0_m16_rt`
+in one dispatch, which has not run on this card, so the cell and the A/B need a
+new run with it.
 
 - **Likely cause (untested):** GPU-order effects the emulation does not track:
   the int8 GEMV's lane layouts and, per
@@ -30,3 +33,10 @@ page; the accuracy record is in `docs/kernel-tuning.md` under
   held row: id `nvidia-mx550-mrow-untiled-int8`,
   `match = { vendor = "nvidia", driver = "NVIDIA_PROPRIETARY", device_id = "0x1f9f" }`,
   param `mmv_mrow.untiled_int8 = true`.
+
+**While the row is off,** every Qwen3.5-0.8B prefill on the card mixes data
+types: `ssm_alpha` and `ssm_beta` run `native_q8_0` in f32 beside the int8
+`native_gemm_mmq_*`, in `gpu` prompts 1 and 2 and `gpu-ub32` prompt 2. The gate
+only logs it under `TableWithShadow`; the prefill-mixed `-mx550` entry covers
+`gpu-ub32` alone. With the row on, none of the three warnings appeared. If the
+row stays off, `gpu` needs an entry too.

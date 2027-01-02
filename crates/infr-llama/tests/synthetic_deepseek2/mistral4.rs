@@ -1,6 +1,8 @@
 //! The `mistral4` (Mistral Small 4) cases: the `deepseek2` graph under another arch prefix.
 
+#[cfg(vulkan_backend)]
 use super::llama_cpp_oracle::load_kv;
+#[cfg(vulkan_backend)]
 use super::vulkan::{Q8_EXPERTS_MAX_PROMPT, Q8_EXPERTS_MAX_REL};
 use super::*;
 
@@ -340,7 +342,7 @@ fn swap_gate_up(mut m: SyntheticModel) -> SyntheticModel {
 
 /// The fused-bank `mistral4` file prefills on Vulkan to the CPU's logits, at the f16 KV cache
 /// Vulkan's MLA reads.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_mistral4_fused_expert_bank_matches_the_cpu() {
@@ -360,13 +362,13 @@ fn gpu_synthetic_mistral4_fused_expert_bank_matches_the_cpu() {
 
 /// The bound on Vulkan's logits against the CPU's at the same f16 KV cache: the same arithmetic
 /// and the same cache roundings, so only reassociation separates them.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const M4_VULKAN_MAX_ABS: f32 = 2e-4;
 
 /// A real file's fused bank is quantized: with `Q8_0` expert banks, Vulkan's prefill takes the
 /// batched int8 expert GEMMs and every one of its rows is held to the CPU's, at
 /// [`Q8_EXPERTS_MAX_REL`].
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_mistral4_quantized_fused_bank_prefills_batched() {
@@ -427,7 +429,7 @@ fn gpu_synthetic_mistral4_quantized_fused_bank_prefills_batched() {
 
 /// The fused bank pages as one `Role::Gate` pool: a session held to the pager's floor generates the
 /// tokens the resident session does.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU: run with --include-ignored on a GPU box"]
 fn gpu_synthetic_mistral4_fused_expert_bank_pages() {

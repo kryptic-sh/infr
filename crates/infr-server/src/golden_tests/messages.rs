@@ -1161,7 +1161,7 @@ async fn each_failure_has_anthropics_error_type() {
         let mut cfg = Config::default();
         cfg.serve.request_timeout_secs = 1;
         let state = AppState::new(Arc::new(Script::default()), "m", 1, Arc::new(cfg));
-        let held = state.models[0].prepares.clone();
+        let held = state.manager.models()[0].prepares.clone();
         let _held = held.acquire_owned().await.unwrap();
         let request = post(path, body(""));
         let (status, reply) = parts(&Reply::read(build_router(state), request).await);
@@ -1174,7 +1174,7 @@ async fn each_failure_has_anthropics_error_type() {
             1,
             Arc::new(Config::default()),
         );
-        state.models[0].prepares.close();
+        state.manager.models()[0].prepares.close();
         let request = post(path, body(""));
         let (status, reply) = parts(&Reply::read(build_router(state), request).await);
         assert_eq!(status, 503);

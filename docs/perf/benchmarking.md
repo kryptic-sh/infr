@@ -3,6 +3,11 @@
 `infr bench` matches `llama-bench`'s `-p`/`-n`/`-d`/`-r` flags, so the two are
 directly comparable. Pipelines are compiled and GPU state is first-touched at
 model load (`Llama::warmup`), so timing measures compute, not one-time setup.
+DiffusionGemma's one-time session state (the host `token_embd` table, the
+self-conditioning weights, the denoise plans and per-session buffers) is built
+by `DiffusionGemmaSession::prepare` before the reps and reported as
+`setup <secs>` (`setup_secs` in `--json`), excluded from every rate; see
+[`docs/models/diffusion-gemma.md`](../models/diffusion-gemma.md#benchmarking).
 **Run benchmarks one at a time** — concurrent GPU work skews results.
 
 ```bash
@@ -60,7 +65,7 @@ its state:
 - **Every other model** keeps a copy on the device of what a rep overwrites, and
   copies it back: each recurrent layer's state (Qwen3.5, Qwen3.6, LFM3), each
   sliding-window ring that can wrap (gemma 3 and 4, LFM3), and DeepSeek V4's
-  compressor rings (its compressed layers run on the CPU backend only). The copy
+  compressor rings (on the CPU: Vulkan refuses its compressed layers). The copy
   holds those buffers whole, so its size does not grow with the depth.
 
 The Metal bench still prefills the whole depth before every rep for a model it
@@ -260,10 +265,14 @@ rerun's (for example `pp8@16k` 705.95 against 718.48 t/s infr, 892.88 against
 Profile per-op GPU time (timestamp queries) with `INFR_PROF_OPS=1`. Every
 dispatch is timestamped and labeled **automatically with its kernel name** (plus
 a few role overrides like `expert_gateup`/`expert_down`); no manual stamping. It
-prints one `[prof:vulkan]` block per submit and ONE aggregate at process exit,
-headed `== per-op device report: …` (per-kernel totals, counts, avg, %GPU over
-all timed submits; warmup runs unprofiled). Add `INFR_PROF_OP_SHAPES=1` for
-shape-itemized GEMV/GEMM buckets (`mmvr:m4:1536x24576`). Details in
+prints ONE `[prof:vulkan]` table at process exit, folded over every submit of
+the run, beside ONE aggregate headed `== per-op device report: …` (per-kernel
+totals, counts, avg, %GPU over all timed submits; warmup runs unprofiled). Add
+`INFR_PROF_OP_SHAPES=1` for shape-itemized GEMV/GEMM buckets
+(`mmvr:m4:1536x24576`). Folding the table is what keeps a run readable when one
+forward is many submits (expert parallelism splits at each all-reduce boundary):
+the table prints once, while each segment's timestamp readback — the query pool
+belongs to the segment's recorder — is still paid on every segment. Details in
 [`playbook.md`](playbook.md).
 
 Prefill:
@@ -499,9 +508,8 @@ It sees bound buffers and indirect arguments. It does not see a read or a write
 by device address (weights, and the KV cache where a kernel takes its address),
 so silence there proves nothing. Show first that it reports a planted fault.
 Without the message limit in the command, the layer drops a report after its
-tenth copy, also those of later tests. The tests are not silent yet
-([what they report](../backlog/recorder-sync-validation-reports.md)), so compare
-with the same run on the commit before the change.
+tenth copy, also those of later tests. The `recorder::` tests are clean under
+synchronization validation (0 validation errors/warnings expected).
 
 The layer ships with the `vulkan-validation-layers` package. It slows GPU work
 noticeably — use it for correctness passes, never inside timed benches.
@@ -669,7 +677,8 @@ fallback caveat). It prints two rows instead of the usual pp/tg matrix:
 `dg-step` (in-step-parallel tok/s ratio — the apples-to-apples number, since
 both implementations run entropy-bound and take a different number of denoise
 steps) and `dg-e2e` (informational end-to-end tok/s, each side's own step count
-folded into the row so the mismatch is visible). Details in
+folded into the row so the mismatch is visible; infr's side also shows the
+one-time `setup` time, excluded from both rates). Details in
 [`docs/models/diffusion-gemma.md`](../models/diffusion-gemma.md).
 
 Useful knobs: `--temp` / `--top-k` / `--top-p` (sampling; `--temp 0` → greedy),

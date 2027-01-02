@@ -104,6 +104,9 @@ pub(super) fn collect_moe_ffn(
                 b.add_op_local(op_idx, "moe_pgb_qa", npad * ne);
                 b.add_op_local(op_idx, "moe_pgb_qda", npad * (ne / 32) * 2);
                 b.add_op_local(op_idx, "moe_pgb_qsa", npad * (ne / 32) * 2);
+                b.add_op_local(op_idx, "moe_pgb_qa_row", rows * ne);
+                b.add_op_local(op_idx, "moe_pgb_qda_row", rows * (ne / 32) * 2);
+                b.add_op_local(op_idx, "moe_pgb_qsa_row", rows * (ne / 32) * 2);
             }
             b.add_op_local(op_idx, "moe_pgb_ge", npad * gu_width * 4);
             if !single_gu {
@@ -181,6 +184,9 @@ pub(super) fn collect_moe_ffn(
             b.add_op_local(op_idx, "moe_qa", npad * ne);
             b.add_op_local(op_idx, "moe_qda", npad * (ne / 32) * 2);
             b.add_op_local(op_idx, "moe_qsa", npad * (ne / 32) * 2);
+            b.add_op_local(op_idx, "moe_qa_row", rows * ne);
+            b.add_op_local(op_idx, "moe_qda_row", rows * (ne / 32) * 2);
+            b.add_op_local(op_idx, "moe_qsa_row", rows * (ne / 32) * 2);
         }
         b.add_op_local(op_idx, "moe_ge", npad * gu_width * 4);
         if !single_gu {
@@ -200,6 +206,7 @@ pub(super) fn collect_moe_ffn(
                 && (single_gu || crate::recorder::moe_mmq_hi_ok(udt))
             {
                 b.add_op_local(op_idx, "moe_qha", npad * (ne / 32) * 8);
+                b.add_op_local(op_idx, "moe_qha_row", rows * (ne / 32) * 8);
             }
             if hi && crate::recorder::moe_mmq_hi_ok(ddt) {
                 b.add_op_local(op_idx, "moe_dha", npad * (nff / 32) * 8);

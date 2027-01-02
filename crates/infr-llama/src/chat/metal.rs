@@ -1,27 +1,27 @@
 //! Metal-backed [`ChatModel`]s (macOS only): [`MetalSeamChat`] (dense/MoE persistent-session
 //! twin of `DenseSeamChat`) and [`SpecMetalChat`] (target+draft speculative decode).
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 use super::ChatModel;
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 use crate::{GenStats, SeamModel};
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 use anyhow::Result;
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 use infr_core::backend::Backend;
 
 /// Metal seam backend for dense/MoE with a persistent session — the Apple-GPU twin of
 /// `DenseSeamChat`: weights upload once, the KV cache persists
 /// across turns, and each turn prefills only the suffix that differs from the previous rendered
 /// history.
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 pub struct MetalSeamChat {
     model: SeamModel,
     session: Option<crate::seam::model::DenseMetalSession>,
     mtp: crate::mtp::MtpGate,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl MetalSeamChat {
     pub fn new(model: SeamModel) -> Self {
@@ -77,7 +77,7 @@ impl MetalSeamChat {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl ChatModel for MetalSeamChat {
     fn render_model(&self) -> &SeamModel {
@@ -153,6 +153,27 @@ impl ChatModel for MetalSeamChat {
         )
     }
 
+    fn generate_ids_constrained(
+        &mut self,
+        prompt_tokens: &[u32],
+        max_new: usize,
+        constraint: &mut crate::grammar::Constraint,
+        req: Option<&crate::sampling::RequestCtx>,
+        on_piece: &mut dyn FnMut(&str),
+    ) -> Option<Result<GenStats>> {
+        Some((|| {
+            self.ensure_session()?;
+            self.model.generate_metal_session_tokens(
+                self.session.as_mut().expect("ensure_session opened it"),
+                prompt_tokens,
+                max_new,
+                Some(constraint),
+                req,
+                |p| on_piece(p),
+            )
+        })())
+    }
+
     fn supports_embeddings(&self) -> bool {
         true
     }
@@ -173,10 +194,10 @@ impl ChatModel for MetalSeamChat {
 
 /// Speculative Metal chat (`INFR_SPEC_DRAFT=<gguf>`): thin macOS compatibility wrapper delegating
 /// to the backend-generic [`super::SpecChat`].
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 pub struct SpecMetalChat(super::SpecChat);
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl SpecMetalChat {
     pub fn new(target: SeamModel, draft: SeamModel, k: usize) -> Self {
@@ -184,7 +205,7 @@ impl SpecMetalChat {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 impl ChatModel for SpecMetalChat {
     fn render_model(&self) -> &SeamModel {

@@ -3,8 +3,9 @@ use super::*;
 /// The generic defaults and rows reproduce, on every fixture, exactly the value each migrated
 /// rule computed before the table existed (copied here from the pre-table code), except the int8
 /// coopmat K-quant GEMM on RDNA4 under the AMD proprietary driver, which a later row keeps off,
-/// and the discrete RADV RDNA3 rows `radv-rdna3-flash-few-rows` and
-/// `radv-rdna3-mrows-gqa4`.
+/// the discrete RADV RDNA3 rows `radv-rdna3-flash-few-rows` and `radv-rdna3-mrows-gqa4`, and
+/// `intel-xe1-discrete-mrow-untiled-int8`, which turns `mmv_mrow.untiled_int8` on for discrete
+/// Intel Xe1 under Mesa ANV.
 #[test]
 fn defaults_are_the_pre_table_rules() {
     for (id, f) in fixtures() {
@@ -99,6 +100,13 @@ fn defaults_are_the_pre_table_rules() {
             if rdna3_radv { 16 } else { 64 },
             "{id}"
         );
+        // Off by default; `radv-rdna3-split-k-depth` gates half-filled split-K grids on the
+        // per-split depth on discrete RDNA3 under RADV.
+        assert_eq!(
+            t.split_k_min_k_per_split,
+            if rdna3_radv { 1152 } else { 0 },
+            "{id}"
+        );
         assert_eq!(
             t.flash_min_kv_deep,
             if xe1_anv_igpu || rdna2_amdwin_igpu {
@@ -109,10 +117,10 @@ fn defaults_are_the_pre_table_rules() {
             "{id}"
         );
         assert!(t.mmv_q4k_packed_meta, "{id}");
-        // Off by default; on only where the table's measured rows say so.
-        assert_eq!(t.mmv_mrow_untiled_int8, id == "intel-rplu-igpu-anv", "{id}");
         assert_eq!(t.attn_nc_fa_gqa_heads, 2, "{id}");
         assert_eq!(t.attn_nc_fa_rows, 32, "{id}");
+        // Off by default; `radv-rdna3-canvas-attn-tile` turns it on for discrete RDNA3 under RADV.
+        assert_eq!(t.attn_nc_fa_canvas_tile, rdna3_radv, "{id}");
         // On for a discrete Xe1 under ANV alone (`intel-xe1-discrete-decode-short-pipeline`).
         let xe1_anv_discrete = f.arch == "IntelXe1"
             && f.driver.as_deref() == Some("INTEL_OPEN_SOURCE_MESA")
@@ -123,10 +131,18 @@ fn defaults_are_the_pre_table_rules() {
             super::ShortPipeline::Off
         };
         assert_eq!(t.attn_decode_short_pipeline, short, "{id}");
-        // The same cards (`intel-xe1-discrete-decode-combine-fast`).
+        // Off by default; on for Xe1 under ANV, integrated and discrete (their two table rows).
+        assert_eq!(
+            t.mmv_mrow_untiled_int8,
+            xe1_anv_igpu || xe1_anv_discrete,
+            "{id}"
+        );
+        // The discrete ones alone (`intel-xe1-discrete-one-row-decode`,
+        // `intel-xe1-discrete-decode-g4-rowsplit` and
+        // `intel-xe1-discrete-decode-combine-fast`).
         assert_eq!(t.attn_combine_fast, xe1_anv_discrete, "{id}");
-        // The same cards (`intel-xe1-discrete-one-row-decode`).
         assert_eq!(t.mmv_m1_decode, xe1_anv_discrete, "{id}");
+        assert_eq!(t.attn_decode_g4_rowsplit, xe1_anv_discrete, "{id}");
         assert_eq!(t.attn_mrows_mode, super::AttnMrowsMode::Auto, "{id}");
         assert_eq!(
             t.attn_mrows_gqa_heads,
@@ -158,6 +174,8 @@ fn defaults_are_the_pre_table_rules() {
             },
             "{id}"
         );
+        // The same cards (`intel-xe1-discrete-attn-flash-cm8`).
+        assert_eq!(t.flash_cm8, xe1_anv_discrete, "{id}");
         // the recorder's flash tile pick; the row `radv-rdna4-flash-bm32` forces 32 rows there.
         let rdna4_radv = f.arch == "AmdRdna4" && f.driver.as_deref() == Some("MESA_RADV");
         assert_eq!(t.flash_force_bm32, rdna4_radv, "{id}");
@@ -187,6 +205,10 @@ fn defaults_are_the_pre_table_rules() {
         assert!(t.mmv_mrow_m4, "{id}");
         assert!(t.mmv_mrow_m16, "{id}");
         assert!(t.moe_int8_experts, "{id}");
+        assert_eq!(t.moe_coopmat_experts, rdna3_radv, "{id}");
+        assert!(!t.moe_coopmat_mxfp4, "{id}");
+        // `radv-rdna3-moe-coopmat-legacy` on the same cards.
+        assert_eq!(t.moe_coopmat_q5_0_q8_0, rdna3_radv, "{id}");
         assert!(!t.moe_paged_decode_handoff, "{id}");
         assert!(!t.mmv_decode_enabled, "{id}");
         assert_eq!(t.mmv_decode_min_elems, 48 << 20, "{id}");
@@ -201,6 +223,12 @@ fn defaults_are_the_pre_table_rules() {
                 && t.rmsnorm_fuse_q8_max_dim == 8192
                 && t.rmsnorm_fuse_q8_wide_min_rows == 32
         );
+        let expected_max_rows = if id == "rx7900xtx-radv" {
+            1
+        } else {
+            usize::MAX
+        };
+        assert_eq!(t.rmsnorm_fuse_q8_max_rows, expected_max_rows, "{id}");
     }
 }
 
@@ -259,12 +287,14 @@ fn split_policy_matches_the_pre_table_formulas() {
     assert_eq!(fixed.count(1, 1), 3);
 }
 
-/// A norm quantizes in its own dispatch up to `rmsnorm.fuse_q8_max_dim` at any row count, and a
-/// wider row only from `rmsnorm.fuse_q8_wide_min_rows` rows on.
+/// A norm quantizes in its own dispatch up to `rmsnorm.fuse_q8_max_rows` rows, and up to
+/// `rmsnorm.fuse_q8_max_dim` at any row count within that ceiling (or a wider row from
+/// `rmsnorm.fuse_q8_wide_min_rows` rows on).
 #[test]
 fn a_wide_row_fuses_q8_only_from_the_row_limit() {
     let t = crate::tuning::Tuning {
         rmsnorm_fuse_q8_max_dim: 1024,
+        rmsnorm_fuse_q8_max_rows: usize::MAX,
         rmsnorm_fuse_q8_wide_min_rows: 32,
         ..Default::default()
     };
@@ -283,6 +313,26 @@ fn a_wide_row_fuses_q8_only_from_the_row_limit() {
             t.rmsnorm_q8_width_fuses(rows, dim),
             fuses,
             "rows {rows} dim {dim}"
+        );
+    }
+
+    let capped = crate::tuning::Tuning {
+        rmsnorm_fuse_q8_max_dim: 8192,
+        rmsnorm_fuse_q8_max_rows: 1,
+        rmsnorm_fuse_q8_wide_min_rows: 32,
+        ..Default::default()
+    };
+    for (rows, dim, fuses) in [
+        (1, 1024, true),
+        (1, 4096, true),
+        (2, 1024, false),
+        (16, 4096, false),
+        (32, 4096, false),
+    ] {
+        assert_eq!(
+            capped.rmsnorm_q8_width_fuses(rows, dim),
+            fuses,
+            "capped rows {rows} dim {dim}"
         );
     }
 }

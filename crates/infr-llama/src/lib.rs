@@ -14,7 +14,10 @@ pub(crate) use chat::template_err;
 mod config;
 mod hadamard;
 pub mod seam;
-pub use seam::model::{BENCH_TEXT_BUILTIN, BenchDevice, BenchPlacement, BenchWorkload, SeamModel};
+pub use seam::model::{
+    BENCH_TEXT_BUILTIN, BenchDevice, BenchMulti, BenchMultiMode, BenchPlacement, BenchWorkload,
+    SeamModel,
+};
 pub mod diffusion;
 mod eog;
 mod gguf_meta;
@@ -40,8 +43,9 @@ pub mod grammar;
 #[cfg(feature = "mutations")]
 pub mod mutation;
 /// N-slot concurrent generation (`infr serve --parallel N`) — see [`parallel::ParallelSeam`].
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub mod parallel;
+pub mod residency;
 pub mod sampling;
 pub mod tolerance;
 pub use config::{Config, MoeConfig, PoolingType, trained_context};
@@ -64,7 +68,7 @@ pub use weights::{WeightFootprint, weight_footprint, weight_footprint_for};
 /// Re-exported here because the CLI reaches every GGUF concern through this crate rather than
 /// depending on `infr-gguf` directly, and a watch is opened beside each model load.
 pub use infr_gguf::watch::WeightWatch;
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 pub use infr_metal::working_set as metal_working_set;
 pub mod mtp;
 mod quant;
@@ -166,7 +170,8 @@ pub struct GenStats {
     pub n_chained: usize,
     /// The longest chain the backend allowed where the runner clamped one
     /// (`Backend::max_decode_chain`), the smallest it reported over the generation: the bound can
-    /// tighten while the generation runs, as the backend measures its forwards. `None` where the
+    /// tighten while the generation runs, as the backend measures its forwards. A chain that ran
+    /// shorter than asked counts as such a bound. `None` where the
     /// runner never reached a chain (the chain off, a step that needs host work, a path that does
     /// not chain).
     pub decode_chain_allowed: Option<usize>,

@@ -548,6 +548,22 @@ fn an_untiled_linear_past_the_bands_takes_the_int8_gemv_in_chunks() {
     assert_eq!(untiled_int8_chunk(t_on, &g, DType::Q8_0, 64, 96, 16), None);
 }
 
+/// Two activation codes reach an untiled Linear with `gemm.mmq_lo` of its own format only, and only
+/// where the format has a row-tile build.
+#[test]
+fn an_untiled_linear_takes_two_codes_by_its_own_format() {
+    let with = |dts: &[DType]| crate::tuning::Tuning {
+        gemm_mmq_lo: std::array::from_fn(|i| dts.contains(&crate::tuning::MMQ_DTYPES[i].1)),
+        ..untiled_tuning(true, 2)
+    };
+    let on = with(&[DType::Q8_0, DType::Q4K, DType::Q4_0]);
+    assert!(untiled_int8_two_code(&on, DType::Q8_0));
+    for dt in [DType::Q4K, DType::Q4_0] {
+        assert!(!untiled_int8_two_code(&on, dt), "{dt:?}");
+    }
+    assert!(!untiled_int8_two_code(&with(&[DType::Q4K]), DType::Q8_0));
+}
+
 /// An int8 prefill phase holding such a Linear is not f32-only, so the fp32 K-quant tile is
 /// never chosen into it; with `mmv_mrow.untiled_int8` off, or with the int8 arm demoted, the
 /// Linear is f32 and the phase stays f32.

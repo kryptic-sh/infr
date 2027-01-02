@@ -1,10 +1,15 @@
 //! The `attn_decode` builds, run themselves: every head width, with and without a sliding window,
 //! one and several query heads a workgroup, the full and the short Q·K pipeline, on the static
 //! path and the record-once replay. The `attn_partial` builds decode takes with
-//! `attn_decode.enabled` off run the same shapes.
+//! `attn_decode.enabled` off run the same shapes. Every replayed run is made twice, with
+//! `attn_split.combine_fast` off and on.
 //!
 //! The family is `attn_partial`'s decode arm with the other arms deleted, so each build is held to
 //! the reference, the bound and the floor of `attn_partial`'s shape at the chunk the run takes.
+//! The `-DG4_ROWSPLIT` builds (`attn_decode_g4_rowsplit` and `attn_decode_g4_rowsplit_dynac`) sum
+//! their `P·V` pass sequentially in one 32-lane subgroup and reduce softmax across 32 lanes
+//! instead of `attn_partial`'s `BlockSubgroups(2)` `P·V` / `Halving64` softmax order; they are
+//! still scored here against `attn_partial`'s floor order, and stay well inside the computed bound.
 //! The graph path cannot pick a build (a short case takes `attn_kv`), so a case drives the
 //! recorder and asserts the one kernel it dispatched. A ring case attends the last `keys`
 //! positions of a cache that has wrapped, against the reference of those keys alone.
@@ -12,7 +17,7 @@
 use super::super::direct::open_op;
 use super::super::elementwise::device_of;
 use super::*;
-use crate::attn_chunk::static_chunk;
+use crate::attn_chunk::{replay_stride, static_chunk};
 use crate::recorder::Recorder;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
@@ -47,6 +52,9 @@ struct Setting {
     /// Query heads a workgroup takes.
     heads: usize,
     pipeline: Pipeline,
+    g4_rowsplit: bool,
+    /// `attn_split.combine_fast`, which only a replayed run reads.
+    combine_fast: bool,
 }
 
 /// One run of a shape.
@@ -54,6 +62,17 @@ struct Setting {
 struct DecodeRun {
     setting: Setting,
     path: CallPath,
+}
+
+impl DecodeRun {
+    /// The combine the run must dispatch.
+    fn combine(&self) -> &'static str {
+        match (self.path, self.setting.combine_fast) {
+            (CallPath::Static, _) => "attn_combine",
+            (CallPath::Replay, false) => "attn_combine_live",
+            (CallPath::Replay, true) => "attn_combine_live_fast",
+        }
+    }
 }
 
 /// The seed of a shape's operands.
@@ -172,7 +191,9 @@ const SHAPES: &[Shape] = &[
     chunked(8192, 32, 4, 128, 0, 256),
     chunked(32768, 32, 4, 128, 0, 512),
     chunked(32768, 32, 8, 128, 0, 512),
-    chunked(16416, 4, 2, 128, 0, 64),
+    // Records more chunks than a token can count, so the packed combine strides its partials
+    // another way, under four heads of each kv head, which the row-split build takes.
+    chunked(16416, 8, 2, 128, 0, 64),
     // hd 128, windowed: rings, then a full-context cache under a window as wide or wider.
     chunked(512, 32, 4, 128, 1024, 256),
     chunked(300, 16, 4, 128, 768, 256),
@@ -287,7 +308,9 @@ impl Shape {
             .filter(move |&g| {
                 g == 1 || (grouped && (g <= 4 || hd == 64) && group.is_multiple_of(g))
             })
-            .filter(move |&g| !leftover || g == if hd == 128 { 2 } else { 1 })
+            .filter(move |&g| {
+                !leftover || (hd == 128 && (g == 2 || g == 4)) || (hd != 128 && g == 1)
+            })
     }
 
     /// Whether `attn_decode.short_pipeline` has a twin of the build this shape takes with
@@ -305,7 +328,7 @@ impl Shape {
     }
 
     /// The `attn_decode` build this shape must dispatch.
-    fn build(&self, heads: usize, path: CallPath, pipeline: Pipeline) -> String {
+    fn build(&self, heads: usize, path: CallPath, pipeline: Pipeline, g4_rowsplit: bool) -> String {
         let hd = if self.hd == 128 {
             String::new()
         } else {
@@ -317,6 +340,7 @@ impl Shape {
         } else {
             format!("_g{heads}")
         };
+        let rowsplit = if g4_rowsplit { "_rowsplit" } else { "" };
         let replay = match path {
             CallPath::Static => "",
             CallPath::Replay => "_dynac",
@@ -325,31 +349,54 @@ impl Shape {
             Pipeline::Full => "",
             Pipeline::Short => "_short",
         };
-        format!("attn_decode{hd}{swa}{g}{replay}{short}")
+        format!("attn_decode{hd}{swa}{g}{rowsplit}{replay}{short}")
     }
 
     /// The kernel `run` of this shape must dispatch.
     fn kernel(&self, run: DecodeRun) -> String {
         match (run.setting.family, run.path) {
-            (Family::Decode, path) => self.build(run.setting.heads, path, run.setting.pipeline),
+            (Family::Decode, path) => self.build(
+                run.setting.heads,
+                path,
+                run.setting.pipeline,
+                run.setting.g4_rowsplit,
+            ),
             (Family::Partial, CallPath::Static) => "attn_partial_bda".to_string(),
             (Family::Partial, CallPath::Replay) => "attn_partial_dynac_bda".to_string(),
         }
     }
 
     /// The runs of the shape: every `attn_decode` build it takes and, but for a leftover-key
-    /// shape, `attn_partial` on both call paths.
+    /// shape, `attn_partial` on both call paths; the replayed ones also with the packed combine.
     fn runs(&self) -> Vec<DecodeRun> {
         let mut out = Vec::new();
         for heads in self.heads() {
             for path in CALL_PATHS {
                 for pipeline in self.pipelines(heads) {
-                    let setting = Setting {
-                        family: Family::Decode,
-                        heads,
-                        pipeline,
-                    };
-                    out.push(DecodeRun { setting, path });
+                    if !self.leftover || heads != 4 {
+                        let setting = Setting {
+                            family: Family::Decode,
+                            heads,
+                            pipeline,
+                            g4_rowsplit: false,
+                            combine_fast: false,
+                        };
+                        out.push(DecodeRun { setting, path });
+                    }
+                    if self.hd == 128
+                        && self.window() == 0
+                        && heads == 4
+                        && pipeline == Pipeline::Full
+                    {
+                        let setting = Setting {
+                            family: Family::Decode,
+                            heads,
+                            pipeline,
+                            g4_rowsplit: true,
+                            combine_fast: false,
+                        };
+                        out.push(DecodeRun { setting, path });
+                    }
                 }
             }
         }
@@ -358,23 +405,44 @@ impl Shape {
                 family: Family::Partial,
                 heads: 1,
                 pipeline: Pipeline::Full,
+                g4_rowsplit: false,
+                combine_fast: false,
             };
             out.extend(CALL_PATHS.map(|path| DecodeRun { setting, path }));
         }
+        let packed: Vec<DecodeRun> = out
+            .iter()
+            .filter(|run| run.path == CallPath::Replay)
+            .map(|&DecodeRun { setting, path }| DecodeRun {
+                setting: Setting {
+                    combine_fast: true,
+                    ..setting
+                },
+                path,
+            })
+            .collect();
+        out.extend(packed);
         out
     }
 
     /// Whether in some chunk of a run of the shape a subgroup's pipelined key loop takes a trip
-    /// and leaves keys to the tail after it. The two subgroups take alternate keys, and a trip
-    /// takes 4 of a subgroup's keys in the full loop at head dim 128 and 2 in every other.
+    /// and leaves keys to the tail after it. For `g4_rowsplit`, each subgroup walks all keys of
+    /// the chunk 4 at a time; otherwise the two subgroups take alternate keys, and a trip takes 4
+    /// of a subgroup's keys in the full loop at head dim 128 and 2 in every other.
     fn runs_the_tail_after_a_trip(
         &self,
         min_chunk: usize,
         path: CallPath,
         pipeline: Pipeline,
+        g4_rowsplit: bool,
     ) -> bool {
         let chunk = self.run_chunk(min_chunk, path);
         let last = self.keys - (self.keys.div_ceil(chunk) - 1) * chunk;
+        if g4_rowsplit {
+            return [chunk.min(self.keys), last]
+                .iter()
+                .any(|&len| len > 4 && !len.is_multiple_of(4));
+        }
         let width = if self.hd == 128 && pipeline == Pipeline::Full {
             4
         } else {
@@ -577,6 +645,18 @@ fn decode_backend(setting: Setting) -> Option<VulkanBackend> {
             Pipeline::Short => "all",
         },
     );
+    cfg.kernels.vulkan.tune.pin(
+        "attn_decode.g4_rowsplit",
+        if setting.g4_rowsplit { "true" } else { "false" },
+    );
+    cfg.kernels.vulkan.tune.pin(
+        "attn_split.combine_fast",
+        if setting.combine_fast {
+            "true"
+        } else {
+            "false"
+        },
+    );
     infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(Arc::new(cfg)))
 }
 
@@ -621,6 +701,9 @@ fn score_build(
         Some(at) => at,
         None => {
             let case = s.case();
+            // `attn_decode_g4_rowsplit{,_dynac}` use a single-subgroup sequential P·V pass and
+            // 32-lane softmax rather than `attn_partial`'s `BlockSubgroups(2)` P·V / `Halving64`
+            // softmax order, but are scored here against `attn_partial`'s floor order too.
             let order = attn_order_of("attn_partial", &case, Some(chunk));
             let scale = s.taken_scale();
             let reference = attention_reference(&case, inp, &prec, &order, f64::from(scale))?;
@@ -652,6 +735,7 @@ fn attn_decode_builds_match_their_emulation() {
     let mut ran = BTreeSet::new();
     let mut failures = Vec::new();
     let mut device = String::new();
+    let mut rowsplit_skipped = false;
     for s in shapes() {
         let inp = s.inputs();
         let mut held = Vec::new();
@@ -670,22 +754,48 @@ fn attn_decode_builds_match_their_emulation() {
                     slot.insert(be)
                 }
             };
+            if run.setting.g4_rowsplit && !be.tuning().attn_decode_g4_rowsplit {
+                rowsplit_skipped = true;
+                continue;
+            }
             let label = s.label();
+            let combine = run.combine();
             match score_build(be, &s, &inp, run.path, 0, &want, &mut held) {
                 Ok(score) => {
+                    // A backend keeps every kernel it built: one with the packed combine runs
+                    // replays alone, one without also runs the static path.
+                    let allowed: &[&str] = if run.setting.combine_fast {
+                        &["attn_combine_live_fast"]
+                    } else {
+                        &["attn_combine", "attn_combine_live"]
+                    };
+                    let combines: Vec<&str> = be
+                        .built_kernel_names()
+                        .into_iter()
+                        .filter(|k| k.starts_with("attn_combine"))
+                        .collect();
+                    assert!(
+                        combines.contains(&combine) && combines.iter().all(|k| allowed.contains(k)),
+                        "{label} `{want}`: wanted `{combine}`, built {combines:?}"
+                    );
                     let verdict = score.verdict();
                     say!(
-                        "attn_decode {label:<80} {want:<36} {} {score}",
+                        "attn_decode {label:<80} {want:<36} {combine:<22} {} {score}",
                         if verdict.is_ok() { "PASS" } else { "FAIL" }
                     );
                     if let Err(why) = verdict {
-                        failures.push(format!("{label} `{want}`: {why}"));
+                        failures.push(format!("{label} `{want}` `{combine}`: {why}"));
                     }
                     ran.insert(want);
                 }
-                Err(why) => failures.push(format!("{label} `{want}`: {why}")),
+                Err(why) => failures.push(format!("{label} `{want}` `{combine}`: {why}")),
             }
         }
+    }
+    if rowsplit_skipped {
+        say!(
+            "SKIPPED attn_decode_g4_rowsplit / attn_decode_g4_rowsplit_dynac on {device}: device cannot pin 32-lane subgroups"
+        );
     }
     say!(
         "RAN the attn_decode builds on {device}: {} builds",
@@ -693,6 +803,10 @@ fn attn_decode_builds_match_their_emulation() {
     );
     assert!(failures.is_empty(), "attn_decode:\n{}", failures.join("\n"));
     let mut expected = built_decode();
+    if rowsplit_skipped {
+        expected.remove("attn_decode_g4_rowsplit");
+        expected.remove("attn_decode_g4_rowsplit_dynac");
+    }
     expected.extend(["attn_partial_bda", "attn_partial_dynac_bda"].map(String::from));
     assert_eq!(ran, expected, "builds run");
 }
@@ -710,6 +824,8 @@ fn a_planted_wrong_ring_row_exceeds_the_bound() {
         family: Family::Decode,
         heads: 1,
         pipeline: Pipeline::Full,
+        g4_rowsplit: false,
+        combine_fast: false,
     };
     let Some(be) = decode_backend(setting) else {
         infr_testkit::note_skip(&"the planted wrong ring row: no Vulkan device");
@@ -717,7 +833,7 @@ fn a_planted_wrong_ring_row_exceeds_the_bound() {
     };
     let mut held = Vec::new();
     for path in CALL_PATHS {
-        let want = s.build(setting.heads, path, setting.pipeline);
+        let want = s.build(setting.heads, path, setting.pipeline, setting.g4_rowsplit);
         let caught = score_build(&be, &s, &inp, path, 1, &want, &mut held).expect("the dispatch");
         let err = caught
             .verdict()
@@ -799,17 +915,18 @@ fn a_dropped_key_leaves_the_bound_in_every_decode_shape() {
 
 /// The shapes reach every `attn_decode.comp` build the crate has, static and replayed, and in
 /// each reach the key loop's tail after a pipelined trip. Every head width has a ring shape,
-/// whose ring has wrapped and holds its window.
+/// whose ring has wrapped and holds its window. Some row-split run with the packed combine, over
+/// more than one kv head, lays its partials out by another stride than the recorded chunks.
 #[test]
 fn the_decode_shapes_name_every_attn_decode_build() {
     let min_chunk: usize = DECODE_TUNE[0].1.parse().expect("a chunk floor");
     let all = shapes();
-    let named = |keep: &dyn Fn(&Shape, CallPath, Pipeline) -> bool| -> BTreeSet<String> {
+    let named = |keep: &dyn Fn(&Shape, CallPath, Pipeline, bool) -> bool| -> BTreeSet<String> {
         let mut names = BTreeSet::new();
         for s in &all {
             for run in s.runs() {
                 let decode = run.setting.family == Family::Decode;
-                if decode && keep(s, run.path, run.setting.pipeline) {
+                if decode && keep(s, run.path, run.setting.pipeline, run.setting.g4_rowsplit) {
                     names.insert(s.kernel(run));
                 }
             }
@@ -818,9 +935,11 @@ fn the_decode_shapes_name_every_attn_decode_build() {
     };
     let built = built_decode();
     assert!(!built.is_empty(), "no attn_decode build");
-    assert_eq!(named(&|_, _, _| true), built);
+    assert_eq!(named(&|_, _, _, _| true), built);
     assert_eq!(
-        named(&|s, path, pipeline| s.runs_the_tail_after_a_trip(min_chunk, path, pipeline)),
+        named(&|s, path, pipeline, g4_rowsplit| {
+            s.runs_the_tail_after_a_trip(min_chunk, path, pipeline, g4_rowsplit)
+        }),
         built
     );
     for s in all.iter().filter(|s| s.ring > 0) {
@@ -836,4 +955,16 @@ fn the_decode_shapes_name_every_attn_decode_build() {
             "no ring shape at head dim {hd}"
         );
     }
+    assert!(
+        all.iter().any(|s| {
+            let chunk = s.recorded_chunk(min_chunk);
+            let n_chunks = s.keys.div_ceil(chunk);
+            s.nkv > 1
+                && replay_stride(true, chunk, n_chunks) != n_chunks
+                && s.runs()
+                    .iter()
+                    .any(|run| run.setting.g4_rowsplit && run.setting.combine_fast)
+        }),
+        "no row-split run over two kv heads packs its partials closer than the recorded chunks"
+    );
 }

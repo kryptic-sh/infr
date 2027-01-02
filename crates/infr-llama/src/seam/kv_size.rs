@@ -586,6 +586,16 @@ pub fn kv_ring_for(cfg: &Config, ec: &EngineConfig, k_fmt: DType, v_fmt: DType) 
     kv_ring_wanted(cfg, ec) && fmt_ok(k_fmt) && fmt_ok(v_fmt)
 }
 
+/// Will the KV cache a placement/fit decision is pricing actually RING (SWA rows capped at
+/// `window + chunk`)? The config/env gate AND f16/q8 on BOTH sides — the same pair of conditions
+/// the runner applies. A low-bit side keeps full-context caches, so pricing it as a ring would
+/// hand out a context the allocation cannot honor.
+pub fn placement_ring(cfg: &Config, ec: &EngineConfig, k_fmt: DType, v_fmt: DType) -> bool {
+    kv_ring_wanted(cfg, ec)
+        && matches!(k_fmt, DType::F16 | DType::Q8_0)
+        && matches!(kv_v_fmt(cfg, k_fmt, v_fmt), DType::F16 | DType::Q8_0)
+}
+
 /// The smallest context a session is worth opening with. A window below this is useless for any
 /// real prompt, so it is the line between "clamp the default context" and "this model cannot be
 /// served on this device at all" (`SeamModel::clamp_default_ctx`'s refuse rung), and the floor
@@ -625,7 +635,7 @@ const CTX_FIT_SEARCH_MAX_TOKENS: usize = 1 << 22;
 /// residency sweep ([`moe_resident_rung`]) walks. One whose banks page is priced by
 /// [`paged_fit_ctx`] instead, at the session's chunk alone: the paged placement never sweeps the
 /// ladder, so pricing every rung here would admit a context the pager's grant cannot host.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub fn kv_fit_ctx_for(
     cfg: &Config,
     ec: &EngineConfig,
@@ -654,7 +664,7 @@ pub fn kv_fit_ctx_for(
 /// it pins a shorter rung only when that rung makes the experts RESIDENT, which the fit's refusal
 /// has ruled out. So a context admitted at a shorter rung would be one the pager's grant cannot
 /// host, and the fit admits it only where placement prices it.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub fn paged_fit_candidates(ec: &EngineConfig) -> Vec<usize> {
     vec![ubatch_rows(ec)]
 }
@@ -664,7 +674,7 @@ pub fn paged_fit_candidates(ec: &EngineConfig) -> Vec<usize> {
 /// past the reserve and the re-clamp's reserve (`paged_load_held`) — and the pager's grant is
 /// priced at the session's chunk ([`paged_fit_candidates`]), so the context this admits is one the
 /// grant hosts.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub fn paged_fit_ctx(
     cfg: &Config,
     ec: &EngineConfig,
@@ -716,13 +726,16 @@ pub(super) fn largest_fitting_ctx(fits: impl Fn(usize) -> bool) -> usize {
 ///
 /// Split out because the two callers know the weight bytes with very different confidence. Before
 /// the load, `kv_fit_ctx_for` can only subtract an ESTIMATE of them (`SeamModel::preload_held`:
-/// the arena's commitment at the least ([`weight_arena_floor`]) plus the pre-load allowance for
-/// first-fit tails and driver memory ([`with_preload_weight_overhead`]), the upload staging past
+/// the arena's commitment (`weight_arena_price`), the upload staging past
 /// the reserve ([`staging_past_reserve`]) and the snapshot's `post_kv_reserve`). After the load,
 /// the runner asks the device what is left (`DeviceMemory::alloc_room`) and passes that here — a
 /// budget with the real tails and the driver's own memory already netted out, because they have
 /// been allocated, and the upload staging already freed. Same arithmetic either way; only the
 /// confidence in the input differs.
+///
+/// [`kv_fit_ctx_in_budget_for`] for a non-streamed session (`streamed = false`), where the
+/// layer-major residual stream is priced only when `paging.layer_major = true`.
+#[cfg(any(test, vulkan_backend))]
 pub fn kv_fit_ctx_in_budget(
     cfg: &Config,
     ec: &EngineConfig,
@@ -731,6 +744,27 @@ pub fn kv_fit_ctx_in_budget(
     align: KvAlign,
     k_fmt: DType,
     v_fmt: DType,
+) -> Option<usize> {
+    kv_fit_ctx_in_budget_for(cfg, ec, budget, cands, align, k_fmt, v_fmt, false)
+}
+
+/// [`kv_fit_ctx_in_budget`] parameterized by whether the session streams its dense weights
+/// (`streamed`, `Backend::dense_paged`): a streamed session charges [`stream_layer_major_bytes`]
+/// (on unless `paging.layer_major = false`), while a resident session charges only
+/// [`forced_layer_major_bytes`] (`paging.layer_major = true`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent term of the memory budget"
+)]
+pub fn kv_fit_ctx_in_budget_for(
+    cfg: &Config,
+    ec: &EngineConfig,
+    budget: u64,
+    cands: &[usize],
+    align: KvAlign,
+    k_fmt: DType,
+    v_fmt: DType,
+    streamed: bool,
 ) -> Option<usize> {
     if (0..cfg.n_layer).all(|l| kv_row_elems(cfg, l) == (0, 0)) {
         return None;
@@ -741,7 +775,7 @@ pub fn kv_fit_ctx_in_budget(
         cands.iter().any(|&ubatch| {
             let kv = kv_bytes_estimate_fmt(cfg, ctx, ring, ubatch, align, k_fmt, v_fmt);
             let reserve = dense_act_reserve_with_kv(cfg, ctx, ubatch, ring, k_fmt, v_fmt)
-                .saturating_add(forced_layer_major_bytes(cfg, ec, ctx, ubatch));
+                .saturating_add(session_layer_major_bytes(cfg, ec, ctx, ubatch, streamed));
             kv.saturating_add(reserve) <= budget
         })
     };
@@ -829,6 +863,7 @@ pub fn kv_fit_fmts(cfg: &Config, ec: &EngineConfig) -> (DType, DType) {
 /// experts for room the cache never takes; under-reserving spends the difference and lands in the
 /// alloc-time VRAM guard mid-load, which is a backstop against over-commit, not a placement
 /// decision.
+#[cfg(any(test, vulkan_backend))]
 pub fn moe_kv_estimate(
     cfg: &Config,
     ec: &EngineConfig,
@@ -928,6 +963,7 @@ pub fn kv_layer_alloc_bytes(
 /// without it, and a slot that never snapshots never allocates it, so counting it here could
 /// refuse a run that would have worked. Nor is the allocator's byte rounding here: the guard
 /// checks a request's memory requirements, which are never below the request.
+#[cfg(any(test, vulkan_backend))]
 pub fn kv_floor_alloc_bytes(
     cfg: &Config,
     ec: &EngineConfig,

@@ -45,6 +45,9 @@ at the top level, `setup.md`, `architecture.md`, `config.md`, `kernel-tuning.md`
 
 - [setup.md](setup.md): build and run infr on Linux, macOS and Windows,
   including prerequisites, picking a GPU (an iGPU too) and running the tests.
+- [feature-gates.md](feature-gates.md): Cargo feature flags across the
+  workspace, pure CPU-only builds (`--no-default-features`), and the internal
+  `vulkan_backend`/`metal_backend` cfgs.
 - [screenshots.md](screenshots.md): terminal screenshots of `infr launch`,
   `infr pull`, and interactive `infr run` sessions.
 - [config.md](config.md): the configuration reference, covering the layers

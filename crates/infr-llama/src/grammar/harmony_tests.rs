@@ -68,7 +68,7 @@ fn a_forced_call_is_the_name_the_content_type_and_the_arguments() {
     let (tok, vocab, eos, tools_of) = constrainer();
     let forced = |choice| {
         tools_of
-            .constraint(&tok, vocab, &eos, Some(&tools()), Some(&choice))
+            .constraint(&tok, vocab, &eos, Some(&tools()), Some(&choice), false)
             .unwrap()
             .expect("forced")
     };
@@ -127,7 +127,14 @@ fn a_tool_name_with_a_space_is_refused() {
     let (tok, vocab, eos, tools_of) = constrainer();
     let tools = json!([{"type": "function", "function": {"name": "two words"}}]);
     let err = tools_of
-        .constraint(&tok, vocab, &eos, Some(&tools), Some(&ToolChoice::Required))
+        .constraint(
+            &tok,
+            vocab,
+            &eos,
+            Some(&tools),
+            Some(&ToolChoice::Required),
+            false,
+        )
         .err()
         .expect("refused");
     assert!(format!("{err:#}").contains("function.name"), "{err:#}");

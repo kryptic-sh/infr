@@ -22,6 +22,7 @@ use super::lease::{CmdLease, Semaphores, wait_idle};
 use super::{Backing, VkBuffer, VulkanBackend, as_vk_buf, be};
 
 mod attention;
+mod attention_cm8;
 mod attention_kv_store;
 mod attention_mla;
 pub use attention_mla::{MLA_FLASH_BM, MLA_FLASH_HD_K, MLA_FLASH_HD_V, MLA_FLASH_SHARED_BYTES};
@@ -31,6 +32,7 @@ mod attention_replay;
 mod attention_split;
 mod bda_chunk;
 mod binding;
+mod canvas_step;
 mod checks;
 mod choose;
 mod choose_expert;
@@ -52,6 +54,7 @@ mod kda;
 mod linear;
 mod linear_kq;
 mod linear_mmv;
+pub use linear_mmv::RowTileCodes;
 mod linear_native;
 mod marks;
 mod matmul;
@@ -120,18 +123,20 @@ use stamps::intern_label;
 
 #[cfg(test)]
 use choose::gemm_proj_warp;
-pub use choose::gemm_warp_use_wide_off;
 #[cfg(test)]
 pub use choose::mmv_mrow_order;
 pub use choose::{
     MmvO4, kq_fma_gemv_rows, mmv_mrow_declared, mmv_mrow_fuseq_variant, mmv_mrow_variant,
 };
 use choose::{
-    f32_gemv_kernel_name, f32_mo_tpo_log2, gemm_proj_kernel, gemm_warp_tile_choice, kq_warp_math,
-    native_id_sg_choice, native_rm_choice, native_sg_choice,
+    f32_gemv_kernel_name, f32_mo_tpo_log2, gemm_proj_kernel, kq_warp_math, native_id_sg_choice,
+    native_rm_choice, native_sg_choice,
 };
+pub use choose::{gemm_warp_softcap_tile, gemm_warp_tile_choice, gemm_warp_use_wide_off};
 pub use choose_expert::moe_mmq_hi_ok;
-use choose_expert::{moe_mmq_desc, moe_mmq_tile_choice};
+use choose_expert::{
+    moe_mmq_avg_rows, moe_mmq_bm16_ok, moe_mmq_desc, moe_mmq_small_tile, moe_mmq_tile_choice,
+};
 pub use choose_prefill::{
     FLASH_HD256_BM, flash_bm_checked, flash_fold_plan, flash_hd256_deq_shared_bytes,
     flash_hd256_tile_shared_bytes, flash_min_shared_bytes, flash_own_tile_shared_bytes,
@@ -305,7 +310,7 @@ pub struct Recorder<'a> {
     /// index 1 by `finish`/`finish_nowait`), for the submit splitter's GPU-time measurement
     /// (`crate::ForwardClock`). Null on a persistent recorder or when the queue writes no
     /// timestamps; the completed segment then counts as untimed.
-    seg_query_pool: std::cell::Cell<vk::QueryPool>,
+    seg_query_pool: std::cell::Cell<crate::shared::StampQueryPool>,
     ts_labels: RefCell<Vec<&'static str>>,
     /// Dispatches past the query-pool capacity: counted (and reported) instead of stamped.
     ts_dropped: std::cell::Cell<usize>,
@@ -454,6 +459,16 @@ impl<'a> Recorder<'a> {
 
     fn native_sg(&self) -> u32 {
         Self::native_sg_of(self.be)
+    }
+
+    /// The parameters that run a multi-subgroup `params.glsl` module at the workgroup width it
+    /// declares, in subgroups of [`Self::native_sg_of`] lanes: for tests that build one of the
+    /// row reductions, or an edited copy, without going through its dispatcher.
+    #[cfg(test)]
+    pub(crate) fn declared_params_of(be: &VulkanBackend, spv: &[u32]) -> crate::spec::KernelParams {
+        let sg = Self::native_sg_of(be);
+        let [threads, _, _] = crate::spirv::local_size(spv).expect("a compute module's width");
+        crate::spec::KernelParams::multi(sg, threads / sg)
     }
 
     /// Subgroups per workgroup for a `params.glsl` kernel aiming at `target_wg` invocations at

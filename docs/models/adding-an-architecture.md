@@ -232,8 +232,9 @@ runs of one may
 [overflow on large expert activations](../backlog/gpu-large-activation-overflow.md).
 
 **Supported since 2026-12-28:** [`gpt-oss`](gpt-oss.md) (gpt-oss-20b / 120b),
-experts resident and paged on Vulkan; EP/TP/PP and Metal/real-file `20b`/`120b`
-checks are in [`gpt-oss-refused-paths`](../backlog/gpt-oss-refused-paths.md) and
+experts resident and paged on Vulkan, on multi-GPU Vulkan via expert
+parallelism, and on Metal; remaining real-file `20b`/`120b` and Metal CI checks
+are in
 [`hot-models-real-file-checks`](../backlog/hot-models-real-file-checks.md).
 
 **Supported since 2026-12-29:** `mistral3` (Ministral 3, Mistral Small 3.1/3.2,

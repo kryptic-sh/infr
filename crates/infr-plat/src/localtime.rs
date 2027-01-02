@@ -1,41 +1,42 @@
 //! `strftime` over the machine's LOCAL time. The chat templates' `strftime_now` is the caller.
 //!
-//! The clock is `std`'s; turning an instant into local calendar fields and formatting them is the
-//! C library's (`localtime_r` / `localtime_s`, then `strftime`), which is what llama.cpp's template
-//! engine does for the same function. Rust has no local-time support of its own.
+//! The clock is `std`'s; turning an instant into local calendar fields is the C library's
+//! (`localtime_r` / `localtime_s`), which is what llama.cpp's template engine does for the same
+//! function. Rust has no local-time support of its own.
 //!
 //! The format string comes from a chat template, which ships inside a downloaded model, so it is
 //! untrusted. It never reaches the C library: [`strftime_local`] walks it here, copies literal text
-//! itself, and hands `strftime` one conversion at a time, each drawn from a fixed set. That is
-//! what keeps a hostile format from being a problem on any platform —
+//! itself, and formats one conversion at a time, each drawn from a fixed set. That is what keeps a
+//! hostile format from being a problem on any platform —
 //!
-//! - Microsoft's C runtime treats a conversion it does not know as an invalid parameter, whose
-//!   default handler terminates the process; glibc and Apple's libc each accept extensions the
-//!   others do not. Only the conversions every one of them implements are let through, and anything
-//!   else is an [`StrftimeError::Conversion`].
-//! - Microsoft's `strftime` converts the format to wide characters and its output back through
-//!   the time locale's code page, which the startup "C" locale sets to the ANSI code page
-//!   (`CP_ACP`, in `ucrt/locale/nlsdata.cpp`). UTF-8 literal text would not survive that on a
-//!   machine whose ANSI code page is not UTF-8; literal text never goes through it.
+//! - On Unix, each conversion is handed to `libc::strftime` one at a time; glibc and Apple's libc
+//!   each accept extensions the other does not, so only the fixed C99 set is let through, and
+//!   anything else is an [`StrftimeError::Conversion`].
+//! - On Windows, all conversions except `%Z` are formatted in pure Rust over the calendar fields
+//!   returned by `localtime_s` / `gmtime_s` (with `%z` computed from the local vs UTC calendar
+//!   difference). Only `%Z` — a C89 conversion supported by both `msvcrt.dll` and UCRT — reaches
+//!   the C runtime's `strftime`. This avoids the C runtime's invalid-parameter termination on
+//!   unsupported C99 specifiers under MinGW's `msvcrt.dll` (`x86_64-pc-windows-gnu`) as well as
+//!   Microsoft's wide-character / `CP_ACP` round-trip on literal text.
 //! - A NUL in the format is literal text like any other, so no C string can be cut short by one.
 //!
 //! Day and month names are English as long as the process stays in the C library's startup "C"
-//! locale, where `%c`, `%x`, `%X` and `%r` also have one fixed spelling. No Rust source in this
-//! workspace calls `setlocale`; whether a C library loaded into the process does (the Vulkan
-//! loader, a GPU driver) was not checked.
+//! locale, where `%c`, `%x`, `%X` and `%r` also have one fixed spelling. On Windows the pure-Rust
+//! formatter always writes the "C" locale spellings. No Rust source in this workspace calls
+//! `setlocale`; whether a C library loaded into the process does (the Vulkan loader, a GPU driver)
+//! was not checked.
 //!
 //! **`%Z` on Windows can fail.** There the zone's name is the system's localized one, written in
-//! that same code page. From the UCRT's source, not from a run: a name that is not ASCII comes
-//! out as bytes that are not UTF-8 unless the ANSI code page is UTF-8, which is a
-//! [`StrftimeError::NotUtf8`]; and if the conversion back from wide characters fails, `strftime`
-//! returns zero, which is indistinguishable from a full buffer and so a
+//! the time locale's ANSI code page (`CP_ACP`). From the UCRT's source, not from a run: a name
+//! that is not ASCII comes out as bytes that are not UTF-8 unless the ANSI code page is UTF-8,
+//! which is a [`StrftimeError::NotUtf8`]; and if the conversion back from wide characters fails,
+//! `strftime` returns zero, which is indistinguishable from a full buffer and so a
 //! [`StrftimeError::FieldTooLong`]. Either way a format containing `%Z` is an error on such a
 //! machine, and one without it is unaffected.
 //!
-//! Platforms: the Linux arm was built and run locally (x86-64, glibc). The macOS and Windows arms
-//! were only type-checked locally (`cargo clippy --target`) and are run by CI's test matrix. The
-//! Windows arm was written against the UCRT's own source (`ucrt/time/wcsftime.cpp`,
-//! `localtime.cpp` and `tzset.cpp` in the Windows SDK), not against a run.
+//! Platforms: Unix (Linux glibc/musl, macOS) and Windows (`msvc`, `gnu`, `gnullvm`). On Unix the
+//! pure-Rust formatter is also compiled in tests and verified byte-for-byte against `libc::strftime`
+//! across every accepted conversion except `%Z`.
 
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -110,11 +111,12 @@ impl Conversion {
 #[cfg(unix)]
 use libc::strftime;
 
-// The `libc` crate declares no `strftime` for Windows. The UCRT exports this one, and `tm` there
-// is the same nine `int`s whichever width `time_t` has.
-// SAFETY: the signature below is the UCRT's
+// The `libc` crate declares no `strftime` for Windows. Both UCRT (`msvc`, `gnullvm`) and
+// `msvcrt.dll` (`gnu`) export C89 `strftime`, and `tm` there is the same nine `int`s whichever
+// width `time_t` has. On Windows we only ever pass `%Z` (C89) to it.
+// SAFETY: the signature below is C89
 // `size_t strftime(char *, size_t, const char *, const struct tm *)`.
-#[cfg(all(windows, target_env = "msvc"))]
+#[cfg(windows)]
 unsafe extern "C" {
     fn strftime(
         s: *mut libc::c_char,
@@ -124,16 +126,20 @@ unsafe extern "C" {
     ) -> libc::size_t;
 }
 
-// [`CONVERSIONS`] is the set the UCRT accepts; a MinGW build may link the older `msvcrt.dll`, which
-// accepts fewer, so that target is refused rather than given a format it could abort on.
-#[cfg(not(any(unix, all(windows, target_env = "msvc"))))]
-compile_error!("infr-plat's strftime_local is implemented for Unix and for Windows with the UCRT");
+#[cfg(not(any(unix, windows)))]
+compile_error!("infr-plat's strftime_local is implemented for Unix and Windows");
 
 /// Calendar fields, as the C library's local or UTC conversion filled them. Only
 /// [`CalendarTm::at`] makes one, so the `tm` that reaches `strftime` is never caller-built: its
 /// fields are in range, and its `tm_zone` pointer, where the platform has one, is the C
 /// library's own.
-struct CalendarTm(libc::tm);
+struct CalendarTm {
+    tm: libc::tm,
+    /// Seconds east of UTC (`0` for [`Zone::Utc`], or the difference between local and UTC
+    /// calendar fields for [`Zone::Local`]). Used by [`CalendarTm::pure_field`] for `%z`.
+    #[cfg(any(windows, test))]
+    utc_offset_secs: i32,
+}
 
 #[derive(Clone, Copy)]
 enum Zone {
@@ -141,7 +147,111 @@ enum Zone {
     Utc,
 }
 
+#[cfg(any(windows, test))]
+const WEEKDAYS_SHORT: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+#[cfg(any(windows, test))]
+const WEEKDAYS_LONG: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+#[cfg(any(windows, test))]
+const MONTHS_SHORT: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+#[cfg(any(windows, test))]
+const MONTHS_LONG: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+#[cfg(any(windows, test))]
+const fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+#[cfg(any(windows, test))]
+const fn days_in_year(year: i64) -> i64 {
+    if is_leap_year(year) { 366 } else { 365 }
+}
+
+/// Proleptic Gregorian days before January 1 of `year` (relative to an arbitrary epoch).
+#[cfg(any(windows, test))]
+const fn days_before_year(year: i64) -> i64 {
+    let y = year - 1;
+    y * 365 + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400)
+}
+
+#[cfg(any(windows, test))]
+fn tm_linear_secs(tm: &libc::tm) -> i64 {
+    let year = i64::from(tm.tm_year) + 1900;
+    let days = days_before_year(year) + i64::from(tm.tm_yday);
+    days * 86_400 + i64::from(tm.tm_hour) * 3_600 + i64::from(tm.tm_min) * 60 + i64::from(tm.tm_sec)
+}
+
+/// ISO 8601 week-based year and week number (`1..=53`).
+///
+/// Every ISO week runs Monday (`1`) to Sunday (`7`) and belongs to the year containing its
+/// Thursday (`4`).
+#[cfg(any(windows, test))]
+fn iso_week_date(year: i64, yday: i64, wday: i64) -> (i64, i64) {
+    let iso_wday = if wday == 0 { 7 } else { wday };
+    let thursday_yday = yday + (4 - iso_wday);
+    if thursday_yday < 0 {
+        let prev_year = year - 1;
+        let prev_thursday = thursday_yday + days_in_year(prev_year);
+        (prev_year, prev_thursday / 7 + 1)
+    } else if thursday_yday >= days_in_year(year) {
+        (year + 1, 1)
+    } else {
+        (year, thursday_yday / 7 + 1)
+    }
+}
+
 impl CalendarTm {
+    fn convert(time: &libc::time_t, zone: Zone) -> Result<libc::tm, StrftimeError> {
+        // SAFETY: every field of `tm` is an integer or, on the platforms that carry `tm_zone`, a
+        // raw pointer, so all-zero bytes are a valid value of it.
+        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+        #[cfg(unix)]
+        let converted = match zone {
+            // SAFETY: both pointers are to locals that are live and exclusively ours for the call,
+            // which reads one `time_t` and writes one `tm`. `localtime_r` may also read the `TZ`
+            // environment variable without `std`'s environment lock; see `strftime_local`.
+            Zone::Local => unsafe { !libc::localtime_r(time, &mut tm).is_null() },
+            // SAFETY: both pointers are to locals that are live and exclusively ours for the call,
+            // which reads one `time_t` and writes one UTC `tm`.
+            Zone::Utc => unsafe { !libc::gmtime_r(time, &mut tm).is_null() },
+        };
+        #[cfg(windows)]
+        let converted = match zone {
+            // SAFETY: as above, with the Windows CRT's argument order (destination first). It
+            // reports a time it cannot convert through its return value.
+            Zone::Local => unsafe { libc::localtime_s(&mut tm, time) == 0 },
+            // SAFETY: as above, converting `time` to UTC fields in `tm`.
+            Zone::Utc => unsafe { libc::gmtime_s(&mut tm, time) == 0 },
+        };
+        if converted {
+            Ok(tm)
+        } else {
+            Err(StrftimeError::Time)
+        }
+    }
+
     fn at(now: SystemTime, zone: Zone) -> Result<Self, StrftimeError> {
         // Whole seconds since the epoch, rounded toward the past on both sides of it.
         let secs = match now.duration_since(UNIX_EPOCH) {
@@ -162,52 +272,165 @@ impl CalendarTm {
         let time = secs
             .and_then(|secs| secs.try_into().ok())
             .ok_or(StrftimeError::Time)?;
-        // SAFETY: every field of `tm` is an integer or, on the platforms that carry `tm_zone`, a
-        // raw pointer, so all-zero bytes are a valid value of it.
-        let mut tm: libc::tm = unsafe { std::mem::zeroed() };
-        #[cfg(unix)]
-        let converted = match zone {
-            // SAFETY: both pointers are to locals that are live and exclusively ours for the call,
-            // which reads one `time_t` and writes one `tm`. `localtime_r` may also read the `TZ`
-            // environment variable without `std`'s environment lock; see `strftime_local`.
-            Zone::Local => unsafe { !libc::localtime_r(&time, &mut tm).is_null() },
-            // SAFETY: both pointers are to locals that are live and exclusively ours for the call,
-            // which reads one `time_t` and writes one UTC `tm`.
-            Zone::Utc => unsafe { !libc::gmtime_r(&time, &mut tm).is_null() },
+        let tm = Self::convert(&time, zone)?;
+        #[cfg(any(windows, test))]
+        let utc_offset_secs = match zone {
+            Zone::Utc => 0,
+            Zone::Local => {
+                let utc = Self::convert(&time, Zone::Utc)?;
+                let diff = tm_linear_secs(&tm) - tm_linear_secs(&utc);
+                i32::try_from(diff).map_err(|_| StrftimeError::Time)?
+            }
         };
-        #[cfg(windows)]
-        let converted = match zone {
-            // SAFETY: as above, with the UCRT's argument order (destination first). It reports a
-            // time it cannot convert through its return value.
-            Zone::Local => unsafe { libc::localtime_s(&mut tm, &time) == 0 },
-            // SAFETY: as above, converting `time` to UTC fields in `tm`.
-            Zone::Utc => unsafe { libc::gmtime_s(&mut tm, &time) == 0 },
-        };
-        if converted {
-            Ok(Self(tm))
-        } else {
-            Err(StrftimeError::Time)
-        }
+        Ok(Self {
+            tm,
+            #[cfg(any(windows, test))]
+            utc_offset_secs,
+        })
     }
 
-    /// What `strftime` writes for `%<conv>`.
-    fn field(&self, conv: Conversion) -> Result<String, StrftimeError> {
+    /// Formats `%<conv>` via the C library's `strftime`.
+    fn c_strftime_field(&self, conv: Conversion) -> Result<String, StrftimeError> {
         let format = [b'%', conv.0, SENTINEL, 0];
         let mut buf = [0u8; FIELD_CAPACITY];
         // SAFETY: `buf` is writable for the `buf.len()` bytes `strftime` is told it may use, NUL
         // included. `format` is NUL-terminated by its last element and holds no earlier NUL
-        // (`conv.0` is one of `CONVERSIONS`). `self.0` came from the C library's own time
-        // conversion (see `CalendarTm`), and `conv` is a conversion every supported C library
-        // implements, so the call cannot reach the UCRT's invalid-parameter handler.
+        // (`conv.0` is one of `CONVERSIONS`). `self.tm` came from the C library's own time
+        // conversion (see `CalendarTm`). On Unix `conv` is in the C99 set every supported libc
+        // implements; on Windows this helper is only called for `%Z` (C89, supported on both
+        // `msvcrt.dll` and UCRT), so the call cannot reach the CRT's invalid-parameter handler.
         let written = unsafe {
             strftime(
                 buf.as_mut_ptr().cast(),
                 buf.len(),
                 format.as_ptr().cast(),
-                &self.0,
+                &self.tm,
             )
         };
         field_text(conv, buf.get(..written).unwrap_or_default())
+    }
+
+    /// Pure-Rust C-locale formatter for every conversion in [`CONVERSIONS`] except `%Z`.
+    #[cfg(any(windows, test))]
+    fn pure_field(&self, conv: Conversion) -> Result<String, StrftimeError> {
+        let tm = &self.tm;
+        let year = i64::from(tm.tm_year) + 1900;
+        let wday = usize::try_from(tm.tm_wday).ok();
+        let mon = usize::try_from(tm.tm_mon).ok();
+        let weekday_short = || {
+            wday.and_then(|i| WEEKDAYS_SHORT.get(i).copied())
+                .ok_or(StrftimeError::Time)
+        };
+        let weekday_long = || {
+            wday.and_then(|i| WEEKDAYS_LONG.get(i).copied())
+                .ok_or(StrftimeError::Time)
+        };
+        let month_short = || {
+            mon.and_then(|i| MONTHS_SHORT.get(i).copied())
+                .ok_or(StrftimeError::Time)
+        };
+        let month_long = || {
+            mon.and_then(|i| MONTHS_LONG.get(i).copied())
+                .ok_or(StrftimeError::Time)
+        };
+        let hour12 = || match tm.tm_hour % 12 {
+            0 => 12,
+            h => h,
+        };
+        let ampm = || if tm.tm_hour < 12 { "AM" } else { "PM" };
+
+        let formatted = match conv.0 {
+            b'a' => weekday_short()?.to_string(),
+            b'A' => weekday_long()?.to_string(),
+            b'b' | b'h' => month_short()?.to_string(),
+            b'B' => month_long()?.to_string(),
+            b'c' => format!(
+                "{} {} {:2} {:02}:{:02}:{:02} {:04}",
+                weekday_short()?,
+                month_short()?,
+                tm.tm_mday,
+                tm.tm_hour,
+                tm.tm_min,
+                tm.tm_sec,
+                year,
+            ),
+            b'C' => format!("{:02}", year.div_euclid(100)),
+            b'd' => format!("{:02}", tm.tm_mday),
+            b'D' | b'x' => format!(
+                "{:02}/{:02}/{:02}",
+                tm.tm_mon + 1,
+                tm.tm_mday,
+                year.rem_euclid(100),
+            ),
+            b'e' => format!("{:2}", tm.tm_mday),
+            b'F' => format!("{:04}-{:02}-{:02}", year, tm.tm_mon + 1, tm.tm_mday),
+            b'g' => {
+                let (iso_year, _) =
+                    iso_week_date(year, i64::from(tm.tm_yday), i64::from(tm.tm_wday));
+                format!("{:02}", iso_year.rem_euclid(100))
+            }
+            b'G' => {
+                let (iso_year, _) =
+                    iso_week_date(year, i64::from(tm.tm_yday), i64::from(tm.tm_wday));
+                format!("{iso_year:04}")
+            }
+            b'H' => format!("{:02}", tm.tm_hour),
+            b'I' => format!("{:02}", hour12()),
+            b'j' => format!("{:03}", tm.tm_yday + 1),
+            b'm' => format!("{:02}", tm.tm_mon + 1),
+            b'M' => format!("{:02}", tm.tm_min),
+            b'n' => "\n".to_string(),
+            b'p' => ampm().to_string(),
+            b'r' => format!(
+                "{:02}:{:02}:{:02} {}",
+                hour12(),
+                tm.tm_min,
+                tm.tm_sec,
+                ampm(),
+            ),
+            b'R' => format!("{:02}:{:02}", tm.tm_hour, tm.tm_min),
+            b'S' => format!("{:02}", tm.tm_sec),
+            b't' => "\t".to_string(),
+            b'T' | b'X' => format!("{:02}:{:02}:{:02}", tm.tm_hour, tm.tm_min, tm.tm_sec),
+            b'u' => {
+                let iso_wday = if tm.tm_wday == 0 { 7 } else { tm.tm_wday };
+                format!("{iso_wday}")
+            }
+            b'U' => format!("{:02}", (tm.tm_yday + 7 - tm.tm_wday) / 7),
+            b'V' => {
+                let (_, iso_week) =
+                    iso_week_date(year, i64::from(tm.tm_yday), i64::from(tm.tm_wday));
+                format!("{iso_week:02}")
+            }
+            b'w' => format!("{}", tm.tm_wday),
+            b'W' => {
+                let mon_wday = (tm.tm_wday + 6) % 7;
+                format!("{:02}", (tm.tm_yday + 7 - mon_wday) / 7)
+            }
+            b'y' => format!("{:02}", year.rem_euclid(100)),
+            b'Y' => format!("{year:04}"),
+            b'z' => {
+                let total_mins = self.utc_offset_secs / 60;
+                let sign = if total_mins < 0 { '-' } else { '+' };
+                let abs_mins = total_mins.unsigned_abs();
+                format!("{sign}{:02}{:02}", abs_mins / 60, abs_mins % 60)
+            }
+            b'Z' => return self.c_strftime_field(conv),
+            _ => return Err(StrftimeError::Conversion(format!("%{}", conv.char()))),
+        };
+        Ok(formatted)
+    }
+
+    /// What `%<conv>` formats to on this platform.
+    fn field(&self, conv: Conversion) -> Result<String, StrftimeError> {
+        #[cfg(unix)]
+        {
+            self.c_strftime_field(conv)
+        }
+        #[cfg(windows)]
+        {
+            self.pure_field(conv)
+        }
     }
 }
 
@@ -281,9 +504,9 @@ pub fn strftime_local(fmt: &str, now: SystemTime) -> Result<String, StrftimeErro
 /// Formats `now` in UTC (`gmtime_r` / `gmtime_s`) by the `strftime` format `fmt`, using the same
 /// conversion validation as [`strftime_local`].
 ///
-/// On Windows UCRT, `struct tm` carries no timezone field, so `%z` and `%Z` still reflect the
-/// process's local zone there; callers formatting UTC timestamps should write a literal `Z` (as
-/// [`utc_basic`] does).
+/// On Windows, `struct tm` carries no timezone name field, so `%Z` still reflects the process's
+/// local zone there (`%z` formats as `+0000` everywhere); callers formatting UTC timestamps should
+/// write a literal `Z` (as [`utc_basic`] does).
 pub fn strftime_utc(fmt: &str, now: SystemTime) -> Result<String, StrftimeError> {
     strftime_with(fmt, now, Zone::Utc)
 }
@@ -654,8 +877,238 @@ mod tests {
             Ok("2024-07-05 12:00:00")
         );
         assert_eq!(
+            strftime_utc("%z", UNIX_EPOCH + NOON_UTC).as_deref(),
+            Ok("+0000")
+        );
+        assert_eq!(
             strftime_utc("%Q", UNIX_EPOCH + NOON_UTC),
             Err(StrftimeError::Conversion("%Q".to_string()))
         );
+    }
+
+    /// Converts a proleptic Gregorian UTC civil date-time to a `SystemTime`.
+    fn utc_system_time(
+        year: i64,
+        month: i64,
+        day: i64,
+        hour: i64,
+        min: i64,
+        sec: i64,
+    ) -> SystemTime {
+        const MONTH_OFFSETS: [i64; 12] = [0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334];
+        let yday = MONTH_OFFSETS[(month - 1) as usize]
+            + i64::from(month > 2 && is_leap_year(year))
+            + (day - 1);
+        let days = (days_before_year(year) + yday) - days_before_year(1970);
+        let secs = days * 86_400 + hour * 3_600 + min * 60 + sec;
+        if secs >= 0 {
+            UNIX_EPOCH + Duration::from_secs(secs as u64)
+        } else {
+            UNIX_EPOCH - Duration::from_secs(secs.unsigned_abs())
+        }
+    }
+
+    /// Cross-platform check of leap day, midnight/noon, and ISO week-year boundaries via UTC.
+    #[test]
+    fn utc_formats_leap_days_clock_boundaries_and_iso_weeks() {
+        for (time, fmt, want) in [
+            (
+                utc_system_time(2000, 2, 29, 0, 0, 0),
+                "%F %H:%M:%S %I:%M:%S %p %r %j",
+                "2000-02-29 00:00:00 12:00:00 AM 12:00:00 AM 060",
+            ),
+            (
+                utc_system_time(2024, 2, 29, 12, 0, 0),
+                "%F %H %I %p %r %j %e",
+                "2024-02-29 12 12 PM 12:00:00 PM 060 29",
+            ),
+            (
+                utc_system_time(2024, 3, 1, 0, 5, 9),
+                "%F %e %d %j %c",
+                "2024-03-01  1 01 061 Fri Mar  1 00:05:09 2024",
+            ),
+            (
+                utc_system_time(2020, 12, 31, 23, 59, 59),
+                "%G-%g-W%V-%u %w %U %W",
+                "2020-20-W53-4 4 52 52",
+            ),
+            (
+                utc_system_time(2021, 1, 1, 0, 0, 0),
+                "%G-%g-W%V-%u %w %U %W",
+                "2020-20-W53-5 5 00 00",
+            ),
+            (
+                utc_system_time(2019, 12, 30, 12, 0, 0),
+                "%G-%g-W%V-%u %w %U %W",
+                "2020-20-W01-1 1 52 52",
+            ),
+        ] {
+            assert_eq!(strftime_utc(fmt, time).as_deref(), Ok(want), "{fmt:?}");
+        }
+    }
+
+    /// Compares [`CalendarTm::pure_field`] byte-for-byte against Unix `libc::strftime` for every
+    /// accepted conversion except `%Z` across leap years (1900, 2000, 2024), ISO 8601 week-year
+    /// boundaries (Dec 28–Jan 5 across 2015..=2027), midnight/noon, single-digit days, and all 12
+    /// months.
+    #[cfg(unix)]
+    #[test]
+    fn pure_formatter_matches_unix_strftime_exhaustively() {
+        let mut instants: Vec<(&str, SystemTime)> = vec![
+            // 1900 (non-leap century), 2000 (leap century), 2023 (common), 2024 (leap).
+            (
+                "1900-02-28 23:59:59",
+                utc_system_time(1900, 2, 28, 23, 59, 59),
+            ),
+            ("1900-03-01 00:00:00", utc_system_time(1900, 3, 1, 0, 0, 0)),
+            (
+                "2000-02-28 12:00:00",
+                utc_system_time(2000, 2, 28, 12, 0, 0),
+            ),
+            ("2000-02-29 00:00:00", utc_system_time(2000, 2, 29, 0, 0, 0)),
+            (
+                "2000-02-29 23:59:59",
+                utc_system_time(2000, 2, 29, 23, 59, 59),
+            ),
+            ("2000-03-01 00:00:00", utc_system_time(2000, 3, 1, 0, 0, 0)),
+            (
+                "2023-02-28 23:59:59",
+                utc_system_time(2023, 2, 28, 23, 59, 59),
+            ),
+            ("2023-03-01 00:00:00", utc_system_time(2023, 3, 1, 0, 0, 0)),
+            (
+                "2024-02-28 12:00:00",
+                utc_system_time(2024, 2, 28, 12, 0, 0),
+            ),
+            (
+                "2024-02-29 12:00:00",
+                utc_system_time(2024, 2, 29, 12, 0, 0),
+            ),
+            ("2024-03-01 00:00:00", utc_system_time(2024, 3, 1, 0, 0, 0)),
+            // Midnight, noon, AM/PM edges, single-digit and double-digit days.
+            ("2024-07-01 00:00:00", utc_system_time(2024, 7, 1, 0, 0, 0)),
+            ("2024-07-02 00:30:00", utc_system_time(2024, 7, 2, 0, 30, 0)),
+            ("2024-07-03 01:05:09", utc_system_time(2024, 7, 3, 1, 5, 9)),
+            (
+                "2024-07-04 11:59:59",
+                utc_system_time(2024, 7, 4, 11, 59, 59),
+            ),
+            ("2024-07-05 12:00:00", utc_system_time(2024, 7, 5, 12, 0, 0)),
+            (
+                "2024-07-06 12:30:00",
+                utc_system_time(2024, 7, 6, 12, 30, 0),
+            ),
+            ("2024-07-07 13:05:09", utc_system_time(2024, 7, 7, 13, 5, 9)),
+            (
+                "2024-07-09 23:59:59",
+                utc_system_time(2024, 7, 9, 23, 59, 59),
+            ),
+            (
+                "2024-07-10 15:45:00",
+                utc_system_time(2024, 7, 10, 15, 45, 0),
+            ),
+        ];
+        // All 12 months on single-digit day 5.
+        let mut owned: Vec<(String, SystemTime)> = Vec::new();
+        for month in 1..=12 {
+            owned.push((
+                format!("2024-{month:02}-05 09:08:07"),
+                utc_system_time(2024, month, 5, 9, 8, 7),
+            ));
+        }
+        // ISO 8601 week-year boundaries: Dec 28..=31 and Jan 1..=5 across 2015..=2027 (covers all
+        // 7 weekdays, leap years, and 52- vs 53-week ISO years).
+        for year in 2015..=2027 {
+            for day in 28..=31 {
+                owned.push((
+                    format!("{year}-12-{day:02} 12:00:00"),
+                    utc_system_time(year, 12, day, 12, 0, 0),
+                ));
+            }
+            for day in 1..=5 {
+                owned.push((
+                    format!("{}-01-{day:02} 12:00:00", year + 1),
+                    utc_system_time(year + 1, 1, day, 12, 0, 0),
+                ));
+            }
+        }
+        for (label, time) in &owned {
+            instants.push((label.as_str(), *time));
+        }
+
+        for &(label, time) in &instants {
+            for zone in [Zone::Utc, Zone::Local] {
+                let tm = CalendarTm::at(time, zone).unwrap();
+                for &byte in CONVERSIONS {
+                    if byte == b'Z' {
+                        continue;
+                    }
+                    let conv = Conversion(byte);
+                    let pure = tm.pure_field(conv);
+                    let libc = tm.c_strftime_field(conv);
+                    assert_eq!(
+                        pure,
+                        libc,
+                        "mismatch for %{} at {label} ({:?})",
+                        conv.char(),
+                        zone as u8
+                    );
+                }
+            }
+        }
+    }
+
+    /// Verifies [`CalendarTm::pure_field`] (especially `%z` and date rollover across year and leap
+    /// boundaries) byte-for-byte against Unix `libc::strftime` under zero, positive, negative,
+    /// half-hour, and 45-minute UTC offsets.
+    #[cfg(unix)]
+    #[test]
+    fn pure_formatter_matches_unix_strftime_across_offsets() {
+        const OFFSET_ZONES: &[(&str, &str)] = &[
+            ("UTC0", "+0000"),
+            ("XXX-5:30", "+0530"),
+            ("ZZZ12:30", "-1230"),
+            ("YYY-13", "+1300"),
+            ("WWW8", "-0800"),
+            ("VVV-5:45", "+0545"),
+        ];
+        let Ok(zone) = std::env::var(ZONE_VAR) else {
+            for &(tz, _) in OFFSET_ZONES {
+                rerun_in_zone("pure_formatter_matches_unix_strftime_across_offsets", tz);
+            }
+            return;
+        };
+        let &(_, want_z) = OFFSET_ZONES
+            .iter()
+            .find(|(tz, _)| *tz == zone)
+            .expect("the parent passes one of OFFSET_ZONES");
+
+        let instants = [
+            utc_system_time(2024, 7, 5, 12, 0, 0),
+            utc_system_time(2024, 12, 31, 23, 0, 0),
+            utc_system_time(2025, 1, 1, 1, 0, 0),
+            utc_system_time(2024, 2, 29, 23, 30, 0),
+            utc_system_time(2024, 3, 1, 0, 30, 0),
+        ];
+        for time in instants {
+            let tm = CalendarTm::at(time, Zone::Local).unwrap();
+            assert_eq!(
+                tm.pure_field(Conversion(b'z')).as_deref(),
+                Ok(want_z),
+                "TZ={zone}"
+            );
+            for &byte in CONVERSIONS {
+                if byte == b'Z' {
+                    continue;
+                }
+                let conv = Conversion(byte);
+                assert_eq!(
+                    tm.pure_field(conv),
+                    tm.c_strftime_field(conv),
+                    "TZ={zone}, %{}",
+                    conv.char()
+                );
+            }
+        }
     }
 }

@@ -2,7 +2,7 @@
 //! (65504): llama.cpp's commit 0a8b29a6 reports a Mistral Small 4 layer reaching them.
 
 use super::*;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 use infr_core::precision::{Act, Phase, Precision, PrecisionReport};
 use infr_gguf::dequant::dequant_block;
 use infr_testkit::bound::gamma;
@@ -316,7 +316,7 @@ fn moe_large_activations_on_the_cpu() {
 
 /// Every expert and down bank, on Vulkan: one token (a decode step), a few, and enough for the
 /// batched expert GEMMs.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "needs a Vulkan device"]
 fn moe_large_activations_on_vulkan() {
@@ -336,18 +336,18 @@ fn moe_large_activations_on_vulkan() {
 
 /// The width of the dense cases' activation rows, and their output counts: the second is a
 /// multiple of 128, where `Q4_K` takes a cooperative-matrix GEMM too.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const DENSE_IN: usize = 256;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const DENSE_OUTS: [usize; 2] = [64, 128];
 /// Each element of a dense case's same-signed rows: a 32-element block of them sums far past
 /// f16's range, while each value is well inside it.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 const DENSE_VALUE: f32 = 3000.0;
 
 /// A `rows`-row `Op::Linear` over a `dtype` weight whose activations are large as `pattern` says,
 /// and those activations.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn linear_case(
     rows: usize,
     out_f: usize,
@@ -393,7 +393,7 @@ fn linear_case(
 /// `native_gemm_warp`) that reads its activations as f16, cast by a `store_f16` pass before it or
 /// in its own staging. Which GEMM a shape takes depends on the device, the driver and the tuning,
 /// so this reads the kernels that ran.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn ran_f16_gemm(report: &PrecisionReport) -> bool {
     let math: Vec<_> = report.prefill.ops.values().flat_map(|e| &e.math).collect();
     assert!(!math.is_empty(), "the run recorded no kernel of the Linear");
@@ -408,7 +408,7 @@ fn ran_f16_gemm(report: &PrecisionReport) -> bool {
 /// [`LARGE`] element of [`Pattern::Lone`] is past that type: those cells are asserted to come out
 /// non-finite, so that the exemption goes when the defect does (the backlog's large-activation
 /// item).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "needs a Vulkan device"]
 fn linear_large_activations_on_vulkan() {
@@ -460,7 +460,7 @@ fn linear_large_activations_on_vulkan() {
 }
 
 /// Open a Vulkan backend with the given tuning pins, skipping if no device is present.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn gpu_pinned(pins: &[(&str, &str)]) -> Option<infr_vulkan::VulkanBackend> {
     let mut cfg = infr_testkit::env_config();
     for &(k, v) in pins {
@@ -473,7 +473,7 @@ fn gpu_pinned(pins: &[(&str, &str)]) -> Option<infr_vulkan::VulkanBackend> {
 
 /// Finite weight bytes for `dtype`: `synth_weight` for quantized formats, and bounded `[-0.5, 0.5]`
 /// values for `F16` / `Bf16` (whose raw random bytes from `synth_weight` would contain NaN/Inf).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn weight_bytes(dtype: DType, n: usize, seed: u32) -> Vec<u8> {
     let vals = || {
         (0..n).map(|i| {
@@ -497,7 +497,7 @@ fn weight_bytes(dtype: DType, n: usize, seed: u32) -> Vec<u8> {
 
 /// A `rows`-row `Op::Linear` (and optional trailing `Op::Add` residual) with explicit activations
 /// and shape `(rows, in_f, out_f)`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn linear_shape_case(
     rows: usize,
     in_f: usize,
@@ -557,7 +557,7 @@ fn linear_shape_case(
 }
 
 /// Whether the recorded `Linear` reported `Act::F16RowScaled` on a `native_gemm_warp` kernel.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn ran_f16_row_scaled_warp(report: &PrecisionReport) -> bool {
     report
         .prefill
@@ -577,7 +577,7 @@ fn ran_f16_row_scaled_warp(report: &PrecisionReport) -> bool {
 }
 
 /// All math kernels dispatched in prefill on `report`.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn prefill_kernels(report: &PrecisionReport) -> Vec<&'static str> {
     report
         .prefill
@@ -587,7 +587,9 @@ fn prefill_kernels(report: &PrecisionReport) -> Vec<&'static str> {
         .collect()
 }
 
-/// Pre-cast cooperative-matrix `native_gemm_warp_*_ag` under `gemm.act_scale = row`:
+/// Pre-cast cooperative-matrix `native_gemm_warp_*_ag` under `gemm.act_scale = row` (Q5_0's
+/// A_GLOBAL family is pinned on with `gemm_warp.q5_0_ag = true`; its staged twins are covered by
+/// `linear_large_activations_act_scale_row_staged_on_vulkan`):
 ///
 /// - Loud `1e5` rows on plain BM=64, small-m BM=32 (17–24 rows), split-K (`splitk_reduce_srow`),
 ///   and fused residual (`_res_srow`) produce finite outputs matching the CPU reference within
@@ -596,7 +598,7 @@ fn prefill_kernels(report: &PrecisionReport) -> Vec<&'static str> {
 ///   quiet row stays bit-identical to `gemm.act_scale = off`.
 /// - Normal quiet inputs (`amax <= 65504.0`) produce bit-identical outputs with
 ///   `gemm.act_scale = row` vs `gemm.act_scale = off` across plain, BM=32, split-K, and residual.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "needs a Vulkan device"]
 fn linear_large_activations_act_scale_row_on_vulkan() {
@@ -659,6 +661,9 @@ fn linear_large_activations_act_scale_row_on_vulkan() {
         ("split_k.max_splits", "8"),
         ("split_k.fixed_grid", "128"),
     ];
+    // Q5_0's A_GLOBAL family is opt-in per device row; pin it on so these cases cover its
+    // `_ag_srow` / `_ag_res_srow` twins on every GPU.
+    const Q5_0_AG_PINS: &[(&str, &str)] = &[("gemm_warp.q5_0_ag", "true")];
 
     // 1. Loud 1e5 rows across plain BM=64, small-m BM=32 (20 rows), split-K, and fused residual.
     let loud_cases: &[ActScaleCase] = &[
@@ -752,6 +757,24 @@ fn linear_large_activations_act_scale_row_on_vulkan() {
             with_res: true,
             extra: &[],
         },
+        ActScaleCase {
+            label: "plain_q5_0_ag_m64",
+            dtype: DType::Q5_0,
+            rows: 64,
+            in_f: 256,
+            out_f: 128,
+            with_res: false,
+            extra: Q5_0_AG_PINS,
+        },
+        ActScaleCase {
+            label: "res_q5_0_ag_m64",
+            dtype: DType::Q5_0,
+            rows: 64,
+            in_f: 256,
+            out_f: 128,
+            with_res: true,
+            extra: Q5_0_AG_PINS,
+        },
     ];
 
     let mut misses = Vec::new();
@@ -789,6 +812,18 @@ fn linear_large_activations_act_scale_row_on_vulkan() {
             misses.push(format!(
                 "{label}: expected *_res_srow fused kernel (kernels: {kernels:?})"
             ));
+        }
+        // The Q5_0 A_GLOBAL cases pin `gemm_warp.q5_0_ag = true`: assert the `_ag` twin itself
+        // ran, which the staged `native_gemm_warp_q5_0_n128(_res)_srow` would not satisfy.
+        if label.contains("q5_0_ag") {
+            let want = if with_res {
+                "native_gemm_warp_q5_0_n128_ag_res_srow"
+            } else {
+                "native_gemm_warp_q5_0_n128_ag_srow"
+            };
+            if !kernels.contains(&want) {
+                misses.push(format!("{label}: expected `{want}` (kernels: {kernels:?})"));
+            }
         }
         let w = dequant_block(dtype, &binds[1].1).expect("dequant");
         let bounds: Vec<f64> = acts
@@ -925,7 +960,7 @@ fn linear_large_activations_act_scale_row_on_vulkan() {
 }
 
 /// Whether the recorded `Linear` reported `Act::F16RowScaled` on any `native_gemm` kernel.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 fn ran_f16_row_scaled_gemm(report: &PrecisionReport) -> bool {
     report
         .prefill
@@ -946,7 +981,11 @@ fn ran_f16_row_scaled_gemm(report: &PrecisionReport) -> bool {
 
 /// Staged cooperative-matrix GEMM paths (`Q4_1`, `Q5_0`, `Q5_1`, `BF16`, `F16`, 64×64
 /// `native_gemm_*`, staged `native_gemm_warp_*`, and staged F16 split-K) under
-/// `gemm.act_scale = row`:
+/// `gemm.act_scale = row` (Q5_0 is pinned to the staged tile with
+/// `gemm_warp.q5_0_ag = false` so the staged family is exercised whatever the device's row
+/// selects; its A_GLOBAL twins are covered by
+/// `linear_large_activations_act_scale_row_on_vulkan`; Q4_1's out_f = 128 case takes its
+/// A_GLOBAL tile, which exists independently of any switch):
 ///
 /// - Loud `1e5` rows produce finite outputs matching the CPU reference within bounds and report
 ///   `Act::F16RowScaled`.
@@ -955,7 +994,7 @@ fn ran_f16_row_scaled_gemm(report: &PrecisionReport) -> bool {
 /// - Normal quiet inputs (`amax <= 65504.0`) produce bit-identical outputs with
 ///   `gemm.act_scale = row` vs `gemm.act_scale = off`.
 /// - Consecutive staged Linears sharing an input dispatch `row_scale_f16` once (memoized).
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "needs a Vulkan device"]
 fn linear_large_activations_act_scale_row_staged_on_vulkan() {
@@ -965,6 +1004,7 @@ fn linear_large_activations_act_scale_row_staged_on_vulkan() {
         ("gemm.float_coopmat", "true"),
         ("gemm_bf16cm.enabled", "false"),
         ("gemm_warp.direct_a", "false"),
+        ("gemm_warp.q5_0_ag", "false"),
     ];
     let Some(probe) = gpu_pinned(base_pins) else {
         return;
@@ -1026,13 +1066,15 @@ fn linear_large_activations_act_scale_row_staged_on_vulkan() {
     // 1. Loud 1e5 rows across every staged cooperative-matrix GEMM path.
     let loud_cases: &[StagedCase] = &[
         StagedCase {
-            label: "q4_1_64x64_n128",
+            // Q4_1 has an A_GLOBAL family, so out_f % 128 == 0 takes its n128_ag tile (the
+            // out_f = 64 case below keeps the 64x64 tile).
+            label: "q4_1_warp_n128_ag",
             dtype: DType::Q4_1,
             rows: 64,
             in_f: 256,
             out_f: 128,
             with_res: false,
-            want_kernel_substr: "native_gemm_q4_1_srow",
+            want_kernel_substr: "native_gemm_warp_q4_1_n128_ag_srow",
             extra: &[],
         },
         StagedCase {

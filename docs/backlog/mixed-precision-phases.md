@@ -99,12 +99,11 @@ The mixed phases, with the Linear kernels of each data type the report named:
   `native_mmv_mrow_q5_0_o4_m4` (Int8) on both devices; on the RX 7900 XTX its
   prefill is the mixed one above.
 
-By code reading only, to confirm on that device
-([tolerance-by-data-type](../plan/tolerance-by-data-type.md)'s expected list):
-`gemv.kq_fma` decode on devices whose int8 dot is not accelerated (it is on by
-default there: K-quant decode Linears on f32, the rest int8; the RX 580 class
-and any device the tuning table marks so), and possibly the RDNA4 Windows int8
-cooperative-matrix row. The RX 9060 XT RADV Q4_K float-decode row is measured:
+By code reading only, to confirm on that device: `gemv.kq_fma` decode on a
+device the tuning table gives it beside int8 kernels (the Xe1 and MX550 rows; a
+device without an accelerated int8 dot runs every Linear on f32 since
+`924ea8822`), and possibly the RDNA4 Windows int8 cooperative-matrix row. The RX
+9060 XT RADV Q4_K float-decode row is measured:
 `docs/testing/gpu-tolerance/shadow-sweeps.md`, "linux-9060xt: RX 9060 XT RADV
 (2026-12-12)", "Mixed phases, by model". Not inventoried: the deep (16K) cases,
 whose attention may take other kernels; routed-expert models (whose f32 router

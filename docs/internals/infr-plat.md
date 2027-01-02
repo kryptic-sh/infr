@@ -85,24 +85,30 @@ case is documented at its definition rather than smoothed over:
 - **`localtime::strftime_local`** writes `%Z` as the C library names the zone:
   an abbreviation on Unix, the system's localized long name on Windows, where a
   name that is not UTF-8 in the ANSI code page makes the call an error
-  ([`strftime-zone-name-windows`](../backlog/strftime-zone-name-windows.md)).
-  Every other conversion it accepts writes the same text everywhere, and it
-  accepts only those every supported C library implements, because the UCRT
-  terminates the process on one it does not know. The C library reads `TZ`
-  unsynchronised with `std::env::set_var`, and when it reads it differs by
-  library; the doc comment says what was checked for each. This is the class of
-  RUSTSEC-2020-0159, which `chrono` avoided by reading the zone files itself.
-  The glibc 2.44 run was a C program and a Rust one: `setenv` one zone,
-  `localtime_r` and `strftime`, `setenv` another, convert again; the musl run
-  was the same Rust program built for `x86_64-unknown-linux-musl`, statically
-  linked. No production code in this workspace mutates the process environment —
-  `infr-cli`'s `publish_thread_count` configures rayon via
+  ([`windows-unverified`](../backlog/windows-unverified.md)). Every other
+  conversion it accepts writes the same "C" locale text everywhere: on Unix
+  through `libc::strftime`, and on Windows through a pure-Rust formatter over
+  the calendar fields returned by `localtime_s` / `gmtime_s` (with `%z` computed
+  from the local vs UTC calendar difference), so only C89 `%Z` ever reaches the
+  Windows CRT's `strftime`. That supports `msvc`, `gnu` (`msvcrt.dll`), and
+  `gnullvm` without risking invalid-parameter termination on C99 specifiers;
+  Unix tests also compare the pure-Rust formatter byte-for-byte against
+  `libc::strftime` across every accepted conversion except `%Z`. The C library
+  reads `TZ` unsynchronised with `std::env::set_var`, and when it reads it
+  differs by library; the doc comment says what was checked for each. This is
+  the class of RUSTSEC-2020-0159, which `chrono` avoided by reading the zone
+  files itself. The glibc 2.44 run was a C program and a Rust one: `setenv` one
+  zone, `localtime_r` and `strftime`, `setenv` another, convert again; the musl
+  run was the same Rust program built for `x86_64-unknown-linux-musl`,
+  statically linked. No production code in this workspace mutates the process
+  environment — `infr-cli`'s `publish_thread_count` configures rayon via
   `ThreadPoolBuilder::build_global` rather than `set_var`, and
   `crates/infr-core/tests/no_env_mutation.rs` enforces zero `set_var` /
   `remove_var` calls across all production `src/` files. Targets other than Unix
-  and Windows with the UCRT fail to compile. `strftime_utc` and `utc_basic` use
-  `gmtime_r` / `gmtime_s`; on Windows UCRT `struct tm` carries no zone field, so
-  callers formatting UTC stamps use a literal `Z` rather than `%Z`/`%z`.
+  and Windows fail to compile. `strftime_utc` and `utc_basic` use `gmtime_r` /
+  `gmtime_s`; `%z` formats as `+0000` everywhere, while on Windows `struct tm`
+  carries no zone name field so `%Z` still reflects the process's local zone and
+  callers formatting UTC stamps use a literal `Z`.
 - **`load::load_1min`** reads `/proc/loadavg` on Linux and `getloadavg(3)` on
   macOS, and returns `None` on Windows (which has no POSIX load average);
   `format_load_1min` formats `None` as `"not recorded"`.

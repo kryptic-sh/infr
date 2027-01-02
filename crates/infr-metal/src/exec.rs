@@ -19,8 +19,8 @@ use objc2_foundation::NSRange;
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
     MTLCommandQueue, MTLComputeCommandEncoder, MTLComputePassDescriptor, MTLCounterSampleBuffer,
-    MTLCounterSampleBufferDescriptor, MTLDevice, MTLDispatchType, MTLResource, MTLSize,
-    MTLStorageMode,
+    MTLCounterSampleBufferDescriptor, MTLCounterSet, MTLDevice, MTLDispatchType, MTLResource,
+    MTLSize, MTLStorageMode,
 };
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -28,7 +28,9 @@ use std::sync::Arc;
 
 mod arithmetic;
 mod attention;
+mod attention_gqa;
 mod attention_mla;
+mod attention_split;
 mod data_movement;
 mod embed_kernels;
 mod float_shapes;
@@ -42,8 +44,10 @@ mod recurrent;
 mod replay;
 mod resident;
 mod sample;
+mod sparse_sc;
 mod submit;
 
+use crate::counters::{CSB_SAMPLE_CAPACITY, CounterLog};
 use embed_kernels::metal_embed_gather_kern;
 use moe_grouped::{moe_expert_kerns, moe_ffn_on_device};
 pub use replay::{Tape, TapeEntry};
@@ -88,6 +92,7 @@ fn fusion_cfg() -> infr_core::fusion::FusionCfg<'static> {
         shared_expert_add: false,
         rmsnorm_act_quant: false,
         mla_indexer: infr_core::fusion::MlaIndexerFolds::default(),
+        softcap: None,
     }
 }
 
@@ -121,9 +126,6 @@ struct MetalDispatch<'a, 'b, const PROF: bool> {
 impl<const PROF: bool> infr_core::exec::OpDispatch for MetalDispatch<'_, '_, PROF> {
     fn dispatch(&mut self, idx: usize, op: &Op) -> Result<()> {
         let t0 = PROF.then(std::time::Instant::now);
-        if PROF {
-            self.r.cur_op = op_name(op);
-        }
         let cx = RunCtx {
             idx,
             g: self.g,
@@ -142,13 +144,8 @@ impl<const PROF: bool> infr_core::exec::OpDispatch for MetalDispatch<'_, '_, PRO
             return Err(e);
         }
         if PROF {
-            // Counter mode: seal this op's encoder (the command buffer stays open) so the
-            // next op's dispatches land in their own sampled encoder.
-            if self.be.active_counter_set().is_some()
-                && let Some(e) = self.r.enc.take()
-            {
-                e.endEncoding();
-            }
+            // Counter mode needs nothing here: `encode_tg_off` gives each dispatch its own sampled
+            // encoder, charged to its kernel, and the device rows are filled at flush.
             let enc = t0.expect("PROF ⇒ t0 taken").elapsed();
             // Per-op mode: flush now so this op's GPU wall is isolable (breaks batching).
             let gpu = if self.be.flush_per_op {
@@ -159,12 +156,7 @@ impl<const PROF: bool> infr_core::exec::OpDispatch for MetalDispatch<'_, '_, PRO
                 None
             };
             let mut pr = self.be.prof.lock().unwrap();
-            let name = if self.be.active_counter_set().is_some() {
-                self.r.cur_op
-            } else {
-                op_name(op)
-            };
-            pr.add_op(name, enc);
+            pr.add_op(op_name(op), enc);
             if let Some(gpu) = gpu {
                 pr.add_op_gpu(op_name(op), gpu);
             }
@@ -241,6 +233,8 @@ fn op_name(op: &Op) -> &'static str {
         Op::Penalties { .. } => "Penalties",
         Op::Sample { .. } => "Sample",
         Op::EbSample { .. } => "EbSample",
+        Op::ExpSparseSoft { .. } => "ExpSparseSoft",
+        Op::SoftmaxLinear { .. } => "SoftmaxLinear",
         Op::EmbedGather { .. } => "EmbedGather",
         Op::GatherI32 { .. } => "GatherI32",
         Op::GatherRows { .. } => "GatherRows",
@@ -302,11 +296,37 @@ fn check_live_position(
     }
 }
 
+/// Whether a bound `TensorKind::Input` can be bound directly into `Resident::dev` (`Loc::Device`)
+/// without copying through the host mirror `Resident::vals`. True for `DType::F32` inputs whose
+/// underlying shared `MTLBuffer` holds at least `numel * 4` bytes (the precondition `read_f32`
+/// asserts if a host fallback later calls `ensure_host`).
+fn direct_bind_f32_input(dtype: DType, numel: usize, buf_bytes: usize) -> bool {
+    dtype == DType::F32 && numel.checked_mul(4).is_some_and(|need| buf_bytes >= need)
+}
+
+/// Whether a bound `TensorKind::Output` can be pre-bound directly into `Resident::dev` so GPU ops
+/// write straight into the caller's buffer without allocating a destination buffer or copying in
+/// `write_back`. Requires `DType::F32`, enough capacity, and no aliasing with any bound `Input` or
+/// already-direct-bound `Output` (which would turn a read-then-write graph into an in-place race).
+fn direct_bind_f32_output(
+    dtype: DType,
+    numel: usize,
+    buf_bytes: usize,
+    aliases_other: bool,
+) -> bool {
+    !aliases_other && direct_bind_f32_input(dtype, numel, buf_bytes)
+}
+
 /// What recording needs beyond a plain walk (`replay_shape` held): the tape must read and write
 /// the BOUND buffers, not per-execute host-mirror copies — the engine mutates the bound
 /// hidden/positions buffers between replays and reads logits from its bound buffer. So f32
-/// Inputs and Outputs are direct-bound as the tensor's device buffer, and the positions buffer
-/// (i32, named by the graph's QkNormRope) is stashed for the dynamic-pos kernels.
+/// Inputs and Outputs are direct-bound as the tensor's device buffer, both `Loc::Device` where
+/// the bound buffer holds the tensor and `Loc::Host` otherwise, so `ensure_device` reallocates a
+/// host-mirror copy rather than writing past a short buffer: a destination an op fetches with
+/// `ensure_device` (such as `Op::Copy`) must reuse the binding instead of replacing it with a
+/// host-mirror copy the tape would then keep writing instead of the caller's buffer. The
+/// positions buffer (i32, named by the graph's QkNormRope) is stashed for the dynamic-pos
+/// kernels.
 fn bind_for_record(g: &infr_core::graph::Graph, bindings: &Bindings, r: &mut Resident) {
     let direct = g.in_place_inputs();
     for (i, decl) in g.tensors.iter().enumerate() {
@@ -321,8 +341,16 @@ fn bind_for_record(g: &infr_core::graph::Graph, bindings: &Bindings, r: &mut Res
         };
         if bound {
             let buf = metal_buf(bindings.get(id).expect("replay_shape checked bindings"));
+            let fits = decl
+                .desc
+                .dtype
+                .dense_bytes(decl.desc.numel())
+                .is_some_and(|need| buf.raw.length() as usize >= need);
             r.dev[i] = Some(Arc::new(buf.raw.clone()));
-            if decl.kind == TensorKind::Input {
+            // `ensure_device` returns `r.dev[i]` without a size check, so a buffer too short
+            // for the tensor must stay `Loc::Host` for the host-mirror copy to reallocate it,
+            // as it did before, rather than letting a kernel write past the caller's buffer.
+            if fits {
                 r.loc[i] = Loc::Device;
             }
         }
@@ -387,10 +415,9 @@ impl MetalBackend {
         // subsequent token takes this path. The dynamic-pos vector kernel REQUIRES its full
         // 1024-thread threadgroup (same silent-clamp hazard as the split kernels), so recording is
         // gated on its pipeline cap — a capped device (CI paravirtual) keeps the per-token path.
-        // Counter profiling is per-op analysis: the tape would replay decode tokens without
-        // walking ops (only the RECORDED token would ever be attributed — every per-token op
-        // reading would silently be a sample of one), so `prof.metal_device_time=counters`
-        // disables it.
+        // Counter profiling is per-dispatch analysis: the tape would replay decode tokens without
+        // walking ops (only the RECORDED token would ever be attributed — every per-token reading
+        // would silently be a sample of one), so `prof.metal_device_time=counters` disables it.
         if self.replay_capable(g, bindings) {
             let fp = replay_fp(g, bindings);
             if let Some(tape) = self.replay.lock().unwrap().as_ref()
@@ -426,16 +453,16 @@ impl MetalBackend {
             vals: vec![Vec::new(); n],
             dev: vec![None; n],
             loc: vec![Loc::Host; n],
+            pooled: Vec::new(),
             cb: None,
             enc: None,
             tape: record.then(Vec::new),
             posbuf: None,
             fused: std::collections::HashMap::new(),
-            csb: None,
-            csb_idx: 0,
-            op_samples: Vec::new(),
-            cur_op: "",
+            csb: Vec::new(),
+            counters: CounterLog::default(),
             dynpos: None,
+            srow_cache: None,
         };
         // `execute_graph` has refused a negative one.
         r.dynpos = live_position(g, bindings).and_then(|p| u32::try_from(p).ok());
@@ -448,19 +475,63 @@ impl MetalBackend {
         if record {
             bind_for_record(g, bindings, &mut r);
         }
+        // Track bound Input (and already-direct-bound Output) buffer identities so non-recording
+        // walks only direct-bind a `TensorKind::Output` when its buffer does not alias another
+        // live binding.
+        let mut bound_uids: Vec<u64> = if record {
+            Vec::new()
+        } else {
+            g.tensors
+                .iter()
+                .enumerate()
+                .filter(|(_, decl)| decl.kind == TensorKind::Input)
+                .filter_map(|(i, _)| bindings.get(TensorId(i as u32)).map(|b| metal_buf(b).uid))
+                .collect()
+        };
         // Per-kind working-store setup, classified by the shared `infr_core::exec::Provision` (the
-        // cpu interpreter makes the identical calls) — the one Metal-specific arm is the recording
-        // case, whose f32 Inputs were direct-BOUND above and so need no host mirror.
+        // cpu interpreter makes the identical calls). An `F32` `Input` already lives in a shared
+        // `MTLBuffer`, so bind its handle directly into `r.dev[i]` (`Loc::Device`) instead of
+        // copying through the host mirror `r.vals[i]` and re-uploading on first GPU use. Likewise,
+        // a non-aliasing bound `F32` `Output` pre-binds its `MTLBuffer` into `r.dev[i]` (leaving
+        // `r.loc[i] = Loc::Host` until a GPU op writes it) so `dev_dst` writes straight into the
+        // caller's buffer with no destination allocation and no `write_back` copy.
         for (id, decl, p) in infr_core::exec::provisions(g) {
             let i = id.0 as usize;
             match p {
-                Provision::Zero => r.vals[i] = vec![0f32; decl.desc.numel()],
+                Provision::Zero => {
+                    r.vals[i] = vec![0f32; decl.desc.numel()];
+                    if !record
+                        && decl.kind == TensorKind::Output
+                        && let Some(bound) = bindings.get(id)
+                    {
+                        let buf = metal_buf(bound);
+                        let aliases = bound_uids.contains(&buf.uid);
+                        if direct_bind_f32_output(
+                            decl.desc.dtype,
+                            decl.desc.numel(),
+                            buf.raw.length() as usize,
+                            aliases,
+                        ) {
+                            r.dev[i] = Some(Arc::new(buf.raw.clone()));
+                            bound_uids.push(buf.uid);
+                        }
+                    }
+                }
                 Provision::Load if record && decl.desc.dtype == DType::F32 => {}
                 Provision::Load => {
                     let buf = metal_buf(bindings.get(id).expect("metal backend: unbound Input"));
-                    let bytes = Self::read_tensor(buf, &decl.desc);
-                    r.vals[i] = bytes_to_f32(&bytes, decl.desc.dtype)
-                        .map_err(|e| undecodable(id, decl.desc.dtype, e))?;
+                    if direct_bind_f32_input(
+                        decl.desc.dtype,
+                        decl.desc.numel(),
+                        buf.raw.length() as usize,
+                    ) {
+                        r.dev[i] = Some(Arc::new(buf.raw.clone()));
+                        r.loc[i] = Loc::Device;
+                    } else {
+                        let bytes = Self::read_tensor(buf, &decl.desc);
+                        r.vals[i] = bytes_to_f32(&bytes, decl.desc.dtype)
+                            .map_err(|e| undecodable(id, decl.desc.dtype, e))?;
+                    }
                 }
                 // A Weight (dequantized at its use site) or an in-place KV Input.
                 Provision::Skip => {}
@@ -468,9 +539,9 @@ impl MetalBackend {
         }
 
         // The walk (graph order, fused-away indices elided) is the shared `infr_core::exec`
-        // skeleton; the per-op body — and the profiling/encoder-sealing that wraps it — stays here,
-        // in `MetalDispatch`. `profiling_enabled()` picks the instantiation ONCE, outside the walk,
-        // exactly as the two separate loops it replaces did.
+        // skeleton; the per-op body — and the profiling that wraps it, plus the seal-on-error
+        // flush — stays here, in `MetalDispatch`. `profiling_enabled()` picks the instantiation
+        // ONCE, outside the walk, exactly as the two separate loops it replaces did.
         if self.profiling_enabled() {
             infr_core::exec::run_ops(
                 &g.ops,
@@ -501,6 +572,7 @@ impl MetalBackend {
         self.write_back(g, bindings, &mut r)?;
         // Close any trailing batch (an Internal-only tail never pulled to host).
         self.flush(&mut r)?;
+        self.return_pooled_bufs(&mut r);
         Ok(r.tape.take())
     }
 
@@ -517,9 +589,13 @@ impl MetalBackend {
             let i = id.0 as usize;
             if let Some(bound) = bindings.get(id) {
                 let b = metal_buf(bound);
-                // Direct-bound (recording): the GPU already wrote the bound buffer — nothing to
-                // copy, the trailing flush below makes it visible.
-                if matches!(&r.dev[i], Some(d) if d.contents() == b.raw.contents()) {
+                // Direct-bound (recording or zero-copy f32 Input): when the latest value is still
+                // on-device in the bound buffer, nothing needs to be copied and the trailing flush
+                // below makes it visible. If a host fallback moved it to `Loc::Host`, fall through
+                // and copy the host mirror back.
+                if r.loc[i] == Loc::Device
+                    && matches!(&r.dev[i], Some(d) if d.contents() == b.raw.contents())
+                {
                     continue;
                 }
                 // Pull the value back to the host mirror (flushes the batch if it's still
@@ -563,6 +639,12 @@ impl MetalBackend {
             Op::Penalties { .. } => self.penalties(cx, op),
             Op::Sample { .. } => self.sample(cx, op),
             Op::EbSample { .. } => self.eb_sample(cx, op),
+            Op::ExpSparseSoft { .. } => self.exp_sparse_soft(cx, op),
+            Op::SoftmaxLinear { .. } => Err(Error::backend(
+                "metal backend: Op::SoftmaxLinear: the fused self-conditioning softmax-and-\
+                 projection has no Metal kernel; the runner keeps the separate Op::Softmax and \
+                 Op::Linear",
+            )),
             Op::EmbedGather { .. } => self.embed_gather(cx, op),
             Op::Argmax { .. } => self.argmax(cx, op),
             Op::ArgmaxProb { .. } => self.argmax_prob(cx, op),

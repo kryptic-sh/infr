@@ -274,13 +274,10 @@ fn replay_follows_rebound_buffers() {
     );
 }
 
-/// S2's grouped decode tape keeps one group decision per grouped attention op, and a live
-/// depth that crosses a band of `attn_split.decode_gqa_heads`'s ladder drops the tape and
-/// records it again at the new depth — the decision follows the live count, not the figure it
-/// was recorded at.
-#[test]
-#[ignore = "requires a Vulkan-capable GPU"]
-fn a_grouped_decode_tape_records_one_decision_per_op_and_re_records_across_a_band() {
+/// Shared harness for grouped decode replay band tests: pins a `1@0;2@1;4@4` ladder over a
+/// 1 MiB LLC with `attn_decode.g4_rowsplit` set to `g4_rowsplit`, then steps a two-layer 4:1
+/// `hd=128` graph through `steps` (`(pos, expected_heads, expected_recordings, message)`).
+fn assert_grouped_decode_tape_bands(g4_rowsplit: bool, steps: &[(i32, [usize; 2], u64, &str)]) {
     let mut cfg = crate::test_config();
     // A ladder over a pinned figure: the depth alone picks the band, and no sweep can run.
     cfg.kernels.vulkan.tune.pin("device.llc_bytes", "1048576");
@@ -293,13 +290,23 @@ fn a_grouped_decode_tape_records_one_decision_per_op_and_re_records_across_a_ban
         .vulkan
         .tune
         .pin("attn_split.decode_min_chunk", "512");
+    cfg.kernels.vulkan.tune.pin(
+        "attn_decode.g4_rowsplit",
+        if g4_rowsplit { "true" } else { "false" },
+    );
     let Some(be_) =
         infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(std::sync::Arc::new(cfg)))
     else {
         return; // no GPU — self-skip
     };
+    if g4_rowsplit && !be_.tuning().attn_decode_g4_rowsplit {
+        infr_testkit::note_skip(
+            &"g4_rowsplit replay bands: device cannot pin 32-lane subgroups or runs wave64",
+        );
+        return;
+    }
     let (nh, nkv, hd) = (4usize, 1usize, 128usize);
-    // A cache deeper than both depths below, so one baked chunk plan serves them.
+    // A cache deeper than every position in `steps`, so one baked chunk plan serves them all.
     const ROWS: usize = 16384;
     let f32d = |n: usize| TensorDesc::new(vec![n], DType::F32);
     let mut g = Graph::new();
@@ -397,27 +404,70 @@ fn a_grouped_decode_tape_records_one_decision_per_op_and_re_records_across_a_ban
             .map(|d| d.heads)
             .collect()
     };
-    // 4096 rows: two caches' worth of K/V a layer, the ladder's 2-head band.
-    at(4095);
-    be_.execute(plan.as_ref(), &b).unwrap();
-    assert_eq!(
-        heads(),
-        [2, 2],
-        "one decision per grouped attention op, in the 2-head band"
+    for &(p, want_heads, want_recordings, msg) in steps {
+        at(p);
+        be_.execute(plan.as_ref(), &b).unwrap();
+        assert_eq!(heads(), want_heads, "{msg}");
+        assert_eq!(be_.decode_recordings(), want_recordings, "{msg}");
+    }
+}
+
+/// S2's grouped decode tape keeps one group decision per grouped attention op, and a live
+/// depth that crosses a band of `attn_split.decode_gqa_heads`'s ladder drops the tape and
+/// records it again at the new depth — the decision follows the live count, not the figure it
+/// was recorded at.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_grouped_decode_tape_records_one_decision_per_op_and_re_records_across_a_band() {
+    assert_grouped_decode_tape_bands(
+        false,
+        &[
+            // 4096 rows: two caches' worth of K/V a layer, the ladder's 2-head band.
+            (
+                4095,
+                [2, 2],
+                1,
+                "one decision per grouped attention op, in the 2-head band",
+            ),
+            // 16384 rows: eight caches' worth, past the 4-cache G=4 step.
+            (
+                16383,
+                [4, 4],
+                2,
+                "the crossing depth must drop the tape and record it again in the 4-head band",
+            ),
+        ],
     );
-    assert_eq!(be_.decode_recordings(), 1);
-    // 16384 rows: eight caches' worth, past the 4-cache G=4 step.
-    at(16383);
-    be_.execute(plan.as_ref(), &b).unwrap();
-    assert_eq!(
-        heads(),
-        [4, 4],
-        "the crossing depth must record the tape again in the 4-head band"
-    );
-    assert_eq!(
-        be_.decode_recordings(),
-        2,
-        "the band crossing must drop the tape and record it again"
+}
+
+/// With `attn_decode.g4_rowsplit` enabled on a 4:1 `hd=128` layer, the 1-head band stays at 1,
+/// the 2-head band is raised to 4, and both `execute`'s liveness check (`exec.rs::gqa_current`)
+/// and the transition into the 4-head band keep the recorded 4-head tape without re-recording.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_grouped_decode_tape_with_g4_rowsplit_keeps_four_heads_across_bands() {
+    assert_grouped_decode_tape_bands(
+        true,
+        &[
+            // 1024 rows: half a cache, in the 1-head band (untouched by g4_rowsplit).
+            (1023, [1, 1], 1, "1-head band stays 1 with g4_rowsplit on"),
+            // 4096 rows: two caches, in the 2-head band — g4_rowsplit raises it to 4.
+            (4095, [4, 4], 2, "2-head band is raised to 4 by g4_rowsplit"),
+            // 4097 rows: still in the 2-head band; gqa_current must agree with 4 and keep the tape.
+            (
+                4096,
+                [4, 4],
+                2,
+                "gqa_current must keep the 4-head tape inside the 2-head band",
+            ),
+            // 16384 rows: eight caches, in the 4-head band; still 4 heads, no re-record.
+            (
+                16383,
+                [4, 4],
+                2,
+                "crossing from the raised 2-head band to the 4-head band must not re-record",
+            ),
+        ],
     );
 }
 
@@ -605,6 +655,18 @@ fn a_negative_decode_position_is_refused() {
 /// Rows of the KV cache the decodes of [`decode_over_a_short_cache`] read.
 const SHORT_ROWS: usize = 3;
 
+/// Give the cache that keeps `g`'s pace one of `step_ms` a step, measured over one row, in place of
+/// what this host happened to time.
+fn set_pace(g: &Graph, b: &Bindings, step_ms: u64) {
+    let cache = crate::adapter::replay::paced_cache(g).expect("a cache that keeps a pace");
+    let cache = b.get(cache).expect("a bound cache");
+    let cache = crate::buffer::as_vk_buf(cache).expect("this backend's buffer");
+    cache.pace.set(crate::pacing::Pace {
+        step_ns: step_ms * 1_000_000,
+        depth: 1,
+    });
+}
+
 /// A backend with `edit` applied to its Vulkan config, and a decode over [`SHORT_ROWS`] KV rows,
 /// attending under `attend`, that ends in an argmax: `body` gets the backend, the graph, its
 /// bindings and the positions setter.
@@ -666,6 +728,349 @@ fn decode_over_a_short_cache(
     body(&be_, &g, &bindings, &at);
 }
 
+/// Give the inputs and the KV cache of [`decode_over_a_short_cache`]'s decode data of their own, so
+/// that every position decodes another output, and return the tensor that output lands in.
+fn fill_short_decode(be_: &VulkanBackend, g: &Graph, b: &Bindings) -> TensorId {
+    let data =
+        |n: usize| -> Vec<f32> { (0..n).map(|i| ((i * 7) % 13) as f32 * 0.1 - 0.6).collect() };
+    let mut dst = None;
+    for op in &g.ops {
+        match op {
+            Op::QkNormRope { x, weight, .. } => {
+                for (id, n) in [(*x, 256), (*weight, 128)] {
+                    let buf = b.get(id).expect("a bound input");
+                    be_.upload(buf, bytemuck::cast_slice(&data(n))).unwrap();
+                }
+            }
+            Op::Attention {
+                k_cache,
+                v_cache,
+                dst: d,
+                ..
+            } => {
+                dst = Some(*d);
+                for id in [*k_cache, *v_cache] {
+                    let half: Vec<u8> = data(SHORT_ROWS * 128)
+                        .iter()
+                        .flat_map(|&v| half::f16::from_f32(v).to_le_bytes())
+                        .collect();
+                    be_.upload(b.get(id).expect("a bound cache"), &half)
+                        .unwrap();
+                }
+            }
+            _ => {}
+        }
+    }
+    dst.expect("an attention op")
+}
+
+/// A decode recorded whole is recorded again in several segments once decode's own cap has fallen
+/// below it, only once, and decodes the same bits.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_decode_recorded_whole_is_cut_again_when_decode_arms() {
+    // The outputs of positions 0 to 2, decode's cap set to `armed` after the first, and whether
+    // this device gives decode a cap at all.
+    let decode = |armed: usize| {
+        let mut outs: Vec<Vec<u8>> = Vec::new();
+        let mut separate = false;
+        decode_over_a_short_cache(
+            AttnMask::Causal,
+            |_| (),
+            |be_, g, b, at| {
+                separate = be_.shared.separate_decode_cap;
+                let dst = fill_short_decode(be_, g, b);
+                let plan = be_.compile(g).unwrap();
+                let segments = || {
+                    let vk_plan = plan.as_any().downcast_ref::<VkDecodePlan>().unwrap();
+                    let guard = vk_plan.replay.lock().unwrap();
+                    guard
+                        .as_ref()
+                        .expect("a recorded decode")
+                        .recorded
+                        .segment_count()
+                };
+                for pos in 0..SHORT_ROWS as i32 {
+                    at(pos);
+                    be_.execute(plan.as_ref(), b).unwrap();
+                    let mut out = vec![0u8; 256 * 4];
+                    be_.download(b.get(dst).expect("a bound output"), &mut out)
+                        .unwrap();
+                    outs.push(out);
+                    let segments = segments();
+                    if pos == 0 {
+                        assert_eq!(segments, 1, "the first recording is whole");
+                        be_.shared
+                            .decode_dispatch_cap
+                            .store(armed, std::sync::atomic::Ordering::Relaxed);
+                    } else if separate {
+                        assert_eq!(
+                            segments > 1,
+                            armed > 0,
+                            "position {pos}: {segments} segments"
+                        );
+                        assert_eq!(be_.decode_recordings(), 1 + u64::from(armed > 0));
+                    }
+                }
+            },
+        );
+        (outs, separate)
+    };
+    let (whole, separate) = decode(0);
+    if !separate {
+        infr_testkit::note_skip(&"decode has no cap of its own here");
+        return;
+    }
+    assert_eq!(whole.len(), SHORT_ROWS);
+    assert_ne!(whole[0], whole[1], "the positions decode different outputs");
+    assert_eq!(decode(1).0, whole, "the split decode gives other bits");
+}
+
+/// The pace of a decode is kept with the first cache its attention reads, for both kinds of
+/// attention a replayed decode can have.
+#[test]
+fn the_pace_is_kept_with_the_first_cache_an_attention_reads() {
+    let graph = |sparse: bool| {
+        let mut g = Graph::new();
+        let f32d = |g: &mut Graph, n| g.input(TensorDesc::new(vec![n], DType::F32));
+        let mut first = None;
+        for _ in 0..2 {
+            let (q, dst) = (f32d(&mut g, 64), f32d(&mut g, 64));
+            let cache = |g: &mut Graph| g.input(TensorDesc::new(vec![8 * 64], DType::F16));
+            let (k_cache, v_cache) = (cache(&mut g), cache(&mut g));
+            first = first.or(Some(k_cache));
+            let block_idx = g.input(TensorDesc::new(vec![1], DType::I32));
+            g.push(if sparse {
+                Op::MsaAttention {
+                    q,
+                    k_cache,
+                    v_cache,
+                    block_idx,
+                    dst,
+                    rows: 1,
+                    kv_len: 1,
+                    n_head: 1,
+                    n_kv: 1,
+                    head_dim: 64,
+                    scale: 0.125,
+                    block_size: 1,
+                    top_k: 1,
+                    pos: 0,
+                }
+            } else {
+                Op::Attention {
+                    q,
+                    k_cache,
+                    v_cache,
+                    dst,
+                    rows: 1,
+                    kv_len: 1,
+                    n_head: 1,
+                    n_kv: 1,
+                    head_dim: 64,
+                    scale: 0.125,
+                    mask: AttnMask::Causal,
+                    pos: 0,
+                    sinks: None,
+                    key_bias: None,
+                    comp: None,
+                }
+            });
+        }
+        (g, first)
+    };
+    for sparse in [false, true] {
+        let (g, first) = graph(sparse);
+        assert_eq!(
+            crate::adapter::replay::paced_cache(&g),
+            first,
+            "sparse {sparse}"
+        );
+    }
+    assert_eq!(crate::adapter::replay::paced_cache(&Graph::new()), None);
+}
+
+/// A chain runs only at its own cache's pace: none on a new cache, then as many steps as the last
+/// one's time allows, also after a slow prefill, and what another cache measured does not count.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_chain_is_bounded_by_the_pace_of_its_own_cache() {
+    decode_over_a_short_cache(
+        AttnMask::Causal,
+        |_| (),
+        |be_, g, b, at| {
+            if !be_.shared.separate_decode_cap {
+                infr_testkit::note_skip(&"decode has no cap of its own here");
+                return;
+            }
+            let (k, v) = g
+                .ops
+                .iter()
+                .find_map(|op| match op {
+                    Op::Attention {
+                        k_cache, v_cache, ..
+                    } => Some((*k_cache, *v_cache)),
+                    _ => None,
+                })
+                .expect("an attention op");
+            let cell = |b: &Bindings, id| {
+                let buf = b.get(id).expect("a bound cache");
+                buf.as_any()
+                    .downcast_ref::<crate::VkBuffer>()
+                    .expect("this backend's buffer")
+                    .pace
+                    .get()
+            };
+            let set = |ms: u64| set_pace(g, b, ms);
+            // The ids a chain of `n` from position 0 gives, after `ms` a step was measured.
+            let chain = |ms: Option<u64>, n: usize| {
+                let plan = be_.compile(g).unwrap();
+                at(0);
+                if let Some(ms) = ms {
+                    set(ms);
+                }
+                let ids = be_.execute_chain(plan.as_ref(), b, n).unwrap();
+                (ids.map(|ids| ids.len()), plan)
+            };
+            // A slow prefill first: it arms its own cap and leaves the chain alone.
+            be_.observe_forward(
+                3 * infr_core::SUBMIT_DANGER_NS,
+                750,
+                crate::pacing::Phase::Prefill,
+            );
+            let (first, plan) = chain(None, 3);
+            assert_eq!(first, None, "a new cache has no pace");
+            assert_eq!(cell(b, k), None, "a declined chain ran a step");
+            // The next run on this backend starts its count over, and keeps what the caps learned.
+            let caps = (be_.submit_cap_now(), be_.decode_submit_cap_now());
+            assert!(
+                caps.0 > 0 && caps.1 == 0,
+                "only the prefill armed: {caps:?}"
+            );
+            assert_eq!(be_.chains_unpaced(), 1, "a declined chain is counted");
+            be_.reset_run_state();
+            assert_eq!(be_.chains_unpaced(), 0, "the count outlived its run");
+            assert_eq!((be_.submit_cap_now(), be_.decode_submit_cap_now()), caps);
+            // The declined chain's step alone, then a chain at the pace it measured.
+            be_.execute(plan.as_ref(), b).unwrap();
+            assert_eq!(cell(b, k).expect("a pace").depth, 1);
+            let ids = be_.execute_chain(plan.as_ref(), b, 2).unwrap();
+            assert_eq!(ids.map(|ids| ids.len()), Some(2));
+            assert_eq!(cell(b, k).expect("a pace").depth, 3);
+            // A second reply on the cache chains at once; a slow step cuts it, or ends it.
+            assert_eq!(chain(Some(1), 3).0, Some(3));
+            // A recording that names no cache to keep a pace with runs no chain, though the cache it
+            // decodes into has one: one row held and a chain of two fit the depth.
+            let plan = be_.compile(g).unwrap();
+            at(0);
+            be_.execute(plan.as_ref(), b).unwrap();
+            let vk_plan = plan.as_any().downcast_ref::<VkDecodePlan>().unwrap();
+            let mut replay = vk_plan.replay.lock().unwrap();
+            replay.as_mut().expect("a recorded decode").paced_cache = None;
+            drop(replay);
+            let ids = be_.execute_chain(plan.as_ref(), b, 2).unwrap();
+            assert_eq!(ids, None, "a chain without a bound");
+            assert_eq!(
+                chain(Some(200), 3).0,
+                Some(2),
+                "two steps of 200 ms fit in half a second"
+            );
+            assert_eq!(chain(Some(300), 3).0, None);
+            // One row held of three: three steps would run past the cache, the two that fit the
+            // time do not.
+            let plan = be_.compile(g).unwrap();
+            at(0);
+            be_.execute(plan.as_ref(), b).unwrap();
+            set(200);
+            let ids = be_.execute_chain(plan.as_ref(), b, SHORT_ROWS).unwrap();
+            assert_eq!(ids.map(|ids| ids.len()), Some(SHORT_ROWS - 1));
+            assert_eq!(be_.max_decode_chain(), usize::MAX, "a pace is no cap");
+            // Another session's cache on the same backend: no pace of its own, and it moves only its.
+            set(7);
+            let mine = cell(b, k);
+            let zeros = |id| {
+                let bytes = b.get(id).expect("a bound cache").len_bytes();
+                let buf = be_.alloc(bytes, BufferUsage::KvCache).unwrap();
+                be_.upload(buf.as_ref(), &vec![0; bytes]).unwrap();
+                buf
+            };
+            let (kb, vb) = (zeros(k), zeros(v));
+            let mut other = Bindings::new();
+            for id in (0..g.tensors.len()).map(|i| TensorId(i as u32)) {
+                if let Some(buf) = b.get(id) {
+                    other.bind(id, buf);
+                }
+            }
+            other.bind(k, kb.as_ref()).bind(v, vb.as_ref());
+            let plan = be_.compile(g).unwrap();
+            at(0);
+            assert!(
+                be_.execute_chain(plan.as_ref(), &other, 2)
+                    .unwrap()
+                    .is_none()
+            );
+            be_.execute(plan.as_ref(), &other).unwrap();
+            assert!(cell(&other, k).is_some());
+            assert_eq!(
+                cell(b, k),
+                mine,
+                "another cache's step moved this one's pace"
+            );
+        },
+    );
+}
+
+/// A single replay after a chain decodes the position the chain left off at, with the bits it has
+/// after as many single replays.
+#[test]
+#[ignore = "requires a Vulkan-capable GPU"]
+fn a_chain_hands_over_to_a_single_replay() {
+    // The output of the last position, reached by single replays or by a chain and one of them.
+    let last = |chained: bool, positions: usize| {
+        let mut out = None;
+        decode_over_a_short_cache(
+            AttnMask::Causal,
+            |_| (),
+            |be_, g, b, at| {
+                if be_.max_decode_chain() < 2 {
+                    infr_testkit::note_skip(&"this device chains no decode");
+                    return;
+                }
+                let dst = fill_short_decode(be_, g, b);
+                let plan = be_.compile(g).unwrap();
+                at(0);
+                let single = || be_.execute(plan.as_ref(), b).unwrap();
+                if chained {
+                    set_pace(g, b, 1);
+                    let ids = be_.execute_chain(plan.as_ref(), b, positions - 1).unwrap();
+                    assert_eq!(ids.map(|ids| ids.len()), Some(positions - 1));
+                } else {
+                    (1..positions).for_each(|_| single());
+                }
+                single();
+                let mut bytes = vec![0u8; 256 * 4];
+                be_.download(b.get(dst).expect("a bound output"), &mut bytes)
+                    .unwrap();
+                out = Some(bytes);
+            },
+        );
+        out
+    };
+    let Some(want) = last(false, SHORT_ROWS) else {
+        return;
+    };
+    assert_ne!(
+        last(false, SHORT_ROWS - 1).as_ref(),
+        Some(&want),
+        "the last two positions decode the same output, so a position off by one would pass"
+    );
+    assert_eq!(
+        last(true, SHORT_ROWS),
+        Some(want),
+        "the replay after the chain gives other bits"
+    );
+}
+
 /// The refusal `run` must give, naming `why`.
 fn refused<T: std::fmt::Debug>(run: Result<T>, why: &str) {
     let e = run.expect_err("the decode ran").to_string();
@@ -695,6 +1100,8 @@ fn a_replay_past_the_kv_cache_is_refused() {
             let plan = be_.compile(g).unwrap();
             be_.execute(plan.as_ref(), bindings)
                 .expect("within the cache");
+            // A slow step would cut the chain to one that fits.
+            set_pace(g, bindings, 1);
             refused(be_.execute_chain(plan.as_ref(), bindings, SHORT_ROWS), PAST);
             be_.execute_chain(plan.as_ref(), bindings, SHORT_ROWS - 1)
                 .expect("a chain to the last row")

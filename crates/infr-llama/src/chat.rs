@@ -22,21 +22,25 @@ mod metal;
 mod renderer;
 mod spec;
 mod text_diffusion;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 mod vulkan;
+#[cfg(vulkan_backend)]
+mod vulkan_multi;
 
 pub use cpu::CpuDenseChat;
 pub use diffusion::DiffusionGemmaChat;
-#[cfg(target_os = "macos")]
+#[cfg(metal_backend)]
 pub use metal::{MetalSeamChat, SpecMetalChat};
 pub use renderer::{OaiRenderer, output_format_of};
 pub use spec::SpecChat;
 pub use text_diffusion::TextDiffusionChat;
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub use vulkan::DenseSeamChat;
+#[cfg(vulkan_backend)]
+pub use vulkan_multi::MultiGpuVulkanChat;
 
 /// Reads a Vulkan device's memory without borrowing the model that runs on it.
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 pub type VramReader = std::sync::Arc<dyn Fn() -> infr_vulkan::VramInfo + Send + Sync>;
 
 // Chat-template rendering (`render_chat_jinja`, `render_chat_user`) lives in the shared `infr-chat`
@@ -131,6 +135,24 @@ pub trait ChatModel {
         _req: Option<&crate::sampling::RequestCtx>,
         _on_piece: &mut dyn FnMut(&str),
     ) -> Option<Result<GenStats>> {
+        None
+    }
+
+    /// Token-id counterpart of [`generate_constrained`](Self::generate_constrained): prefill
+    /// `prompt_tokens` directly without re-tokenizing text. Returns `None` when this
+    /// implementation only takes text (test mocks); every constraint-supporting production backend
+    /// returns `Some(...)`.
+    fn generate_ids_constrained(
+        &mut self,
+        _prompt_tokens: &[u32],
+        _max_new: usize,
+        _constraint: &mut crate::grammar::Constraint,
+        _req: Option<&crate::sampling::RequestCtx>,
+        _on_piece: &mut dyn FnMut(&str),
+    ) -> Option<Result<GenStats>> {
+        if !self.supports_constraint() {
+            return Some(Err(crate::grammar::ConstraintUnsupported.into()));
+        }
         None
     }
 
@@ -235,12 +257,12 @@ pub trait ChatModel {
 
     /// A `VramReader` of this backend's device, for serve to read while a generation runs.
     /// `None`, the default, where the backend offers none.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(vulkan_backend)]
     fn vram_reader(&self) -> Option<VramReader> {
         None
     }
 
-    /// Like [`generate`](Self::generate), with an llguidance grammar constraint applied to the
+    /// Like [`generate`](Self::generate), with an `mskr` grammar constraint applied to the
     /// decode (serve's FORCED tool_choice and `response_format`). Backends without constraint
     /// support return an error, and the serve request then fails: a forced choice is never
     /// answered unconstrained. The default refuses with the typed
@@ -291,6 +313,7 @@ pub trait ChatModel {
 /// every session-backed [`ChatModel::reset_kv`] (and warmup discard) copy-pasted. Generic over the
 /// backend/extension pairing so ONE implementation serves Vulkan and Metal; a chat whose
 /// session is still `None` has nothing to reset (its first `generate` opens a clean one).
+#[cfg(any(vulkan_backend, metal_backend))]
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub(crate) fn reset_session<B, X>(session: &mut Option<crate::seam::model::DenseSession<B, X>>) {
     if let Some(s) = session {

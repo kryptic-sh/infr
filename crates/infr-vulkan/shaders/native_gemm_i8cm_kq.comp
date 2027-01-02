@@ -29,9 +29,10 @@
 // (row, col) = (FRAG_ROW_AT(0, e, l >> 4), l & 15), FRAG_ROW_AT below being the layout the probe
 // found. Nothing dispatches this kernel unless the probe recognised the layout.
 //
-// Workgroup tile BT tokens × BW weight rows, each subgroup a 32×32 block of it (2×2 fragments),
-// k staged BK_STEP blocks of 32 at a time through shared memory, the next step's global reads
-// held in registers while the current step computes. Requires n % BW == 0, k and w_base multiples
+// Workgroup tile BT tokens × BW weight rows, each subgroup a min(BT, 32)×32 block of it (NFR×2
+// fragments: NFR=2 for the 32/64-token tiles, NFR=1 for the 16-token `_xp16` tile), k staged
+// BK_STEP blocks of 32 at a time through shared memory, the next step's global reads held in
+// registers while the current step computes. Requires n % BW == 0, k and w_base multiples
 // of 256 (K-quant / IQ4_XS superblock, TQ1_0), 128 (PQ2_0, Q1_0, PTQ1_0), 64 (Q2_0, PQ1_0) or
 // 32 (Q8_0/Q4_0/Q4_1/Q5_0/Q5_1/IQ4_NL block), and k / 32 % BK_STEP == 0; rows past m read zeros
 // and are never stored. requiredSubgroupSize = 32.
@@ -75,7 +76,12 @@ const uint BT = TILE_BT;       // tokens per workgroup
 const uint BW = TILE_BW;       // weight rows (output features) per workgroup
 const uint BK_STEP = TILE_BKS; // 32-element k blocks staged per barrier pair
 const uint FRAG = 16u;
-const uint SG_T = BT / 32u;
+// Along the token axis a subgroup covers min(BT, 32) rows: 32 via two 16-row fragments (NFR = 2),
+// or 16 via one (NFR = 1, the `_xp16` build for ~16 rows per expert). `SG_T` tiles the
+// workgroup's tokens across subgroups.
+const uint SG_T = BT >= 32u ? BT / 32u : 1u;
+const uint SG_ROWS = BT / SG_T;
+const uint NFR = SG_ROWS / FRAG;
 const uint NSG = SG_T * (BW / 32u);
 const uint THREADS = NSG * 32u;
 
@@ -170,11 +176,11 @@ void main() {
     uint tid = gl_LocalInvocationIndex;
     uint sg = gl_SubgroupID;
     uint lane = gl_SubgroupInvocationID;
-    uint wt0 = (sg % SG_T) * 32u; // this subgroup's token offset in the tile
+    uint wt0 = (sg % SG_T) * SG_ROWS; // this subgroup's token offset in the tile
     uint ww0 = (sg / SG_T) * 32u; // and its weight-row offset
 #ifdef USE_CM2
-    coopmat<float, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseAccumulator> sums[2][2];
-    [[unroll]] for (uint r = 0u; r < 2u; r++) {
+    coopmat<float, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseAccumulator> sums[NFR][2];
+    [[unroll]] for (uint r = 0u; r < NFR; r++) {
         [[unroll]] for (uint cf = 0u; cf < 2u; cf++) {
             sums[r][cf] =
                 coopmat<float, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseAccumulator>(0.0);
@@ -190,9 +196,9 @@ void main() {
             prefetch(t0, o0, kb + BK_STEP, tid);
         }
         [[unroll]] for (uint ks = 0u; ks < BK_STEP; ks++) {
-            coopmat<int8_t, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseA> fa[4];
+            coopmat<int8_t, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseA> fa[NFR * 2u];
             coopmat<int8_t, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseB> fb[4];
-            [[unroll]] for (uint r = 0u; r < 2u; r++) {
+            [[unroll]] for (uint r = 0u; r < NFR; r++) {
                 [[unroll]] for (uint h = 0u; h < 2u; h++) {
                     coopMatLoad(fa[r * 2u + h], As, (wt0 + r * FRAG) * QP + ks * 8u + h * 4u, QP,
                                 gl_CooperativeMatrixLayoutRowMajor);
@@ -204,7 +210,7 @@ void main() {
                                 gl_CooperativeMatrixLayoutColumnMajor);
                 }
             }
-            [[unroll]] for (uint r = 0u; r < 2u; r++) {
+            [[unroll]] for (uint r = 0u; r < NFR; r++) {
                 uint tr0 = wt0 + r * FRAG;
                 [[unroll]] for (uint cf = 0u; cf < 2u; cf++) {
                     uint wr0 = ww0 + cf * FRAG;
@@ -237,7 +243,7 @@ void main() {
         barrier();
     }
 
-    [[unroll]] for (uint r = 0u; r < 2u; r++) {
+    [[unroll]] for (uint r = 0u; r < NFR; r++) {
         [[unroll]] for (uint cf = 0u; cf < 2u; cf++) {
             coopMatPerElementNV(sums[r][cf], sums[r][cf], kq_cm2_store, t0 + wt0 + r * FRAG,
                                 o0 + ww0 + cf * FRAG);
@@ -247,8 +253,8 @@ void main() {
     uint col = lane & 15u;
     uint rhalf = lane >> 4u;
 
-    float sums[2u * 2u * 8u];
-    [[unroll]] for (uint i = 0u; i < 32u; i++) {
+    float sums[NFR * 2u * 8u];
+    [[unroll]] for (uint i = 0u; i < NFR * 2u * 8u; i++) {
         sums[i] = 0.0;
     }
 
@@ -261,9 +267,9 @@ void main() {
             prefetch(t0, o0, kb + BK_STEP, tid);
         }
         [[unroll]] for (uint ks = 0u; ks < BK_STEP; ks++) {
-            coopmat<int8_t, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseA> fa[4];
+            coopmat<int8_t, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseA> fa[NFR * 2u];
             coopmat<int8_t, gl_ScopeSubgroup, FRAG, FRAG, gl_MatrixUseB> fb[4];
-            [[unroll]] for (uint r = 0u; r < 2u; r++) {
+            [[unroll]] for (uint r = 0u; r < NFR; r++) {
                 [[unroll]] for (uint h = 0u; h < 2u; h++) {
                     coopMatLoad(fa[r * 2u + h], As, (wt0 + r * FRAG) * QP + ks * 8u + h * 4u, QP,
                                 gl_CooperativeMatrixLayoutRowMajor);
@@ -299,7 +305,7 @@ void main() {
                 bd1[cf] = Bmin[ks * BW + wr];
 #endif
             }
-            [[unroll]] for (uint r = 0u; r < 2u; r++) {
+            [[unroll]] for (uint r = 0u; r < NFR; r++) {
                 float ad[8];
 #if defined(FMT_Q4K) || defined(FMT_Q5K) || defined(FMT_Q4_1) || defined(FMT_Q5_1)
                 float as_[8];
@@ -353,7 +359,7 @@ void main() {
         barrier();
     }
 
-    [[unroll]] for (uint r = 0u; r < 2u; r++) {
+    [[unroll]] for (uint r = 0u; r < NFR; r++) {
         [[unroll]] for (uint cf = 0u; cf < 2u; cf++) {
             uint s = (r * 2u + cf) * 8u;
             uint oc = o0 + ww0 + cf * FRAG + col;

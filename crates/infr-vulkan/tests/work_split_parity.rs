@@ -16,12 +16,11 @@
 //! cuts opened) and `split_kernels` (which kernels were cut), so a case that cut nothing fails
 //! instead of comparing two identical unsplit runs.
 //!
-//! A case skips, with a printed line, only on a machine with no Vulkan device and no `INFR_DEV`
-//! request. Where a device is present or was asked for, a backend that does not open fails the
-//! test: every backend here is opened with tuning keys of the work bound, and a key the backend
-//! rejects must not turn into a pass that compared nothing. "No device" includes an enumeration
-//! that itself fails (no loader, or a broken one): with `INFR_DEV` unset that machine skips too,
-//! since nothing here can tell a broken loader from an absent one.
+//! A case skips, with a printed line, only when no Vulkan driver or physical device is available
+//! and neither `INFR_DEV` nor `INFR_FORCE_WAVE64` is set. Any real initialization failure or
+//! rejected tuning key panics through `infr_testkit::gpu_or_skip_in`: every backend here is
+//! opened with tuning keys of the work bound, and a key the backend rejects must not turn into a
+//! pass that compared nothing.
 //!
 //! Run: `INFR_DEV=Vulkan0 cargo test -p infr-vulkan --release --test work_split_parity --
 //! --ignored --nocapture` (also under `INFR_FORCE_WAVE64=1`).
@@ -58,16 +57,7 @@ fn backend(extra: &[(&str, &str)]) -> Option<VulkanBackend> {
     let layer = infr_core::config::env::parse(&get).expect("environment config");
     let cfg = Arc::new(Config::load_from_layers(&[layer]));
     let opened = VulkanBackend::new_with(Arc::clone(&cfg));
-    if let Err(e) = &opened {
-        let present = VulkanBackend::enumerate_devices(&cfg).is_ok_and(|devs| !devs.is_empty());
-        assert!(
-            !present && get("INFR_DEV").is_none(),
-            "the Vulkan backend did not open with {extra:?} (a Vulkan device is present: \
-             {present}; INFR_DEV: {:?}): {e}",
-            get("INFR_DEV")
-        );
-    }
-    infr_testkit::gpu_env::gpu_or_skip(opened)
+    infr_testkit::gpu_or_skip_in(&cfg, opened)
 }
 
 /// What one run produced: the output, and what the work bound did.

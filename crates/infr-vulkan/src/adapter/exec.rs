@@ -30,11 +30,20 @@ fn gqa_current(be_: &VulkanBackend, replay: &DecodeReplay, kv_len: usize) -> boo
     if schedule.is_fixed() {
         return true;
     }
+    let g4_rowsplit = be_.tuning().attn_decode_g4_rowsplit;
     let llc = be_.llc().bytes.unwrap_or(0);
     replay.gqa.iter().all(|d| {
         let bytes = crate::kernels::decode_kv_bytes(kv_len, d.nkv, d.hd, d.element);
-        crate::kernels::attn_decode_gqa_heads(schedule, d.nh, d.nkv, d.hd, d.window, bytes, llc)
-            == d.heads
+        crate::kernels::attn_decode_gqa_heads(
+            schedule,
+            d.nh,
+            d.nkv,
+            d.hd,
+            d.window,
+            bytes,
+            llc,
+            g4_rowsplit,
+        ) == d.heads
     })
 }
 
@@ -261,7 +270,7 @@ fn execute_plan(be_: &VulkanBackend, plan: &VkDecodePlan, bindings: &Bindings) -
         let last = read_pos0(be_, replay.params.as_ref())?;
         check_replay_depth(held_in_params(last)? + 1, replay.depth)?;
     }
-    replay.recorded.replay()?;
+    replay.run(be_, bindings, 1)?;
     if let Some(t) = &replay.tap {
         t.collect(be_, Some(read_pos0(be_, replay.params.as_ref())?))?;
     }
@@ -382,7 +391,21 @@ pub fn execute_chain(
     }
     // The chunk decodes positions p0+1 ..= p0+n (params[0] = the last decoded position).
     let p0 = read_pos0(be_, replay.params.as_ref())?;
-    check_replay_depth(held_in_params(p0)? + n, replay.depth)?;
+    let held = held_in_params(p0)?;
+    // Cut to what the cache's pace allows in one submit; a single step needs no pace. Where it
+    // allows no chain, the caller's per-token `execute` runs one step, which measures it.
+    let n = match (n, replay.chain_length(be_, bindings, held, n)) {
+        (1, _) => 1,
+        (_, 0 | 1) => {
+            be_.shared
+                .chains_unpaced
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return Ok(None);
+        }
+        (_, fits) => fits,
+    };
+    // After the cut: the steps that run must fit the cache, not the ones asked for.
+    check_replay_depth(held + n, replay.depth)?;
     if let Some(t) = &replay.tap {
         let ops: Vec<usize> = (0..plan.graph.ops.len()).collect();
         t.skipped(
@@ -390,7 +413,7 @@ pub fn execute_chain(
             "a chained replay overwrites every step's copies but the last",
         );
     }
-    replay.recorded.replay_n(n)?;
+    replay.run(be_, bindings, n)?;
     be_.precision_log()
         .forwards_ran(u32::try_from(n).expect("a chain's length fits a u32"));
     infr_core::prof::note_untimed_replay(&be_.cfg().prof, n as u64);
@@ -1012,6 +1035,7 @@ fn execute_static_inner(
     let fused_add = plan.linear_add;
     let fused_add_rms_norm = plan.add_rms_norm;
     let fused_rmsnorm_act_quant = plan.rmsnorm_act_quant;
+    let fused_softcap = plan.softcap;
     let skip_op = plan.skip;
 
     // Transient buffers allocated inside the op loop (GEMM/attention/MoE scratch) must outlive the
@@ -1048,13 +1072,10 @@ fn execute_static_inner(
     // discrete default) bounds the dispatches per command buffer; segments are submitted WITHOUT
     // waiting and run back-to-back on the queue, so the GPU sees the same uninterrupted stream of
     // work — only the watchdog's view changes, from one long job to several short ones.
-    let single_token = graph
-        .ops
-        .iter()
-        .all(|op| !matches!(op, Op::Linear { m, .. } if *m > 1));
+    let phase = crate::pacing::Phase::of(graph);
     // The splitter's second bound is the estimated GPU time recorded into the segment
     // (`crate::work`). Of a single-token forward's ops only latent attention carries an estimate.
-    let limits = forward_limits(be_, single_token);
+    let limits = forward_limits(be_, phase == crate::pacing::Phase::Decode);
     // The early cut (`EarlySubmit`) reuses the splitter's submit-and-continue
     // (`ForwardSegments::cut_if_due`), so its segments are pipelined, windowed and timed exactly
     // like the watchdog's, and `crate::segment_cut` checks the splitter's bounds first, so it only
@@ -1084,6 +1105,7 @@ fn execute_static_inner(
         fused_indexer_kv: &fused_indexer_kv,
         fused_rope_gain: &fused_rope_gain,
         fused_indexer_mask: &fused_indexer_mask,
+        fused_softcap: &fused_softcap,
         mode: &mode,
         live_kv_len: live_pos.map_or(0, kv_len_at),
         tap: &mut tap,
@@ -1160,6 +1182,7 @@ fn execute_static_inner(
                 || fused_rmsnorm_act_quant.contains_key(&op_idx)
                 || fused_moe_add.contains_key(&op_idx)
                 || fused_shared_expert_add.contains_key(&op_idx)
+                || fused_softcap.contains_key(&op_idx)
             {
                 covered_end = covered_end.max(op_idx + 1);
             }
@@ -1185,7 +1208,7 @@ fn execute_static_inner(
         t.collect(be_, live_pos)?;
     }
     if forward {
-        end_forward(be_, clock, last_serial, submitted_dispatches);
+        end_forward(be_, clock, last_serial, submitted_dispatches, phase);
     }
     Ok(())
 }
@@ -1422,6 +1445,8 @@ pub(super) struct StaticLowering<'be, 'a> {
     pub(super) fused_indexer_kv: &'a HashMap<usize, infr_core::fusion::IndexerKvWrite>,
     pub(super) fused_rope_gain: &'a HashMap<usize, usize>,
     pub(super) fused_indexer_mask: &'a HashMap<usize, usize>,
+    /// `Linear` op indices with an absorbed in-place `Op::Softcap`.
+    pub(super) fused_softcap: &'a HashMap<usize, (TensorId, f32)>,
     mode: &'a RopeMode<'a>,
     live_kv_len: usize,
     tap: &'a mut Option<ForwardTap>,
@@ -1590,6 +1615,7 @@ impl<'be> StaticLowering<'be, '_> {
                 fused_indexer_kv: self.fused_indexer_kv,
                 fused_rope_gain: self.fused_rope_gain,
                 fused_indexer_mask: self.fused_indexer_mask,
+                fused_softcap: self.fused_softcap,
                 mode: self.mode,
                 live_kv_len: self.live_kv_len,
                 transient: self.transient,
@@ -1611,6 +1637,7 @@ fn end_forward(
     clock: crate::ForwardClock,
     last_serial: u64,
     dispatches: usize,
+    phase: crate::pacing::Phase,
 ) {
     if be_.moe_paged() {
         // The session's lock is released at the end of this statement.
@@ -1631,7 +1658,7 @@ fn end_forward(
     // Feed this forward back into the splitter: `finish` waited the last segment and every segment
     // has been waited, so each one's GPU interval is in the clock's sum. See `ForwardClock` for
     // why that, and not this forward's wall time, is what the watchdog bound is judged by.
-    clock.observe(be_, dispatches);
+    clock.observe(be_, dispatches, phase);
 }
 
 /// The early submit of a static forward: a paged one's from `paging.early_submit_dispatches`, a

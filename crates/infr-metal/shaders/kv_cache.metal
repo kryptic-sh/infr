@@ -686,6 +686,11 @@ inline void kv_wf16(device uchar* c, ulong bo, float x) {
     c[bo] = (uchar)(h & 0xFFu);
     c[bo + 1ul] = (uchar)(h >> 8);
 }
+inline void kv_wf16_sat(device uchar* c, ulong bo, float x) {
+    if (x > 65504.0f) x = 65504.0f;
+    if (x < -65504.0f) x = -65504.0f;
+    kv_wf16(c, bo, x);
+}
 
 // ---- q4_0 (18 B): d = max/-8, q = clamp(x/d + 8.5, 0, 15), 4-bit low/high halves.
 inline void writekv_q4_0_body(device const float* src,
@@ -1153,7 +1158,7 @@ kernel void writekv_turbo2(device const float* src [[buffer(0)]],
         cache[bo + 2ul + j / 4u] |= (uchar)(idx << ((j % 4u) * 2u));
     }
     float rn = sqrt(rsq); float corr = rn > 1e-10f ? gn / rn : gn;
-    kv_wf16(cache, bo, corr);
+    kv_wf16_sat(cache, bo, corr);
 }
 kernel void dequant_turbo2_f16(device const uchar* cache [[buffer(0)]],
                                device half* dst [[buffer(1)]],
@@ -1197,7 +1202,7 @@ kernel void writekv_turbo3(device const float* src [[buffer(0)]],
         if ((idx & 0x4) != 0) cache[bo + 34ul + j / 8u] |= (uchar)(1u << (j % 8u));
     }
     float rn = sqrt(rsq); float corr = rn > 1e-10f ? gn / rn : gn;
-    kv_wf16(cache, bo, corr);
+    kv_wf16_sat(cache, bo, corr);
 }
 kernel void dequant_turbo3_f16(device const uchar* cache [[buffer(0)]],
                                device half* dst [[buffer(1)]],
@@ -1242,7 +1247,7 @@ kernel void writekv_turbo4(device const float* src [[buffer(0)]],
         cache[bo + 2ul + j / 2u] |= (uchar)(idx << ((j % 2u) * 4u));
     }
     float rn = sqrt(rsq); float corr = rn > 1e-10f ? gn / rn : gn;
-    kv_wf16(cache, bo, corr);
+    kv_wf16_sat(cache, bo, corr);
 }
 kernel void dequant_turbo4_f16(device const uchar* cache [[buffer(0)]],
                                device half* dst [[buffer(1)]],

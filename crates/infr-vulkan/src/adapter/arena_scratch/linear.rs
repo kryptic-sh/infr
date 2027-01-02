@@ -166,9 +166,21 @@ fn collect_float_linear(
         env.tuning.gemm_quant_coopmat,
         coopmat,
     );
+    if float_cm8_ok(
+        env.caps,
+        env.vk,
+        env.tuning,
+        graph,
+        route_caps.as_ref(),
+        dt,
+        (m, in_f, out_f),
+    ) {
+        return; // `matmul_float_cm8_at` pools nothing
+    }
     if is_f16
         && cm8_gemm_ok(
             env.caps,
+            env.tuning,
             &route_caps,
             dt,
             gemm_ok,
@@ -323,6 +335,18 @@ fn collect_quant_linear(
         return;
     }
     if untiled_int8_chunk(mrow_tier, graph, dt, m, in_f, out_f).is_some() {
+        if untiled_int8_two_code(env.tuning, dt) {
+            let nblk = in_f / 32;
+            let specs = [
+                (Q8_TAGS_VERIFY.0, m * in_f),
+                (Q8_TAGS_VERIFY.1, m * nblk * 2),
+                (Q8_TAGS_VERIFY.2, m * nblk * 2),
+                (Q8_LO_TAGS_VERIFY.0, m * in_f),
+                (Q8_LO_TAGS_VERIFY.1, m * nblk * 4),
+            ];
+            b.use_memo(op_idx, memo_prev, (x, m, in_f, "mmvr_lo"), &specs);
+            return;
+        }
         b.use_q8_memo(op_idx, memo_prev, x, m, in_f, Q8_TAGS_VERIFY, "mmvr");
         return;
     }
@@ -333,12 +357,22 @@ fn collect_quant_linear(
         && in_f.is_multiple_of(32);
     let cm8_ok = cm8_gemm_ok(
         env.caps,
+        env.tuning,
         &route_caps,
         dt,
         gemm_ok,
         resident_buf,
         in_f,
         out_f,
+    );
+    let bf16_cm8_ok = float_cm8_ok(
+        env.caps,
+        env.vk,
+        env.tuning,
+        graph,
+        route_caps.as_ref(),
+        dt,
+        (m, in_f, out_f),
     );
     let is_gemm = cm8_ok
         || (gemm_ok
@@ -351,7 +385,10 @@ fn collect_quant_linear(
         return;
     }
 
-    // 4. Coopmat tiled GEMM (`coopmat_gemm`).
+    // 4. Coopmat tiled GEMM (`coopmat_gemm`); its bf16 8x8x16 arm pools nothing.
+    if bf16_cm8_ok {
+        return;
+    }
     if is_gemm {
         collect_coopmat_gemm(
             b,
@@ -504,6 +541,7 @@ fn collect_coopmat_gemm(
         && crate::kernels::native_gemm_warp_n128_direct_kernel_name(dt).is_some();
     let use_ag = !use_direct
         && crate::kernels::native_gemm_warp_on(env.tuning, dt)
+        && crate::kernels::native_gemm_warp_ag_on(env.tuning, dt)
         && k64
         && ((out_f.is_multiple_of(128)
             && crate::kernels::native_gemm_warp_ag_kernel_name(dt).is_some())
@@ -578,7 +616,8 @@ fn collect_nc_gemm(
                 && crate::kernels::native_gemm_dp4a_kq_lo_spv(dt).is_some()
                 && crate::kernels::dp4a_kq_lo_shared_bytes(dt)
                     <= env.caps.max_shared_memory_bytes as usize;
-            let mmq_lo = crate::kernels::native_gemm_mmq_lo_spv(dt).is_some();
+            let mmq_lo =
+                crate::kernels::native_gemm_mmq_lo_spv(dt, crate::kernels::LoForm::Split).is_some();
             let lo = env.tuning.gemm_mmq_lo(dt)
                 && (kq_lo || mmq_lo || !infr_core::tensor::moe_mmq_needs_sact(dt));
             let kq = if lo && !kq_lo && mmq_lo { false } else { kq };

@@ -23,6 +23,7 @@ fn folds(graph: &Graph) -> FusionPlan {
                 rope_gain: true,
                 indexer_mask: true,
             },
+            softcap: None,
         },
     )
 }

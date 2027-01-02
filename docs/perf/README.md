@@ -84,6 +84,8 @@ Each session updates the pages it owns after each slice that can change speed
 | `rx9060xt-amdwin.md`, `rdna4-amdwin/` | `windows-9060xt-infr`                |
 | `mx550.md`, `xe1-anv.md`              | `office-infr`                        |
 | `arc-a750-anv.md`                     | the Arc A750 box                     |
+| `arc-a770-anv.md`                     | the Arc A770 box (`netkid4ever`)     |
+| `apple-m3-pro-metal.md`               | the Apple M3 Pro MacBook             |
 
 **File name.** `<gpu>-<driver>.md` (`rx7900xtx-radv.md`, `xe1-anv.md`) for a
 discrete card or an integrated GPU that exists on one machine. The Raphael iGPU

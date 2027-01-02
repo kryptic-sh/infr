@@ -120,6 +120,9 @@ struct DecodeReplay {
     /// The `positions` Input tensor — `execute` downloads element 0 to learn `pos` for `params`.
     positions: TensorId,
     recorded: RecordedCmd,
+    /// The KV cache whose [`crate::pacing::PaceCell`] this decode's pace is kept with: the first
+    /// one an attention reads.
+    paced_cache: Option<TensorId>,
     /// Every tensor the recording took from `bindings`, with the buffer it was bound to then. The
     /// recorded descriptors still point at those buffers, so a replay with any of them rebound is
     /// not replayed: the recording is dropped and rebuilt against the new bindings.
@@ -469,6 +472,16 @@ fn resolve<'a>(
     }
 }
 
+/// Byte size of one element of a dense dtype; refuses block-quantised and other non-dense
+/// dtypes whose element offsets do not map linearly to bytes.
+fn dense_elem_bytes(op_name: &str, dtype: infr_core::DType) -> Result<usize> {
+    dtype.dense_bytes(1).ok_or_else(|| {
+        be(format!(
+            "vulkan adapter: {op_name} requires a dense dtype, got {dtype:?}"
+        ))
+    })
+}
+
 /// Byte size of one `Internal` activation tensor, with the leading (row) dim padded to a multiple
 /// of 64 so the prefill GEMM / flash kernels — which write `ceil(rows/64)*64` output rows — write
 /// directly into the buffer.
@@ -752,9 +765,21 @@ fn linear_add_weight_ok_no_f16(dt: infr_core::DType) -> bool {
 }
 static LINEAR_ADD_WEIGHT_OK_NO_F16: fn(infr_core::DType) -> bool = linear_add_weight_ok_no_f16;
 
+/// Weight-dtype predicate for the shared `Linear→Softcap` epilogue fusion (see
+/// [`infr_core::fusion::plan_fusions`]): the native quant formats whose `native_gemm_warp` n128
+/// A_GLOBAL tile carries a `-DSOFTCAP` build (the opt-in ternary Q2_0/PQ2_0 tiles have none). A
+/// route without that build (float weights, the wide/direct/split-K/BM16/BM32 tiles, a non-warp
+/// fallback) keeps the pair split.
+fn softcap_weight_ok(dt: infr_core::DType) -> bool {
+    !matches!(dt, infr_core::DType::Q2_0 | infr_core::DType::Pq2_0)
+        && crate::kernels::native_gemm_warp_n128_ag_kernel_name(dt).is_some()
+}
+static SOFTCAP_WEIGHT_OK: fn(infr_core::DType) -> bool = softcap_weight_ok;
+
 /// This adapter's [`FusionCfg`](infr_core::fusion::FusionCfg): the `Linear→Add` residual fusion
-/// (`INFR_FUSE_ADD=0` hatch) and the `Rope/QkNormRope→WriteKv` KV-write fusion. The adapter
-/// hands it to `plan_fusions`, which returns the fused op indices and the absorbed ops to skip.
+/// (`INFR_FUSE_ADD=0` hatch), the `Linear→Softcap` epilogue fusion (`INFR_FUSE_SOFTCAP=0` hatch)
+/// and the `Rope/QkNormRope→WriteKv` KV-write fusion. The adapter hands it to `plan_fusions`,
+/// which returns the fused op indices and the absorbed ops to skip.
 fn fusion_cfg(be_: &VulkanBackend) -> infr_core::fusion::FusionCfg<'static> {
     fusion_cfg_for(be_.caps(), &be_.cfg().kernels.vulkan)
 }
@@ -788,6 +813,11 @@ fn fusion_cfg_for(
             rope_gain: true,
             indexer_mask: true,
         },
+        softcap: Some(infr_core::fusion::SoftcapCfg {
+            weight_ok: &SOFTCAP_WEIGHT_OK,
+            // `INFR_FUSE_SOFTCAP` (config `kernels.vulkan.fuse_softcap`): off, the fold is off.
+            enabled: vk.fuse_softcap,
+        }),
     }
 }
 
@@ -868,7 +898,8 @@ impl MmvMemo {
         }
     }
 
-    /// Construct a memo for `nc_gemm`'s plain or two-code `mmq` buffers.
+    /// Construct a memo for the plain or two-code `mmq` buffers of `nc_gemm` and of an untiled int8
+    /// `Linear` (`mmv_mrow.untiled_int8`).
     #[expect(
         clippy::too_many_arguments,
         reason = "activation identity plus its 3-to-5 resolved scratch keys"
@@ -995,6 +1026,8 @@ struct LowerCtx<'a, 'r> {
     fused_add_rms_norm: &'a HashMap<usize, usize>,
     /// `RmsNorm` op indices fused with their following in-place `ActQuant`.
     fused_rmsnorm_act_quant: &'a HashMap<usize, usize>,
+    /// `Linear` op indices with an absorbed in-place `Op::Softcap` (`(softcap dst, cap)`).
+    fused_softcap: &'a HashMap<usize, (TensorId, f32)>,
     /// `MoeFfn` op indices fused with their following residual `Add`.
     fused_moe_add: &'a HashMap<usize, FusedMoeAdd>,
     /// `MoeSharedExpertAdd` op indices fused with their following residual `Add`.
@@ -1072,6 +1105,53 @@ fn preserves_mmv_memo(op: &Op, memo_tid: TensorId) -> bool {
     matches!(op, Op::AddBias { dst, .. } if *dst != memo_tid)
 }
 
+/// Whether this device lowers a fused self-conditioning softmax GEMM
+/// ([`Op::SoftmaxLinear`](infr_core::graph::Op::SoftmaxLinear)) for a `rows`-row canvas of
+/// `vocab` logits projected to `ne` dims ([`Backend::sc_softmax_linear`]): the device's route
+/// for that shape is the wide float FMA tile, which has the `-DSC_SOFT` build.
+pub fn sc_softmax_linear_plan(
+    be_: &VulkanBackend,
+    rows: usize,
+    vocab: usize,
+    ne: usize,
+) -> Option<(usize, usize)> {
+    linear_route::sc_softmax_linear_plan(
+        be_.caps(),
+        &be_.cfg().kernels.vulkan,
+        be_.tuning(),
+        be_.kernel_limits().workgroup_count[0],
+        rows,
+        vocab,
+        ne,
+    )
+}
+
+/// Whether the device `tuning` tunes, with shared-memory limit `max_shared`, serves one routed
+/// layer's `Op::MoeFfn` — whose expert banks, activation, shape and rows are `gemm` — from its
+/// batched fp32 K-quant MoE expert GEMM (`gemm.kq_fma`): the arm gate the lowering picks the arm
+/// with ([`lower::moe::batched_kq_fma_ok`]) and the seam's prefill chunk cap asks
+/// ([`Backend::moe_experts_kq_fma`]), so the two cannot disagree about which arm runs a chunk.
+pub fn moe_experts_kq_fma_ok(
+    tuning: &crate::tuning::Tuning,
+    max_shared: u32,
+    gemm: &infr_core::backend::MoeExpertGemm,
+) -> bool {
+    lower::moe::batched_kq_fma_ok(
+        tuning,
+        max_shared,
+        gemm.gate_dtype,
+        gemm.up_dtype,
+        gemm.down_dtype,
+        gemm.act,
+        gemm.fused_gate_up,
+        gemm.ungated,
+        gemm.ne,
+        gemm.nff,
+        gemm.gate_up_width(),
+        gemm.rows,
+    )
+}
+
 /// Lower ONE graph op into the recorder. Shared by the static (`execute_static`) and record-once
 /// (`record_decode_replay`) paths — only the three pos-dependent ops branch on `mode`.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
@@ -1104,6 +1184,7 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         Op::RmsNormAdd { .. } => lower::norm_rope::rmsnorm_add(cx, op),
         Op::LayerNorm { .. } => lower::norm_rope::layernorm(cx, op),
         Op::Softmax { .. } => lower::norm_rope::softmax(cx, op),
+        Op::SoftmaxLinear { .. } => lower::softmax_linear::softmax_linear(cx, op),
         Op::QkNormRope { .. } => lower::norm_rope::qk_norm_rope(cx, op),
         Op::Rope { .. } => lower::norm_rope::rope(cx, op),
         Op::QkNorm { .. } => lower::norm_rope::qk_norm(cx, op),
@@ -1138,6 +1219,7 @@ fn lower_op(cx: LowerCtx<'_, '_>, op: &Op) -> Result<()> {
         Op::Penalties { .. } => lower::sample::penalties(cx, op),
         Op::Sample { .. } => lower::sample::sample(cx, op),
         Op::EbSample { .. } => lower::sample::eb_sample(cx, op),
+        Op::ExpSparseSoft { .. } => lower::sample::exp_sparse_soft(cx, op),
         Op::Argmax { .. } => lower::sample::argmax(cx, op),
         Op::ArgmaxProb { .. } => lower::sample::argmax_prob(cx, op),
         Op::MoeSharedExpertAdd { .. } => lower::moe::moe_shared_expert_add(cx, op),

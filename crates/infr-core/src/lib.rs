@@ -10,6 +10,8 @@ pub mod budget;
 /// The layered `INFR_*` replacement: a typed, explicitly-passed [`config::Config`].
 pub mod config;
 pub mod decode_spec;
+/// DiffusionGemma's entropy-bound canvas step: the acceptance, the canvas update and the stop.
+pub mod eb_step;
 pub mod emulate;
 pub mod error;
 pub mod exec;
@@ -37,6 +39,8 @@ pub mod progress;
 pub mod sampling;
 pub mod shutdown;
 pub mod simd;
+/// The experimental sparse self-conditioning arithmetic (`kernels.exp_sparse_sc`).
+pub mod sparse_sc;
 pub mod tensor;
 pub mod tier;
 

@@ -20,5 +20,7 @@ cross-tier tuning wins to defaults"). Open, on the RX 7900 XTX:
   (`radv-rdna4-flash-sg-rows`). Promote them to defaults once the coopmat
   devices without a row are measured: RDNA4 RADV for `row_own`, RDNA4 AMD
   Windows for both, and non-AMD coopmat. `attn_flash.gqa_fold` is tracked in
-  [`gqa-fold-rdna4`](gqa-fold-rdna4.md) and item 1 of
   [`gqa-fold-rdna4`](gqa-fold-rdna4.md).
+
+A default for cards without cooperative matrices is planned in
+[scalar-flash-attention](../plan/scalar-flash-attention.md).

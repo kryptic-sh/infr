@@ -1,4 +1,4 @@
-//! Synthetic-GGUF CPU/Vulkan parity, tensor-shape validation, and Metal/EP refusal tests for
+//! Synthetic-GGUF CPU/Vulkan parity, tensor-shape validation, and EP refusal tests for
 //! `zonos3`: hybrid gated-DeltaNet + NORM-RoPE GQA attention (`attn_q_norm`, `attn_gate`),
 //! cross-layer residual attention (`attn_res_*`), leading dense SiLU blocks + LatentMoE with
 //! `SoftmaxWeight` gating, and weight-tied `token_embd.weight` output head.
@@ -121,10 +121,7 @@ fn zonos3_model(
             ),
         ),
         ("tokenizer.ggml.merges".into(), Meta::StrArr(Vec::new())),
-        (
-            "tokenizer.ggml.eos_token_id".into(),
-            Meta::U32(VOCAB as u32),
-        ),
+        ("tokenizer.ggml.eos_token_id".into(), Meta::U32(2)),
         ("tokenizer.ggml.add_bos_token".into(), Meta::Bool(false)),
     ];
     if explicit_recr {
@@ -494,7 +491,7 @@ fn synthetic_zonos3_cpu_rows_give_the_same_bits_in_any_chunks() {
 }
 
 #[test]
-fn synthetic_zonos3_bad_tensor_shapes_and_metal_ep_backends_are_refused() {
+fn synthetic_zonos3_bad_tensor_shapes_and_ep_backend_are_refused() {
     let mut bad = zonos3_model(&[true, false, true, false], false, false, DType::F32);
     let target = "blk.1.attn_q_norm.weight";
     let t = bad
@@ -514,43 +511,34 @@ fn synthetic_zonos3_bad_tensor_shapes_and_metal_ep_backends_are_refused() {
     let tmp_good = TempGguf::write("zonos3-refusal", &good);
     let g = infr_gguf::Gguf::open(tmp_good.path()).expect("open gguf");
     let cfg = infr_llama::Config::from_gguf(&g).expect("parse config");
-    assert!(refuse_unimplemented_arch_on(&cfg, "cpu").is_ok());
-    assert!(refuse_unimplemented_arch_on(&cfg, "vulkan").is_ok());
-    for be in ["metal", "expert_parallel"] {
-        let err = refuse_unimplemented_arch_on(&cfg, be)
-            .expect_err("Metal/EP backend must refuse")
-            .to_string();
-        assert!(err.contains("zonos3") && err.contains(be), "{be}: {err}");
+    for be in ["cpu", "vulkan", "metal"] {
+        assert!(refuse_unimplemented_arch_on(&cfg, be).is_ok(), "{be}");
     }
+    let err = refuse_unimplemented_arch_on(&cfg, "expert_parallel")
+        .expect_err("EP backend must refuse")
+        .to_string();
+    assert!(
+        err.contains("zonos3")
+            && err.contains("CPU, Vulkan, and Metal only")
+            && err.contains("expert_parallel"),
+        "{err}"
+    );
 
-    let seam = load_cpu(&tmp_good).expect("load zonos3");
-    let metal_err = seam
-        .forced_logits(
-            infr_llama::seam::ForcedOn::Metal,
-            |_| {},
-            SHORT_PROMPT,
-            0,
-            infr_llama::seam::PrefillHead::All,
-            None,
-            |_, _| 0,
-        )
-        .expect_err("Metal must refuse zonos3")
-        .to_string();
-    assert!(
-        metal_err.contains("not yet implemented") || metal_err.contains("macOS only"),
-        "zonos3 metal: {metal_err}"
-    );
-    let ep_err = seam
-        .generate_ep_ids(&[0, 1], SHORT_PROMPT, 1, |_| {})
-        .expect_err("expert_parallel must refuse zonos3")
-        .to_string();
-    assert!(
-        ep_err.contains("zonos3") && ep_err.contains("not yet implemented"),
-        "zonos3 ep: {ep_err}"
-    );
+    let _seam = load_cpu(&tmp_good).expect("load zonos3");
+    #[cfg(vulkan_backend)]
+    {
+        let ep_err = _seam
+            .generate_ep_ids(&[0, 1], SHORT_PROMPT, 1, |_| {})
+            .expect_err("expert_parallel must refuse zonos3")
+            .to_string();
+        assert!(
+            ep_err.contains("zonos3") && ep_err.contains("not yet implemented"),
+            "zonos3 ep: {ep_err}"
+        );
+    }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(vulkan_backend)]
 #[test]
 #[ignore = "requires a Vulkan GPU"]
 fn synthetic_zonos3_vulkan_matches_cpu() {

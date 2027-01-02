@@ -25,8 +25,8 @@ pub(super) const PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "the routed experts' batched and paged int8 expert GEMMs \
               (matmul_mmq_experts and matmul_mmq_experts_paged) past moe.small_m, and the \
-              resident small-batch int8 id-GEMV (native_mmv_id_multi) for rows > 1 on covered \
-              formats (decode rows == 1 and the paged small-batch arm stay f32); off, every MoE \
+              resident and paged small-batch int8 id-GEMV (native_mmv_id_multi) for rows > 1 on \
+              covered formats (decode rows == 1 stays f32); off, every MoE \
               prefill keeps the small-batch expert path at any row count unless the batched fp32 \
               K-quant expert GEMM (gemm.kq_fma) covers the model, and the seam holds the model's \
               prefill chunk at MOE_SMALL_M_CHUNK_MAX_ROWS where no batched expert GEMM serves its \

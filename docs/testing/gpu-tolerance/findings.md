@@ -860,16 +860,15 @@ row takes an int8-activation arm — the int8 multi-row GEMV (`mrow_arm`, the sa
 predicate the Linear routing now calls) or the dp4a `mmq` tile for a weight the
 tile cannot cover (Q5_0/Q8_0, a K-quant whose `in_f` is not a multiple of 256) —
 or when any `Op::MoeFfn` past `moe.small_m` can run the batched int8 expert
-GEMMs, or any `Op::MoeFfn` at `rows > 1` (up to `moe.small_m`) with a `Q4_K`
-expert bank can run the small-batch int8 id-GEMV (`native_mmv_id_multi`; the
-paged small-batch arm itself stays f32). The small-batch refusal is conservative
-about paging: `prefill_is_f32_only` sees no per-layer pager state, and a layer
-promoted to resident runs the resident int8 arm, so a backend with a pager is
-refused too. A linear-only part of a routed forward (a multi-GPU segment, a
-layer span) carries no expert dtype, so it conservatively refuses any `rows > 1`
-part whenever `caps.i8_dot && moe.int8_experts` (its experts may be a `Q4_K`
-small-m int8 bank), while decode (`rows == 1`) stays f32-only. Decode rows are
-not part of the phase and do not count. The GPU-free tests
+GEMMs, or any `Op::MoeFfn` at `rows > 1` (up to `moe.small_m`) with an expert
+bank on a format `small_m_int8_dtype_ok` lists can run the small-batch int8
+id-GEMV (`native_mmv_id_multi`), resident or paged. (When the route was added
+(2026-12-25) it covered `Q4_K` only, and the paged arm stayed f32.) A
+linear-only part of a routed forward (a multi-GPU segment, a layer span) carries
+no expert dtype, so it conservatively refuses any `rows > 1` part whenever
+`caps.i8_dot && moe.int8_experts` (its experts may be a small-m int8 bank),
+while decode (`rows == 1`) stays f32-only. Decode rows are not part of the phase
+and do not count. The GPU-free tests
 `the_fp32_kq_tile_is_chosen_only_into_an_f32_prefill`,
 `an_int8_multi_row_gemv_is_an_int8_phase_the_fp32_tile_demotes`,
 `a_small_m_q4k_moe_prefill_is_not_f32_only` (plus

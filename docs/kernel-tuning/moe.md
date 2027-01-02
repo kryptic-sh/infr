@@ -32,19 +32,20 @@ arm nothing taller to take, so it keeps the cap.
 
 Turns on the routed experts' batched and paged int8 expert GEMMs
 (`matmul_mmq_experts` and `matmul_mmq_experts_paged`) past `moe.small_m`, and
-also gates the resident small-batch `Q4_K` id-GEMV (`native_mmv_id_multi`) for
-`rows > 1` (decode `rows == 1` and the paged small-batch arm stay on the f32
-id-GEMV), on a device with an accelerated int8 dot. Off, every MoE prefill keeps
-the small-batch f32 expert path at any row count unless the batched fp32 K-quant
-expert GEMM (`gemm.kq_fma`) covers the model. `native_mmv_id_multi`'s output
-rows per workgroup is fixed at `NATIVE_MMV_IDM_NR = 2` (not a tuning parameter).
-The seam reads `moe.int8_experts` through `Backend::moe_experts_int8` and holds
-a model's prefill chunk at `MOE_SMALL_M_CHUNK_MAX_ROWS` — the rows the
-small-batch f32 expert path was measured at, past which a full chunk through it
-can hang the GPU — only where no batched expert GEMM covers the model: the
-packed int8 arm off or unavailable, and the batched fp32 K-quant arm
-(`Backend::moe_experts_kq_fma`) not serving its routed layers either.
-`moe_mmq.*` only picks a tile inside the batched arms.
+also gates the small-batch id-GEMV (`native_mmv_id_multi`), resident and paged,
+for `rows > 1` on the formats `small_m_int8_dtype_ok` lists (decode `rows == 1`
+stays on the f32 id-GEMV), on a device with an accelerated int8 dot. Off, every
+MoE prefill keeps the small-batch f32 expert path at any row count unless the
+batched fp32 K-quant expert GEMM (`gemm.kq_fma`) covers the model.
+`native_mmv_id_multi`'s output rows per workgroup is fixed at
+`NATIVE_MMV_IDM_NR = 2` (not a tuning parameter). The seam reads
+`moe.int8_experts` through `Backend::moe_experts_int8` and holds a model's
+prefill chunk at `MOE_SMALL_M_CHUNK_MAX_ROWS` — the rows the small-batch f32
+expert path was measured at, past which a full chunk through it can hang the GPU
+— only where no batched expert GEMM covers the model: the packed int8 arm off or
+unavailable, and the batched fp32 K-quant arm (`Backend::moe_experts_kq_fma`)
+not serving its routed layers either. `moe_mmq.*` only picks a tile inside the
+batched arms.
 
 **Expert GEMM tile alignment and work-splitter tagging.** The batched `MoeFfn`
 arms' expert GEMMs (`Recorder::matmul_mmq_experts` and

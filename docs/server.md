@@ -803,7 +803,6 @@ A constrained reply whose grammar gets stuck, allowing no token while not
 accepting, is not a normal stop: a forced tool call and a `response_format`
 reply both answer `500`. A schema that accepts nothing is refused when it
 compiles (`400`), and a reply cut by its budget is `finish_reason: "length"`.
-These status codes are provisional.
 
 A `%json` schema fixes the order of an object's keys: `mskr` lowers an object's
 properties in schema declaration order (`ObjectSchema::property_order`), so the

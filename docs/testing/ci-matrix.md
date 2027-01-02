@@ -313,7 +313,9 @@ replaces `.cargo/config.toml`'s `target-cpu=native` (see below).
   requests) are allowed to be skipped; if `changes` itself fails, `ci-verdict`
   fails both on `changes` and on the unallowed downstream skips. The publish
   jobs are not in `needs`, and a new check job is added to `changes`,
-  `scripts/ci-scope.sh`, and `ci-verdict`'s `needs`.
+  `scripts/ci-scope.sh`, and `ci-verdict`'s `needs`. It is not a required status
+  check on `main` (owner, 2027-01-02): work is pushed there directly, after a
+  green run on a work branch, and a required check would refuse the push.
 - **What a newer run cancels.** In `ci.yml` each pull request has one
   concurrency group with `cancel-in-progress: true`, and `pull_request` listens
   to `[opened, synchronize, reopened, closed]`. A newer push to a PR cancels its

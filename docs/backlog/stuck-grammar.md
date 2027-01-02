@@ -1,15 +1,9 @@
-# Stuck grammars: status codes to confirm, runner path untested
+# Stuck grammars: the runner path is untested
 
 2026-12-07.
 
-**Waiting on the owner:** a constrained decode with no legal token ends as
-`GenStats::grammar_stuck` and a `500`. `docs/server.md` calls the codes
-provisional. Confirm them, or name others.
-
-Recommendation (not an answer): keep `500`; a schema that cannot be compiled is
-already refused with `400`.
-
-**Open, no decision needed:**
+A constrained decode with no legal token ends as `GenStats::grammar_stuck` and a
+`500` (confirmed by the owner, 2027-01-02). Open:
 
 - No test reaches the runner's stuck path; no real model or schema is known to
   produce it. `empty_step_outcome` and the CLI plans are tested, the call

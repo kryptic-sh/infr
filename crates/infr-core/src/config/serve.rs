@@ -344,7 +344,8 @@ cfg_struct! {
         ///
         /// Idle exit is how a socket-activated process gives the model back: the next connection
         /// starts it again. Every request counts as activity, `/health`, `/metrics` and `/status`
-        /// included, and the exit waits for the ones already running.
+        /// included, and the exit waits for the ones already running. A model load counts as
+        /// activity too. `infr launch` ignores the key.
         idle_exit_secs: u64 = 0,
         /// `INFR_SERVE_STATS_SECS`: how often `infr serve` logs its throughput line, in seconds.
         /// `0` switches the line off entirely.

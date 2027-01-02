@@ -762,9 +762,10 @@ file, the environment and `--set` alike. It gates `/v1/chat/completions`,
 — a deadline truncates a legitimate slow reply, so it is opt-in),
 `idle_exit_secs` (`INFR_SERVE_IDLE_EXIT_SECS` — exit after this many seconds
 with no request in flight and no generation still running; `0`, the default,
-never exits for idle. Requests to `/health`, `/metrics` and `/status` count too,
-so a probe that comes more often than that keeps the server up; once the server
-has decided to stop, a new request that still reaches it is answered `503`), and
+never exits for idle. A model load counts as activity, and `infr launch` ignores
+the key. Requests to `/health`, `/metrics` and `/status` count too, so a probe
+that comes more often than that keeps the server up; once the server has decided
+to stop, a new request that still reaches it is answered `503`), and
 `stats_interval_secs` (`INFR_SERVE_STATS_SECS` — how often the server logs its
 throughput line, default `5`; `0` switches the line off). Per-request sampling
 is not here — it stays on the request. Four more keys shape the HTTP surface:

@@ -29,9 +29,9 @@ seconds with nothing in flight. Under socket activation the next connection then
 starts the process again; without it the server stays down. The default, `0`,
 never exits for idle. Every request counts as activity, `/health`, `/metrics`
 and `/status` included, so a probe that comes more often than the interval keeps
-the server up. Once the server has decided to stop, a new request that still
-reaches it is answered `503`. `infr launch` ignores the key: its server runs for
-as long as the harness does.
+the server up. A model load counts as activity too. Once the server has decided
+to stop, a new request that still reaches it is answered `503`. `infr launch`
+ignores the key: its server runs for as long as the harness does.
 
 ### Multi-model serving (`infr serve A B` and `[serve.models.<id>]`)
 

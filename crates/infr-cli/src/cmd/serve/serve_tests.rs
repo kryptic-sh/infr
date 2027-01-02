@@ -1894,7 +1894,7 @@ async fn a_real_model_exits_after_it_goes_idle() {
         &[
             ("INFR_DEV", "cpu"),
             ("INFR_CTX", "512"),
-            ("INFR_SERVE_IDLE_EXIT_SECS", "1"),
+            ("INFR_SERVE_IDLE_EXIT_SECS", "3"),
         ],
         PartialConfig::default(),
         &[],
@@ -1908,13 +1908,13 @@ async fn a_real_model_exits_after_it_goes_idle() {
     )
     .await;
     assert_eq!(status, 200);
-    let joined = tokio::time::timeout(std::time::Duration::from_secs(8), server)
+    let joined = tokio::time::timeout(std::time::Duration::from_secs(15), server)
         .await
         .expect("the server did not exit")
         .expect("join");
     assert!(joined.is_ok(), "{joined:?}");
     assert!(
-        asked.elapsed() >= std::time::Duration::from_secs(1),
+        asked.elapsed() >= std::time::Duration::from_secs(3),
         "exited before the idle interval"
     );
 }

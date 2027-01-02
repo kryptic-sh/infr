@@ -17,9 +17,6 @@ Open:
     attributed.
   - Run `measure_math_against_std` (`crates/infr-core/tests/math_bench.rs`) on
     macOS against Apple's `libm`.
-  - Profile aarch64 prefill on host Apple Silicon to verify whether a packed
-    GEMM layout is still needed after `a424f38bd`, and record before/after
-    prefill and decode numbers in `docs/perf/cpu.md`.
 - **Toolchain-blocked `i8mm` tier** (`crates/infr-cpu/src/simd.rs`,
   `crates/infr-cpu/src/kernels/neon.rs`): `vmmlaq_s32` is still unstable in Rust
   `stdarch`; once stabilized, verify tier parity and benchmark prefill/decode on
@@ -27,4 +24,4 @@ Open:
 
 Dense prefill does not use the multi-row tiles yet (`q4k_tiles` in
 `linear_prefill`). [cpu-packed-prefill](../plan/cpu-packed-prefill.md) plans
-that and the packed layout.
+that, the profile on a Mac and the packed layout.

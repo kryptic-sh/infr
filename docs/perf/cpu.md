@@ -1531,9 +1531,11 @@ Optional repacked weight layout and fork benchmarks stay in
   `MXFP4`/`NVFP4`, `Q3_K`/`Q2_K`/`IQ4_XS`, all 7 `IQ1`/`IQ2`/`IQ3` grid formats,
   ternary/Bonsai formats) plus ARMv8.0-A NEON 8-lane `f32`/`f16`/`bf16` dots
   (`kernels/neon/dots.rs`), verified bit-identical under
-  `qemu-aarch64-static -cpu max`. Quiet-Mac host checks (prefill profile/A/B,
-  `b0dbceea` scale hoist, `measure_math_against_std`) and toolchain-blocked
-  `i8mm` remain in [`aarch64-cpu-kernels`](../backlog/aarch64-cpu-kernels.md).
+  `qemu-aarch64-static -cpu max`. The prefill profile on a Mac is K1 of
+  [cpu-packed-prefill](../plan/cpu-packed-prefill.md); the other quiet-Mac host
+  checks (`b0dbceea` scale hoist, `measure_math_against_std`) and
+  toolchain-blocked `i8mm` remain in
+  [`aarch64-cpu-kernels`](../backlog/aarch64-cpu-kernels.md).
 - **Grid formats, `avxvnni` and routed experts (2026-12-30, not timed):** the
   seven `IQ1`/`IQ2`/`IQ3` formats have AVX2, AVX-VNNI and AVX-512 VNNI group
   dots (`kernels/iquant/x86.rs`, `1dd49bbef`) and expand into per-thread scratch

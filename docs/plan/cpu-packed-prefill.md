@@ -13,9 +13,8 @@ where that is faster, as it does on AVX-512 VNNI.
   CPU take one weight row per dot.
 - On ARM, dense prefill also skips the multi-row `Q4_K` tiles of `a424f38bd`:
   `linear_prefill` sets `q4k_tiles` to false off x86, so only MoE experts reach
-  them. [`aarch64-cpu-kernels`](../backlog/aarch64-cpu-kernels.md) asks whether
-  packing is still needed after those tiles, which cannot be answered before
-  they are in use.
+  them. Whether packing is still needed after those tiles cannot be answered
+  before they are in use.
 - llama.cpp packs `Q4_K` for AVX2 and several formats for NEON
   (`ggml/src/ggml-cpu/repack.cpp`).
 
@@ -29,8 +28,10 @@ blocking of those. Neither plans packing.
    `Q5_K_M` and `Q6_K` against llama.cpp on the i7-1355U (AVX2 with AVX-VNNI),
    and with the tier capped to plain AVX2. **Stop the x86 part here** where infr
    is within 5%.
-2. **K1: use the NEON tiles** in dense prefill, with a switch, measured on an
-   Apple Silicon Mac. Without a Mac, CI shows only that the bits are the same.
+2. **K1: use the NEON tiles** in dense prefill, with a switch, profiled and
+   measured on an Apple Silicon Mac (the owner of issue 100 has one and the
+   commands), prefill and decode before and after recorded in
+   `docs/perf/cpu.md`. Without a Mac, CI shows only that the bits are the same.
 3. **K2: packed `Q4_K` with AVX-VNNI** (i7-1355U), then plain AVX2, which has no
    `vpdpbusd` and may not gain.
 4. **K3: `Q5_K` and `Q6_K`** (i7-1355U).

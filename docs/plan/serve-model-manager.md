@@ -389,7 +389,13 @@ no share means the whole device and no co-residency (7); a reload that cannot
 reproduce the first placement is refused (8); each model's own sampling defaults
 (9); a load whose waiters all left completes (11); the gate's configurations
 outside its prompts (12); `verify` in CI (15). `serve.queue_timeout_secs`
-exists, off by default (5). Still open:
+exists, off by default (5).
+
+**Answered (2027-01-02):** the model set changes by a restart for now (13);
+doing it on a running server is
+[`serve-model-hot-reload`](../backlog/serve-model-hot-reload.md).
+
+Still open:
 
 - **4. A host copy of a parked model's weights.** None beyond what the OS keeps
   (free, uncounted, gone under pressure, and `paging.release_uploaded` already
@@ -402,11 +408,6 @@ exists, off by default (5). Still open:
   [kv-disk-store](kv-disk-store.md)'s ledger, only if decision 4 builds one:
   below the weights' host tier (it saves one reload per wake, a per-burst value)
   and above cached KV blocks, recommended, or below them.
-- **13. Config reload and `SIGHUP`.** Nothing by design: changing the model set
-  is a restart (recommended); or re-read the model table on `SIGHUP`, adding and
-  parking models. Either way `SIGHUP` should drain like `SIGTERM` instead of
-  ending the process without the GPU drain, which is a fix of its own, not part
-  of this plan.
 - **14. Demotable models load streamed.** Under the D slices a model that may be
   demoted loads streamed from the start (within 2% of resident decode on the
   figures in `docs/internals/disk-streaming.md` §9, bit-identical at the same
@@ -423,7 +424,8 @@ exists, off by default (5). Still open:
   declared model that asks for one is refused by name.
 - One backend, pager or allocator shared by several models.
 - Moving a resident model between devices without a park.
-- Adding models at run time through the API; the set is declared.
+- Adding models at run time; the set is declared
+  ([`serve-model-hot-reload`](../backlog/serve-model-hot-reload.md)).
 - Rate limits per client (declined, `docs/server.md` "Rate limiting"), and
   sharing residents between processes.
 - Metal beyond a model count: it reports no device room to budget against.

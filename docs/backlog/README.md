@@ -404,7 +404,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Paged MoE decode: no queue drain per layer, and replay](paged-moe-decode-without-drains.md)
 - [The paged and streamed ring prices are routed; the paged load is unmeasured](paged-ring-heap-charge.md)
 - [Pager survey leftovers: MoE touch costs, test-only GPU pager surface, MoE DRAM policy](pager-survey-leftovers.md)
-- [The slot-indexed pager was only run on the RX 7900 XTX](pager-unverified-devices.md)
+- [The expert pager: tests not run on an integrated GPU, or on Llama 4 Scout](pager-unverified-devices.md)
 - [Paging optimizations found by review, measured but not built](paging-optimizations.md)
 - [gemma-4-E2B is refused on a 2 GB card that could stream it](per-layer-table-on-small-cards.md)
 - [What a request-sized block near the budget leaves unchecked](pool-fit-request-untracked.md)

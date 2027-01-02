@@ -26,6 +26,10 @@ instead of from zero. Left:
   makes the guard refuse a chosen allocation). The qwen35 chain and snapshot
   tests are `#[ignore]` and need a device whose `max_decode_chain` is at least
   2; the iGPU's watchdog caps it at 1, so there they print a skip naming the
-  reason (`with_q35_vulkan`), and they run only on the RX 7900 XTX. More than
-  one snapshot per slot is planned in
-  [conversation-checkpoints](../plan/conversation-checkpoints.md).
+  reason (`with_q35_vulkan`), and they run only on the RX 7900 XTX.
+- **DiffusionGemma:** run `diffusion_gemma_decode_matches_oracle` again. It has
+  not been run since the seeded RNG changed, which gives its seed another
+  stream.
+
+More than one snapshot per slot is planned in
+[conversation-checkpoints](../plan/conversation-checkpoints.md).

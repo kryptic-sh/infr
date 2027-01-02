@@ -298,7 +298,8 @@ async fn an_idle_exit_leaves_no_socket_file() {
     let path = dir.path().join("infr.sock");
     let (listener, file) = infr_plat::socket_file::bind_owner_only(&path).unwrap();
     let mut cfg = Config::default();
-    cfg.serve.idle_exit_secs = 1;
+    // Long enough for the request below to connect on a loaded machine.
+    cfg.serve.idle_exit_secs = 5;
     let server = tokio::spawn(serve_activated_state(
         AppState::headless("m", Arc::new(cfg)),
         ActivatedListener::Unix(listener),

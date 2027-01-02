@@ -2,11 +2,11 @@
 //! never taken from a server that answers on it nor put over a file that is not our socket, and
 //! removed on drop while it is still the one that was made.
 
-use std::fs::{self, File, Permissions, TryLockError};
+use std::fs::{self, File, Metadata, OpenOptions, TryLockError};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -14,7 +14,7 @@ use std::time::Duration;
 /// Only the owner may connect.
 const SOCKET_MODE: u32 = 0o600;
 
-/// How many times, [`LOCK_RETRY_DELAY`] apart, the directory's lock is asked for.
+/// How many times, [`LOCK_RETRY_DELAY`] apart, the socket's lock is asked for.
 const LOCK_ATTEMPTS: u32 = 100;
 const LOCK_RETRY_DELAY: Duration = Duration::from_millis(50);
 
@@ -24,17 +24,22 @@ const LOCK_RETRY_DELAY: Duration = Duration::from_millis(50);
 #[must_use = "the socket file is removed when this is dropped"]
 pub struct SocketFile {
     path: PathBuf,
-    device: u64,
-    inode: u64,
+    made: Identity,
+}
+
+/// Which file stands at a path: device, inode and modification time. A file system may give a
+/// new socket the inode of one that is gone, so the time is part of it.
+type Identity = (u64, u64, i64, i64);
+
+fn identity(file: &Metadata) -> Identity {
+    (file.dev(), file.ino(), file.mtime(), file.mtime_nsec())
 }
 
 impl Drop for SocketFile {
     fn drop(&mut self) {
         // Cleanup: a file that cannot be looked at or removed is replaced by the next bind.
-        let _lock = lock_directory(&self.path);
-        if fs::symlink_metadata(&self.path)
-            .is_ok_and(|m| (m.dev(), m.ino()) == (self.device, self.inode))
-        {
+        let _lock = lock(&self.path);
+        if fs::symlink_metadata(&self.path).is_ok_and(|m| identity(&m) == self.made) {
             let _ = fs::remove_file(&self.path);
         }
     }
@@ -44,53 +49,109 @@ impl Drop for SocketFile {
 /// bound socket that does not listen yet refuses everyone. A socket of this user's that nobody
 /// listens on, as a crash leaves one, is replaced.
 ///
-/// The directory is locked over the check and the bind, so two processes starting at once do not
-/// take each other's socket for a stale one.
+/// A lock on `<path>.lock`, a file of this user's that stays, is held over the check and the
+/// bind, so two processes starting at once do not take each other's socket for a stale one.
 ///
 /// # Errors
 ///
 /// `path` is not absolute or too long for a socket address; something at it is not a socket, is
-/// another user's, or a server answers on it; or the socket cannot be made there.
+/// another user's, or a server answers on it; or the socket cannot be made there. Outside
+/// Linux, a directory that others can write to without the sticky bit is refused too.
 pub fn bind_owner_only(path: &Path) -> io::Result<(UnixListener, SocketFile)> {
+    check_place(path)?;
+    let _lock = lock(path)?;
+    if stale_socket(path)? {
+        fs::remove_file(path)?;
+    }
+    let listener = bind_private(path)?;
+    let file = SocketFile {
+        path: path.to_owned(),
+        made: identity(&fs::symlink_metadata(path)?),
+    };
+    Ok((listener, file))
+}
+
+/// What [`bind_owner_only`] would refuse at `path` as things stand, with nothing made or
+/// removed: for a caller with long work to do before it binds.
+///
+/// # Errors
+///
+/// As [`bind_owner_only`] for the path, its directory and what is at it.
+pub fn check_bindable(path: &Path) -> io::Result<()> {
+    check_place(path)?;
+    stale_socket(path).map(drop)
+}
+
+/// What can be told of `path` without looking at what is there.
+fn check_place(path: &Path) -> io::Result<()> {
     if !path.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "the socket path must be absolute",
         ));
     }
-    let _lock = lock_directory(path)?;
-    remove_stale(path)?;
-    let listener = bind_private(path)?;
-    let made = fs::symlink_metadata(path)?;
-    let file = SocketFile {
-        path: path.to_owned(),
-        device: made.dev(),
-        inode: made.ino(),
-    };
-    Ok((listener, file))
+    socket_address(path)?;
+    let directory = fs::metadata(path.parent().unwrap_or(path))?;
+    if !directory.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    if others_can_replace(directory.mode()) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the socket's directory is writable by others and has no sticky bit",
+        ));
+    }
+    Ok(())
 }
 
-/// The lock on the directory of `path`, held while the returned file is open.
-fn lock_directory(path: &Path) -> io::Result<File> {
-    let directory = File::open(path.parent().unwrap_or(path))?;
+/// Whether users other than its owner may rename or remove any file in a directory of `mode`.
+#[cfg(any(test, not(any(target_os = "linux", target_os = "android"))))]
+fn others_can_replace(mode: u32) -> bool {
+    mode & 0o022 != 0 && mode & 0o1000 == 0
+}
+
+/// The lock that goes with the socket at `path`, held while the returned file is open. It is on a
+/// file of this user's alone.
+fn lock(path: &Path) -> io::Result<File> {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".lock");
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(SOCKET_MODE)
+        // No link is followed, and a pipe at the name fails the open instead of blocking it.
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&name)?;
+    let found = file.metadata()?;
+    // SAFETY: `geteuid` takes nothing and cannot fail.
+    let owner = unsafe { libc::geteuid() };
+    if !found.is_file() || found.uid() != owner || found.mode() & 0o077 != 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the socket's lock file is not a file of this user's alone",
+        ));
+    }
     for _ in 0..LOCK_ATTEMPTS {
-        match directory.try_lock() {
-            Ok(()) => return Ok(directory),
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
             Err(TryLockError::WouldBlock) => std::thread::sleep(LOCK_RETRY_DELAY),
             Err(TryLockError::Error(e)) => return Err(e),
         }
     }
     Err(io::Error::new(
         io::ErrorKind::TimedOut,
-        "another process keeps the socket's directory locked",
+        "another process keeps the socket's lock",
     ))
 }
 
-/// Remove a socket nobody listens on from `path`. Anything else there is an error.
-fn remove_stale(path: &Path) -> io::Result<()> {
+/// Whether `path` holds a socket nobody listens on, which may be replaced. `false` where it
+/// holds nothing; anything else there is an error.
+fn stale_socket(path: &Path) -> io::Result<bool> {
     let found = match fs::symlink_metadata(path) {
         Ok(found) => found,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(e) => return Err(e),
     };
     let refuse = |what: &str| {
@@ -111,26 +172,38 @@ fn remove_stale(path: &Path) -> io::Result<()> {
             io::ErrorKind::AddrInUse,
             "a server already answers on the socket",
         )),
-        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => fs::remove_file(path),
+        Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => Ok(true),
         Err(e) => Err(e),
     }
 }
 
-/// `socket`, `bind`, `chmod`, `listen`: `std`'s `bind` listens at once, under the umask's mode.
+/// `socket`, `bind`, `listen`, with the mode set in between: `std`'s `bind` listens at once,
+/// under the umask's mode. Linux takes the file's mode from the socket's own, set before the
+/// `bind` (the umask can only take bits away); elsewhere it is set on the file afterwards.
 fn bind_private(path: &Path) -> io::Result<UnixListener> {
     let (address, length) = socket_address(path)?;
     let socket = new_socket()?;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    // SAFETY: `fchmod` takes the open descriptor `socket` owns and no pointer.
+    if unsafe { libc::fchmod(socket.as_raw_fd(), SOCKET_MODE as libc::mode_t) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
     // SAFETY: `address` is a live `sockaddr_un` of which `length` bytes are the address.
     if unsafe { libc::bind(socket.as_raw_fd(), (&raw const address).cast(), length) } < 0 {
         return Err(io::Error::last_os_error());
     }
-    let opened = fs::set_permissions(path, Permissions::from_mode(SOCKET_MODE)).and_then(|()| {
+    let opened = (|| {
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        fs::set_permissions(
+            path,
+            std::os::unix::fs::PermissionsExt::from_mode(SOCKET_MODE),
+        )?;
         // SAFETY: `socket` is an open, bound stream socket.
         if unsafe { libc::listen(socket.as_raw_fd(), libc::SOMAXCONN) } < 0 {
             return Err(io::Error::last_os_error());
         }
         Ok(())
-    });
+    })();
     if let Err(e) = opened {
         // Cleanup of the file just made; the error of making it is the one to report.
         let _ = fs::remove_file(path);

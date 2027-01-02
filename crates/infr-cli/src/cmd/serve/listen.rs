@@ -49,6 +49,9 @@ impl Listen {
             path.is_absolute(),
             "invalid --addr: `unix:` takes an absolute path, as in unix:/run/infr.sock"
         );
+        // Before the models are loaded, not only when the socket is made after them.
+        infr_plat::socket_file::check_bindable(&path)
+            .with_context(|| format!("--addr unix:{}", path.display()))?;
         Ok(Self::Unix(path))
     }
 

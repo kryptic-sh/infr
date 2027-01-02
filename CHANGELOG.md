@@ -133,6 +133,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **`Q2_0` and `PQ2_0` weights can use the fp32 prefill tile** (`gemm.kq_fma`,
+  on by default without an accelerated int8 dot), batched MoE experts included.
+  On GPUs without cooperative matrices this replaces the per-row GEMV; not timed
+  on such a card yet (#248).
 - **Shorter second pass for replayed decode attention
   (`attn_split.combine_fast`, default `false`; on for discrete Intel Arc Xe1
   (DG2) under Mesa ANV via `intel-xe1-discrete-decode-combine-fast`)**:
@@ -1611,6 +1615,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- **`infr launch` no longer draws progress bars over the harness's screen**, for
+  example DiffusionGemma's "loading weights" on the first request (#224).
+- **`infr run` now says on stderr when `--max-new` cut a reply**, as it already
+  did when the context ran out (#224).
 - **The MoE prefill chunk cap now follows the arm that serves the chunk** — a
   device without an accelerated int8 dot was held at
   `MOE_SMALL_M_CHUNK_MAX_ROWS` rows even when its MoE experts run on the batched

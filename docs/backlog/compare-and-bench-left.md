@@ -8,6 +8,16 @@
   DiffusionGemma's fill the context again before every rep.
 - **The speculative-decode (MTP) arms average every rep**, the first one too,
   where the other cells leave the warm-up out.
+- **The masked text-diffusion models (`dream`, `llada`, `llada-moe`) have no
+  arm.** `infr bench` sends only DiffusionGemma to a diffusion arm; these three
+  reach the normal prefill and decode, which refuses them ("text diffusion
+  models do not use autoregressive decode"). They need one that times a denoise
+  step and a whole reply, as DiffusionGemma's does.
+- **Speculative decoding is timed only for a built-in MTP head** (`--mtp`, dense
+  `qwen35`). A draft model (`--draft`), the drafters (`eagle3`, `dflash`,
+  `gemma4-assistant`) and `--spec-ngram` have no arm, so whether one pays off is
+  not measured. It depends on the text, so the arm needs `--workload text`.
+- **Embedding models** have [an item of their own](bench-embedding-models.md).
 
 `--standard` starting infr once per cell is S2 of
 [benchmark-standard](../plan/benchmark-standard.md).

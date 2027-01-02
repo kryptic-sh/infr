@@ -37,7 +37,7 @@ tree has moved (AGENTS.md, "Performance claims").
 | Ryzen iGPU (Raphael, RDNA2)  | AMD Windows driver | [`devices/raphael-amdwin-ddr5-6000-64gb.md`](devices/raphael-amdwin-ddr5-6000-64gb.md) | 2026-12-05                                                                                                                                                                                                                                                                                     |
 | Ryzen iGPU (Raphael, RDNA2)  | AMD Windows driver | [`devices/raphael-amdwin-ddr5-5600-32gb.md`](devices/raphael-amdwin-ddr5-5600-32gb.md) | 2026-12-08 (partial)                                                                                                                                                                                                                                                                           |
 | Ryzen iGPU (Raphael, RDNA2)  | Mesa RADV 26.3.1   | [`devices/raphael-radv-ddr5-5600-32gb.md`](devices/raphael-radv-ddr5-5600-32gb.md)     | no sweep                                                                                                                                                                                                                                                                                       |
-| Intel Xe1 (RPL-U iGPU)       | Mesa ANV 26.3.1    | [`devices/xe1-anv.md`](devices/xe1-anv.md)                                             | 2027-01-02 (at `91554a7c8`: `--standard` for `Qwen3-1.7B` `Q4_K_M`, some `Qwen3-0.6B` cells); 2026-12-28 (`--standard` at `5aa099387`: Qwen3-0.6B); the other models 2026-12-05 to 07                                                                                                          |
+| Intel Xe1 (RPL-U iGPU)       | Mesa ANV 26.3.1    | [`devices/xe1-anv.md`](devices/xe1-anv.md)                                             | 2027-01-02 (at `91554a7c8`: `--standard` for `Qwen3-1.7B` and `gemma-3-1b-it` `Q4_K_M`, some `Qwen3-0.6B` cells); 2026-12-28 (`--standard` at `5aa099387`: Qwen3-0.6B); a few older rows 2026-12-05 to 07                                                                                      |
 | Intel Arc A750 (DG2, 8 GB)   | Mesa ANV 26.3.3    | [`devices/arc-a750-anv.md`](devices/arc-a750-anv.md)                                   | 2026-12-31 (partial, at `4b6542248`: `pp512` and `tg64` to d32k, four `Q4_K_M` models); other shapes and quants 2026-12-26 to 28                                                                                                                                                               |
 | Intel Arc A770 (DG2, 16 GB)  | Mesa ANV 26.2.4    | [`devices/arc-a770-anv.md`](devices/arc-a770-anv.md)                                   | 2027-01-01 (`--standard` at `e1444ac9` (v0.12.0): `Qwen3-1.7B` `Q4_K_M` and `gemma-4-E2B-it-qat-UD` `Q4_K_XL`; llama.cpp `96585a55b` build 13741)                                                                                                                                              |
 | NVIDIA MX550 (TU117, 2 GB)   | NVIDIA 620.85.02   | [`devices/mx550.md`](devices/mx550.md)                                                 | 2026-12-28 (`--standard` at `1a45735d4`, nine model files; five `Qwen3-0.6B` cells at `544593e7f`)                                                                                                                                                                                             |
@@ -221,25 +221,28 @@ only ([`xe1-16-row-prefill-width`](../backlog/xe1-16-row-prefill-width.md)).
 Some long-prompt and 8k to 16k `Qwen3-0.6B` rows are still from 2026-12-05,
 against `d8c5a344f`.
 
-`Qwen3-1.7B` `Q4_K_M` was measured on 2027-01-02 at `91554a7c8` against
-llama.cpp `89a6a470` and is ahead in 24 of 25 cells, trailing on `pp512@d0`
-(0.713x); one of its rows is still from 2026-12-05. The page's `gemma-3-1b-it`
-`Q4_K_M` rows are from 2026-12-05 to 07 (`e723a3e3` base with cells re-measured
-at `706a435c` and on 2026-12-07, llama.cpp `d8c5a344f`), measured before
-`30fb72b01` pinned that width, and 17 of 22 are ahead. On Ternary-Bonsai
-`Q2_0_g64` (**11 wins, 0 ties, 15 losses across 26 compared rows**, up from
-5/0/21 at `dcf4d07a`; 9W / 9L across the 18 re-measured `706a435c` compared
-rows), `infr` beats `llama.cpp` on **5/5 re-measured Bonsai decode cells across
-all four models** (`1.7B` `tg128` 38.0 vs 35 t/s +8.6% and `tg64@d4096` 21.1 vs
-20 t/s +5.5%, `4B` `tg128` 16.8 vs 15 t/s +12.0%, `8B` `tg128` 9.2 vs 8 t/s
-+15.0%, `2.5-27B` `tg32` 2.5 vs 1.84 t/s +35.9%) plus `1.7B` `load@8k` (199.3 vs
-161 t/s, +23.8%), `1.7B` `pp16@d0` (172.7 vs 94 t/s, +83.7%), `1.7B` `pp16@8k`
-(66.5 vs 44 t/s, +51.1%), and `2.5-27B` `pp512` (26.5 vs 25.92 t/s, +2.2%).
-Short turns at depth trailed on 2026-12-05 to 07 (`attn_partial_mrows`):
-`Bonsai-1.7B` by 49.1% on `pp4@8k` and 31.5% on `pp8@8k`. Shallow `pp512` trails
-on every `Q4_K_M` and `Q4_0` model here, all on two int8 codes per activation
-(`gemm.mmq_lo`), which `gemma-3` needs for its accuracy bounds, and on
-`Bonsai-1.7B`/`4B`/`8B` (-17.6% to -10.5%).
+`Qwen3-1.7B` and `gemma-3-1b-it` (`Q4_K_M`) were measured on 2027-01-02 at
+`91554a7c8` against llama.cpp `89a6a470`. Over every row of the page,
+`Qwen3-1.7B` is ahead in 24 of 25 cells, trailing on `pp512@d0` (0.713x), and
+`gemma-3-1b-it` in 21 of 24, trailing on `pp512@d0` (0.980x), `pp4@d16k`
+(0.963x) and `pp8@d16k` (0.804x). `gemma-3-1b-it`'s `pp512@d0` ratio lies
+between 0.87x and 1.12x by llama.cpp's round. Some 8k rows of these two models
+are still from 2026-12-05 to 07 (llama.cpp `d8c5a344f`); all predate
+`30fb72b01`'s width pin, which matters for the one 16-row turn among them,
+`gemma-3-1b-it` `pp16@8k` (Run 2). On Ternary-Bonsai `Q2_0_g64` (**11 wins, 0
+ties, 15 losses across 26 compared rows**, up from 5/0/21 at `dcf4d07a`; 9W / 9L
+across the 18 re-measured `706a435c` compared rows), `infr` beats `llama.cpp` on
+**5/5 re-measured Bonsai decode cells across all four models** (`1.7B` `tg128`
+38.0 vs 35 t/s +8.6% and `tg64@d4096` 21.1 vs 20 t/s +5.5%, `4B` `tg128` 16.8 vs
+15 t/s +12.0%, `8B` `tg128` 9.2 vs 8 t/s +15.0%, `2.5-27B` `tg32` 2.5 vs 1.84
+t/s +35.9%) plus `1.7B` `load@8k` (199.3 vs 161 t/s, +23.8%), `1.7B` `pp16@d0`
+(172.7 vs 94 t/s, +83.7%), `1.7B` `pp16@8k` (66.5 vs 44 t/s, +51.1%), and
+`2.5-27B` `pp512` (26.5 vs 25.92 t/s, +2.2%). Short turns at depth trailed on
+2026-12-05 to 07 (`attn_partial_mrows`): `Bonsai-1.7B` by 49.1% on `pp4@8k` and
+31.5% on `pp8@8k`. Shallow `pp512` trails on every `Q4_K_M` and `Q4_0` model
+here, all on two int8 codes per activation (`gemm.mmq_lo`), which `gemma-3`
+needs for its accuracy bounds, and on `Bonsai-1.7B`/`4B`/`8B` (-17.6% to
+-10.5%).
 
 NVIDIA MX550 (2 GB) / NVIDIA 620.85.02, headline from the 2026-12-28 sweep at
 `1a45735d4` (`infr compare --standard`, ABBA, `-r 3`), against llama.cpp

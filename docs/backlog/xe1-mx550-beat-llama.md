@@ -29,8 +29,8 @@ RADV `min_head_rows` figures are in `docs/kernel-tuning/attention.md`
   `gemma-3-1b-it` `pp8k@d0` 1,876 / 1,601), a hint only. Left: a comparable
   `pp4k@d0` figure and, if the gap stays, the `attn_nc_fa_hd128_g2` op profile.
 - **`attn_nc_fa.comp`'s own levers** (`BN = 32`, fewer barriers, register
-  blocking, a subgroup variant, f16 math) and the Xe1's `gemma-3-1b-it` at
-  `pp16k@d0`: N3 of [scalar-flash-attention](../plan/scalar-flash-attention.md).
+  blocking, a subgroup variant, f16 math): N3 of
+  [scalar-flash-attention](../plan/scalar-flash-attention.md).
 - **The post-KV margin lost the ring's padding in S2a.** The re-clamp now has
   `POST_KV_DEVICE_RESERVE` alone; the gemma-4-31B `INFR_MAX_VRAM`-tight re-check
   on the RX 7900 XTX is owed before the reserve is resized
@@ -108,8 +108,8 @@ gate; see also [`bonsai-gpu-speed`](bonsai-gpu-speed.md) (and
 Profile `native_gemm_mmq_wide.comp` `-DACT_LO`
 ([`gemma3-dp4a-int8-left`](gemma3-dp4a-int8-left.md)) on Intel Xe1 to close the
 `pp512` gaps (`Qwen3-0.6B` 0.908x `Q4_K_M`, 0.977x `Q4_0` on 2027-01-02) without
-compromising `gemma-3` accuracy; re-sweep the Xe1's `gemma-3-1b` and
-Ternary-Bonsai models and update its page and `docs/perf/results.md`.
+compromising `gemma-3` accuracy; re-sweep the Xe1's Ternary-Bonsai models and
+update its page and `docs/perf/results.md`.
 
 The attention part is planned in
 [scalar-flash-attention](../plan/scalar-flash-attention.md).

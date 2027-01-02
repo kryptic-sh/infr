@@ -48,12 +48,11 @@ rule in AGENTS.md: output unchanged or no further from the CPU reference.
   here, so this compares speed only. Then the K-quant prefill GEMMs moved off
   the dp4a tile (`intel-xe-lp-anv-integrated-no-dp4a-kq`, 2026-11-29): the rows
   are in `perf/devices/xe1-anv.md`, still on two codes, tg128 unchanged (the
-  row's source). The device page has `pp512@d0` at 0.908x on Qwen3-0.6B and
-  0.713x on Qwen3-1.7B (2027-01-02) and 0.816x on gemma-3-1b (2026-12-05);
-  Llama-3.2-1B was not re-measured (about 1.7x behind, rough, 2026-11-29). Where
-  prefill time goes is unmeasured (the one profile had the dp4a tile on):
-  profile with the row on (`--set prof.ops=true --set prof.op_shapes=true` on
-  `infr bench`).
+  row's source). The device page has `pp512@d0` at 0.908x on Qwen3-0.6B, 0.713x
+  on Qwen3-1.7B and 0.980x on gemma-3-1b (2027-01-02); Llama-3.2-1B was not
+  re-measured (about 1.7x behind, rough, 2026-11-29). Where prefill time goes is
+  unmeasured (the one profile had the dp4a tile on): profile with the row on
+  (`--set prof.ops=true --set prof.op_shapes=true` on `infr bench`).
 
 - **Subgroup widths.** Xe-LP's subgroup range is 8 to 32 and `device.sg_pref`
   resolves to 16 on it. Kernels that pin 32 run SIMD32 on Intel, which can cost

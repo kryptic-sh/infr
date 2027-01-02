@@ -55,11 +55,12 @@ measured yet.
    parameter, off until measured: the softmax reduced by subgroup operations
    with a pinned width, fewer barriers, scores kept in registers, f16 scores
    where the accuracy holds. Measured on the three cards of N0, and on the Xe1
-   also `gemma-3-1b-it` at `pp16k@d0`, which still loses 7%
-   (`docs/perf/devices/xe1-anv.md`). What `e3157fa9` did not ship (the diagnosis
-   is in `docs/kernel-tuning/attention.md`, `attn_nc_fa.rows`; both figures are
-   from before it cut the hd=128 BM=32 tile to 27,520 bytes): `BN = 32` in place
-   of `64u` (about 22.4 KB shared, 2 workgroups an SM on the MX550), 4 to 5
+   also `gemma-3-1b-it` at `pp16k@d0`, which read 1.247x of llama.cpp on
+   2027-01-02 (`docs/perf/devices/xe1-anv.md`), so its loss is no longer a
+   reason for this step. What `e3157fa9` did not ship (the diagnosis is in
+   `docs/kernel-tuning/attention.md`, `attn_nc_fa.rows`; both figures are from
+   before it cut the hd=128 BM=32 tile to 27,520 bytes): `BN = 32` in place of
+   `64u` (about 22.4 KB shared, 2 workgroups an SM on the MX550), 4 to 5
    barriers per block instead of 15, and higher `4×4` / `4×8` register blocking.
    The subgroup and f16 variants need tolerance rows first.
 

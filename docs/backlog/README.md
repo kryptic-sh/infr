@@ -415,7 +415,6 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [Model tests can still pass without their model](model-tests-pass-without-model.md)
 - [Packages: formats not built and installs not tried](package-channels.md)
 - [Plan a pipeline cache that survives a shader edit](pipeline-cache-per-shader.md)
-- [Two reference cache tests leave a folder in `/tmp` on every run](refcache-tests-leave-folders.md)
 - [Code no review has read](review-coverage-gaps.md)
 - [Compile only the shaders whose inputs changed](shader-incremental-build.md)
 - [What the GPU tests skip on a 2 GB card](small-card-test-coverage.md)

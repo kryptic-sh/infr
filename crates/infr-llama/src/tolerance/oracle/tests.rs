@@ -14,12 +14,44 @@ const FP: &str = "fingerprint-a";
 const HOUR: Duration = Duration::from_secs(3600);
 const DAY: Duration = Duration::from_secs(24 * 3600);
 
-/// A private directory for one test, removed at its end.
-fn tmp_root(tag: &str) -> PathBuf {
+/// A private directory for one test, removed when dropped, so a failing test leaves none either.
+struct TmpRoot(PathBuf);
+
+impl std::ops::Deref for TmpRoot {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl AsRef<Path> for TmpRoot {
+    fn as_ref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TmpRoot {
+    fn drop(&mut self) {
+        // Cleanup: nothing can act on a failure here.
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn tmp_root(tag: &str) -> TmpRoot {
     let d = std::env::temp_dir().join(format!("infr-refcache-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
-    d
+    TmpRoot(d)
+}
+
+#[test]
+fn a_test_root_is_removed_when_its_guard_drops() {
+    let root = tmp_root("guard");
+    let path = root.to_path_buf();
+    std::fs::write(root.join("file"), b"x").unwrap();
+    drop(root);
+    assert!(!path.exists(), "{} was left behind", path.display());
 }
 
 fn open(root: &Path, fp: &str) -> RefCache {
@@ -265,7 +297,6 @@ fn a_flipped_byte_is_rejected_and_deleted() {
         c.entry_path(b"other").exists(),
         "a stale entry is not damaged"
     );
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// Two writers of one key, racing, leave an entry that reads whole.
@@ -293,7 +324,6 @@ fn two_writers_leave_a_readable_entry() {
     let got = c.read(b"same").unwrap().expect("an entry");
     assert!(same_bits(&got, &want).unwrap());
     assert_eq!(c.entries().len(), 1, "{:?}", tree(&root));
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// Rule 1: another generation unused past the age limit goes, files and directory; one used
@@ -325,7 +355,6 @@ fn cleanup_removes_an_old_generation_only() {
     assert!(!old.generation.exists(), "{:?}", tree(&root));
     assert_eq!(recent.entries().len(), 1);
     assert_eq!(current.entries().len(), 1);
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// Rule 2: an entry of the current generation unused past the age limit goes; a used one stays.
@@ -341,7 +370,6 @@ fn cleanup_removes_an_unused_entry_of_the_current_generation() {
     assert_eq!(cleanup(&root, FP, Limits::DEFAULT, now), 1);
     assert!(!c.entry_path(b"unused").exists());
     assert!(c.entry_path(b"used").exists());
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// Rule 3: past the size cap the least recently used entries go, across generations, until the
@@ -370,7 +398,6 @@ fn cleanup_evicts_the_least_recently_used_past_the_cap() {
     assert_eq!(cleanup(&root, FP, limits, later), 1, "{:?}", tree(&root));
     assert!(!c.entry_path(b"b").exists(), "the least recently used goes");
     assert!(other.entry_path(b"a").exists() && c.entry_path(b"c").exists());
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// Rule 4: a file of the cache's name and family in an older magic or envelope version goes.
@@ -392,7 +419,6 @@ fn cleanup_removes_an_older_layout() {
     assert_eq!(cleanup(&root, FP, Limits::DEFAULT, now), 2);
     assert!(!old_magic.exists() && !old_envelope.exists());
     assert!(c.entry_path(b"new").exists());
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// Make `link` a symlink to the file `target`, or `None` where this system will not let the test
@@ -507,15 +533,12 @@ fn cleanup_and_clear_leave_what_they_cannot_prove_their_own() {
         );
     }
     assert_eq!(tree(&unmarked).len(), 1);
-    std::fs::remove_dir_all(&root).ok();
-    std::fs::remove_dir_all(&outside).ok();
 }
 
 #[test]
 fn an_empty_fingerprint_opens_nothing() {
     let root = tmp_root("nofp");
     assert!(RefCache::open_with(&root, "", Mode::On, Limits::DEFAULT, |_| {}).is_err());
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// This build has a fingerprint, so the tests' own build can open the cache.
@@ -608,8 +631,6 @@ fn the_fingerprint_walk_covers_nested_sources_manifests_and_symlinks() {
     assert!(hash_tree(&root, &crates, &["demo"]).is_some());
     std::fs::remove_file(krate.join("Cargo.toml")).unwrap();
     assert!(hash_tree(&root, &crates, &["demo"]).is_none());
-
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// Cargo treats any missing `cargo:rerun-if-changed=` path as dirty, so `hash_workspace_sources`
@@ -689,8 +710,6 @@ fn the_fingerprint_walk_never_watches_a_missing_build_script() {
     for p in &watched_after_rm {
         assert!(p.exists(), "watched nonexistent path: {}", p.display());
     }
-
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// Non-`NotFound` I/O errors, malformed entries, and key mismatches in `RefCache::read` are
@@ -739,8 +758,6 @@ fn read_logs_io_errors_malformed_entries_and_key_mismatches() {
         assert!(lines[0].contains("had a key mismatch"), "{lines:?}");
         lines.clear();
     }
-
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// If a concurrent writer lands a new entry between `remove_generation_if_bare` deleting the
@@ -774,7 +791,6 @@ fn remove_generation_if_bare_restores_marker_on_concurrent_write() {
         "restored marker lets clear remove the generation: {:?}",
         tree(&root)
     );
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// Rule 2 deletes nothing within the grace period, even under an age limit shorter than it.
@@ -791,7 +807,6 @@ fn rule_two_keeps_what_is_within_the_grace_period() {
     };
     assert_eq!(cleanup(&root, FP, limits, now), 0);
     assert!(c.entry_path(b"young").exists());
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// A temp file a writer left before its header was written is the cache's by its name alone:
@@ -838,7 +853,6 @@ fn a_headerless_temp_file_goes_only_once_stale() {
     set_age(&entry, now, 10 * DAY);
     cleanup(&root, FP, Limits::DEFAULT, now);
     assert!(entry.exists());
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// A generation directory whose marker names another fingerprint (two fingerprints whose hashes
@@ -858,7 +872,6 @@ fn a_marker_of_another_fingerprint_is_refused() {
         Err(e) => format!("{e:#}"),
     };
     assert!(e.contains(REFUSED), "{e}");
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// The crates the fingerprint hashes (`build.rs`'s `REFERENCE_CRATES`) are every workspace crate
@@ -1022,7 +1035,7 @@ fn a_ggufs_key_is_its_shard_lines_alone() {
 /// A synthetic workspace holding the crates `EXCLUDED` names and one reference-computing source
 /// beside each, with every excluded entry present as a file (or, for a directory, a file in it).
 /// Returns its root, its `crates` directory and the crate names.
-fn excluded_tree(tag: &str) -> (PathBuf, PathBuf, Vec<&'static str>) {
+fn excluded_tree(tag: &str) -> (TmpRoot, PathBuf, Vec<&'static str>) {
     let root = tmp_root(tag);
     let crates = root.join("crates");
     std::fs::write(root.join("Cargo.toml"), "[workspace]\n").unwrap();
@@ -1148,7 +1161,6 @@ fn an_excluded_source_leaves_the_fingerprint_and_a_reference_source_changes_it()
         std::fs::write(&p, orig).unwrap();
     }
     assert_eq!(excluded_tree_hash(&root, &crates, &names), base);
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// The split tolerance rows (`table/table_rows.rs`) and offset budgets (`offsets/budgets.rs`)
@@ -1289,7 +1301,6 @@ fn tolerance_row_and_bound_files_are_excluded_and_edits_keep_the_fingerprint() {
         std::fs::write(&p, orig).unwrap();
     }
     assert_eq!(excluded_tree_hash(&root, &crates, &crate_names), base);
-    std::fs::remove_dir_all(&root).ok();
 }
 
 /// A stale [`EXCLUDED`](super::fingerprint::EXCLUDED) entry (a file renamed or deleted) would

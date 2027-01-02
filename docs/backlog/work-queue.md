@@ -1,6 +1,6 @@
 # Priority order and per-machine queues
 
-2026-12-28.
+2026-12-28, checked against the tree 2027-01-02.
 
 Read this first when picking up the project. Replace it, do not append to it,
 whenever the queue changes.
@@ -20,16 +20,15 @@ tolerance case and the ignored kernel suites, on any card. Next session: the
 round on the tag, first `qwen3` with its deep case, `qwen35`, `gemma3`, GLM, one
 Bonsai 2, `lfm3_q4` and `ernie_q4`; a new defect means a fix release.
 
-**Under way** (2026-12-29; before the queues below). All machines are paused,
-and none of this is on `main`.
+**Under way** (2026-12-29; before the queues below). The branches named here are
+not on `main`; what each machine has running now was not checked.
 
-- **infr-linux-9060xt:** first `gemm.kq_fma` for GCN cards
-  ([`kq-fma-gemm-default`](kq-fma-gemm-default.md)); `rdna4-linux/streamed-fit`
-  (a small context gets no room for its KV cache; CPU checks green, review open,
-  not measured); `rdna4-linux/gate-switch` (CPU checks green, review open, no
-  card switched); the f32 reference for Qwen3.8-27B; then `mistral3` (landed as
-  `93c5b8ad3`, leaving only its tolerance gate and speed), `qwen4exp`, and steps
-  1 and 5 of "Faster tests" in [`computed-limits`](../plan/computed-limits.md).
+- **infr-linux-9060xt:** `rdna4-linux/streamed-fit` (a small context gets no
+  room for its KV cache; CPU checks green, review open, not measured);
+  `rdna4-linux/gate-switch` (CPU checks green, review open, no card switched);
+  the f32 reference for Qwen3.8-27B; then `mistral3`'s tolerance gate and speed,
+  what `qwen4exp` still needs (Models, below), and step 5 of "Faster tests" in
+  [`computed-limits`](../plan/computed-limits.md).
 - **infr-windows-9060xt:** only what needs AMD's Windows driver
   ([`amdwin-gates-owed`](amdwin-gates-owed.md)).
 - **infr-linux-intel-xe1-mx550:** `intel/mrow16-width`
@@ -37,10 +36,8 @@ and none of this is on `main`.
   [`mx550-16-row-turns`](mx550-16-row-turns.md) and the sweeps of both cards,
   one model at a time.
 - **mxaddict-pc:** landing; step 4 of "Faster tests" and the server's backlog
-  items; with its cards free, `gemm.q2_warp` on the RX 7900 XTX
-  ([`q2-warp-prefill-gemm`](q2-warp-prefill-gemm.md)), the 8B `pp512@d32768`
-  cell for the large-activations fix, the sweeps of the models that changed and
-  its part of the full round.
+  items; with its cards free, the sweeps of the models that changed and its part
+  of the full round.
 
 Known red: gemma-3-1b on the Raphael and the RX 7900 XTX, documented as unstable
 ([`int8-activations.md`](../internals/int8-activations.md), "How far one ulp
@@ -73,27 +70,28 @@ free machine takes its highest item.
    ([`qwen38-27b-real-file-checks`](qwen38-27b-real-file-checks.md): what is
    left of the logits on infr-linux-9060xt, the 18 GB `Q4_K_M` streamed on both
    16 GB cards, as the test of a dense model that does not fit, and its resident
-   benchmark on the RX 7900 XTX), then `mistral3` (landed as `93c5b8ad3`,
-   leaving only its tolerance gate and speed on infr-linux-9060xt), then
-   `qwen4exp`
+   benchmark on the RX 7900 XTX), then `mistral3`'s tolerance gate and speed on
+   infr-linux-9060xt, then `qwen4exp`
    ([`qwen4exp-paged-experts-without-ple`](qwen4exp-paged-experts-without-ple.md)
    and [`qwen4exp-vulkan-speed`](qwen4exp-vulkan-speed.md), on
-   infr-linux-9060xt), then the rest of the plan README's order. The GPU fix for
-   large activations
-   ([`gpu-large-activation-overflow`](gpu-large-activation-overflow.md)) comes
+   infr-linux-9060xt), then the rest of the plan README's order. The timing and
+   default flip left of the GPU fix for large activations
+   ([`gpu-large-activation-overflow`](gpu-large-activation-overflow.md)) come
    first, as accuracy.
 3. **Speed gaps** (worst cells are in each `docs/perf/devices/` page's lagging
-   table): Qwen3.6-35B-A3B prefill (short turns, 8k to 32k, and at depth) on the
-   XTX ([`qwen36-deep-prefill-xtx`](qwen36-deep-prefill-xtx.md)); ERNIE F16 on
-   the Raphael and XTX ([`f16-gemv-structure`](f16-gemv-structure.md));
+   table): Qwen3.6-35B-A3B short turns on the XTX, and its 8k to 32k and deep
+   cells measured again
+   ([`qwen36-deep-prefill-xtx`](qwen36-deep-prefill-xtx.md)); ERNIE F16 on the
+   Raphael and XTX ([`f16-gemv-structure`](f16-gemv-structure.md));
    Bonsai-format prefill and PTQ1_0 / Q1_0
    ([`bonsai-gpu-speed`](bonsai-gpu-speed.md)); 2- and 4-row turns at depth
    ([`short-turns-at-depth`](short-turns-at-depth.md)); the MoE
    ([`moe-gap-rx7900xtx`](moe-gap-rx7900xtx.md)); the RDNA4 short turns
    ([`rdna4-flash-few-rows-row`](rdna4-flash-few-rows-row.md));
    [tunable-kernels](../plan/tunable-kernels.md) from S6 on and what its S4
-   still owes; [float-lineup](../plan/float-lineup.md)'s S1, the rest of its S3,
-   and S4 to S6. Gaps found on one backend and still open on others, in order:
+   still owes; [float-lineup](../plan/float-lineup.md)'s tolerance gate and RX
+   580 run ([`kq-fma-gemm-default`](kq-fma-gemm-default.md)). Gaps found on one
+   backend and still open on others, in order:
    1. 2 to 7 rows at 16k and 32k on the RX 9060 XT
       ([`short-turns-at-depth`](short-turns-at-depth.md));
    2. F32 weights on the FMA tile, then the float crossovers above 16 rows, on
@@ -106,8 +104,10 @@ free machine takes its highest item.
    5. a wide `lm_head` at 2 to 4 rows (`vulkan-float-prefill-gaps`).
 
 **Beside the model work** (owner, 2026-12-26): the OpenAI/Anthropic `infr serve`
-API work is done (`docs/server.md`); only Codex recorded fixtures remain open,
-on mxaddict-pc.
+API work is done (`docs/server.md`); what is left is live client recordings and
+two open questions
+([`serve-recorded-client-fixtures`](serve-recorded-client-fixtures.md)), on
+mxaddict-pc.
 
 **Who takes what** (owner, 2026-12-27; the rules are in
 [`AGENTS.md`](../../AGENTS.md), "Agent Orchestration and Workload"). The number
@@ -164,27 +164,25 @@ of coders is a start: each session adjusts it to what its machine carries.
   orchestrator owes the decision in
   [`amdwin-mrows-row-depth4096`](amdwin-mrows-row-depth4096.md).
 - **Moved from infr-windows-9060xt** (2026-12-28), since another machine can do
-  it: to infr-linux-9060xt, `mistral3`'s tolerance gate and speed (`mistral3`
-  landed as `93c5b8ad3`) and
+  it: to infr-linux-9060xt, `mistral3`'s tolerance gate and speed and
   [retire-exact-tests](../plan/retire-exact-tests.md)'s S7 with its RADV runs;
-  to mxaddict-pc, Codex recorded fixtures (done in `docs/server.md`) and the
-  server's backlog items, [`bonsai-gpu-speed`](bonsai-gpu-speed.md) on the RX
-  7900 XTX, step 4 of "Faster tests", the largest `Linear` inputs per model for
-  [`gpu-large-activation-overflow`](gpu-large-activation-overflow.md) (T0/S5),
-  and `windows-9060xt/refcache-floor-entries` (not on `main`; waits for S9).
+  to mxaddict-pc, the server's backlog items,
+  [`bonsai-gpu-speed`](bonsai-gpu-speed.md) on the RX 7900 XTX, step 4 of
+  "Faster tests", and `windows-9060xt/refcache-floor-entries` (not on `main`;
+  waits for S9).
 - **infr-linux-9060xt:** the
   [latent attention's prefill](../plan/latent-attention-prefill.md); the submit
   limit for the kernels in [`work-bound-gaps`](work-bound-gaps.md); byte ranges
-  in the precision log; [retire-exact-tests](../plan/retire-exact-tests.md)'s
-  S1, then S5; [gpu-order-emulation](../plan/gpu-order-emulation.md)'s S1
-  verification; [`float-prefill-tile-formats`](float-prefill-tile-formats.md)
-  (landed as `60b4e837a`; the miss and the order A/B are left);
-  [`rdna4-route-tests-rerun`](rdna4-route-tests-rerun.md);
+  in the precision log
+  ([`precision-log-byte-ranges`](precision-log-byte-ranges.md));
+  [retire-exact-tests](../plan/retire-exact-tests.md)'s S1, then S5;
+  [gpu-order-emulation](../plan/gpu-order-emulation.md)'s S1 verification;
+  [`float-prefill-tile-formats`](float-prefill-tile-formats.md) (the miss and
+  the order A/B); [`rdna4-route-tests-rerun`](rdna4-route-tests-rerun.md);
   [`rdna4-flash-few-rows-row`](rdna4-flash-few-rows-row.md) with
   [`gqa-fold-rdna4`](gqa-fold-rdna4.md);
   [`rdna4-mrows-min-rows-row`](rdna4-mrows-min-rows-row.md);
   [`flash-fresh-acc-speed`](flash-fresh-acc-speed.md);
-  [`deltanet-layer-major-untested`](deltanet-layer-major-untested.md);
-  [float-lineup](../plan/float-lineup.md)'s S1; the Bonsai benchmark under RADV
-  (its device page has no Bonsai cell); the RDNA4 reruns in
-  [`precision-s2-gaps`](precision-s2-gaps.md).
+  [`deltanet-layer-major-untested`](deltanet-layer-major-untested.md); the
+  Bonsai benchmark under RADV (its device page has no Bonsai cell); the RDNA4
+  reruns in [`precision-s2-gaps`](precision-s2-gaps.md).

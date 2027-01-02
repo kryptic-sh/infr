@@ -1176,6 +1176,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Metal prefill fuses the half-cast row scale into its producers** — the
+  per-row scale (`row_scale_f16`) ahead of a quantized matrix prefill is now
+  written by the norm or gated activation before it (`rmsnorm_srow_f32`,
+  `gatedactfused_srow_f32`) and reused across projections of the same input,
+  with the same bits. Medians on an M3 Pro: `+1.8%`–`4.4%` at `pp24`,
+  `+3.7%`–`7.6%` at `pp32`, `+2.6%`–`6.3%` at `pp64`, `+1.0%`–`2.0%` at `pp512`,
+  `+1.0%`–`2.3%` at `pp2048`; flat at depth 32768 (#247).
 - **Paged batched int8 MoE arm hoists the Q8 activation quantize** — each input
   row is quantized once (`quant_q8` into the arm's row buffer) and the packed
   slots gathered by `bucket_rows` through the resident arm's shared

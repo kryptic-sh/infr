@@ -40,7 +40,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 - [Priority order and per-machine queues](work-queue.md)
 - [PR #212 (`attn_split.combine_fast`) is rebased and parked on a branch](pr-212-combine-fast.md)
-- [PR #247: macOS CI job cancelled twice, verdict still owed](pr-247-macos-ci-owed.md)
 - [Socket activation and idle exit: S3 half-done on a parked branch](socket-idle-s3-parked.md)
 - [DiffusionGemma on Metal at `67e6360` reported `gen0` where it used to report `gen128`](dg-metal-gen0-67e6360.md)
 - [AMD Windows gates: open reds on the Raphael](amdwin-gates-owed.md)

@@ -914,8 +914,8 @@ impl<'a> Recorder<'a> {
     /// `(token, expert)` pairs against pre-quantized Q8 activations (`qa`/`dact`/`sact` from
     /// [`Self::quant_q8`]). `x_per_slot == false` shares `rows` activation rows across all
     /// `n_used` slots of each token (gate/up); `x_per_slot == true` reads per-slot activations
-    /// `[rows * n_used, in_f]` (down). Supports `Q4_K`, `Q5_K`, `Q6_K`, `Q8_0`, `Q4_0`, `IQ4_NL`,
-    /// and `MXFP4`.
+    /// `[rows * n_used, in_f]` (down). Takes the formats `kernels::native_mmv_idm_build_spv` has a
+    /// build for.
     #[expect(
         clippy::too_many_arguments,
         reason = "one argument per binding and push constant"

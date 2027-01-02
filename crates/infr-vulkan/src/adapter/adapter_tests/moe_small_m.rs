@@ -605,7 +605,7 @@ fn moe_ffn_llama4_small_m_matches_host() {
 /// gate/up, Q4_K down) takes the int8 `dp4a` multi-row id-GEMV (`native_mmv_id_multi`) when
 /// `caps.i8_dot && moe.int8_experts`, quantizing `x` once for gate/up and fusing each slot's
 /// activation Q8 output into the down quantizer buffers (`silu_mul_q8` / `silu_mul_fused_q8`);
-/// decode (`rows == 1`) and the paged small-batch arm stay on the f32 id-GEMV. The host
+/// decode (`rows == 1`) stays on the f32 id-GEMV. The host
 /// reference applies the same int8 activation rounding (`q8_0`/`deq_q8`) to the dequantized Q4_K
 /// weights.
 #[test]

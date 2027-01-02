@@ -72,8 +72,8 @@ pub(in crate::adapter) fn small_m_int8_dtype_ok(dt: infr_core::DType) -> bool {
 /// Which small-m MoE expert roles run the multi-row int8 `dp4a` id-GEMV
 /// (`native_mmv_id_multi.comp`) at `rows > 1` when `caps.i8_dot && moe.int8_experts`, returning
 /// `(gate/up, down)`. `fused` says gate and up are one expert bank, so only `gdt` names it.
-/// Shared by the resident small-m arm, the arena scratch planner, and `prefill_is_f32_only` so
-/// they cannot drift.
+/// Shared by the resident and paged small-m arms, the arena scratch planner, and
+/// `prefill_is_f32_only` so they cannot drift.
 pub(in crate::adapter) fn small_m_int8_roles(
     rows: usize,
     caps: &infr_core::backend::Capabilities,
@@ -187,7 +187,7 @@ pub(super) fn small_m_ffn(
     // 1-8 are real. For a handful of tokens that overhead dominates. Instead: one dispatch
     // per stage computes ALL `rows*n_used` (token, expert) pairs' id-indexed GEMVs
     // directly against the native block format (no bucket sort; decode `rows == 1` also
-    // skips the int8 quant pass, while `rows > 1` Q4_K banks run `quant_q8` +
+    // skips the int8 quant pass, while `rows > 1` banks on covered formats run `quant_q8` +
     // `native_mmv_id_multi` when `caps.i8_dot && moe.int8_experts`) —
     // `linear_native_id_multi`'s `rows` widening (see its doc) flattens `(row, slot)` into
     // the same indexing the decode path always used for its single token. Trade-off: an

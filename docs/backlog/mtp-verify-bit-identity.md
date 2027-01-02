@@ -23,10 +23,10 @@ without `m = 1` re-verify:
   verify batch dequantizes it to f16 first; and the chunk shape differs, since
   decode under replay uses `baked_min_chunk` with a live chunk while verify uses
   `static_chunk`.
-- **MoE verify `rows > 1` now uses `native_mmv_id_multi`:** a resident Q4_K
-  `Op::MoeFfn` verify batch takes the int8 multi-row id-GEMV when
-  `caps.i8_dot && moe.int8_experts`, while decode (`rows == 1`) stays on the
-  float id-GEMV, so that pair carries the decode/verify bit-identity gap.
+- **MoE verify `rows > 1` now uses `native_mmv_id_multi`:** a resident or paged
+  `Op::MoeFfn` verify batch on a covered format takes the int8 multi-row id-GEMV
+  when `caps.i8_dot && moe.int8_experts`, while decode (`rows == 1`) stays on
+  the float id-GEMV, so that pair carries the decode/verify bit-identity gap.
 
 [prompt-lookup-speculation](../plan/prompt-lookup-speculation.md) asks the same
 question for its checks at depth.

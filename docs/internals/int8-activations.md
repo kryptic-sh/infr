@@ -226,11 +226,12 @@ measured that way; turn it off with
   on, a stage whose expert GEMMs all have an `ACT_HI` build (gate and up for the
   gate/up input, down for the down input) quantizes on the HI build and passes
   `hres` on. Another expert format keeps the shipped quantizer for its stage.
-  The paged expert path (`execute_paged_moe`), decode (`rows == 1`) and the
-  paged small-batch arm stay on the float GEMVs; resident small-batch Q4_K
-  experts with `rows > 1` use the int8 `native_mmv_id_multi` id-GEMV (gated by
-  `moe.int8_experts`, fixed `NATIVE_MMV_IDM_NR = 2` for now) on the plain
-  quantizer; and every dense `Linear` is unchanged.
+  The paged expert path (`execute_paged_moe`) quantizes on the plain quantizer;
+  decode (`rows == 1`) stays on the float GEMVs; small-batch experts, resident
+  or paged, with `rows > 1` on the formats `small_m_int8_dtype_ok` lists use the
+  int8 `native_mmv_id_multi` id-GEMV (gated by `moe.int8_experts`, fixed
+  `NATIVE_MMV_IDM_NR = 2` for now) on the plain quantizer; and every dense
+  `Linear` is unchanged.
 
 **Which models and kernels see it.** Only a routed-expert model's batched
 prefill (a chunk taller than `moe.small_m` rows), with Q4_K or Q6_K expert banks

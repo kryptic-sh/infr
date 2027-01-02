@@ -309,7 +309,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Messages and comments still say V4's compressed layers are CPU-only](dsv4-messages-cpu-only.md)
 - [llama.cpp over the synthetic V4 file: what it covers and what it does not](dsv4-oracle-gaps.md)
 - [Encoders, diffusion and drafters: real-file tolerance rows and throughput checks](encoders-diffusion-drafters-real-file-sweeps.md)
-- [Win back the native EXL3 path's prefill and decode dispatch cost](exl3-native-speed.md)
 - [The native EXL3 Vulkan path: what is left after S7d-3](exl3-vulkan-left.md)
 - [What the optional shared-layer K/V slice did NOT verify](gemma4-shared-kv-unverified.md)
 - [Hot model families: remaining real-GGUF, tolerance and iGPU checks](hot-models-real-file-checks.md)

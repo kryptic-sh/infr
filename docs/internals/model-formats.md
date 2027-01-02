@@ -260,7 +260,7 @@ Why some of these limits stand (2026-12-08):
   across ranks is untested.
 
 What is left is in [`exl3-vulkan-left`](../backlog/exl3-vulkan-left.md) and
-[`exl3-native-speed`](../backlog/exl3-native-speed.md).
+slice S7d-4 of [model-formats](../plan/model-formats.md).
 
 ### Decode dispatch cost
 

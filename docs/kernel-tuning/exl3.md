@@ -81,11 +81,11 @@ cost"), and its prefill pays the fma GEMM on top of the rotations: the fix costs
 0.72x of the coopmat route at pp512, narrowing to 0.88x at d16384. Native stays
 the default on every Vulkan device and no tuning row turns `exl3.native` off
 (orchestrator, 2026-12-08), even where a card measures it slower; these are the
-figures the open work in [`exl3-native-speed`](../backlog/exl3-native-speed.md)
-has to win back. Not measured: d32768 (skipped on the Xe1 for its time budget,
-as a d16384 cell already takes minutes per run on the iGPU; not run on the RX
-7900 XTX), the RX 9060 XT, and the MX550's dense arm (the dense model does not
-fit its 2 GiB).
+figures the open work in [model-formats](../plan/model-formats.md) S7d-4 has to
+win back. Not measured: d32768 (skipped on the Xe1 for its time budget, as a
+d16384 cell already takes minutes per run on the iGPU; not run on the RX 7900
+XTX), the RX 9060 XT, and the MX550's dense arm (the dense model does not fit
+its 2 GiB).
 
 ### `exl3.prefill_coopmat`
 

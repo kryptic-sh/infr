@@ -4,12 +4,10 @@
 
 The native EXL3 path (`exl3.native`, default on) is described, with why each
 limit below stands, in
-[`internals/model-formats.md`](../internals/model-formats.md), "On Vulkan". What
-is left:
+[`internals/model-formats.md`](../internals/model-formats.md), "On Vulkan". The
+dense LM head, padded widths and every speed item are
+[model-formats](../plan/model-formats.md) S7d-4. What else is left:
 
-- **The LM head is dense.** A column-chunked head, with a tile-range parameter
-  for `exl3_dequant` and a matching `exl3_mmv` window, is the way to put the
-  trellis head back. Not built or measured.
 - **`exl3_mmv` reads each position's window one word at a time** (`exl3_window`,
   a second load where it straddles two). The decode GEMV parameters
   `exl3_mmv.warps`, `exl3_mmv.split_k` and `exl3_dequant.tiles` are guesses,
@@ -20,8 +18,6 @@ is left:
 - **No accuracy check runs `exl3_mmv_mrow` on the real EXL3 model:** no prefill
   chunk of the gate's prompts, at either chunk height, has 2 to `EXL3_MROW_MAX`
   rows. It takes a gate prompt or chunk shape that does.
-- **Padded widths are refused on the GPU.** Whether to keep refusing them is the
-  owner's call.
 - **MoE, MLA, DeltaNet and other architectures, and multi-device wrappers**, do
   not take the native path.
 - **The dense fallback is not gated.** The gate runs the native path only, so

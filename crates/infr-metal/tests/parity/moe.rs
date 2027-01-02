@@ -277,6 +277,9 @@ fn moe_ffn_softmax_bias_device_parity() {
 /// its own exponent instead of to infinity — with f32 accumulation, mirroring `MOE_CMM_KERNEL`
 /// and `gatedact_f32`. `down_scale` is the per-expert scale the weighted down kernel folds into
 /// its scatter.
+///
+/// Returns the expected output and, per element, the sum of the magnitudes of the down
+/// projection's terms, each times its routing weight: what a computed error bound scales with.
 #[expect(
     clippy::too_many_arguments,
     reason = "one argument per part of the grouped MoE parity case"
@@ -290,7 +293,7 @@ fn grouped_moe_reference(
     down_w: &[f32],
     down_scale: Option<&[f32]>,
     (rows, ne, nff, n_expert, n_used): (usize, usize, usize, usize, usize),
-) -> Vec<f32> {
+) -> (Vec<f32>, Vec<f32>) {
     use infr_core::graph::Activation;
     let r16 =
         |v: &[f32]| -> Vec<f32> { v.iter().map(|&x| half::f16::from_f32(x).to_f32()).collect() };
@@ -298,6 +301,7 @@ fn grouped_moe_reference(
     let uw = r16(up_w);
     let dw = r16(down_w);
     let mut reference = vec![0f32; rows * ne];
+    let mut magnitude = vec![0f32; rows * ne];
     for row in 0..rows {
         let x = &xs[row * ne..(row + 1) * ne];
         let logits: Vec<f32> = (0..n_expert)
@@ -338,10 +342,12 @@ fn grouped_moe_reference(
             for o in 0..ne {
                 let y: f32 = (0..nff).map(|i| ds[o * nff + i] * a16[i]).sum();
                 reference[row * ne + o] += w_e * y;
+                let terms: f32 = (0..nff).map(|i| (ds[o * nff + i] * a16[i]).abs()).sum();
+                magnitude[row * ne + o] += w_e.abs() * terms;
             }
         }
     }
-    reference
+    (reference, magnitude)
 }
 
 // Batched rows through the device MoE path (rows spanning two 256-row chunks): every row routes
@@ -414,7 +420,7 @@ fn moe_batched_rows_test(act: infr_core::graph::Activation) {
         dequant_block(DType::Q4K, &ub).unwrap(),
         dequant_block(DType::Q4K, &db).unwrap(),
     );
-    let reference = grouped_moe_reference(
+    let (reference, _) = grouped_moe_reference(
         act,
         &xs,
         &rw,
@@ -1144,7 +1150,7 @@ fn moe_ffn_large_activations_grouped_cmm_parity() {
         dequant_block(DType::Q4K, &ub).unwrap(),
         dequant_block(DType::Q4K, &db).unwrap(),
     );
-    let reference = grouped_moe_reference(
+    let (reference, _) = grouped_moe_reference(
         infr_core::graph::Activation::Silu,
         &xs,
         &rwf,
@@ -1295,7 +1301,7 @@ fn moe_ffn_fused_gate_up_down_scale_grouped_cmm_parity() {
             uw.extend_from_slice(&gu[base + nff * ne..base + 2 * nff * ne]);
         }
         let dw = dequant_block(ddt, &down_b).unwrap();
-        let reference = grouped_moe_reference(
+        let (reference, _) = grouped_moe_reference(
             infr_core::graph::Activation::Gelu,
             &xs,
             &router_w,
@@ -1317,6 +1323,171 @@ fn moe_ffn_fused_gate_up_down_scale_grouped_cmm_parity() {
         }
         assert_close(&reference, &mtl, 5e-3, "moe device");
     }
+}
+
+/// Grouped MoE with `nff = 704` over a full 256-row chunk and a skewed router: expert 0 takes
+/// every row (eight token tiles), expert 2 takes 33 (a full tile and a one-row tile), expert 3
+/// exactly one, experts 4 and 5 none. The router reads only the first three columns of `x`, a
+/// one-hot row class whose amplitude varies by row, so the routing weights differ between the
+/// rows of one expert.
+fn skewed_grouped_moe_test(ddt: DType, down_b: Vec<u8>, down_kern: &str) {
+    let (rows, ne, n_expert, n_used, nff) = (256usize, 256usize, 6usize, 2usize, 704usize);
+    // The two experts each row class selects, and their router scores. Class 1 scores expert 0
+    // lower than its other expert, so expert 0 is not always in slot 0.
+    const ROUTES: [[(usize, f32); 2]; 3] = [
+        [(0, 2.0), (1, 1.0)],
+        [(0, 1.0), (2, 2.0)],
+        [(0, 2.0), (3, 1.0)],
+    ];
+    let class = |row: usize| match row {
+        77 => 2,
+        _ if row == 0 || row % 8 == 3 => 1,
+        _ => 0,
+    };
+    let mut rw = vec![0f32; n_expert * ne];
+    for (c, route) in ROUTES.iter().enumerate() {
+        for e in 0..n_expert {
+            rw[e * ne + c] = -2.0;
+        }
+        for &(e, score) in route {
+            rw[e * ne + c] = score;
+        }
+    }
+    let mut xs: Vec<f32> = rand_f32(rows * ne, 1200).iter().map(|v| v * 0.05).collect();
+    for row in 0..rows {
+        let x = &mut xs[row * ne..(row + 1) * ne];
+        x[..ROUTES.len()].fill(0.0);
+        x[class(row)] = 0.5 + (row % 7) as f32 * 0.25;
+    }
+    // The rows each expert gets, from the logits the router will compute.
+    let mut counts = vec![0usize; n_expert];
+    for x in xs.chunks(ne) {
+        let logits: Vec<f32> = rw
+            .chunks(ne)
+            .map(|w| w.iter().zip(x).map(|(w, x)| w * x).sum())
+            .collect();
+        let mut order: Vec<usize> = (0..n_expert).collect();
+        order.sort_by(|&a, &b| logits[b].total_cmp(&logits[a]));
+        for &e in &order[..n_used] {
+            counts[e] += 1;
+        }
+    }
+    assert_eq!(counts, [256, 222, 33, 1, 0, 0]);
+
+    let mut g = Graph::new();
+    let x = g.input(TensorDesc::new(vec![rows, ne], DType::F32));
+    let router = g.weight(TensorDesc::new(vec![n_expert, ne], DType::F32));
+    let gate = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q4K));
+    let up = g.weight(TensorDesc::new(vec![n_expert, nff, ne], DType::Q4K));
+    let down = g.weight(TensorDesc::new(vec![n_expert, ne, nff], ddt));
+    let dst = g.output(TensorDesc::new(vec![rows, ne], DType::F32));
+    g.push(Op::MoeFfn {
+        x,
+        router_x: x,
+        router,
+        gate_exps: gate,
+        up_exps: up,
+        down_exps: down,
+        in_scale: None,
+        down_scale: None,
+        fused_gate_up: false,
+        ungated: false,
+        router_ne: 0,
+        dst,
+        ne: ne as u32,
+        n_expert: n_expert as u32,
+        n_used: n_used as u32,
+        n_ff_exp: nff as u32,
+        scale: 1.0,
+        act: infr_core::graph::Activation::Silu,
+        gating: infr_core::graph::MoeGating::Softmax,
+        norm_w: true,
+        weight_before: false,
+        ep_band: None,
+        exp_probs_b: None,
+        router_b: None,
+        gate_exps_b: None,
+        up_exps_b: None,
+        down_exps_b: None,
+        n_expert_groups: 0,
+        n_expert_groups_used: 0,
+        swiglu_clamp: None,
+        expert_ids: None,
+    });
+    let (gate_b, up_b) = (
+        synth_q4k(n_expert * nff * ne, 1201),
+        synth_q4k(n_expert * nff * ne, 1202),
+    );
+    use infr_gguf::dequant::dequant_block;
+    let (gw, uw, dw) = (
+        dequant_block(DType::Q4K, &gate_b).unwrap(),
+        dequant_block(DType::Q4K, &up_b).unwrap(),
+        dequant_block(ddt, &down_b).unwrap(),
+    );
+    let bound = vec![
+        (x, f32_bytes(&xs)),
+        (router, f32_bytes(&rw)),
+        (gate, gate_b),
+        (up, up_b),
+        (down, down_b),
+    ];
+    let (reference, magnitude) = grouped_moe_reference(
+        infr_core::graph::Activation::Silu,
+        &xs,
+        &rw,
+        &gw,
+        &uw,
+        &dw,
+        None,
+        (rows, ne, nff, n_expert, n_used),
+    );
+    let be = MetalBackend::new().expect("metal backend");
+    be.observe_dispatches(true);
+    let mtl = run(&be, &g, &bound, dst, rows * ne);
+    let names = be.dispatched_kernel_names();
+    for k in [
+        "moe_map",
+        "row_scale_f16",
+        "linear_q4k_cmm_id",
+        "gatedact_f32",
+        down_kern,
+    ] {
+        assert!(
+            names.contains(&k),
+            "expected Metal kernel `{k}` to dispatch; saw {names:?}"
+        );
+    }
+    // The kernels and the reference both round each activation to f16, but from f32 sums taken
+    // in different orders, so a value next to a rounding boundary may land one f16 step apart:
+    // at most 2^-10 of itself for a normal f16. A gate or up sum that nearly cancels, or an f16
+    // subnormal, can be off by a larger share of its own value, but such a term is tiny beside
+    // the summed magnitude, so 2^-10 of that magnitude still bounds the output, the down
+    // projection's f32 accumulation included. The decoded weights are exact in f32 on both sides.
+    let step = 2f32.powi(-10);
+    for (i, ((&r, &m), &mag)) in reference.iter().zip(&mtl).zip(&magnitude).enumerate() {
+        let bound = step * mag;
+        assert!(
+            (r - m).abs() <= bound,
+            "moe elem {i} (row {}): ref={r} metal={m} bound={bound}",
+            i / ne
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn a_skewed_grouped_moe_with_q5_0_down_matches_the_f16_reference() {
+    use super::quant_synth::synth_q5_0;
+    let down = synth_q5_0(6 * 256 * 704, 1203);
+    skewed_grouped_moe_test(DType::Q5_0, down, "linear_q5_0_cmm_id_w");
+}
+
+#[test]
+#[ignore = "requires a Metal GPU"]
+fn a_skewed_grouped_moe_with_q8_0_down_matches_the_f16_reference() {
+    use super::quant_synth::quantize_q8_0;
+    let down = quantize_q8_0(&rand_f32(6 * 256 * 704, 1204));
+    skewed_grouped_moe_test(DType::Q8_0, down, "linear_q8_0_cmm_id_w");
 }
 
 /// `Op::MoeRoute` matches the CPU reference for both `dst_ids` and `dst_scores` across all four

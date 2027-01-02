@@ -213,6 +213,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [The int8 coopmat GEMM has one switch for every format](i8cm-kq-per-format.md)
 - [IQ4_XS decode is unmeasured since it moved to the int8 kernels](iq4xs-decode-unmeasured.md)
 - [The coopmat flash prefill takes about 40% longer under RADV than under AMD Windows on the RX 9060 XT](radv-rdna4-flash-gap.md)
+- [Some kernels on the Raphael gain at 64 lanes, others lose](raphael-64-lane-kernels.md)
 - [ERNIE F16 prefill on the Raphael trails llama.cpp, cause not found](raphael-f16-prefill.md)
 - [A `raphael-igpu-radv` row raising `moe_mmq.bm32_max_avg_rows` needs a real model](raphael-igpu-moe-bm32-row.md)
 - [An RDNA4 RADV row for flash prefill at 2 to 7 query rows is held on accuracy](rdna4-flash-few-rows-row.md)

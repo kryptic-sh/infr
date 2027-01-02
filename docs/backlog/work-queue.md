@@ -21,9 +21,6 @@ its tag:
   (`9dccd8ed0`). infr-linux-9060xt is looking into a faster 32-lane build, with
   a width per kernel family as the fallback. The Raphael, the Xe1 and the MX550
   did not slow down;
-- a loss of 12 to 13% at `pp16k` and `pp32k` on the RX 9060 XT under AMD Windows
-  since `633b548e` (2026-12-14): our code or driver 26.12.1, infr-windows-9060xt
-  is finding out;
 - the MTP prime, which runs the prompt with the verify kernels instead of
   prefill's, so token identity with plain greedy is not assured (being fixed);
 - the cause of DiffusionGemma's tolerance failure

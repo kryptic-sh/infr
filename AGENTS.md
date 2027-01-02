@@ -489,11 +489,11 @@ files.
   changing the GPU tolerance gate, `INFR_TOL_REFCACHE`, or `INFR_TOL_STEP`.
 - [`docs/testing/reference-implementations.md`](docs/testing/reference-implementations.md):
   using or recreating `ref/` oracle checkouts and `ref/.venv`.
-- [`docs/backlog/work-queue.md`](docs/backlog/work-queue.md): live host queues,
-  open batches, and last commit with a green full gate.
+- [`docs/backlog/work-queue.md`](docs/backlog/work-queue.md): host queues, open
+  batches, last commit with a green full gate.
 - [`docs/contributing/commands-and-tests.md`](docs/contributing/commands-and-tests.md):
-  `infr` CLI reference, `INFR_PROF_*`, `infr compare`, tolerance commands,
-  Windows/GPU test rules.
+  `infr` CLI, `INFR_PROF_*`, `infr compare`, tolerance commands, Windows/GPU
+  test rules.
 - [`docs/contributing/workflow-and-delivery.md`](docs/contributing/workflow-and-delivery.md):
   branches, `CHANGELOG.md`, light/full gates, CI polling, releases, disk
   hygiene, PR & perf reporting.
@@ -501,8 +501,7 @@ files.
   priorities, accuracy/perf/kernel policy, `ref/` repos, naming (`INFR_*`), file
   size, code moves.
 - [`docs/contributing/lessons-learned.md`](docs/contributing/lessons-learned.md):
-  hard-won traps in math verification, builds/scripts, CI, tolerance gate, and
-  timings.
+  traps in math verification, builds, CI, tolerance gate, timings.
 
 ## Always-on invariants
 
@@ -541,17 +540,17 @@ files.
   never pickle files). Details:
   [`commands-and-tests.md`](docs/contributing/commands-and-tests.md).
 - **Agent Orchestration and Workload:** the orchestrator matches work to
-  hardware and keeps queues filled; every session saturates local compute
-  without thrashing `gatr` or `/proc/pressure/{io,memory}`. Details:
+  hardware; each session saturates local compute without thrashing `gatr` or
+  `/proc/pressure/{io,memory}`:
   [`workflow-and-delivery.md`](docs/contributing/workflow-and-delivery.md).
 
 ### What to work on
 
 - **Priority:** blockers, accuracy defects, new model families, speed gaps,
-  cleanup; accuracy and depth first:
+  cleanup; depth first. **Accuracy gates:** emulated tests pass, text is
+  coherent, and real text is no further from f32 than llama.cpp:
   [`engineering-rules.md`](docs/contributing/engineering-rules.md).
-- **Two correct settings:** the more exact one wins if it costs under 3% speed,
-  else the faster.
+- **Two settings that pass:** the more exact wins if it costs under 3% speed.
 - **New tolerance tests use computed limits** (`emulated_only`): no new rows.
 - **No backward compatibility before 1.0:** remove or rename keys, flags, env
   vars, tuning params and public APIs outright with a `Breaking` changelog

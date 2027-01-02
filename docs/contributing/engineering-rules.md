@@ -13,25 +13,40 @@ invariants live in [`AGENTS.md`](../../AGENTS.md).
   shallow and at 16k and 32k depth, with accuracy held.
   [`docs/backlog/work-queue.md`](../backlog/work-queue.md) has the current
   queue.
-- Accuracy comes first. A performance change is accepted when its output stays
-  within the accuracy bounds: unchanged (shown by a bit-identity check), or held
-  to the CPU reference within the tolerance harness's rows on every model and
-  configuration it touches. Moving closer to the reference is not required, but
-  the change states what moved and by how much, and it never widens a bound to
-  fit. Fast and wrong, past a bound, is not an option.
+- Accuracy comes first. A change whose output is bit-identical needs no further
+  proof. Any other performance change passes three gates, each with its own job
+  (owner, 2027-01-02), on every model family and configuration it touches:
+  1. **Correct:** the tolerance tests against the emulated reference, with
+     computed limits. They repeat the kernel's own rounding, so they prove that
+     we compute what we meant to and catch bugs. They do not say whether that
+     rounding is acceptable. A limit is never widened to fit.
+  2. **Coherent:** greedy replies of the real model read well. This is needed
+     but never enough: a doubled residual in every DeepSeek-V2 style model went
+     unnoticed because its text read well.
+  3. **Close enough:** on the same real text and the same model file, the logits
+     are no further from the f32 reference than llama.cpp's on the same device,
+     shallow and deep: mean KL within its uncertainty, with the worst KL, the
+     top-1 agreement and the perplexity beside it.
+     `crates/infr-llama/tests/int8_prefill_accuracy.rs` has the protocol. Where
+     llama.cpp cannot run the model, the owner decides on the figures.
+
+  A kernel that rounds more than today's may become a default once it passes all
+  three. The change states what moved and by how much. Fast and wrong is not an
+  option.
+
 - Performance comes next, ahead of everything else in improvement work. Where
   accuracy costs speed, take the accuracy, then look for a way to win the speed
   back without giving it up. An accuracy gap that exists today is a defect to
   investigate and close, not a cost that was accepted.
-- **Between two correct settings (owner, 2027-01-02):** where both stay within
-  the bounds and differ in how much they round, such as the ratio at which an
+- **Between two settings that pass (owner, 2027-01-02):** where both pass the
+  three gates and differ in how much they round, such as the ratio at which an
   activation block is split, the more exact one wins if it costs less than 3% of
   the speed. Measure both: the accuracy over every gate model, against the f32
   reference, and the speed of prefill and decode. At 3% or more the faster one
   stays, and its docs hold the figures. A tolerance test cannot make this
-  choice, since it passes either setting. This is no allowance for a change that
-  loses accuracy. Nor does it choose between float and int8 kernels: there
-  accuracy decides (int8 prefill on AMD Windows, 2027-01-02).
+  choice, since it passes either setting. It does not choose between float and
+  int8 kernels: there accuracy decides (int8 prefill on AMD Windows,
+  2027-01-02).
 - Depth outweighs shallow work. A performance change that makes shallow prefill
   or decode (short prompts, small KV depth) slower is acceptable when it makes
   long or deep prefill and decode (long prompts, deep KV) faster: coding agents
@@ -40,7 +55,7 @@ invariants live in [`AGENTS.md`](../../AGENTS.md).
   shallow is accepted too. Measure both ends, state the trade-off in the change,
   and keep the accuracy rule above.
 - Keep a correct kernel even when it is not faster on the devices we have. A
-  kernel that passes its accuracy checks (bit identity, or the tolerance rows)
+  kernel that passes its accuracy checks (bit identity, or the three gates)
   lands behind its tuning parameter, off by default where it does not win, so
   users on hardware we do not have can try it and report back. Record what was
   measured and on which devices in the parameter's docs; the backlog holds only

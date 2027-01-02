@@ -1423,7 +1423,8 @@ Some of that run's failures are expected and are not missing models:
   int8 kernel (it takes `gemv.kq_warp` or `gemv.kq_fma`):
   [`int8-tests-other-cards`](../backlog/int8-tests-other-cards.md).
 - `gpu_seam_matches_cpu_qwen3_q2k`, on both cards:
-  [`qwen3-q2k-near-tie-prompt`](../backlog/qwen3-q2k-near-tie-prompt.md).
+  [retire-exact-tests](../plan/retire-exact-tests.md#model-cases), "Model
+  cases".
 - `gpu_seam_matches_cpu_gemma4_e2b` and
   `gpu_seam_streamed_e2b_stays_chunk_major`, on a 2 GB card:
   [`per-layer-table-on-small-cards`](../backlog/per-layer-table-on-small-cards.md).

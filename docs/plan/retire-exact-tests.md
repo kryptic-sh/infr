@@ -179,6 +179,25 @@ section lists. The slice column points to "Slices" below. Paths are under
     `moe_ffn_batched_fused_act_q8_matches_outlier_reference_bit_for_bit`
   - `infr-llama/tests/seam_op_parity/norm_rope.rs`: `act_quant_parity`
 
+- **AMD's Windows driver (26.12.1)** rounds two builds of one formula
+  differently, so five of these tests fail there, with no wrong result shown
+  (`6301e30b5`, 2026-12-27; the first again at `b3aa11c0e`, same bits). That the
+  compiler reorders sums is inferred from the size of the differences; no
+  machine code was compared. Each test passes on the other card:
+  - RX 9060 XT:
+    `moe_ffn_batched_fused_act_q8_matches_outlier_reference_bit_for_bit`, the
+    layer's output with `silu_mul_q8` in 636 of 4096 values, by at most 3 ulp;
+    it stops before `silu_mul_fused_q8` and `gelu_mul_fused_q8`.
+  - Raphael, each stopping on the outputs, before that case's codes:
+    `attn_combine_q8_*` (75 of 256 outputs, at most 53 ulp, 3e-9 absolute),
+    `shortconv_q8_*` (12 of 64, at most 7 ulp) and `gelu_mul_q8_*` (48 of 256,
+    only the sign of zeros), all in their first case; `silu_mul_q8_*` passed
+    every `silu_mul_fused_q8` case, codes included, then stopped at
+    `gelu_mul_fused_q8` (49 of 256, the sign of zeros), before `silu_mul_q8`.
+  - In the check run on that driver, compare the Q8 codes of the cases that
+    stopped early: how many move and by how many steps. More than one step is a
+    defect, not rounding.
+
 ### B3. fp32 K-quant decode GEMVs
 
 - **Case:** `kq_gemv` (`kq_gemv.rs`) judges `native_gemv_kq_fma*`,
@@ -290,6 +309,11 @@ section lists. The slice column points to "Slices" below. Paths are under
     `i8cm_q8_0_matches_its_decomposition`,
     `mmq_wide_matches_mmq_and_decomposition_across_all_builds`
   - `tests/weight_addr_parity.rs`: `i8cm_matches_resident`
+- **Seen on AMD's Windows driver (26.12.1, `6301e30b5`, 2026-12-27):**
+  `mmv_row1_matches_mrow_row0_exact` fails on the RX 9060 XT at Q2_K, 2048
+  inputs, 8 verify rows (27 of 66 outputs differ), with no wrong result shown;
+  Q4_K and Q6_K passed before it, the formats after it were not compared. It
+  passes on the Raphael.
 
 ### B8. Split attention: pointer, quantized and row-parameter builds
 
@@ -393,13 +417,38 @@ section lists. The slice column points to "Slices" below. Paths are under
 | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Llama 3.2 at Q8_0 (the Q4_K_M model has table rows but no gate test: `docs/backlog/llama32-tolerance-test.md`)                                                                                                                                                | `gpu_seam_matches_cpu_llama`                                                                                                                                        |
 | SmolLM3, Qwen2, Gemma 4, Gemma 4 E2B                                                                                                                                                                                                                          | the four `gpu_seam_matches_cpu_*` tests of those names                                                                                                              |
-| Qwen3 at IQ4_XS and Q2_K ([diagnosis](../backlog/qwen3-q2k-near-tie-prompt.md)), Q8_0 and BF16; Gemma 3 at Q2_K and IQ4_NL. The Q8_0 case pins `gemm.i8_coopmat_q8`, or it never runs that tile                                                               | the matching `gpu_seam_matches_cpu_*` tests, `gpu_seam_bf16_matches_cpu`, `gpu_seam_dense_stream_matches_resident_qwen3_14b` (its CPU half; the streamed half is C) |
+| Qwen3 at IQ4_XS and Q2_K (see below), Q8_0 and BF16; Gemma 3 at Q2_K and IQ4_NL. The Q8_0 case pins `gemm.i8_coopmat_q8`, or it never runs that tile                                                                                                          | the matching `gpu_seam_matches_cpu_*` tests, `gpu_seam_bf16_matches_cpu`, `gpu_seam_dense_stream_matches_resident_qwen3_14b` (its CPU half; the streamed half is C) |
 | Gemma 3 at Q4_K_M: `gpu_seam_tolerance_gemma3` exists, on measured rows                                                                                                                                                                                       | `gpu_seam_matches_cpu_gemma3`                                                                                                                                       |
 | A session continued from an earlier turn, scored like a fresh one, at another chunk shape                                                                                                                                                                     | `gpu_seam_kv_reuse_matches_fresh`, `gpu_seam_multi_slot_prefix_sharing`, `gpu_seam_lfm3_session_extends_past_the_window`, `unified_qwen35_session_no_rewind`        |
 | A real MoE model (ERNIE 4.5 21B, Qwen3-30B, Scout), resident and paged. Whether the gate runs one is the owner's call, and a paged model cannot be forced: `execute_paged_moe` refuses `expert_ids` ([blind spots](../backlog/tolerance-gate-blind-spots.md)) | the ERNIE 4.5 MoE, Qwen3 MoE, Llama 4 Scout, Mistral 4 and `paged_experts` tests                                                                                    |
 | Multi-GPU: pipeline, tensor-parallel and expert-parallel runs scored like one device                                                                                                                                                                          | the three `*_matches_single_device` tests                                                                                                                           |
 | The MTP head's logits                                                                                                                                                                                                                                         | `mtp_head_cpu_vulkan_parity`                                                                                                                                        |
 | `penalties*`: a per-kernel case, one multiply or divide and one add per listed id; then the chained tests keep only the ids fed back                                                                                                                          | `penalties_matches_host_repeat_presence_frequency`, the two `chained_penalties_*` tests                                                                             |
+
+**Qwen3-0.6B at Q2_K and IQ4_XS** (owner, 2026-12-26): both move to the accuracy
+limits by the emulated reference, with no `TABLE` rows, and both exact tests
+stay until then. Each file gets a `gpu_seam_tolerance_*` case, run on every card
+and seen to fail on a planted mistake, and the two exact tests go in the same
+change. It needs the switch per case of
+[tolerance-by-data-type](tolerance-by-data-type.md) S9, which gives a model
+without rows its runs, and its rule for mixed phases.
+
+- The Q2_K test sits on near ties: the reference's lead over its second choice
+  is as small as 0.079 nats along the 16 tokens. It fails on the Xe1 (Mesa
+  26.3.1) and the MX550 (620.85.02) at `c04bf9276`, and on the RX 7900 XTX and
+  the Raphael (RADV, Mesa 26.3.3) at `33035fedb`. The IQ4_XS twin passes on all
+  four with little room: its smallest lead is 0.184 nats, and the largest shift
+  of a top-2 score 0.255 on the Xe1 and 0.174 on the MX550. The Q2_K test's doc
+  comment (a float GEMV matching token for token) does not describe the int8
+  default.
+- Scored against the emulated reference by hand on the XTX (`33035fedb`), all
+  six runs of both formats were emulated. `gpu-float`, `gpu-float-static` and
+  `gpu-kv-q8-float` passed. `gpu` and `gpu-ub32` mix F16-operand and int8
+  prefill Linears (`native_gemm_warp_q6k_*` beside `native_mmv_mrow_*`), and
+  `gpu-float-ub32` mixes F32 and F16-operand: each waits for the mixed-phase
+  rule.
+- To look into: Q2_K's int8 decode (`gpu` and `gpu-ub32`) is over its limit on
+  prompt 0, `kl_max` 4.37e-2 at position 24 against 3.13e-2, cause unknown.
 
 Paged and resident experts run different builds, so their equality is B. A paged
 run against a paged run from another memory tier uses the same builds: rewritten

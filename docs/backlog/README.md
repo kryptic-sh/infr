@@ -92,7 +92,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Byte-range precision log matching and `arena_runtime.rs` split](precision-log-byte-ranges.md)
 - [What the precision report's checks leave unchecked](precision-s2-gaps.md)
 - [Qwen3-0.6B at `d32768` on RDNA3 is over the deep bounds in int8](qwen3-deep-int8-kl-mean.md)
-- [Qwen3-0.6B Q2_K's exact-match test sits on near ties](qwen3-q2k-near-tie-prompt.md)
 - [Qwen3-0.6B's `gpu-float-ub32` prefill is 3% over its bound on the RX 7900 XTX](qwen3-ub32-prefill-rdna3.md)
 - [Int8 phases mix F32 and Int8 where `gemv.kq_warp` is on](qwen35-mixed-decode.md)
 - [RADV's `packHalf2x16` truncates instead of rounding to nearest even](radv-packhalf2x16-truncates.md)
@@ -211,7 +210,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 ## AMD GPUs
 
-- [AMD's Windows compiler reorders sums that some bit-for-bit tests compare](amdwin-bit-for-bit-tests.md)
 - [NaN logits on the Ryzen 9 9950X3D's iGPU after the budget probe: never explained](amdwin-igpu-nan-budget.md)
 - [The AMD Windows mrows row fails rule (c) at depth 4096: drop it or narrow it](amdwin-mrows-row-depth4096.md)
 - [The float Q4_K decode GEMV is far below bandwidth under the AMD Windows driver](amdwin-q4k-gemv.md)

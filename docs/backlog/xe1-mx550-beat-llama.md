@@ -28,16 +28,9 @@ RADV `min_head_rows` figures are in `docs/kernel-tuning/attention.md`
   compared: its fastest reps, infr / `llama.cpp`, read 1,377 / 1,408 (and
   `gemma-3-1b-it` `pp8k@d0` 1,876 / 1,601), a hint only. Left: a comparable
   `pp4k@d0` figure and, if the gap stays, the `attn_nc_fa_hd128_g2` op profile.
-  Further options, each needing tolerance rows first: a subgroup variant of
-  `attn_nc_fa`, and f16 math.
-- **`attn_nc_fa.comp` levers `e3157fa9` did not ship** (the diagnosis is in
-  `docs/kernel-tuning/attention.md`, `attn_nc_fa.rows`): `BN = 32` (about 22.4
-  KB shared, 2 WGs/SM on the MX550, a figure from before `e3157fa9`, which cut
-  the hd=128 BM=32 tile to 27,520 bytes; `BN` is still `64u` in
-  `attn_nc_fa.comp`), 4–5 barriers per block instead of 15 (also a
-  pre-`e3157fa9` figure), and higher `4×4`/`4×8` register blocking. Also the Xe1
-  cell `gemma-3-1b-it` `load@16k`, which still loses (-7%,
-  `docs/perf/devices/xe1-anv.md`).
+- **`attn_nc_fa.comp`'s own levers** (`BN = 32`, fewer barriers, register
+  blocking, a subgroup variant, f16 math) and the Xe1's `gemma-3-1b-it` at
+  `pp16k@d0`: N3 of [scalar-flash-attention](../plan/scalar-flash-attention.md).
 - **The post-KV margin lost the ring's padding in S2a.** The re-clamp now has
   `POST_KV_DEVICE_RESERVE` alone; the gemma-4-31B `INFR_MAX_VRAM`-tight re-check
   on the RX 7900 XTX is owed before the reserve is resized

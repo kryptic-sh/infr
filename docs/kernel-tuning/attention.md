@@ -276,7 +276,7 @@ gemma-3-1b `d16384`/`d32768`) and Xe1 RPL-U (`-3%` to `-4%` at `pp4096`/
 
 _(On `attn_nc_fa.comp` staging: `e3157fa9` staged `Qs`/`K`/`V` in `f16vec4` to
 fit ~27.5 KB shared memory; remaining `BN=32`/register-blocking ideas are
-tracked in [`xe1-mx550-beat-llama`](../backlog/xe1-mx550-beat-llama.md).)_
+tracked in [scalar-flash-attention](../plan/scalar-flash-attention.md) N3.)_
 
 ### `attn_nc_fa.canvas_tile`
 

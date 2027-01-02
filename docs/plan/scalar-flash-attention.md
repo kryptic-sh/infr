@@ -38,7 +38,10 @@ measured yet.
    16k and 32k, with attention's share per op and llama.cpp beside it.
    Qwen3-0.6B on the Raphael (RADV) and the Xe1. The Raphael stops at 16k: its
    32k runs take most of an hour and have timed out. The MX550 runs 4k only,
-   since 16k does not fit its 2 GB. Cells within 5% drop out.
+   since 16k does not fit its 2 GB. Cells within 5% drop out. The Raphael read
+   61 against llama.cpp's 79 t/s at `pp512@d16k` and 64 against 92 at `pp4@d4k`
+   (Qwen3-0.6B `Q4_K_M`); never let a timeout kill `infr` mid-submit
+   (`docs/backends/igpu.md`).
 2. **N1: limits for the Raphael under RADV.** Alternate runs of
    `attn_flash.min_kv_deep`, `attn_mrows.min_kv` and `min_rows` around the
    values of the Windows row. `docs/kernel-tuning/attention.md` already has
@@ -51,7 +54,14 @@ measured yet.
 4. **N3: the tile of `attn_nc_fa`.** One lever at a time, each a tuning
    parameter, off until measured: the softmax reduced by subgroup operations
    with a pinned width, fewer barriers, scores kept in registers, f16 scores
-   where the accuracy holds. Measured on the three cards of N0.
+   where the accuracy holds. Measured on the three cards of N0, and on the Xe1
+   also `gemma-3-1b-it` at `pp16k@d0`, which still loses 7%
+   (`docs/perf/devices/xe1-anv.md`). What `e3157fa9` did not ship (the diagnosis
+   is in `docs/kernel-tuning/attention.md`, `attn_nc_fa.rows`; both figures are
+   from before it cut the hd=128 BM=32 tile to 27,520 bytes): `BN = 32` in place
+   of `64u` (about 22.4 KB shared, 2 workgroups an SM on the MX550), 4 to 5
+   barriers per block instead of 15, and higher `4×4` / `4×8` register blocking.
+   The subgroup and f16 variants need tolerance rows first.
 
 ## Accuracy and other cards
 

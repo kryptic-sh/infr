@@ -228,6 +228,12 @@ impl ModelBench {
     ) -> anyhow::Result<Self> {
         let exe = std::env::current_exe().context("locating the infr binary")?;
         let (resolved, tok_path) = resolve(model, &cfg)?;
+        // A file that cannot be read is reported by the run that loads it.
+        anyhow::ensure!(
+            !matches!(infr_llama::arch::is_embedding_only(&resolved), Ok(true)),
+            "`{model}` is an embedding model, which `infr compare` does not measure yet; time it \
+             with `infr bench {model} -p N`"
+        );
         let is_dg = infr_llama::diffusion::is_diffusion_gemma(&resolved).unwrap_or_else(|e| {
             tracing::warn!(
                 "no diffusion-gemma measurement: {:#}",

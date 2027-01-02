@@ -93,7 +93,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 ## Vulkan kernels and performance
 
 - [Short static forwards: what is left of the planning cost](arena-plan-every-forward.md)
-- [`infr bench` cannot time an embedding model](bench-embedding-models.md)
+- [`infr compare` has no arm for an embedding model](bench-embedding-models.md)
   (#248)
 - [The `llama-bench` workload decodes unchained on a GPU](bench-fed-decode-chain.md)
 - [Ternary-Bonsai-2-2B's attention is a third of its deep prefill on the RX 9060 XT](bonsai2-attention-at-depth.md)

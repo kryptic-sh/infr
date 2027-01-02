@@ -303,6 +303,12 @@ pub trait ChatModel {
         Err(crate::grammar::ConstraintUnsupported.into())
     }
 
+    /// The device a bench of this backend's calls reports. `None`, the default, for a backend
+    /// nothing times this way, or before its session opens.
+    fn bench_device(&self) -> Option<crate::BenchDevice> {
+        None
+    }
+
     /// Whether [`embed_ids`](Self::embed_ids) works on this backend.
     fn supports_embeddings(&self) -> bool {
         false

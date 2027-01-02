@@ -3,10 +3,12 @@
 use crate::*;
 
 mod diffusion;
+mod embedding;
 mod report;
 
 pub use diffusion::{DgBenchResult, dg_bench_run};
 use diffusion::{cmd_bench_diffusion_gemma, dg_plan};
+use embedding::{embedding_bench, embedding_line};
 use report::print_bench_avg;
 #[cfg(any(vulkan_backend, metal_backend))]
 use report::print_bench_avg_mtp;
@@ -195,6 +197,30 @@ pub fn cmd_bench(
              takes `llama-bench`, `text` or `text:FILE`",
             p.name()
         );
+    }
+    if infr_llama::arch::is_embedding_only(&gguf)? {
+        anyhow::ensure!(
+            n_gen == 0 && pg.is_none(),
+            "`{model}` is an embedding model and generates nothing: it takes `-p` alone, not \
+             `-n` or `--pg`"
+        );
+        anyhow::ensure!(
+            depth == 0,
+            "`{model}` is an embedding model and has no depth: it takes `-p` alone, not `-d`"
+        );
+        anyhow::ensure!(
+            !mtp && multi.is_none() && rep_pause.is_zero(),
+            "`--mtp`, `--rep-pause-ms` and a [multi] split do not apply to an embedding model"
+        );
+        anyhow::ensure!(
+            matches!(workload_arg, WorkloadArg::LlamaBench),
+            "an embedding model is timed on the `llama-bench` workload alone"
+        );
+        let cpu = matches!(backend, Backend::Cpu);
+        let bench = embedding_bench(&gguf, tok.as_deref(), n_prompt, reps, cpu, cfg)?;
+        // print-ok: program OUTPUT — an `infr bench` result line (`--json` shape included).
+        println!("{}", embedding_line(&bench, json));
+        return Ok(());
     }
     if mtp {
         // Cheap header check first, for the message; `load_mtp_head` itself then validates the

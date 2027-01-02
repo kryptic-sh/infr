@@ -84,6 +84,10 @@ impl ChatModel for CpuDenseChat {
         Some("cpu".into())
     }
 
+    fn bench_device(&self) -> Option<crate::BenchDevice> {
+        Some(crate::BenchDevice::cpu())
+    }
+
     fn ctx_len(&self) -> Option<usize> {
         Some(crate::seam::one_shot_ctx(
             self.model.config(),

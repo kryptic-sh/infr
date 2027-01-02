@@ -710,6 +710,8 @@ pub enum Cmd {
     /// coding task (the main figure), a short question and a long document, each through the
     /// model's chat template with a reply of at most 512 tokens that ends where the model ends
     /// it, one run per seed (-r seeds); then the worst case, `-p 0 -n 128`.
+    ///
+    /// An embedding-only model takes -p alone and reports prompt tokens and embeddings per second.
     Bench {
         model: String,
         /// Prompt tokens to process (prefill). pp throughput = n_prompt / time. [default: 512]

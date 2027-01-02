@@ -750,6 +750,17 @@ pub(crate) fn peek_header(path: &std::path::Path) -> infr_gguf::Result<Option<in
     }
 }
 
+/// Cheap header peek: `true` for an embedding-only encoder ([`crate::Config::is_embedding_only`]).
+/// A file whose configuration infr does not read is `false`: loading it reports why.
+///
+/// # Errors
+/// When the file cannot be read or is damaged.
+pub fn is_embedding_only(path: &std::path::Path) -> infr_gguf::Result<bool> {
+    Ok(peek_header(path)?.is_some_and(|g| {
+        crate::Config::from_gguf(&g).is_ok_and(|config| config.is_embedding_only())
+    }))
+}
+
 /// The `general.sampling.*` keys [`SamplingHeader::declared`] holds. llama.cpp also applies
 /// `xtc_*`, `mirostat*` and `sequence`; see [`SamplingHeader::unapplied`].
 pub const APPLIED_SAMPLING_KEYS: [&str; 6] = [

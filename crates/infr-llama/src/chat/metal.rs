@@ -130,6 +130,10 @@ impl ChatModel for MetalSeamChat {
         self.session.as_ref().map(|s| s.be.capabilities().name)
     }
 
+    fn bench_device(&self) -> Option<crate::BenchDevice> {
+        self.device_name().map(crate::BenchDevice::metal)
+    }
+
     fn ctx_len(&self) -> Option<usize> {
         self.session.as_ref().map(|s| s.max_ctx)
     }

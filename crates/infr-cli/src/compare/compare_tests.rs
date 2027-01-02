@@ -702,3 +702,18 @@ fn the_infr_mtp_arm_asks_bench_for_mtp() {
         assert!(args.contains(&want), "{want} missing from {args:?}");
     }
 }
+
+/// `compare` has no llama.cpp arm for an encoder, so it says so before running anything.
+#[test]
+fn compare_refuses_an_embedding_model_by_name() {
+    let model = crate::embed_fixture::llama_embed_gguf("compare-embed");
+    let path = model.path().to_str().expect("a UTF-8 path");
+    let cfg = Arc::new(Config::default());
+    let e = ModelBench::new(path, "cpu", 0, 1, 1, 512, "llama-bench", cfg, &[])
+        .map(drop)
+        .unwrap_err();
+    assert!(
+        format!("{e:#}").contains("embedding model, which `infr compare` does not measure"),
+        "{e:#}"
+    );
+}

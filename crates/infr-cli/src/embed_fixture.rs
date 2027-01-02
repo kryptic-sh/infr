@@ -4,6 +4,11 @@ use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
 
 /// A one-layer bidirectional `llama-embed` GGUF.
 pub fn llama_embed_gguf(tag: &str) -> TempGguf {
+    llama_embed_gguf_causal(tag, false)
+}
+
+/// [`llama_embed_gguf`], or its causal twin, which reuses a cached prompt prefix.
+pub fn llama_embed_gguf_causal(tag: &str, causal: bool) -> TempGguf {
     const NE: usize = 16;
     const N_HEAD: usize = 2;
     const N_FF: usize = 32;
@@ -28,7 +33,7 @@ pub fn llama_embed_gguf(tag: &str) -> TempGguf {
             Meta::F32(1e-5),
         ),
         ("llama-embed.rope.freq_base".into(), Meta::F32(10000.0)),
-        ("llama-embed.attention.causal".into(), Meta::Bool(false)),
+        ("llama-embed.attention.causal".into(), Meta::Bool(causal)),
         ("tokenizer.ggml.model".into(), Meta::Str("gpt2".into())),
         ("tokenizer.ggml.tokens".into(), Meta::StrArr(tokens)),
         (

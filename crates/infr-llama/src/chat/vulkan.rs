@@ -232,6 +232,12 @@ impl ChatModel for DenseSeamChat {
         })())
     }
 
+    fn bench_device(&self) -> Option<crate::BenchDevice> {
+        self.session
+            .as_ref()
+            .map(|s| crate::BenchDevice::vulkan(&s.be))
+    }
+
     fn supports_embeddings(&self) -> bool {
         true
     }

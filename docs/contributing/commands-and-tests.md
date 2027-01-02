@@ -57,6 +57,8 @@ each flag to its config key and `INFR_*` variable. `--set <config.path>=V`
   `infr bench <model>` with no `-p`, `-n` or `-d` runs fixed chat prompts and a
   worst-case line, and `--workload prompt:NAME` runs one of the prompts
   ([`docs/models/diffusion-gemma.md`](../models/diffusion-gemma.md#benchmarking)).
+  On an embedding-only model `infr bench <model> -p 128` times embeddings
+  ([`docs/perf/benchmarking.md`](../perf/benchmarking.md#embedding-models)).
 - `infr compare <model> --ctx 16384,32768 --gen 256 --turn 2048,256`: infr
   against llama.cpp at depth (these are the defaults; `--ctx` is the depth list,
   16384 prints as `16k`). `--sweep <models...>` prints the gap matrix over

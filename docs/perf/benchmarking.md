@@ -193,6 +193,22 @@ repeated sentence (`[workload sentence]`) for the worst-case line and for runs
 with `-p`, `-n` or `-d`. It takes neither `llama-bench` nor `text`. See
 [`docs/models/diffusion-gemma.md`](../models/diffusion-gemma.md#benchmarking).
 
+## Embedding models
+
+`infr bench <model> -p N` on an embedding-only model times the forward that
+`/v1/embeddings` runs, pooling and normalisation included, on a prompt of N
+random ids. It prints prompt tokens per second and embeddings per second (`t/s`
+divided by N); `--json` has `avg_ts` (tokens per second), `embeddings_per_s`,
+`n_prompt`, `reps_ts`, `workload` and `device`. One untimed warm-up comes first,
+and every rep's prompt opens with another id than the one before, so a causal
+encoder reuses nothing; a rep that reports cached tokens fails the run.
+
+Inputs are embedded one after another, as serve does them. Short texts matter
+most, so measure `-p` 16, 128, 512 and 2048, as far as the model's context goes.
+`-n`, `-d`, `--pg`, `--mtp`, `--rep-pause-ms`, a `[multi]` split and the `text`
+workload are refused, as is a `-p` past the context. `infr compare` refuses an
+embedding model: it has no `llama-bench` arm for one yet.
+
 ## Short runs can measure clock ramping, not kernels
 
 On the RX 9060 XT under Mesa RADV 25.3.5 (Qwen3-1.7B Q4_K_M, sclk read from

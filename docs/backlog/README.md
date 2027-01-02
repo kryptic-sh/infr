@@ -26,7 +26,6 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [Tolerance rows are keyed by file name](tolerance-rows-by-content.md)
 - [The top-word check where the reference itself is undecided](top-word-check-undecided-reference.md)
 - [`floor_submit_ceiling_ns(false)` is `WATCHDOG_NS` with no margin](watchdog-ceiling-no-margin.md)
-- [When can mxaddict-pc boot into Windows?](windows-boot-checks.md)
 - [The released binaries' CPU baseline: checked in CI; floor decision open](x86-baseline-release.md)
 
 ## Work queue
@@ -344,6 +343,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [Serve API: recorded client fixtures, multi-turn cache verification and open policy questions](serve-recorded-client-fixtures.md)
 - [`infr serve`: finish reasons and panic recovery](serve-reply-end-gaps.md)
 - [An unknown model name is answered by the default model](unknown-model-name.md)
+- [Checks owed when mxaddict-pc next boots into Windows](windows-boot-checks.md)
 - [Windows: small leftovers](windows-leftovers.md)
 - [Windows: checks nobody has made](windows-unverified.md)
 

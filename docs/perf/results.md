@@ -27,21 +27,21 @@ tree has moved (AGENTS.md, "Performance claims").
 
 ## Devices
 
-| device                       | driver             | file                                                                                   | latest sweep                                                                                                                                                                                                                                                                                                              |
-| ---------------------------- | ------------------ | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| RX 7900 XTX (RDNA3, 24 GB)   | Mesa RADV 26.3.3   | [`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md)                               | 2026-12-26 (`--standard` at `25f3a9b5` for 8B `Q4_K_M`/`Q6_K`, 30B-A3B and Qwen3.6-35B-A3B, and `Bonsai-1.7B`/`Ternary-Bonsai-2-2B PTQ1_0` against the Bonsai fork; at `4f919cdc` for ERNIE and the multi-family `--sweep`); 0.6B 2027-01-02 at `6250bde24`; 1.7B 2026-12-21; Bonsai `Q2_0`/`PQ2_0`/`Q2_0_g64` 2026-12-22 |
-| RX 7900 XTX (RDNA3, 24 GB)   | AMD Windows driver | [`devices/rx7900xtx-amdwin.md`](devices/rx7900xtx-amdwin.md)                           | 2026-12-05                                                                                                                                                                                                                                                                                                                |
-| RX 9060 XT (RDNA4, 16 GB)    | Mesa RADV 26.3.1   | [`devices/rx9060xt-radv.md`](devices/rx9060xt-radv.md)                                 | 2027-01-02 (infr at `52f1da56e`: Qwen3-0.6B) and 2026-12-28 (`--standard` at `1a45735d4`: Qwen3 1.7B and 8B, ERNIE, Gemma-3-1B, and four Bonsai models against the Bonsai fork)                                                                                                                                           |
-| RX 9060 XT (RDNA4, 16 GB)    | AMD Windows driver | [`devices/rx9060xt-amdwin.md`](devices/rx9060xt-amdwin.md)                             | 2026-12-14                                                                                                                                                                                                                                                                                                                |
-| Ryzen iGPU (Raphael, RDNA2)  | Mesa RADV 26.3.3   | [`devices/raphael-radv-ddr5-6000-64gb.md`](devices/raphael-radv-ddr5-6000-64gb.md)     | 2026-12-26 (`--standard --ctx 4096` for 0.6B, 1.7B and ERNIE; 0.6B `pp512@d16k`/`tg128@d16k` from 2026-12-17)                                                                                                                                                                                                             |
-| Ryzen iGPU (Raphael, RDNA2)  | AMD Windows driver | [`devices/raphael-amdwin-ddr5-6000-64gb.md`](devices/raphael-amdwin-ddr5-6000-64gb.md) | 2026-12-05                                                                                                                                                                                                                                                                                                                |
-| Ryzen iGPU (Raphael, RDNA2)  | AMD Windows driver | [`devices/raphael-amdwin-ddr5-5600-32gb.md`](devices/raphael-amdwin-ddr5-5600-32gb.md) | 2026-12-08 (partial)                                                                                                                                                                                                                                                                                                      |
-| Ryzen iGPU (Raphael, RDNA2)  | Mesa RADV 26.3.1   | [`devices/raphael-radv-ddr5-5600-32gb.md`](devices/raphael-radv-ddr5-5600-32gb.md)     | no sweep                                                                                                                                                                                                                                                                                                                  |
-| Intel Xe1 (RPL-U iGPU)       | Mesa ANV 26.3.1    | [`devices/xe1-anv.md`](devices/xe1-anv.md)                                             | 2027-01-02 (at `91554a7c8`: `--standard` for `Qwen3-1.7B` and `gemma-3-1b-it` `Q4_K_M`, some `Qwen3-0.6B` cells); 2026-12-28 (`--standard` at `5aa099387`: Qwen3-0.6B); a few older rows 2026-12-05 to 07                                                                                                                 |
-| Intel Arc A750 (DG2, 8 GB)   | Mesa ANV 26.3.3    | [`devices/arc-a750-anv.md`](devices/arc-a750-anv.md)                                   | 2026-12-31 (partial, at `4b6542248`: `pp512` and `tg64` to d32k, four `Q4_K_M` models); other shapes and quants 2026-12-26 to 28                                                                                                                                                                                          |
-| Intel Arc A770 (DG2, 16 GB)  | Mesa ANV 26.2.4    | [`devices/arc-a770-anv.md`](devices/arc-a770-anv.md)                                   | 2027-01-01 (`--standard` at `e1444ac9` (v0.12.0): `Qwen3-1.7B` `Q4_K_M` and `gemma-4-E2B-it-qat-UD` `Q4_K_XL`; llama.cpp `96585a55b` build 13741)                                                                                                                                                                         |
-| NVIDIA MX550 (TU117, 2 GB)   | NVIDIA 620.85.02   | [`devices/mx550.md`](devices/mx550.md)                                                 | 2026-12-28 (`--standard` at `1a45735d4`, nine model files; five `Qwen3-0.6B` cells at `544593e7f`)                                                                                                                                                                                                                        |
-| Apple M3 Pro (18 GB unified) | Metal 4            | [`devices/apple-m3-pro-metal.md`](devices/apple-m3-pro-metal.md)                       | 2026-12-30 (`--standard` at `50733b6bc`, six model files; llama.cpp `ggml-org/llama.cpp` 1.2.0 build 13368 `7b923e60a` packaged by Homebrew)                                                                                                                                                                              |
+| device                       | driver             | file                                                                                   | latest sweep                                                                                                                                                                                                                                                                                                  |
+| ---------------------------- | ------------------ | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| RX 7900 XTX (RDNA3, 24 GB)   | Mesa RADV 26.3.3   | [`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md)                               | 2026-12-26 (`--standard` at `25f3a9b5` for 8B `Q4_K_M`/`Q6_K`, 30B-A3B and Qwen3.6-35B-A3B, and `Bonsai-1.7B`/`Ternary-Bonsai-2-2B PTQ1_0` against the Bonsai fork; at `4f919cdc` for ERNIE and the multi-family `--sweep`); 0.6B/1.7B 2027-01-02 at `6250bde24`; Bonsai `Q2_0`/`PQ2_0`/`Q2_0_g64` 2026-12-22 |
+| RX 7900 XTX (RDNA3, 24 GB)   | AMD Windows driver | [`devices/rx7900xtx-amdwin.md`](devices/rx7900xtx-amdwin.md)                           | 2026-12-05                                                                                                                                                                                                                                                                                                    |
+| RX 9060 XT (RDNA4, 16 GB)    | Mesa RADV 26.3.1   | [`devices/rx9060xt-radv.md`](devices/rx9060xt-radv.md)                                 | 2027-01-02 (infr at `52f1da56e`: Qwen3-0.6B) and 2026-12-28 (`--standard` at `1a45735d4`: Qwen3 1.7B and 8B, ERNIE, Gemma-3-1B, and four Bonsai models against the Bonsai fork)                                                                                                                               |
+| RX 9060 XT (RDNA4, 16 GB)    | AMD Windows driver | [`devices/rx9060xt-amdwin.md`](devices/rx9060xt-amdwin.md)                             | 2026-12-14                                                                                                                                                                                                                                                                                                    |
+| Ryzen iGPU (Raphael, RDNA2)  | Mesa RADV 26.3.3   | [`devices/raphael-radv-ddr5-6000-64gb.md`](devices/raphael-radv-ddr5-6000-64gb.md)     | 2026-12-26 (`--standard --ctx 4096` for 0.6B, 1.7B and ERNIE; 0.6B `pp512@d16k`/`tg128@d16k` from 2026-12-17)                                                                                                                                                                                                 |
+| Ryzen iGPU (Raphael, RDNA2)  | AMD Windows driver | [`devices/raphael-amdwin-ddr5-6000-64gb.md`](devices/raphael-amdwin-ddr5-6000-64gb.md) | 2026-12-05                                                                                                                                                                                                                                                                                                    |
+| Ryzen iGPU (Raphael, RDNA2)  | AMD Windows driver | [`devices/raphael-amdwin-ddr5-5600-32gb.md`](devices/raphael-amdwin-ddr5-5600-32gb.md) | 2026-12-08 (partial)                                                                                                                                                                                                                                                                                          |
+| Ryzen iGPU (Raphael, RDNA2)  | Mesa RADV 26.3.1   | [`devices/raphael-radv-ddr5-5600-32gb.md`](devices/raphael-radv-ddr5-5600-32gb.md)     | no sweep                                                                                                                                                                                                                                                                                                      |
+| Intel Xe1 (RPL-U iGPU)       | Mesa ANV 26.3.1    | [`devices/xe1-anv.md`](devices/xe1-anv.md)                                             | 2027-01-02 (at `91554a7c8`: `--standard` for `Qwen3-1.7B` and `gemma-3-1b-it` `Q4_K_M`, some `Qwen3-0.6B` cells); 2026-12-28 (`--standard` at `5aa099387`: Qwen3-0.6B); a few older rows 2026-12-05 to 07                                                                                                     |
+| Intel Arc A750 (DG2, 8 GB)   | Mesa ANV 26.3.3    | [`devices/arc-a750-anv.md`](devices/arc-a750-anv.md)                                   | 2026-12-31 (partial, at `4b6542248`: `pp512` and `tg64` to d32k, four `Q4_K_M` models); other shapes and quants 2026-12-26 to 28                                                                                                                                                                              |
+| Intel Arc A770 (DG2, 16 GB)  | Mesa ANV 26.2.4    | [`devices/arc-a770-anv.md`](devices/arc-a770-anv.md)                                   | 2027-01-01 (`--standard` at `e1444ac9` (v0.12.0): `Qwen3-1.7B` `Q4_K_M` and `gemma-4-E2B-it-qat-UD` `Q4_K_XL`; llama.cpp `96585a55b` build 13741)                                                                                                                                                             |
+| NVIDIA MX550 (TU117, 2 GB)   | NVIDIA 620.85.02   | [`devices/mx550.md`](devices/mx550.md)                                                 | 2026-12-28 (`--standard` at `1a45735d4`, nine model files; five `Qwen3-0.6B` cells at `544593e7f`)                                                                                                                                                                                                            |
+| Apple M3 Pro (18 GB unified) | Metal 4            | [`devices/apple-m3-pro-metal.md`](devices/apple-m3-pro-metal.md)                       | 2026-12-30 (`--standard` at `50733b6bc`, six model files; llama.cpp `ggml-org/llama.cpp` 1.2.0 build 13368 `7b923e60a` packaged by Homebrew)                                                                                                                                                                  |
 
 **Deep cells taken 2026-12-03 for all four models** (16384 and 32768). They
 exposed [`short-turns-at-depth`](../backlog/short-turns-at-depth.md) — a
@@ -57,59 +57,60 @@ RX 7900 XTX / RADV, headline from its latest sweeps (2026-12-26 at `25f3a9b5` on
 Mesa 26.3.3 for `Qwen3-8B Q4_K_M`/`Q6_K`, `Qwen3-30B-A3B`, `Qwen3.6-35B-A3B`,
 `Bonsai-1.7B Q1_0` and `Ternary-Bonsai-2-2B PTQ1_0`, and at `4f919cdc` for
 `ERNIE-4.5-0.3B-PT F16` and the `--sweep` of `Qwen3.5-0.8B`, `gemma-3-1b-it` and
-`gemma-4-E2B-it`; Qwen3-0.6B `Q4_K_M` 2027-01-02 at `6250bde24`; 1.7B `Q4_K_M`
-2026-12-21 at `f8907437` on Mesa 26.3.2; Bonsai `Q2_0`/`PQ2_0`/`Q2_0_g64`
-2026-12-22 at `6101a09f`; against llama.cpp `7b923e60af` build 13368 for the
-upstream runs from 2026-12-26 on, `89a6a470` for the rest, and Bonsai fork
-`ba8becb`; `infr compare --standard`, ABBA, `-r 3`, except the multi-family
-`--sweep`). `pp512@d0`, infr vs llama.cpp t/s: Qwen3-0.6B 41,974 vs 27,068
-(1.551x), 1.7B 14,892 vs 11,465 (1.299x), 8B 3,937 vs 3,078 (1.279x), 30B-A3B
-4,028 vs 4,070 (0.990x), Qwen3.6-35B-A3B 4,210 vs 3,994 (1.054x), ERNIE 24,770
-vs 36,301 (0.682x). `tg128@d0`: 757 vs 882 (0.859x), 430 vs 451 (0.953x), 149 vs
-146 (1.022x), 217 vs 245 (0.885x), Qwen3.6-35B-A3B 176 vs 180 (0.977x), ERNIE
-823 vs 721 (1.141x). `pp512@d32k`: 3,734 vs 2,673 (1.397x), 3,852 vs 2,343
-(1.644x), 1,282 vs 1,055 (1.216x), 1,090 vs 977 (1.115x), Qwen3.6-35B-A3B 564 vs
-1,756 (0.321x), ERNIE 6,441 vs 4,373 (1.473x). Among the Qwen3 `Q4_K_M` cells,
-those below 0.9x are 0.6B `tg128@d0` (0.859x), `pp2@d0` (0.757x), `pp4@d0`
-(0.845x) and its turns of 2 to 8 rows at depth (0.667x to 0.832x); 8B `pp2@d32k`
-(0.792x), `tg256@d32k` (0.826x) and `pg2048,256@d32k` (0.810x); and 30B-A3B
-`tg128@d0` (0.885x), `pp2@d0` (0.787x), `pp4@d0` (0.812x), `tg64@d4k` (0.878x),
-`pp2@d16k` (0.858x), `tg256@d16k` (0.753x), `pg2048,256@d16k` (0.853x),
-`pp2@d32k` (0.661x), `tg256@d32k` (0.649x) and `pg2048,256@d32k` (0.784x). At
-depth the 8B beats llama.cpp on `pp4`/`pp8`/`pp16` (1.070x–1.971x at 16k,
-1.123x–1.808x at 32k), and the 30B-A3B beats on `pp4`/`pp8`/`pp16`
-(1.030x–1.349x at 16k, 1.094x–1.291x at 32k) while trailing on `pp2`, `tg256`
-and `pg2048,256`. `Qwen3-8B Q6_K` leads `pp512@d0` 3,216 vs 2,924 (1.100x),
-`tg128@d0` 121 vs 118 (1.022x), `pp32k@d0` 1,752 vs 1,686 (1.039x), `pp512@d16k`
-1,804 vs 1,458 (1.238x) and `pp512@d32k` 1,189 vs 1,023 (1.163x), trailing on
-`pp2@d16k` (0.989x), `tg256@d16k` (0.974x), `pp2@d32k` (0.804x), `tg256@d32k`
-(0.805x) and `pg2048,256@d32k` (0.778x). `Qwen3.6-35B-A3B` leads only `pp512@d0`
-(1.054x), `pp8@d16k` (1.008x) and `pp16@d16k` (1.268x), trailing elsewhere
-(0.321x–0.990x), deepest at `pp512@d32k` (0.321x), `tg256@d32k` (0.464x),
-`pp4@d32k` (0.496x) and `pg2048,256@d32k` (0.495x). ERNIE leads `tg128@d0`
-(1.141x), `pp4`/`pp8@d0` (1.004x–1.028x), `pp4@d4k` (1.129x), `pp32k@d0`
-(1.107x), `pp512`/`pp4k` at d16k (1.253x–1.405x) and `pp8`/`pp16` at d16k/d32k
-(1.217x–1.646x), and trails `pp512@d0` (0.682x), `pp2`/`pp16@d0`
-(0.891x/0.850x), `tg64@d4k` (0.947x), `pp8k@d0` (0.827x), `pp16k@d0` (0.961x),
-short turns at depth (`pp2`/`pp4` 0.665x–0.740x, `tg256` 0.760x/0.839x) and
-`pg2048,256` (0.894x at 16k, 0.998x at 32k). On Bonsai (`25f3a9b5` vs
-`ba8becb`), `Bonsai-1.7B Q1_0` leads decode `tg128@d0` 690 vs 628 (1.099x),
-`pp8`/`pp16@d0` (1.026x/1.460x), `tg64@d4k` (1.271x), `pp4@d4k` (1.929x),
-`pp32k@d0` (1.015x) and all `d16k` cells (1.070x–3.621x), trailing `pp512@d0`
-(0.496x), `pp2`/`pp4@d0` (0.815x/0.882x), `pp8k@d0` (0.699x) and `pp16k@d0`
-(0.839x); `Ternary-Bonsai-2-2B PTQ1_0` leads `tg128@d0` 583 vs 455 (1.283x),
-`pp16@d0` (2.936x), `tg64@d4k` (1.257x), `pp4@d16k`–`pp16@d32k` (1.077x–5.217x),
-`pp512@d32k` (1.083x), `pp4k@d32k` (1.112x) and `pg2048,256` at d16k/d32k
-(1.076x/1.169x), trailing `pp512@d0` (0.668x), `pp2`–`pp8@d0` (0.666x–0.784x),
-`pp4@d4k` (0.967x), `pp8k`/`pp16k`/`pp32k@d0` (0.783x–0.881x),
-`pp512`/`pp4k`/`pp2@d16k` (0.903x–0.978x) and `pp2@d32k` (0.889x). On the
-multi-family `--sweep` (`4f919cdc`), `Qwen3.5-0.8B` leads `pp512@d0` 23,182 vs
-16,187 (1.432x), `tg128@d0` 647 vs 584 (1.108x) and `tg64@d4k` (1.079x),
-trailing `pp4@d4k` (0.988x); `gemma-3-1b-it` leads `tg128@d0` 443 vs 431
-(1.027x), trailing `pp512@d0` (0.952x), `tg64@d4k` (0.955x) and `pp4@d4k`
-(0.853x); `gemma-4-E2B-it` trails all four measured cells (0.629x–0.940x),
-lowest `pp512@d0` 10,050 vs 15,969 (0.629x). The page has the raw `t/s` of every
-cell, the load of recorded runs and the commands.
+`gemma-4-E2B-it`; Qwen3-0.6B/1.7B `Q4_K_M` 2027-01-02 at `6250bde24`; Bonsai
+`Q2_0`/`PQ2_0`/`Q2_0_g64` 2026-12-22 at `6101a09f`; against llama.cpp
+`7b923e60af` build 13368 for the upstream runs from 2026-12-26 on, `89a6a470`
+for the rest, and Bonsai fork `ba8becb`; `infr compare --standard`, ABBA,
+`-r 3`, except the multi-family `--sweep`). `pp512@d0`, infr vs llama.cpp t/s:
+Qwen3-0.6B 41,974 vs 27,068 (1.551x), 1.7B 16,854 vs 12,567 (1.341x), 8B 3,937
+vs 3,078 (1.279x), 30B-A3B 4,028 vs 4,070 (0.990x), Qwen3.6-35B-A3B 4,210 vs
+3,994 (1.054x), ERNIE 24,770 vs 36,301 (0.682x). `tg128@d0`: 757 vs 882
+(0.859x), 461 vs 486 (0.948x), 149 vs 146 (1.022x), 217 vs 245 (0.885x),
+Qwen3.6-35B-A3B 176 vs 180 (0.977x), ERNIE 823 vs 721 (1.141x). `pp512@d32k`:
+3,734 vs 2,673 (1.397x), 3,092 vs 2,364 (1.308x), 1,282 vs 1,055 (1.216x), 1,090
+vs 977 (1.115x), Qwen3.6-35B-A3B 564 vs 1,756 (0.321x), ERNIE 6,441 vs 4,373
+(1.473x). Among the Qwen3 `Q4_K_M` cells, those below 0.9x are 0.6B `tg128@d0`
+(0.859x), `pp2@d0` (0.757x), `pp4@d0` (0.845x) and its turns of 2 to 8 rows at
+depth (0.667x to 0.832x); 1.7B turns of 2 to 8 rows at depth (0.741x to 0.883x);
+8B `pp2@d32k` (0.792x), `tg256@d32k` (0.826x) and `pg2048,256@d32k` (0.810x);
+and 30B-A3B `tg128@d0` (0.885x), `pp2@d0` (0.787x), `pp4@d0` (0.812x),
+`tg64@d4k` (0.878x), `pp2@d16k` (0.858x), `tg256@d16k` (0.753x),
+`pg2048,256@d16k` (0.853x), `pp2@d32k` (0.661x), `tg256@d32k` (0.649x) and
+`pg2048,256@d32k` (0.784x). At depth the 8B beats llama.cpp on
+`pp4`/`pp8`/`pp16` (1.070x–1.971x at 16k, 1.123x–1.808x at 32k), and the 30B-A3B
+beats on `pp4`/`pp8`/`pp16` (1.030x–1.349x at 16k, 1.094x–1.291x at 32k) while
+trailing on `pp2`, `tg256` and `pg2048,256`. `Qwen3-8B Q6_K` leads `pp512@d0`
+3,216 vs 2,924 (1.100x), `tg128@d0` 121 vs 118 (1.022x), `pp32k@d0` 1,752 vs
+1,686 (1.039x), `pp512@d16k` 1,804 vs 1,458 (1.238x) and `pp512@d32k` 1,189 vs
+1,023 (1.163x), trailing on `pp2@d16k` (0.989x), `tg256@d16k` (0.974x),
+`pp2@d32k` (0.804x), `tg256@d32k` (0.805x) and `pg2048,256@d32k` (0.778x).
+`Qwen3.6-35B-A3B` leads only `pp512@d0` (1.054x), `pp8@d16k` (1.008x) and
+`pp16@d16k` (1.268x), trailing elsewhere (0.321x–0.990x), deepest at
+`pp512@d32k` (0.321x), `tg256@d32k` (0.464x), `pp4@d32k` (0.496x) and
+`pg2048,256@d32k` (0.495x). ERNIE leads `tg128@d0` (1.141x), `pp4`/`pp8@d0`
+(1.004x–1.028x), `pp4@d4k` (1.129x), `pp32k@d0` (1.107x), `pp512`/`pp4k` at d16k
+(1.253x–1.405x) and `pp8`/`pp16` at d16k/d32k (1.217x–1.646x), and trails
+`pp512@d0` (0.682x), `pp2`/`pp16@d0` (0.891x/0.850x), `tg64@d4k` (0.947x),
+`pp8k@d0` (0.827x), `pp16k@d0` (0.961x), short turns at depth (`pp2`/`pp4`
+0.665x–0.740x, `tg256` 0.760x/0.839x) and `pg2048,256` (0.894x at 16k, 0.998x at
+32k). On Bonsai (`25f3a9b5` vs `ba8becb`), `Bonsai-1.7B Q1_0` leads decode
+`tg128@d0` 690 vs 628 (1.099x), `pp8`/`pp16@d0` (1.026x/1.460x), `tg64@d4k`
+(1.271x), `pp4@d4k` (1.929x), `pp32k@d0` (1.015x) and all `d16k` cells
+(1.070x–3.621x), trailing `pp512@d0` (0.496x), `pp2`/`pp4@d0` (0.815x/0.882x),
+`pp8k@d0` (0.699x) and `pp16k@d0` (0.839x); `Ternary-Bonsai-2-2B PTQ1_0` leads
+`tg128@d0` 583 vs 455 (1.283x), `pp16@d0` (2.936x), `tg64@d4k` (1.257x),
+`pp4@d16k`–`pp16@d32k` (1.077x–5.217x), `pp512@d32k` (1.083x), `pp4k@d32k`
+(1.112x) and `pg2048,256` at d16k/d32k (1.076x/1.169x), trailing `pp512@d0`
+(0.668x), `pp2`–`pp8@d0` (0.666x–0.784x), `pp4@d4k` (0.967x),
+`pp8k`/`pp16k`/`pp32k@d0` (0.783x–0.881x), `pp512`/`pp4k`/`pp2@d16k`
+(0.903x–0.978x) and `pp2@d32k` (0.889x). On the multi-family `--sweep`
+(`4f919cdc`), `Qwen3.5-0.8B` leads `pp512@d0` 23,182 vs 16,187 (1.432x),
+`tg128@d0` 647 vs 584 (1.108x) and `tg64@d4k` (1.079x), trailing `pp4@d4k`
+(0.988x); `gemma-3-1b-it` leads `tg128@d0` 443 vs 431 (1.027x), trailing
+`pp512@d0` (0.952x), `tg64@d4k` (0.955x) and `pp4@d4k` (0.853x);
+`gemma-4-E2B-it` trails all four measured cells (0.629x–0.940x), lowest
+`pp512@d0` 10,050 vs 15,969 (0.629x). The page has the raw `t/s` of every cell,
+the load of recorded runs and the commands.
 
 RX 9060 XT / Mesa RADV 26.3.1, headline from its first full sweep (2026-12-13,
 infr release `b97fc69c`, llama.cpp `db11654`, `-r 3`, three dense Qwen3 models

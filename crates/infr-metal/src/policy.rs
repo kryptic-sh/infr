@@ -211,9 +211,9 @@ pub fn attn_gqa_splits(s: &AttnShape) -> usize {
 }
 
 /// The attention kernel family for `s`. `usable` answers whether a pipeline can run; it is asked
-/// in routing order. The deep wide-batch C=256 pipeline (`hd` 64/128, `rows >= 256`, average
-/// active KV span >= 4,096 for `hd=64` or >= 8,192 for `hd=128`, `coop_fits(256)`) is tried first
-/// for wide launches before falling back to C=64; the four-row C=128 pipeline runs below 4,096
+/// in routing order. The deep wide-batch C=256 pipeline (`hd` 64/128, `window == 0`,
+/// `rows >= 256`, `pos + rows / 2` >= 4,096 for `hd=64` or >= 8,192 for `hd=128`,
+/// `coop_fits(256)`) is tried first for wide launches before falling back to C=64; the four-row C=128 pipeline runs below 4,096
 /// active keys, for sliding-window launches on a plain cache (a wrapped ring needs
 /// `rows * n_head >= 256`), or when the GQA pipeline is unavailable, and is asked about only once
 /// its shape and ring/read-fit conditions hold; the standard cooperative one is asked about for

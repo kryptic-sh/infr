@@ -138,6 +138,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- **Long chats read faster on Metal:** wide prefill deep in a context takes
+  cooperative flash attention over 256 KV positions per step instead of 64
+  (`attnflash2_c256_f16kv_hd64` and `_hd128`; launches of at least 256 rows on
+  an f16 KV cache without a sliding window, past 4,096 or 8,192 positions). On
+  an M3 Pro `pp512` gains 3.9% at 16k and 5.1% at 32k on Llama-3.2-1B, and 2.5%
+  and 3.0% on Qwen3-1.7B (#253).
 - **`infr bench --workload prompt:coding|question|document`** runs one of the
   fixed chat prompts on a DiffusionGemma model, and its `--json` objects carry
   the step count and its range, the tokens kept, and the prefill and in-step

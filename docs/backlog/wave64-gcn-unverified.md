@@ -46,6 +46,13 @@ filter on `coopmat_f16`).
   decode mean KL 4.014e-8 against 2.5e-6, no top-1 miss in 88, and greedy decode
   0 misses in 96 (`gpu`) and 123 (`gpu-float`). Owed there: gemma-3-1b, a MoE
   model, and a `Q2_0` file, whose tile came after that commit.
+- **Against llama.cpp there** (the same reporter, 2027-01-02, `main` `a80885a`,
+  llama.cpp `96585a55b`, Vulkan; `pp512` and `tg64`, infr / llama.cpp, t/s, a
+  video decode running beside both): Ternary-Bonsai-2-2B `Q2_0` 220.05 / 409.90
+  and 20.96 / 41.32; gemma-4-E4B 83.44 / 265.35 and 7.75 / 11.53;
+  gemma-4-26B-A4B 76.45 / 133.79 and 9.12 / 13.31; Qwen4-35B-A3B 60.74 / 108.42
+  and 6.71 / 8.85 (the last three UD-`Q4_K_XL`, the gemmas QAT). Closing that
+  gap is a campaign of its own, with issue #248 as its channel.
 - **E4B's slow prefill there** has its cause and its fix in
   [`kq-fma-gemm-default`](kq-fma-gemm-default.md).
 - **Verified here (2026-11-16/17):** the same path on RDNA, forced with

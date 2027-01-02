@@ -301,8 +301,9 @@ impl CompareWriter {
             infr_plat::persist::commit_file_noreplace,
         )?;
         if self.emit_stdout {
-            // print-ok: `--out-dir` writes the saved archive path on stderr as specified.
-            eprintln!("wrote {}", written.display());
+            // `--out-dir` writes the saved archive path on stderr as specified. The archive is
+            // written whether or not stderr takes the line.
+            let _ = writeln!(std::io::stderr(), "wrote {}", written.display());
         }
         Ok((bytes, Some(written)))
     }

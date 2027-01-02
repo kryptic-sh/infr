@@ -89,6 +89,10 @@ pub fn tiny_llama_gguf(tag: &str, chat_template: Option<&str>) -> TempGguf {
     TempGguf::write(tag, &SyntheticModel { meta, tensors })
 }
 
+#[allow(
+    dead_code,
+    reason = "not every test binary that shares this module runs it"
+)]
 pub fn run_infr_headless(config: &Path, args: &[&str]) -> Output {
     infr_headless(config, args)
         .output()

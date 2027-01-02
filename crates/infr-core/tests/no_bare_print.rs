@@ -49,8 +49,6 @@ const REPORT_FILES: &[&str] = &[
     // infr-metal's `prof.stages` table and its pipeline-cache summary line.
     "infr-metal/src/profile.rs",
     "infr-metal/src/shaders.rs",
-    // The unknown-variable warning, when no subscriber is installed: test and gate runs.
-    "infr-core/src/config/load.rs",
 ];
 
 /// Test-harness files allowed to carry `// print-ok:` markers: code only a `#[test]` reaches, where

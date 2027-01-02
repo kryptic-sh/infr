@@ -1,6 +1,7 @@
 //! `infr run`: one reply, or the REPL.
 
 use crate::*;
+use std::io::Write as _;
 
 mod diffusion_visual;
 
@@ -151,7 +152,6 @@ pub fn cmd_run(
     cfg: &Arc<Config>,
     specified: &PartialConfig,
 ) -> anyhow::Result<()> {
-    use std::io::Write;
     // Fail fast on a missing/unreadable/malformed template file or invalid spec/multi combination
     // before downloading or loading weights.
     crate::chat_model::validate_spec_cfg(cfg)?;
@@ -268,9 +268,9 @@ pub fn cmd_run(
             infr_chat::thinking_enabled(&cfg),
         ) && !infr_core::shutdown::shutdown_requested()
         {
-            // print-ok: the REPL's reply to a failed turn, not a diagnostic about the process —
-            // kept unprefixed so it reads like a shell reporting a failed command.
-            eprintln!("{}", failed_turn_line(&e));
+            // The REPL's reply to a failed turn, not a diagnostic about the process — kept
+            // unprefixed so it reads like a shell reporting a failed command.
+            let _ = writeln!(std::io::stderr(), "{}", failed_turn_line(&e));
         }
         if infr_core::shutdown::shutdown_requested() {
             break;
@@ -400,9 +400,10 @@ fn run_chat_turn(
     // out of a mapping that moved and not knowing.
     watch.check()?;
     let rate = |n: usize, s: f64| if s > 0.0 { n as f64 / s } else { 0.0 };
-    // print-ok: program OUTPUT — `infr run`'s always-on per-turn result line, the same category
-    // as `infr bench`'s numbers.
-    eprintln!(
+    // Program OUTPUT — `infr run`'s always-on per-turn result line, the same category as
+    // `infr bench`'s numbers. A stderr that does not take it loses it, not the reply.
+    let _ = writeln!(
+        std::io::stderr(),
         "[prefill {} tok @ {:.0} tok/s ({:.0} ms) | decode {} tok @ {:.1} tok/s]",
         stats.n_prompt,
         rate(stats.n_prompt, stats.prompt_secs),

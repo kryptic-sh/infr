@@ -76,15 +76,17 @@ fn install_signal_handlers() {
 /// backend's `Drop` has destroyed the Vulkan device. `process::exit` here cannot strand a submit —
 /// that is the whole point of doing it here and nowhere else.
 fn exit_if_signalled() {
-    use std::io::Write;
     let Some(signo) = infr_core::shutdown::shutdown_signal() else {
         return;
     };
     // Partial output the user already saw is theirs to keep — flush it.
     std::io::stdout().flush().ok();
-    // print-ok: the CLI's own exit notice, deliberately ordered against the explicit stdout/stderr
-    // flushes on either side of it.
-    eprintln!("\ninfr: interrupted — GPU work drained, device released.");
+    // The CLI's own exit notice, ordered against the stdout flush above. `writeln!`, not
+    // `eprintln!`, which panics where stderr cannot be written and would change the status.
+    let _ = writeln!(
+        std::io::stderr(),
+        "\ninfr: interrupted — GPU work drained, device released."
+    );
     std::io::stderr().flush().ok();
     std::process::exit(128 + signo);
 }
@@ -108,7 +110,6 @@ fn main() -> std::process::ExitCode {
     let Err(e) = run() else {
         return std::process::ExitCode::SUCCESS;
     };
-    use std::io::Write;
     std::io::stdout().flush().ok();
     if let Some(exit) = e.downcast_ref::<LaunchExit>() {
         // The launched harness's own exit status is the command's, and no error line is printed:
@@ -116,12 +117,13 @@ fn main() -> std::process::ExitCode {
         // engine, device — was dropped before `run` returned.
         std::process::exit(exit.code);
     }
+    // Nothing can act on a report stderr does not take, and the status says it failed anyway.
     if e.is::<tune_check::OutOfTolerance>() {
-        // print-ok: the CLI's own exit notice, after the report it refers to is flushed.
-        eprintln!("infr: {e}");
+        // The CLI's own exit notice, after the report it refers to is flushed.
+        let _ = writeln!(std::io::stderr(), "infr: {e}");
     } else {
-        // print-ok: the CLI's error report, in the form a `main` returning the error prints.
-        eprintln!("Error: {e:?}");
+        // The CLI's error report, in the form a `main` returning the error prints.
+        let _ = writeln!(std::io::stderr(), "Error: {e:?}");
     }
     std::process::ExitCode::from(exit_status(&e))
 }
@@ -168,6 +170,9 @@ fn run() -> anyhow::Result<()> {
     // logs.
     tracing_subscriber::fmt()
         .with_writer(log_gate::stderr_make_writer())
+        // A write that fails is dropped: the subscriber's own report of it is an `eprintln!`,
+        // which panics on the same stderr.
+        .log_internal_errors(false)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )

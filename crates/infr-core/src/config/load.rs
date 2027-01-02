@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::env::VarError;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use super::{Config, ConfigError, ConfigOverrides, PartialConfig, cli, env, file, manifest};
@@ -114,8 +115,9 @@ fn warn_unknown_env() {
             if tracing::dispatcher::has_been_set() {
                 tracing::warn!("{message}");
             } else {
-                // print-ok: a test or gate run installs no subscriber, and must still say it
-                eprintln!("warning: {message}");
+                // No subscriber yet (a test, a gate run, the CLI's own start), and it must still
+                // be said. Nothing can act on a stderr that does not take it.
+                let _ = writeln!(std::io::stderr(), "warning: {message}");
             }
         }
     });

@@ -1306,6 +1306,8 @@ infr launch exec <model> --ctx 32768 -- my-agent --flag
   picks the executable (defaulting to the selected harness on `PATH`, or the
   first argument after `--` for `exec`).
 - The port is ephemeral unless `--port` names one.
+- While the harness owns the terminal, the server's logs and progress bars are
+  not drawn on it; a model that loads on the first request loads silently.
 - It serves two slots by default (`--slots N`; `--parallel`, `--np` and `-n` are
   the same flag), so a side request or delegated subagent does not evict the
   conversation's cache. `--slots 1` is honoured and warns.

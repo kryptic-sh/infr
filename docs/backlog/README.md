@@ -338,6 +338,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [Untested parts of the logprobs and completions routes](logprobs-routes-untested.md)
 - [`/v1/messages`: what a client may still meet](messages-api-leftovers.md)
 - [The MoE outlier quantizer: builds without an op test, and a cost measured before its rewrite](pr-audit-findings.md)
+- [A failed terminal write poisons the progress lock](progress-lock-poisoned.md)
 - [`infr serve`: what JSON mode, the Host check and prepare-once left](serve-json-mode-leftovers.md)
 - [What `/status` and `/metrics` do not report](serve-metrics-gaps.md)
 - [Serve API: recorded client fixtures, multi-turn cache verification and open policy questions](serve-recorded-client-fixtures.md)

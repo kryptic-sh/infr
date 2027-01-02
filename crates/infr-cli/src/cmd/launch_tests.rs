@@ -498,8 +498,8 @@ fn a_childs_exit_status_maps_to_its_exit_code() {
     assert_eq!(exit_code(status), 7);
 }
 
-/// Serializes tests that exercise the process-wide `log_gate` mute counter so parallel `cargo
-/// test` threads do not observe each other's active `MuteGuard`.
+/// Serializes tests that hand over the process's terminal so parallel `cargo test` threads do not
+/// observe each other's guard.
 static GLOBAL_MUTE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The child's exit code comes back only after the server has been told to stop and has ended.
@@ -530,6 +530,10 @@ fn the_childs_exit_code_is_propagated_after_the_server_stops() {
         let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
         let server = rt.spawn(async move {
             let _ = stop_rx.await;
+            assert!(
+                infr_core::progress::screen().is_handed_over(),
+                "the terminal is the harness's until the server has stopped"
+            );
             flag.store(true, Ordering::SeqCst);
             Ok::<(), anyhow::Error>(())
         });
@@ -537,6 +541,7 @@ fn the_childs_exit_code_is_propagated_after_the_server_stops() {
         let status = run_with_server(&mut command, harness, Path::new("sh"), stop_tx, server, &rt)
             .expect("the child ran and the server stopped");
         assert_eq!(exit_code(status), 7, "{harness:?}");
+        assert!(!infr_core::progress::screen().is_handed_over());
         assert!(
             stopped.load(Ordering::SeqCst),
             "the server was asked to stop when the child exited ({harness:?})"
@@ -579,6 +584,10 @@ fn a_missing_harness_binary_stops_the_server_and_names_the_fix() {
         let mut command = Command::new(missing);
         let err = run_with_server(&mut command, harness, missing, stop_tx, server, &rt)
             .expect_err("the binary does not exist");
+        assert!(
+            !infr_core::progress::screen().is_handed_over(),
+            "a child that never started leaves the terminal with us"
+        );
         let message = format!("{err:#}");
         assert!(message.contains("not found"), "{message}");
         assert!(message.contains("--bin"), "{message}");
@@ -1144,7 +1153,6 @@ fn temp_config_dir_creates_owner_only_directory_and_removes_on_drop() {
 fn switchable_log_gate_emits_zero_bytes_while_muted_and_resumes() {
     use std::io::Write as _;
     use std::sync::Mutex;
-    use std::sync::atomic::AtomicUsize;
     use tracing_subscriber::fmt::MakeWriter as _;
 
     #[derive(Clone)]
@@ -1169,18 +1177,16 @@ fn switchable_log_gate_emits_zero_bytes_while_muted_and_resumes() {
     }
 
     let buf = Arc::new(Mutex::new(Vec::new()));
-    let depth = Arc::new(AtomicUsize::new(0));
-    let gate = crate::log_gate::SwitchableMakeWriter::new(
-        Arc::clone(&depth),
-        BufMakeWriter(Arc::clone(&buf)),
-    );
+    let screen = infr_core::progress::Screen::hidden();
+    let gate =
+        crate::log_gate::SwitchableMakeWriter::new(screen.clone(), BufMakeWriter(Arc::clone(&buf)));
     let subscriber = tracing_subscriber::fmt().with_writer(gate.clone()).finish();
 
     tracing::subscriber::with_default(subscriber, || {
         tracing::info!("before-mute");
         let mut inflight = gate.make_writer();
 
-        let guard = crate::log_gate::MuteGuard::on(Arc::clone(&depth));
+        let guard = screen.hand_over();
         tracing::info!("during-mute");
         tracing::warn!("warn-during-mute");
         writeln!(inflight, "inflight-after-mute").expect("muted write succeeds");
@@ -1198,64 +1204,27 @@ fn switchable_log_gate_emits_zero_bytes_while_muted_and_resumes() {
     assert!(logged.contains("after-unmute"), "{logged:?}");
 }
 
-/// Overlapping `MuteGuard`s dropped out of LIFO order keep the gate muted until the last guard
-/// drops and never leak the muted state.
+/// The process's hand-over silences `stderr_make_writer()` until the last guard drops, in
+/// whatever order the guards go.
 #[test]
-fn overlapping_mute_guards_dropped_out_of_order_stay_balanced() {
-    use std::sync::atomic::AtomicUsize;
-    use tracing_subscriber::fmt::MakeWriter as _;
-
-    let depth = Arc::new(AtomicUsize::new(0));
-    let gate = crate::log_gate::SwitchableMakeWriter::new(Arc::clone(&depth), std::io::sink);
-
-    let first = crate::log_gate::MuteGuard::on(Arc::clone(&depth));
-    let second = crate::log_gate::MuteGuard::on(Arc::clone(&depth));
-    assert_eq!(depth.load(Ordering::Acquire), 2);
-    assert!(matches!(
-        gate.make_writer(),
-        crate::log_gate::SwitchableWriter::Muted
-    ));
-
-    // Drop in FIFO (non-LIFO) order: `second` is still alive, so the gate must remain muted.
-    drop(first);
-    assert_eq!(depth.load(Ordering::Acquire), 1);
-    assert!(matches!(
-        gate.make_writer(),
-        crate::log_gate::SwitchableWriter::Muted
-    ));
-
-    drop(second);
-    assert_eq!(depth.load(Ordering::Acquire), 0);
-    assert!(matches!(
-        gate.make_writer(),
-        crate::log_gate::SwitchableWriter::Active { .. }
-    ));
-}
-
-/// The global `log_gate::mute()` RAII guard silences `stderr_make_writer()` until dropped.
-#[test]
-fn global_mute_guard_restores_flag_on_drop() {
+fn handing_over_the_terminal_mutes_the_log_writer() {
     use std::io::Write as _;
     use tracing_subscriber::fmt::MakeWriter as _;
 
     let _lock = GLOBAL_MUTE_TEST_LOCK
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let first = crate::log_gate::mute();
-    let second = crate::log_gate::mute();
-    let writer = crate::log_gate::stderr_make_writer().make_writer();
-    assert!(
-        matches!(writer, crate::log_gate::SwitchableWriter::Muted),
-        "stderr_make_writer must return Muted while guards are held"
-    );
-    drop(first);
-    assert!(
+    let muted = || {
         matches!(
             crate::log_gate::stderr_make_writer().make_writer(),
             crate::log_gate::SwitchableWriter::Muted
-        ),
-        "stderr_make_writer must stay Muted until all overlapping guards drop"
-    );
+        )
+    };
+    let first = infr_core::progress::hand_over_terminal();
+    let second = infr_core::progress::hand_over_terminal();
+    assert!(muted(), "muted while guards are held");
+    drop(first);
+    assert!(muted(), "muted until all overlapping guards drop");
     drop(second);
 
     let mut active = crate::log_gate::stderr_make_writer().make_writer();

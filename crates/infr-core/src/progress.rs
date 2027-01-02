@@ -1,14 +1,19 @@
 //! Shared progress-bar style (thin wrapper over `indicatif`) so every long operation — model
 //! downloads, weight loading, … — looks identical. Use [`bar`] wherever you need progress.
 //!
+//! Every display lives on one [`Screen`], so [`hand_over_terminal`] can keep all of them off the
+//! terminal while a child process owns it.
+//!
 //! Layout is a single auto-width line: details on the left/right, the bar fills the middle:
 //! ```text
 //! label   92% [█████████████████████████▓░░] 37/40 layers (3s)
 //! label   50% [█████████████▓░░░░░░░░░░░░░░] 4.2 GiB/8.4 GiB (180 MiB/s, ETA 23s)
 //! ```
 
-use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle};
-use std::io::{IsTerminal, Write as _};
+use indicatif::{MultiProgress, ProgressBar, ProgressDrawTarget, ProgressStyle, TermLike};
+use std::io::{IsTerminal, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::time::Duration;
 
 /// High-contrast bar characters: filled (`█`), active head (`▓`), empty (`░`).
@@ -51,19 +56,154 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 }
 
+/// Where the displays draw while the terminal is handed over. Not a hidden draw target: a bar
+/// drawing on one of those keeps its last line, and would show it again after the hand-over, even
+/// one that has finished since.
+#[derive(Debug)]
+struct Discard;
+
+impl TermLike for Discard {
+    fn width(&self) -> u16 {
+        80
+    }
+    fn move_cursor_up(&self, _n: usize) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn move_cursor_down(&self, _n: usize) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn move_cursor_right(&self, _n: usize) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn move_cursor_left(&self, _n: usize) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn write_line(&self, _s: &str) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn write_str(&self, _s: &str) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn clear_line(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn flush(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The terminal the process's progress displays share, and the gate that hides them while it is
+/// handed to a child process. The process has one ([`screen`]); a test makes its own.
+#[derive(Clone)]
+pub struct Screen(Arc<ScreenState>);
+
+struct ScreenState {
+    /// Every bar is a member, so swapping this one target takes them all off the terminal, bars
+    /// already alive too.
+    bars: MultiProgress,
+    /// The draw target to go back to once the last [`Handover`] is gone.
+    shown: Box<dyn Fn() -> ProgressDrawTarget + Send + Sync>,
+    /// Live [`Handover`]s.
+    handovers: AtomicUsize,
+    /// Keeps the count and the draw target in step across threads. Readers of the count never
+    /// take it, so they can run under `indicatif`'s own lock.
+    switch: Mutex<()>,
+}
+
+impl Screen {
+    /// A screen drawing on what `shown` returns.
+    pub fn new(shown: impl Fn() -> ProgressDrawTarget + Send + Sync + 'static) -> Self {
+        Self(Arc::new(ScreenState {
+            bars: MultiProgress::with_draw_target(shown()),
+            shown: Box::new(shown),
+            handovers: AtomicUsize::new(0),
+            switch: Mutex::new(()),
+        }))
+    }
+
+    /// A screen that never draws.
+    pub fn hidden() -> Self {
+        Self::new(ProgressDrawTarget::hidden)
+    }
+
+    /// Clear the displays and keep them off the terminal until the guard is dropped. Guards
+    /// nest, and may be dropped in any order.
+    pub fn hand_over(&self) -> Handover {
+        let _switch = self.0.switch.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.0.handovers.fetch_add(1, Ordering::AcqRel) == 0 {
+            // A terminal that cannot be cleared is not a reason to leave the bars drawing on it.
+            let _ = self.0.bars.clear();
+            self.0
+                .bars
+                .set_draw_target(ProgressDrawTarget::term_like(Box::new(Discard)));
+        }
+        Handover(self.clone())
+    }
+
+    /// Whether a [`Handover`] is alive.
+    pub fn is_handed_over(&self) -> bool {
+        self.0.handovers.load(Ordering::Acquire) > 0
+    }
+
+    /// [`bar`] on this screen.
+    fn bar(&self, total: Option<u64>, label: &str, unit: Unit) -> ProgressBar {
+        bar_in(&self.0.bars, total, label, unit)
+    }
+
+    /// [`status_line`] into `out`.
+    fn write_status(&self, group: &MultiProgress, msg: &str, out: &mut dyn Write) {
+        group.suspend(|| {
+            if !self.is_handed_over() {
+                // Nothing can act on a status line that cannot be written.
+                let _ = writeln!(out, "{msg}");
+            }
+        });
+    }
+}
+
+/// The terminal is handed over while this is alive (see [`Screen::hand_over`]).
+#[must_use = "the displays come back when this is dropped"]
+pub struct Handover(Screen);
+
+impl Drop for Handover {
+    fn drop(&mut self) {
+        let state = &self.0.0;
+        let _switch = state.switch.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.handovers.fetch_sub(1, Ordering::AcqRel) == 1 {
+            state.bars.set_draw_target((state.shown)());
+        }
+    }
+}
+
+/// The process's screen: stderr, hidden when that isn't a TTY (piped output, `infr serve`) so the
+/// bars never spam logs.
+pub fn screen() -> &'static Screen {
+    static SCREEN: LazyLock<Screen> = LazyLock::new(|| {
+        Screen::new(|| {
+            if std::io::stderr().is_terminal() {
+                ProgressDrawTarget::stderr()
+            } else {
+                ProgressDrawTarget::hidden()
+            }
+        })
+    });
+    &SCREEN
+}
+
+/// Keep every progress display off the terminal until the guard is dropped, for a child process
+/// that draws on it.
+pub fn hand_over_terminal() -> Handover {
+    screen().hand_over()
+}
+
 /// A consistently-styled, auto-width progress bar.
 ///
 /// - `total: Some(n)` → a full-width bar; `None` → a spinner (unknown length).
 /// - `label` is the left-most field (the `{msg}`).
-/// - Hidden when stderr isn't a TTY (piped output, `infr serve`) so it never spams logs.
+/// - Draws on [`screen`], so it is hidden off a TTY and while the terminal is handed over.
 #[cfg_attr(feature = "profile", infr_prof::instrument)]
 pub fn bar(total: Option<u64>, label: &str, unit: Unit) -> ProgressBar {
-    if !std::io::stderr().is_terminal() {
-        return ProgressBar::hidden();
-    }
-    let pb = styled_hidden(total, label, unit);
-    pb.set_draw_target(ProgressDrawTarget::stderr());
-    pb
+    screen().bar(total, label, unit)
 }
 
 /// Build the styled bar on a hidden draw target so neither `set_style` nor setting the initial
@@ -106,21 +246,25 @@ fn styled_hidden(total: Option<u64>, label: &str, unit: Unit) -> ProgressBar {
     }
 }
 
+/// Clear a bar [`bar`] made and take it off the screen's group. A finished bar left in the group is
+/// not freed while one above it draws nothing (hidden off a TTY), so they would pile up.
+pub fn retire(pb: &ProgressBar) {
+    pb.finish_and_clear();
+    screen().0.bars.remove(pb);
+}
+
 /// A set of bars that share the terminal, one line each.
 ///
 /// Needed as soon as two things make progress at the same time — `infr pull` fetching several
-/// shards of a split model concurrently. Independent [`bar`]s all address the same last line of
-/// the terminal and overwrite each other's output; a group gives each of its bars a line and
-/// redraws them together.
+/// shards of a split model concurrently. Bars that address the terminal on their own all draw on
+/// its last line and overwrite each other; a group gives each of its bars a line and redraws them
+/// together.
 ///
-/// Hidden off a TTY, exactly like [`bar`] — and the hiding propagates to every bar added with
-/// [`bar_in`], because `MultiProgress::add` REPLACES a bar's own draw target with the group's.
+/// This is [`screen`]'s group, the one [`bar`] draws in too, so it is hidden exactly when `bar`
+/// is — and the hiding propagates to every bar added with [`bar_in`], because
+/// `MultiProgress::add` REPLACES a bar's own draw target with the group's.
 pub fn group() -> MultiProgress {
-    if std::io::stderr().is_terminal() {
-        MultiProgress::new()
-    } else {
-        MultiProgress::with_draw_target(ProgressDrawTarget::hidden())
-    }
+    screen().0.bars.clone()
 }
 
 /// A [`bar`] that draws as one line of `group`.
@@ -139,11 +283,9 @@ pub fn spinner_in(group: &MultiProgress, label: &str) -> ProgressBar {
 }
 
 /// Print one clean human-facing status line to stderr, suspended cleanly around any active bars in
-/// `group` and always terminated with a newline.
+/// `group` and always terminated with a newline. Dropped while the terminal is handed over.
 pub fn status_line(group: &MultiProgress, msg: &str) {
-    group.suspend(|| {
-        let _ = writeln!(std::io::stderr(), "{msg}");
-    });
+    screen().write_status(group, msg, &mut std::io::stderr());
 }
 
 /// Shorten `label` in the middle with `…` when it exceeds `max_chars` so transient progress bars
@@ -165,8 +307,6 @@ pub fn compact_label(label: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use indicatif::TermLike;
-    use std::sync::Mutex;
 
     /// A fake terminal that keeps everything written to it, so a test can read what the bars drew.
     /// `cargo test` captures stderr and `Term::is_term()` is false there, which would make every
@@ -174,6 +314,7 @@ mod tests {
     #[derive(Debug, Default, Clone)]
     struct FakeTerm {
         written: std::sync::Arc<Mutex<String>>,
+        cleared: std::sync::Arc<AtomicUsize>,
     }
 
     impl FakeTerm {
@@ -208,6 +349,7 @@ mod tests {
             Ok(())
         }
         fn clear_line(&self) -> std::io::Result<()> {
+            self.cleared.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
         fn flush(&self) -> std::io::Result<()> {
@@ -293,6 +435,138 @@ mod tests {
         sp.finish_and_clear();
         let drawn = term.text();
         assert!(drawn.contains("Finalizing model.gguf"), "{drawn:?}");
+    }
+
+    fn screen_on(term: &FakeTerm) -> Screen {
+        let term = term.clone();
+        Screen::new(move || ProgressDrawTarget::term_like(Box::new(term.clone())))
+    }
+
+    /// A handed-over terminal gets nothing, from a bar made before the hand-over or during it,
+    /// and both draw again once the guard is dropped, as they stand by then.
+    #[test]
+    fn a_handed_over_terminal_gets_no_bar() {
+        let term = FakeTerm::default();
+        let screen = screen_on(&term);
+        let older = screen.bar(Some(10), "older", Unit::Bytes);
+        older.tick();
+        assert!(term.text().contains("older"), "{:?}", term.text());
+        let done = screen.bar(Some(10), "done-since", Unit::Bytes);
+        done.tick();
+
+        let held = screen.hand_over();
+        let before = term.text();
+        let newer = screen.bar(Some(10), "newer", Unit::Bytes);
+        older.inc(5);
+        older.tick();
+        newer.inc(5);
+        newer.tick();
+        older.set_message("older, moved on");
+        done.finish_and_clear();
+        assert_eq!(term.text(), before);
+
+        drop(held);
+        newer.tick();
+        let drawn = term.text();
+        assert!(drawn[before.len()..].contains("newer"), "{drawn:?}");
+        assert!(
+            drawn[before.len()..].contains("older, moved on"),
+            "{drawn:?}"
+        );
+        assert!(!drawn[before.len()..].contains("done-since"), "{drawn:?}");
+    }
+
+    /// What is on the terminal when it is handed over is cleared off it.
+    #[test]
+    fn handing_over_clears_a_live_bar() {
+        let term = FakeTerm::default();
+        let screen = screen_on(&term);
+        let pb = screen.bar(Some(10), "live", Unit::Bytes);
+        pb.tick();
+        let before = term.cleared.load(Ordering::SeqCst);
+        let _held = screen.hand_over();
+        assert!(term.cleared.load(Ordering::SeqCst) > before);
+    }
+
+    /// Serializes the tests that use the process's [`screen`], so parallel `cargo test` threads do
+    /// not swap its target or hand it over under one another.
+    static PROCESS_SCREEN_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    /// The bars the rest of the process makes, through [`bar`] and through [`group`], are the
+    /// process screen's and obey its hand-over. The screen's target is swapped for a fake
+    /// terminal, so this does not depend on the test runner's stderr.
+    #[test]
+    fn the_process_bars_obey_the_process_hand_over() {
+        let _lock = PROCESS_SCREEN_TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let term = FakeTerm::default();
+        screen()
+            .0
+            .bars
+            .set_draw_target(ProgressDrawTarget::term_like(Box::new(term.clone())));
+        let single = bar(Some(10), "single", Unit::Bytes);
+        let grouped = bar_in(&group(), Some(10), "grouped", Unit::Bytes);
+        single.tick();
+        grouped.tick();
+        let drawn = term.text();
+        assert!(drawn.contains("single"), "{drawn:?}");
+        assert!(drawn.contains("grouped"), "{drawn:?}");
+
+        let held = hand_over_terminal();
+        let before = term.text();
+        single.inc(5);
+        single.tick();
+        grouped.inc(5);
+        grouped.tick();
+        assert_eq!(term.text(), before);
+        drop(held);
+    }
+
+    /// A retired bar is no longer a member of the screen's group.
+    #[test]
+    fn a_retired_bar_leaves_the_group() {
+        let _lock = PROCESS_SCREEN_TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let _held = hand_over_terminal();
+        let pb = bar(Some(10), "retired", Unit::Bytes);
+        assert!(!pb.is_hidden());
+        retire(&pb);
+        assert!(pb.is_hidden());
+    }
+
+    /// Nested hand-overs keep the terminal until the last guard goes, in whatever order.
+    #[test]
+    fn the_terminal_stays_handed_over_until_the_last_guard_drops() {
+        let term = FakeTerm::default();
+        let screen = screen_on(&term);
+        let pb = screen.bar(Some(10), "weights", Unit::Bytes);
+        let first = screen.hand_over();
+        let second = screen.hand_over();
+
+        drop(first);
+        pb.tick();
+        assert!(screen.is_handed_over());
+        assert_eq!(term.text(), "");
+
+        drop(second);
+        pb.tick();
+        assert!(!screen.is_handed_over());
+        assert!(term.text().contains("weights"), "{:?}", term.text());
+    }
+
+    /// A status line is written past the bars, so the hand-over has to drop it as well.
+    #[test]
+    fn a_handed_over_terminal_gets_no_status_line() {
+        let screen = Screen::hidden();
+        let group = screen.0.bars.clone();
+        let mut out = Vec::new();
+        let held = screen.hand_over();
+        screen.write_status(&group, "during", &mut out);
+        drop(held);
+        screen.write_status(&group, "after", &mut out);
+        assert_eq!(out, b"after\n");
     }
 
     /// Byte sizes format cleanly across IEC units without reporting small files as `0 MiB`.

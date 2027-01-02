@@ -165,6 +165,14 @@ fn clear_bar(progress: &MultiProgress, pb: &ProgressBar) {
     progress.remove(pb);
 }
 
+/// End a failed file's bar and leave `why` on screen as a status line. Not
+/// `abandon_with_message`: the group outlives this pull, and an abandoned bar stays in it, so later
+/// draws would repeat its line or erase others'.
+fn fail_bar(progress: &MultiProgress, pb: &ProgressBar, why: &str) {
+    clear_bar(progress, pb);
+    progress::status_line(progress, why);
+}
+
 /// [`present_blob_with_progress`] for the holder of the file's download lock. Where there is a
 /// blob to hash, the file first stops counting as one that is starting ([`Claim::stand_aside`]),
 /// since the hash can take long and the running downloads may use the spare connections meanwhile.
@@ -262,7 +270,7 @@ fn commit(
     let size = match hash_res {
         Ok(size) => size,
         Err(e) => {
-            verify_pb.abandon_with_message(format!("⚠ {label} read failed"));
+            fail_bar(progress, &verify_pb, &format!("⚠ {label} read failed"));
             return Err(e);
         }
     };
@@ -271,7 +279,7 @@ fn commit(
     // Integrity gate: the body MUST hash to HF's advertised LFS sha256. On mismatch discard the temp
     // (do NOT keep it for resume — a resumed corrupt prefix stays corrupt) and fail loudly.
     if let Err(e) = verify_sha(label, &hex, obj.oid) {
-        verify_pb.abandon_with_message(format!("⚠ {label} sha256 mismatch"));
+        fail_bar(progress, &verify_pb, &format!("⚠ {label} sha256 mismatch"));
         let _ = fs::remove_file(tmp);
         let _ = fs::remove_file(&temps.meta);
         parts::discard(&temps.ranged);
@@ -291,7 +299,7 @@ fn commit(
     let committed = infr_plat::persist::commit_file(tmp, &blob).map_err(Error::from);
     fin_pb.disable_steady_tick();
     if let Err(e) = committed {
-        fin_pb.abandon_with_message(format!("⚠ {label} commit failed"));
+        fail_bar(progress, &fin_pb, &format!("⚠ {label} commit failed"));
         return Err(e);
     }
     let _ = fs::remove_file(&temps.meta); // partial committed; validator no longer needed
@@ -402,7 +410,7 @@ fn fetch_ranged(
             // Twice in one run means the object is being rewritten under us; stop rather than loop.
             Err(RangedError::Changed(why)) => {
                 parts::discard(ranged_tmp);
-                pb.abandon_with_message(format!("⚠ {label} keeps changing upstream"));
+                fail_bar(progress, &pb, &format!("⚠ {label} keeps changing upstream"));
                 return Err(Error::Other(format!("{label}: {why} (again) — giving up")));
             }
             // The on-disk partial disagrees with its plan's size: keeping it would fail the same
@@ -422,7 +430,11 @@ fn fetch_ranged(
             }
             Err(RangedError::WrongLength(why)) => {
                 parts::discard(ranged_tmp);
-                pb.abandon_with_message(format!("⚠ {label} assembled at the wrong length"));
+                fail_bar(
+                    progress,
+                    &pb,
+                    &format!("⚠ {label} assembled at the wrong length"),
+                );
                 return Err(Error::Other(format!("{label}: {why}")));
             }
             Err(RangedError::NoRanges(why)) => {
@@ -435,7 +447,7 @@ fn fetch_ranged(
                 return Ok(None);
             }
             Err(RangedError::Fatal(e)) => {
-                pb.abandon_with_message(format!("⚠ {label} interrupted (resumable)"));
+                fail_bar(progress, &pb, &format!("⚠ {label} interrupted (resumable)"));
                 return Err(e);
             }
         }
@@ -593,7 +605,7 @@ fn fetch_stream(
         // rather than kept. Keeping it would leave up-to-cap bytes in the cache forever and make
         // the next attempt resume from a prefix that is already at the limit.
         Err(StreamError::TooLarge { cap }) => {
-            pb.abandon_with_message(format!("⚠ {label} exceeds {cap} bytes"));
+            fail_bar(progress, &pb, &format!("⚠ {label} exceeds {cap} bytes"));
             drop(file);
             let _ = fs::remove_file(tmp);
             let _ = fs::remove_file(meta);
@@ -603,7 +615,7 @@ fn fetch_stream(
         }
         // A transport failure is transient: keep the partial so the next call resumes it.
         Err(StreamError::Io(e)) => {
-            pb.abandon_with_message(format!("⚠ {label} interrupted (resumable)"));
+            fail_bar(progress, &pb, &format!("⚠ {label} interrupted (resumable)"));
             return Err(Error::Other(format!(
                 "download failed (partial kept for resume): {e}"
             )));
@@ -611,7 +623,11 @@ fn fetch_stream(
         // Shutdown requested: keep the partial, exactly like `Io`, so a later `infr pull` resumes
         // it instead of restarting.
         Err(StreamError::Aborted) => {
-            pb.abandon_with_message(format!("⚠ {label} interrupted (shutdown, resumable)"));
+            fail_bar(
+                progress,
+                &pb,
+                &format!("⚠ {label} interrupted (shutdown, resumable)"),
+            );
             return Err(Error::Aborted);
         }
     }

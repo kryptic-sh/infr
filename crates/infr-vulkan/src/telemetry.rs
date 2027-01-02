@@ -22,7 +22,7 @@ impl Drop for WeightProgress {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take()
         {
-            pb.finish_and_clear();
+            infr_core::progress::retire(&pb);
         }
     }
 }

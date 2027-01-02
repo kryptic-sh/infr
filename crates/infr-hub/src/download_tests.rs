@@ -526,83 +526,84 @@ fn download_and_commit_draws_verifying_and_finalizing_cleanly() {
     assert!(!drawn.contains('━') && !drawn.contains('─'), "{drawn:?}");
 }
 
+/// A terminal that keeps the rows on screen, cursor moves and clears applied.
+#[derive(Debug, Default)]
+struct ScreenState {
+    rows: Vec<String>,
+    cursor: usize,
+    max_visible: usize,
+    last_visible: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ScreenTerm(std::sync::Arc<std::sync::Mutex<ScreenState>>);
+
+impl ScreenTerm {
+    fn ensure_row(s: &mut ScreenState) {
+        if s.rows.len() <= s.cursor {
+            s.rows.resize(s.cursor + 1, String::new());
+        }
+    }
+}
+
+impl indicatif::TermLike for ScreenTerm {
+    fn width(&self) -> u16 {
+        120
+    }
+    fn move_cursor_up(&self, n: usize) -> std::io::Result<()> {
+        let mut s = self.0.lock().unwrap();
+        s.cursor = s.cursor.saturating_sub(n);
+        Ok(())
+    }
+    fn move_cursor_down(&self, n: usize) -> std::io::Result<()> {
+        let mut s = self.0.lock().unwrap();
+        s.cursor += n;
+        Self::ensure_row(&mut s);
+        Ok(())
+    }
+    fn move_cursor_right(&self, _n: usize) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn move_cursor_left(&self, _n: usize) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn write_line(&self, line: &str) -> std::io::Result<()> {
+        let mut s = self.0.lock().unwrap();
+        Self::ensure_row(&mut s);
+        let row = s.cursor;
+        s.rows[row].push_str(line);
+        s.cursor += 1;
+        Self::ensure_row(&mut s);
+        Ok(())
+    }
+    fn write_str(&self, text: &str) -> std::io::Result<()> {
+        let mut s = self.0.lock().unwrap();
+        Self::ensure_row(&mut s);
+        let row = s.cursor;
+        s.rows[row].push_str(text);
+        Ok(())
+    }
+    fn clear_line(&self) -> std::io::Result<()> {
+        let mut s = self.0.lock().unwrap();
+        let row = s.cursor;
+        if row < s.rows.len() {
+            s.rows[row].clear();
+        }
+        Ok(())
+    }
+    fn flush(&self) -> std::io::Result<()> {
+        let mut s = self.0.lock().unwrap();
+        let visible = s.rows.iter().filter(|r| !r.trim().is_empty()).count();
+        s.max_visible = s.max_visible.max(visible);
+        s.last_visible = visible;
+        Ok(())
+    }
+}
+
 /// Falling back from a ranged download to a single stream clears the ranged bar before removing it,
 /// so no stale line remains alongside the stream bar.
 #[test]
 fn ranged_fallback_clears_its_bar_before_removing_it() {
-    #[derive(Debug, Default)]
-    struct ScreenState {
-        rows: Vec<String>,
-        cursor: usize,
-        max_visible: usize,
-        last_visible: usize,
-    }
-
-    #[derive(Debug, Clone, Default)]
-    struct ScreenTerm(std::sync::Arc<std::sync::Mutex<ScreenState>>);
-
-    impl ScreenTerm {
-        fn ensure_row(s: &mut ScreenState) {
-            if s.rows.len() <= s.cursor {
-                s.rows.resize(s.cursor + 1, String::new());
-            }
-        }
-    }
-
-    impl indicatif::TermLike for ScreenTerm {
-        fn width(&self) -> u16 {
-            120
-        }
-        fn move_cursor_up(&self, n: usize) -> std::io::Result<()> {
-            let mut s = self.0.lock().unwrap();
-            s.cursor = s.cursor.saturating_sub(n);
-            Ok(())
-        }
-        fn move_cursor_down(&self, n: usize) -> std::io::Result<()> {
-            let mut s = self.0.lock().unwrap();
-            s.cursor += n;
-            Self::ensure_row(&mut s);
-            Ok(())
-        }
-        fn move_cursor_right(&self, _n: usize) -> std::io::Result<()> {
-            Ok(())
-        }
-        fn move_cursor_left(&self, _n: usize) -> std::io::Result<()> {
-            Ok(())
-        }
-        fn write_line(&self, line: &str) -> std::io::Result<()> {
-            let mut s = self.0.lock().unwrap();
-            Self::ensure_row(&mut s);
-            let row = s.cursor;
-            s.rows[row].push_str(line);
-            s.cursor += 1;
-            Self::ensure_row(&mut s);
-            Ok(())
-        }
-        fn write_str(&self, text: &str) -> std::io::Result<()> {
-            let mut s = self.0.lock().unwrap();
-            Self::ensure_row(&mut s);
-            let row = s.cursor;
-            s.rows[row].push_str(text);
-            Ok(())
-        }
-        fn clear_line(&self) -> std::io::Result<()> {
-            let mut s = self.0.lock().unwrap();
-            let row = s.cursor;
-            if row < s.rows.len() {
-                s.rows[row].clear();
-            }
-            Ok(())
-        }
-        fn flush(&self) -> std::io::Result<()> {
-            let mut s = self.0.lock().unwrap();
-            let visible = s.rows.iter().filter(|r| !r.trim().is_empty()).count();
-            s.max_visible = s.max_visible.max(visible);
-            s.last_visible = visible;
-            Ok(())
-        }
-    }
-
     let hub = TestHub::start();
     let size = (2 * parts::chunk_bytes()) as usize;
     let name = hub.add_shards("m-fallback", 1, size).remove(0);
@@ -639,4 +640,50 @@ fn ranged_fallback_clears_its_bar_before_removing_it() {
         "expected at most one bar line at once"
     );
     assert_eq!(state.last_visible, 0, "all bars must clear at the end");
+}
+
+/// A pull that fails leaves no bar behind in the group the next one draws in: what is written
+/// between and after them stays, once each.
+#[test]
+fn a_failed_download_leaves_no_bar_to_corrupt_later_lines() {
+    use indicatif::TermLike as _;
+
+    let hub = TestHub::start();
+    let name = hub.add_shards("m-leftover", 1, 20_000).remove(0);
+    let url = format!("{}/org/repo/resolve/main/{name}", hub.origin());
+    let term = ScreenTerm::default();
+    let mp = MultiProgress::with_draw_target(indicatif::ProgressDrawTarget::term_like(Box::new(
+        term.clone(),
+    )));
+    let pull = |sha: String| {
+        let dir = infr_plat::test_support::retry_denied(tempfile::tempdir).unwrap();
+        let want = LfsOid {
+            sha,
+            size: Some(20_000),
+        };
+        download_to_blob(
+            &url,
+            dir.path(),
+            &name,
+            Some(&want),
+            None,
+            crate::http::ConnBudget::new(1).claim(),
+            &mp,
+        )
+    };
+    // Written straight to the terminal, as a `tracing` line is: the group is not told.
+    let log = |line: &str| term.write_line(line).unwrap();
+
+    pull(SHA_A.to_string()).expect_err("the body does not hash to this");
+    log("between the pulls");
+    pull(hub.sha(&name)).expect("the second pull succeeds");
+    log("after the pulls");
+
+    let rows: Vec<String> = term.0.lock().unwrap().rows.clone();
+    let shown: Vec<&str> = rows
+        .iter()
+        .map(|row| row.trim())
+        .filter(|row| !row.is_empty())
+        .collect();
+    assert_eq!(shown, ["between the pulls", "after the pulls"]);
 }

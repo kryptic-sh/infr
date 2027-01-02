@@ -140,9 +140,9 @@ multi-row arm, `lfm3-q4` p0 first drops to `6.9259e-8` and prefill to
 running `native_gemm_kq_fma_*` tiles with no `mmvr_streamed` and no `mmq`
 (device time at 12 tokens `60.3 ms` for LFM3 and `67.8 ms` for Qwen3, one
 `INFR_PROF_OPS` run; without demotion not recorded,
-[`kq-fma-short-prefill-cost`](../backlog/kq-fma-short-prefill-cost.md)). Because
-KQ runs at `0.33x`–`0.63x` of ON, the owner decided to keep coopmat as the RDNA4
-K-quant default and contain the bias via `gemm.coopmat_fresh_acc`.
+[`kq-fma-gemm-default`](../backlog/kq-fma-gemm-default.md)). Because KQ runs at
+`0.33x`–`0.63x` of ON, the owner decided to keep coopmat as the RDNA4 K-quant
+default and contain the bias via `gemm.coopmat_fresh_acc`.
 
 ### `gemm.coopmat_fresh_acc`
 
@@ -962,9 +962,11 @@ the float and mixed-prefill tolerance findings.
 **On a Vega 7** (Ryzen 5 5600G, RADV RENOIR, Mesa 26.2.4, `3b96386`, measured by
 the reporter of issue #207), the default float lineup, `pp512` in t/s:
 Qwen3-1.7B `Q4_K_M` 231.2 against 31.7 with `linear.lineup=int8`, gemma-4-E4B
-`Q4_K_M` 80.6 (9.8 before the tile) and `Q8_0` 81.3 (8.4), gemma-4-26B-A4B
-UD-`Q4_K_XL` 37.0 (20.4 before the batched fp32 expert GEMM, 12.0 before the
-tile). One row and 4 rows are level with int8.
+`Q4_K_M` 80.6 and `Q8_0` 81.3 (8.4 with the old default), gemma-4-26B-A4B
+UD-`Q4_K_XL` 37.0. At 4 rows it is level with int8 (33.1 against 33.5 on
+Qwen3-1.7B); one-row decode was not compared with int8. Earlier builds on Mesa
+25.0.7 gave 9.8 on E4B `Q4_K_M` before the tile, and on the 26B 12.0 before the
+tile and 20.4 before the batched fp32 expert GEMM.
 
 ### `gemm.kq_fma_split_k`
 

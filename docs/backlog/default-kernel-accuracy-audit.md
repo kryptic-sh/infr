@@ -14,8 +14,11 @@ when a pull request forced them:
 - **The emulated-dot tier** (drivers that do not report the packed int8 dot as
   accelerated: Polaris, Vega, older Intel): since `924ea8822` every quantized
   Linear there runs on f32 (`linear.lineup = float`, `gemm.kq_fma` and
-  `gemv.kq_fma` on). Each of the two failed or lost ground on gemma-3 only
-  beside int8 Linears, a mix that lineup no longer makes, but the gate has not
+  `gemv.kq_fma` on). That lineup no longer mixes f32 with int8 Linears, where
+  both parameters had failed or lost ground on gemma-3. But the tile with one
+  running sum also missed gemma-3's `FloatNoCoopmat` row in pure-float runs
+  (worst KL 4.01e-3 and 2.56e-3 against 1.8e-3), and today's 32-element order
+  was measured on prompt 1 on the Raphael only (6.87e-4, inside). No gate has
   run with the lineup as it is now. What is owed is in
   [`kq-fma-gemm-default`](kq-fma-gemm-default.md).
 - **To do:** for every default that depends on a device fact (the tuning

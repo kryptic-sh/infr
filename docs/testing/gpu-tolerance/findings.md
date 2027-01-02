@@ -812,14 +812,16 @@ device the float runs with the new kernel on the same Linears pass their rows
 (next section): the distance comes from mixing f32 and int8 Linears in one
 prefill, not from either kernel. Why the mix is further from the reference than
 all-int8 is not established. That is why `gemm.kq_fma` is off by default
-wherever int8 arms can run — and since 2026-12-03 the choice enforces it: the
-tile is selected only into a prefill that is f32 throughout (the adapter's
-`prefill_is_f32_only`), so the mix this table measures can no longer be built.
-On this device, when the gate landed, `gemm.kq_fma=true` built no
-`native_gemm_kq_fma` kernel for gemma-3 and reproduced the default's numbers to
-the digit. The tile has since taken Q5_0 and Q8_0, which hold gemma-3's
-1152-wide weights, so with the parameter on its prefill is now f32 throughout
-and takes the tile.
+wherever the int8 dot is accelerated (without it, the default has been on with
+an all-float lineup since `924ea8822`,
+[`gemm.kq_fma`](../../kernel-tuning/gemm.md#gemmkq_fma)) — and since 2026-12-03
+the choice enforces it: the tile is selected only into a prefill that is f32
+throughout (the adapter's `prefill_is_f32_only`), so the mix this table measures
+can no longer be built. On this device, when the gate landed, `gemm.kq_fma=true`
+built no `native_gemm_kq_fma` kernel for gemma-3 and reproduced the default's
+numbers to the digit. The tile has since taken Q5_0 and Q8_0, which hold
+gemma-3's 1152-wide weights, so with the parameter on its prefill is now f32
+throughout and takes the tile.
 
 Measured 2026-12-22 under RADV (Raphael iGPU), gemma-3-1b Q4_K_M, the harness's
 `gpu-float-nocoopmat` configuration, against the CPU f32 reference, KL worst /
@@ -893,8 +895,9 @@ it), which is a separate finding — the row's worst-KL bound alone (0.5175 <
 multiple of 256): prefill worst KL 3.0e-6, 2.7e-6 and 1.9e-5 on prompts 0-2, its
 kernels the `native_gemm_kq_fma_*` tiles. Qwen3-30B-A3B with the parameter on
 builds no tile either (its expert GEMMs are int8), prefill worst KL 7.3e-4 on
-prompt 0. **The default stays off:** no device class that takes this tier has a
-measured row.
+prompt 0. **The default stayed off** then: no device class that takes this tier
+had a measured row. Since `924ea8822` it is on without an accelerated int8 dot
+([`gemm.kq_fma`](../../kernel-tuning/gemm.md#gemmkq_fma)).
 
 Recorded 2026-11-30 on the NVIDIA MX550:
 
@@ -1135,7 +1138,7 @@ device time on the iGPU (`INFR_PROF_OPS=1`, one pp512 run of each build, not a
 speed figure): `native_gemm_kq_fma_q6k_t128` 453.0 to 339.8 ms (−25%),
 `native_gemm_kq_fma_q4k_t128` 440.1 to 392.4 ms (−11%), the split-K reduce 3.5
 ms in both. The tiles are a small share of that iGPU run
-([`igpu-float-prefill-slow`](../../backlog/igpu-float-prefill-slow.md)), so the
+([`kq-fma-gemm-default`](../../backlog/kq-fma-gemm-default.md)), so the
 per-kernel gain shows as under 1% of pp512.
 
 One behaviour had changed outside the finite range while Kahan was present: once
@@ -1263,7 +1266,7 @@ worst is one first-token position (prompt 1) that the GEMV puts at the same
 2.4e-6. With the parameter on, gemma-3's Int8 row still fails as described in
 "Mixing f32 and int8 prefill Linears", and further out than before (0.74 to 1.19
 on the RX 7900 XTX, 0.67 to 1.22 on the integrated GPU), so the parameter stays
-off by default.
+off by default where the int8 dot is accelerated.
 
 **The same figures under the AMD Windows driver, 2026-11-27** (Windows 11,
 reference cache on; `Vulkan0` the RX 7900 XTX, `Vulkan1` the Ryzen integrated
@@ -1334,17 +1337,17 @@ tests:
 
 With the parameter on and no cooperative-matrix tier, gemma-3's Int8 rows fail
 on both devices as on RADV (worst prefill KL 1.30 at position 13 of prompt 1 on
-each, over 0.52), which is why the default stays off; with the tier present on
-the RX 7900 XTX the Int8 runs do not take the tile and the test passes. On the
-integrated GPU gemma-3 also fails the greedy check of its `gpu-float` run in
-every run, the default one included, and `main` fails that identically without
-this change (since fixed: on 2026-12-08 the default float greedy check passes
-there, 105 of 105, on 5d61ac4a and on f9e1a0d3; the commit that fixed it was not
-identified); with the parameter on the `gpu` run's greedy check fails too (not
-re-run since). The routed-expert test
-(`gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only`) fails on the RX
-7900 XTX at the defaults, on `main` the same way, and with the parameter on the
-same way again
+each, over 0.52), which is why the default stays off where the int8 dot is
+accelerated; with the tier present on the RX 7900 XTX the Int8 runs do not take
+the tile and the test passes. On the integrated GPU gemma-3 also fails the
+greedy check of its `gpu-float` run in every run, the default one included, and
+`main` fails that identically without this change (since fixed: on 2026-12-08
+the default float greedy check passes there, 105 of 105, on 5d61ac4a and on
+f9e1a0d3; the commit that fixed it was not identified); with the parameter on
+the `gpu` run's greedy check fails too (not re-run since). The routed-expert
+test (`gpu_seam_tolerance_moe_decode_float_reaches_moe_models_only`) fails on
+the RX 7900 XTX at the defaults, on `main` the same way, and with the parameter
+on the same way again
 ([`ernie-moe-float-bits`](../../backlog/ernie-moe-float-bits.md)); it passes on
 the integrated GPU, with the parameter on too. No teacher-forced float row fails
 in any run with the fixed tile, on either device.

@@ -9,6 +9,6 @@ no profile was taken.
 
 To do: a per-op profile of `pp16` and `pp512` against llama.cpp's. The slow
 float prefill of quantized models on the same GPU is
-[`igpu-float-prefill-slow`](igpu-float-prefill-slow.md). The MX550 has the same
-gap ([`ernie-f16-mx550-prefill`](ernie-f16-mx550-prefill.md)), and the work on
-the kernels is [`f16-gemv-structure`](f16-gemv-structure.md).
+[`kq-fma-gemm-default`](kq-fma-gemm-default.md). The MX550 has the same gap
+([`ernie-f16-mx550-prefill`](ernie-f16-mx550-prefill.md)), and the work on the
+kernels is [`f16-gemv-structure`](f16-gemv-structure.md).

@@ -579,6 +579,100 @@ fn check_refused_prompts(
     );
 }
 
+/// The evaluation hands each prompt's own dispatch report to the staleness check: an int8-route
+/// entry for prompt 2 goes stale where that prompt's prefill ran int8, and is named as not
+/// exercised where it did not, whatever the other prompts ran.
+#[test]
+fn an_int8_entry_goes_stale_only_where_its_prompt_ran_int8() {
+    use infr_core::precision::{
+        Act, Int8Block, Int8Quant, Int8Variant, Phase, PrecisionReport, QRound, ScaleType,
+    };
+    use infr_llama::tolerance::gate::{self, Comparison, GateMode};
+
+    let case = forced::open_case("synthetic-f16").expect("synthetic-f16");
+    let reference = forced::reference(&case);
+    let int8 = Act::Int8 {
+        quant: Int8Quant {
+            block: Int8Block::B32,
+            variant: Int8Variant::Plain,
+            scale: ScaleType::F16,
+            rounding: QRound::TiesEven,
+        },
+        fused: false,
+    };
+    let report = |prefill| {
+        PrecisionReport::from_tags(
+            &[
+                linear_tag(Phase::Prefill, 0, prefill, "prefill_kernel"),
+                linear_tag(Phase::Decode, 0, Act::F32, "decode_kernel"),
+            ],
+            &[],
+            &[],
+        )
+    };
+    let cmp = Comparison {
+        key: "synthetic-f16",
+        table: "gemma-3-1b-it-Q4_K_M.gguf",
+        reference: &reference,
+        test: &case,
+        on: infr_llama::seam::ForcedOn::CpuReference,
+        emulated: true,
+        gate_mode: GateMode::Emulated,
+    };
+    let stale = "stale known defect gemma3-1b-gpu-int8-prefill-top1-rdna2";
+    let idle = "known defect gemma3-1b-gpu-int8-prefill-top1-rdna2";
+    for scoped_prompt_ran in [true, false] {
+        let eval = gate::evaluate_with_emulation(
+            &cmp,
+            &[("gpu", infr_llama::tolerance::PathClass::Int8)],
+            |_, _, _, _| {},
+            |pi, _, g| {
+                g.f16_coopmat = false;
+                g.i8_dot = true;
+                g.device_arch = Some("AmdRdna2");
+                g.device_driver = Some("MESA_RADV".into());
+                let ran = (pi == 2) == scoped_prompt_ran;
+                g.precision = Some(report(if ran { int8 } else { Act::F32 }));
+            },
+            |_| f32_emulation(),
+            &mut |_| {},
+        )
+        .expect("evaluation ran");
+        let failed = eval.failures.iter().any(|f| f.starts_with(stale));
+        let named = eval.not_exercised.iter().any(|n| n.starts_with(idle));
+        assert_eq!(failed, scoped_prompt_ran, "{:?}", eval.failures);
+        assert_eq!(named, !scoped_prompt_ran, "{:?}", eval.not_exercised);
+    }
+
+    // A run-wide entry asks every prompt: one record lost on the way would read as unknown.
+    let eval = gate::evaluate_with_emulation(
+        &cmp,
+        &[("gpu", infr_llama::tolerance::PathClass::Int8)],
+        |_, _, _, _| {},
+        |_, _, g| {
+            g.f16_coopmat = true;
+            g.i8_dot = true;
+            g.device_arch = Some("AmdRdna4");
+            g.device_driver = Some("MESA_RADV".into());
+            g.precision = Some(report(Act::F32));
+        },
+        |_| f32_emulation(),
+        &mut |_| {},
+    )
+    .expect("evaluation ran");
+    let entry = "known defect gemma3-1b-gpu-decode-mixed ";
+    assert!(
+        eval.not_exercised.iter().any(|n| n.starts_with(entry)),
+        "{:?}",
+        eval.not_exercised
+    );
+    assert!(
+        !eval.failures.iter().any(|f| f.contains(entry)),
+        "{:?}",
+        eval.failures
+    );
+}
+
 /// The known-defect list end to end, on `synthetic-f16` (`gpu-ub32`):
 /// - On a device whose float GEMMs run on coopmat (`f16_coopmat` and `float_coopmat` both true), a
 ///   `conflicted op` refusal on prompt 1 matches

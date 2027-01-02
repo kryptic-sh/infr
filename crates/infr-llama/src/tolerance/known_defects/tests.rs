@@ -9,14 +9,14 @@ use infr_core::precision::{
 };
 use std::collections::BTreeSet;
 
-const Q8_PLAIN: Int8Quant = Int8Quant {
+pub(super) const Q8_PLAIN: Int8Quant = Int8Quant {
     block: Int8Block::B32,
     variant: Int8Variant::Plain,
     scale: ScaleType::F16,
     rounding: QRound::TiesEven,
 };
 
-fn linear_tag(phase: Phase, index: u32, act: Act, kernel: &'static str) -> DispatchTag {
+pub(super) fn linear_tag(phase: Phase, index: u32, act: Act, kernel: &'static str) -> DispatchTag {
     DispatchTag {
         phase,
         role: OpRole::Linear,
@@ -153,6 +153,7 @@ fn planted_closed_backlog_id_fails_table_validation() {
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu",
         scope: DeviceScope::Any,
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -310,6 +311,7 @@ fn known_defect_matches_exact_mixing_signature_and_rejects_different_mix() {
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu",
         scope: DeviceScope::Any,
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -394,6 +396,7 @@ fn known_numeric_defect_is_held_to_the_largest_failing_row_under_per_row_floors(
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-kv-q8-float",
         scope: DeviceScope::CoopmatOnly,
+        route: DefectRoute::Other,
         matcher: DefectMatch::Numeric {
             prompts: &[0],
             phase: "decode",
@@ -483,6 +486,7 @@ fn known_numeric_defect_matches_within_ceiling_and_fails_worse_regression() {
             model: "Qwen3-0.6B-Q4_K_M.gguf",
             config: "gpu-kv-q8-float",
             scope: DeviceScope::CoopmatOnly,
+            route: DefectRoute::Other,
             matcher: DefectMatch::Numeric {
                 prompts: &[0],
                 phase: "decode",
@@ -497,6 +501,7 @@ fn known_numeric_defect_matches_within_ceiling_and_fails_worse_regression() {
             model: "gemma-3-1b-it-Q4_K_M.gguf",
             config: "gpu",
             scope: DeviceScope::NoCoopmatOnly,
+            route: DefectRoute::Other,
             matcher: DefectMatch::Numeric {
                 prompts: &[2],
                 phase: "prefill",
@@ -699,6 +704,7 @@ fn known_not_emulated_defect_matches_reason_and_rejects_other_refusals() {
         model: "synthetic-f16",
         config: "gpu-ub32",
         scope: DeviceScope::CoopmatOnly,
+        route: DefectRoute::Other,
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
@@ -751,6 +757,7 @@ fn fixed_run_triggers_stale_known_defect_failure() {
         model: "Bonsai-1.7B-Q1_0.gguf",
         config: "gpu",
         scope: DeviceScope::CoopmatOnly,
+        route: DefectRoute::Other,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "F16-operand"],
@@ -798,6 +805,7 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
             model: "Bonsai-1.7B-Q1_0.gguf",
             config: "gpu",
             scope: DeviceScope::CoopmatOnly,
+            route: DefectRoute::Other,
             matcher: DefectMatch::MixedPhase {
                 phase: "prefill",
                 linear_math: &["F32", "F16-operand"],
@@ -810,6 +818,7 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
             model: "Bonsai-1.7B-Q1_0.gguf",
             config: "gpu",
             scope: DeviceScope::NoCoopmatOnly,
+            route: DefectRoute::Other,
             matcher: DefectMatch::Numeric {
                 prompts: &[0],
                 phase: "prefill",
@@ -867,6 +876,7 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
         driver: Some("AMD_PROPRIETARY".into()),
         integrated: None,
         device_id: None,
+        int8: Vec::new(),
     };
     let rdna4 = RunEnv {
         has_f16_coopmat: true,
@@ -878,6 +888,7 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
         driver: Some("MESA_RADV".into()),
         integrated: None,
         device_id: None,
+        int8: Vec::new(),
     };
     let pass_clean = evaluate_prompt(&clean_report, &scores, &scores, None, None);
     let rep_xe1 = evaluate_default_run(
@@ -922,6 +933,7 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
         driver: Some("MESA_RADV".into()),
         integrated: Some(true),
         device_id: None,
+        int8: Vec::new(),
     };
     let rdna2_entry = "gemma3-1b-gpu-int8-prefill-top1-rdna2";
     let stale_on = |env: &RunEnv| {
@@ -969,6 +981,7 @@ fn office_xe1_env() -> RunEnv {
         driver: Some("INTEL_OPEN_SOURCE_MESA".into()),
         integrated: Some(true),
         device_id: Some(0xa721),
+        int8: Vec::new(),
     }
 }
 
@@ -984,6 +997,7 @@ fn office_mx550_env() -> RunEnv {
         driver: Some("NVIDIA_PROPRIETARY".into()),
         integrated: Some(false),
         device_id: Some(0x1f9f),
+        int8: Vec::new(),
     }
 }
 
@@ -1210,6 +1224,7 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 driver: Some("MESA_RADV".into()),
                 integrated: None,
                 device_id: None,
+                int8: Vec::new(),
             },
         ),
         (
@@ -1224,6 +1239,7 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 driver: Some("MESA_RADV".into()),
                 integrated: None,
                 device_id: None,
+                int8: Vec::new(),
             },
         ),
         (
@@ -1238,6 +1254,7 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 driver: Some("AMD_PROPRIETARY".into()),
                 integrated: None,
                 device_id: None,
+                int8: Vec::new(),
             },
         ),
         (
@@ -1252,6 +1269,7 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 driver: Some("MESA_RADV".into()),
                 integrated: None,
                 device_id: None,
+                int8: Vec::new(),
             },
         ),
         (
@@ -1266,6 +1284,7 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 driver: Some("INTEL_OPEN_SOURCE_MESA".into()),
                 integrated: None,
                 device_id: None,
+                int8: Vec::new(),
             },
         ),
         (
@@ -1280,6 +1299,7 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 driver: Some("INTEL_PROPRIETARY_WINDOWS".into()),
                 integrated: None,
                 device_id: None,
+                int8: Vec::new(),
             },
         ),
         (
@@ -1294,6 +1314,7 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 driver: Some("NVIDIA_PROPRIETARY".into()),
                 integrated: None,
                 device_id: None,
+                int8: Vec::new(),
             },
         ),
     ];
@@ -1469,6 +1490,7 @@ fn the_rx_9060_xt_cells_are_all_accounted_for() {
         driver: Some("MESA_RADV".into()),
         integrated: None,
         device_id: None,
+        int8: Vec::new(),
     };
     let bonsai = "Bonsai-1.7B-Q1_0.gguf";
     let ernie = "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf";
@@ -1640,6 +1662,7 @@ fn the_lfm3_q4_first_kl_mean_cells_follow_the_fresh_acc_setting() {
         driver: Some("MESA_RADV".into()),
         integrated: None,
         device_id: None,
+        int8: Vec::new(),
     };
     let model = "LFM3-1.7B-Q4_K_M.gguf";
     let verdict = |failures| ShadowVerdict::Fail {
@@ -1754,6 +1777,7 @@ fn the_synthetic_f16_tail_conflict_follows_the_float_coopmat_setting() {
         driver: Some(driver.into()),
         integrated: None,
         device_id: None,
+        int8: Vec::new(),
     };
     for (label, env) in [
         ("RDNA3 XTX RADV", env(true, true, "AmdRdna3", "MESA_RADV")),
@@ -1793,6 +1817,7 @@ fn the_rx_9060_xt_entries_stay_scoped_to_rdna4_radv() {
         driver: Some(driver.into()),
         integrated: None,
         device_id: None,
+        int8: Vec::new(),
     };
     // The shipped RDNA4 RADV run: the `radv-rdna4-coopmat-fresh-acc` row has fresh accumulators on.
     let own = RunEnv {
@@ -1976,6 +2001,7 @@ fn the_qwen3_tail_conflict_entries_cover_their_classes() {
         driver: Some(driver.into()),
         integrated: None,
         device_id: None,
+        int8: Vec::new(),
     };
     let covered = [
         ("RDNA3 AMDVLK", env(true, "AmdRdna3", "AMD_OPEN_SOURCE")),
@@ -2054,6 +2080,7 @@ fn the_exl3_tail_conflict_entries_cover_each_coopmat_class_no_run_has_cleared() 
         driver: Some(driver.into()),
         integrated: None,
         device_id: None,
+        int8: Vec::new(),
     };
     let applies = |env: &RunEnv| {
         KNOWN_DEFECTS
@@ -2167,6 +2194,7 @@ fn fixture_devices() -> Vec<FixtureDevice> {
                 driver: device.driver.clone(),
                 integrated: Some(device.integrated),
                 device_id: Some(device.device_id),
+                int8: Vec::new(),
             };
             FixtureDevice { id, env, report }
         })
@@ -2333,6 +2361,7 @@ fn numeric_defect_scoped_to_prompt_zero_does_not_excuse_prompt_two() {
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float",
         scope: DeviceScope::Any,
+        route: DefectRoute::Other,
         matcher: DefectMatch::Numeric {
             prompts: &[0],
             phase: "first",
@@ -2396,6 +2425,7 @@ fn numeric_defect_stale_check_fires_per_scoped_prompt() {
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float",
         scope: DeviceScope::Any,
+        route: DefectRoute::Other,
         matcher: DefectMatch::Numeric {
             prompts: &[0, 2],
             phase: "first",

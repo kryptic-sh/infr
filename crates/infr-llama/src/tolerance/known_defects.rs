@@ -2,6 +2,9 @@
 //! (`GPU_CONFIGS`), device/capability scope, and narrow failure signature, with staleness checks
 //! that fail any entry whose run no longer mixes or no longer fails.
 //!
+//! An entry on the int8 route ([`DefectRoute::Int8`]) is stale only where the run may have
+//! dispatched an int8 kernel; elsewhere it is reported as not exercised.
+//!
 //! No blanket wildcards exist here:
 //! - [`DefectMatch::MixedPhase`] matches ONLY when a phase is mixed AND its sorted canonical
 //!   `PhaseMath::linear` math names match `linear_math` **exactly**.
@@ -48,9 +51,25 @@ pub struct RunEnv {
     pub integrated: Option<bool>,
     /// The PCI device id (`DeviceFacts::device_id`), where the backend says.
     pub device_id: Option<u32>,
+    /// What each prompt's dispatch report shows of the int8 route, by prompt index. A prompt
+    /// with no record is unknown, and excuses nothing.
+    pub int8: Vec<(usize, Int8Phases)>,
 }
 
 impl RunEnv {
+    /// Whether prompt `pi`'s run could have shown a defect on `route` that `matcher` describes.
+    fn exercises(&self, pi: usize, route: DefectRoute, matcher: &DefectMatch) -> bool {
+        match route {
+            DefectRoute::Other => true,
+            DefectRoute::Int8 => self
+                .int8
+                .iter()
+                .find(|(p, _)| *p == pi)
+                .map_or(Int8Phases::UNKNOWN, |&(_, ran)| ran)
+                .could_show(matcher),
+        }
+    }
+
     /// Convenience constructor for a generic f16-coopmat + `i8_dot` device (for tests).
     pub fn coopmat() -> Self {
         Self {
@@ -63,6 +82,7 @@ impl RunEnv {
             driver: None,
             integrated: None,
             device_id: None,
+            int8: Vec::new(),
         }
     }
 
@@ -78,6 +98,7 @@ impl RunEnv {
             driver: None,
             integrated: None,
             device_id: None,
+            int8: Vec::new(),
         }
     }
 
@@ -93,6 +114,7 @@ impl RunEnv {
             driver: g.device_driver.clone(),
             integrated: g.device_integrated,
             device_id: g.device_id,
+            int8: Vec::new(),
         }
     }
 }
@@ -206,6 +228,8 @@ pub struct KnownDefect {
     pub config: &'static str,
     /// Device/capability class where this defect occurs and is staleness-checked.
     pub scope: DeviceScope,
+    /// The kernels the defect lives in.
+    pub route: DefectRoute,
     /// Narrow predicate identifying the exact failure signature.
     pub matcher: DefectMatch,
     /// Short explanation of root cause and why the entry exists.
@@ -214,6 +238,8 @@ pub struct KnownDefect {
 
 mod defects;
 pub use defects::KNOWN_DEFECTS;
+mod route;
+pub use route::{DefectRoute, Int8Phases, NotExercisedDefect};
 mod validate;
 pub use validate::{open_backlog_ids, validate_table};
 
@@ -237,8 +263,9 @@ impl MatchedDefect {
 }
 
 /// An applicable [`KnownDefect`] for `(model, config, env)` (or one of its scoped prompts for
-/// [`DefectMatch::Numeric`]) that matched zero times during a run: the path no longer mixes or no
-/// longer fails, so the prompt or entry is stale and must be removed.
+/// [`DefectMatch::Numeric`]) that matched zero times during a run which may have dispatched its
+/// route: the path no longer mixes or no longer fails, so the prompt or entry is stale and must be
+/// removed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StaleDefect {
     pub id: &'static str,
@@ -281,6 +308,9 @@ pub struct KnownDefectReport {
     pub unexpected_failures: Vec<String>,
     /// Applicable [`KnownDefect`] entries that matched zero times during this run.
     pub stale_defects: Vec<StaleDefect>,
+    /// Applicable [`KnownDefect`] entries that matched zero times in a run that did not dispatch
+    /// their route.
+    pub not_exercised: Vec<NotExercisedDefect>,
 }
 
 /// Classify every shadow failure and `NotEmulated` prompt of one `(model, config)` run against
@@ -426,30 +456,42 @@ pub fn evaluate_run(
     }
 
     for ((d, count), matched_prompts) in applicable.into_iter().zip(hit_counts).zip(hit_prompts) {
-        match d.matcher {
-            DefectMatch::Numeric { prompts, .. } => {
-                for &prompt in prompts {
-                    if !matched_prompts.contains(&prompt) {
-                        report.stale_defects.push(StaleDefect {
-                            id: d.id,
-                            backlog: d.backlog,
-                            model: d.model,
-                            config: d.config,
-                            prompt: Some(prompt),
-                        });
-                    }
-                }
-            }
+        // The prompt that did not show the entry, and whether its run could have.
+        let missed: Vec<(Option<usize>, bool)> = match d.matcher {
+            DefectMatch::Numeric {
+                prompts: scoped, ..
+            } => scoped
+                .iter()
+                .filter(|p| !matched_prompts.contains(*p))
+                .map(|&p| (Some(p), env.exercises(p, d.route, &d.matcher)))
+                .collect(),
             DefectMatch::MixedPhase { .. } | DefectMatch::NotEmulated { .. } => {
-                if count == 0 {
-                    report.stale_defects.push(StaleDefect {
-                        id: d.id,
-                        backlog: d.backlog,
-                        model: d.model,
-                        config: d.config,
-                        prompt: None,
-                    });
-                }
+                // One run that could have shown it is enough, as is knowing of no run at all.
+                let could = prompts.is_empty()
+                    || prompts
+                        .iter()
+                        .any(|&(p, _)| env.exercises(p, d.route, &d.matcher));
+                (count == 0).then_some((None, could)).into_iter().collect()
+            }
+        };
+        for (prompt, could_show) in missed {
+            let (id, backlog, model, config) = (d.id, d.backlog, d.model, d.config);
+            if could_show {
+                report.stale_defects.push(StaleDefect {
+                    id,
+                    backlog,
+                    model,
+                    config,
+                    prompt,
+                });
+            } else {
+                report.not_exercised.push(NotExercisedDefect {
+                    id,
+                    backlog,
+                    model,
+                    config,
+                    prompt,
+                });
             }
         }
     }
@@ -459,5 +501,7 @@ pub fn evaluate_run(
 
 #[cfg(test)]
 mod amd_windows_tests;
+#[cfg(test)]
+mod route_tests;
 #[cfg(test)]
 mod tests;

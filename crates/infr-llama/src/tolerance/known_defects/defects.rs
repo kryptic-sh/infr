@@ -1,6 +1,6 @@
 //! The [`KNOWN_DEFECTS`](super::KNOWN_DEFECTS) table: one entry per defect observed by shadow runs.
 
-use super::{DefectMatch, DeviceScope, KnownDefect};
+use super::{DefectMatch, DefectRoute, DeviceScope, KnownDefect};
 
 /// The NVIDIA MX550's PCI device id, which its rows of the Vulkan tuning table match.
 const MX550_ID: u32 = 0x1f9f;
@@ -168,6 +168,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: None,
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::Numeric {
             prompts: &[2],
             phase: "prefill",
@@ -184,6 +185,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "exl3-qwen3-0.6b-3.0bpw",
         config: "gpu",
         scope: DeviceScope::Any,
+        route: DefectRoute::Other,
         matcher: DefectMatch::NotEmulated {
             reason_contains: "the CPU built another graph than the GPU ran",
         },
@@ -196,6 +198,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "exl3-qwen3-0.6b-3.0bpw",
         config: "gpu-ub32",
         scope: DeviceScope::Any,
+        route: DefectRoute::Other,
         matcher: DefectMatch::NotEmulated {
             reason_contains: "the CPU built another graph than the GPU ran",
         },
@@ -221,6 +224,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: None,
         },
+        route: DefectRoute::Other,
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
@@ -246,6 +250,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: None,
         },
+        route: DefectRoute::Other,
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
@@ -271,6 +276,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: None,
         },
+        route: DefectRoute::Other,
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
@@ -296,6 +302,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: None,
         },
+        route: DefectRoute::Other,
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
@@ -311,6 +318,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "exl3-qwen3-0.6b-3.0bpw",
         config: "gpu-float-static",
         scope: DeviceScope::Any,
+        route: DefectRoute::Other,
         matcher: DefectMatch::NotEmulated {
             reason_contains: "the CPU built another graph than the GPU ran",
         },
@@ -324,6 +332,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "Bonsai-1.7B-Q1_0.gguf",
         config: "gpu",
         scope: DeviceScope::CoopmatOnly,
+        route: DefectRoute::Other,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "F16-operand"],
@@ -337,6 +346,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "Bonsai-1.7B-Q1_0.gguf",
         config: "gpu-ub32",
         scope: DeviceScope::CoopmatOnly,
+        route: DefectRoute::Other,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "F16-operand"],
@@ -350,6 +360,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "Bonsai-1.7B-Q1_0.gguf",
         config: "gpu-float-static",
         scope: DeviceScope::CoopmatOnly,
+        route: DefectRoute::Other,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "F16-operand"],
@@ -374,6 +385,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: None,
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -397,6 +409,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: None,
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -420,6 +433,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: None,
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F16-operand", "Int8/b32"],
@@ -443,6 +457,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: None,
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F16-operand", "Int8/b32"],
@@ -466,6 +481,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: None,
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -489,6 +505,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: None,
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -512,6 +529,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: None,
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F16-operand", "Int8/b32"],
@@ -535,6 +553,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: None,
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F16-operand", "Int8/b32"],
@@ -552,6 +571,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: coopmat_driver("AMD_OPEN_SOURCE"),
+        route: DefectRoute::Other,
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
@@ -563,6 +583,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: coopmat_driver("NVIDIA_PROPRIETARY"),
+        route: DefectRoute::Other,
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
@@ -574,6 +595,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: coopmat_driver("MESA_NVK"),
+        route: DefectRoute::Other,
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
@@ -585,6 +607,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: coopmat_driver("INTEL_OPEN_SOURCE_MESA"),
+        route: DefectRoute::Other,
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
@@ -596,6 +619,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "Qwen3-0.6B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: coopmat_driver("INTEL_PROPRIETARY_WINDOWS"),
+        route: DefectRoute::Other,
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
@@ -607,6 +631,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: coopmat_driver("AMD_OPEN_SOURCE"),
+        route: DefectRoute::Other,
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
@@ -618,6 +643,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: coopmat_driver("NVIDIA_PROPRIETARY"),
+        route: DefectRoute::Other,
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
@@ -629,6 +655,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: coopmat_driver("MESA_NVK"),
+        route: DefectRoute::Other,
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
@@ -640,6 +667,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: coopmat_driver("INTEL_OPEN_SOURCE_MESA"),
+        route: DefectRoute::Other,
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
@@ -651,6 +679,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: coopmat_driver("INTEL_PROPRIETARY_WINDOWS"),
+        route: DefectRoute::Other,
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
@@ -672,6 +701,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: None,
         },
+        route: DefectRoute::Other,
         matcher: DefectMatch::NotEmulated {
             reason_contains: "conflicted op",
         },
@@ -707,6 +737,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: Some(true),
             device_id: None,
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -730,6 +761,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: Some(true),
             device_id: None,
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -756,6 +788,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: Some(MX550_ID),
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -779,6 +812,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: Some(MX550_ID),
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::Numeric {
             prompts: &[2],
             phase: "first",
@@ -804,6 +838,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: Some(MX550_ID),
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::Numeric {
             prompts: &[2],
             phase: "first",
@@ -829,6 +864,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: Some(MX550_ID),
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::Numeric {
             prompts: &[2],
             phase: "prefill",
@@ -854,6 +890,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: Some(MX550_ID),
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -877,6 +914,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: Some(MX550_ID),
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::Numeric {
             prompts: &[2],
             phase: "first",
@@ -902,6 +940,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: Some(MX550_ID),
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::Numeric {
             prompts: &[2],
             phase: "first",
@@ -928,6 +967,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: Some(true),
             device_id: None,
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -953,6 +993,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: Some(MX550_ID),
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -978,6 +1019,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: Some(true),
             device_id: None,
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -1003,6 +1045,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: Some(MX550_ID),
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -1029,6 +1072,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: Some(true),
             device_id: None,
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "Int8/b32-two-code"],
@@ -1054,6 +1098,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: Some(true),
             device_id: None,
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "Int8/b32-two-code"],
@@ -1079,6 +1124,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: Some(true),
             device_id: None,
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "Int8/b32", "Int8/b32-two-code"],
@@ -1112,6 +1158,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: Some(true),
             device_id: None,
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "Int8/b32", "Int8/b32-two-code"],
@@ -1140,6 +1187,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: Some(MX550_ID),
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "Int8/b32"],
@@ -1165,6 +1213,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: Some(MX550_ID),
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "Int8/b32"],
@@ -1190,6 +1239,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: Some(MX550_ID),
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "Int8/b32"],
@@ -1217,6 +1267,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
             integrated: None,
             device_id: None,
         },
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "Int8/b32"],
@@ -1239,6 +1290,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA4_RADV,
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -1255,6 +1307,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_RADV,
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -1271,6 +1324,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA4_RADV,
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F16-operand", "Int8/b32"],
@@ -1289,6 +1343,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA4_RADV,
+        route: DefectRoute::Other,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "F16-operand"],
@@ -1304,6 +1359,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA4_RADV,
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -1320,6 +1376,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_RADV,
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "F16-operand", "Int8/b32"],
@@ -1336,6 +1393,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_RADV,
+        route: DefectRoute::Other,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "F16-operand"],
@@ -1351,6 +1409,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_RADV,
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -1367,6 +1426,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float",
         scope: RDNA4_RADV_FLOAT_NO_FRESH_ACC,
+        route: DefectRoute::Other,
         matcher: DefectMatch::Numeric {
             prompts: &[0],
             phase: "first",
@@ -1388,6 +1448,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float",
         scope: RDNA4_RADV_FLOAT,
+        route: DefectRoute::Other,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "F16-operand"],
@@ -1403,6 +1464,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: RDNA4_RADV_FLOAT_NO_FRESH_ACC,
+        route: DefectRoute::Other,
         matcher: DefectMatch::Numeric {
             prompts: &[0],
             phase: "first",
@@ -1424,6 +1486,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: RDNA4_RADV_FLOAT,
+        route: DefectRoute::Other,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "F16-operand"],
@@ -1439,6 +1502,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-static",
         scope: RDNA4_RADV_FLOAT_NO_FRESH_ACC,
+        route: DefectRoute::Other,
         matcher: DefectMatch::Numeric {
             prompts: &[0],
             phase: "first",
@@ -1460,6 +1524,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-static",
         scope: RDNA4_RADV_FLOAT,
+        route: DefectRoute::Other,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "F16-operand"],
@@ -1475,6 +1540,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA4_RADV,
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -1489,6 +1555,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_RADV,
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "decode",
             linear_math: &["F32", "Int8/b32"],
@@ -1511,6 +1578,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA4_QUANT,
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F16-operand", "Int8/b32"],
@@ -1524,6 +1592,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_QUANT,
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F16-operand", "Int8/b32"],
@@ -1537,6 +1606,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "gemma-3-1b-it-Q4_K_M.gguf",
         config: "gpu-float-nocoopmat-ub32",
         scope: RDNA4_NOCOOPMAT,
+        route: DefectRoute::Other,
         matcher: DefectMatch::Numeric {
             prompts: &[2],
             phase: "prefill",
@@ -1552,6 +1622,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA4_QUANT,
+        route: DefectRoute::Other,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "F16-operand"],
@@ -1565,6 +1636,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_QUANT,
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "F16-operand", "Int8/b32"],
@@ -1579,6 +1651,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_QUANT,
+        route: DefectRoute::Other,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "F16-operand"],
@@ -1592,6 +1665,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float",
         scope: RDNA4_FLOAT,
+        route: DefectRoute::Other,
         matcher: DefectMatch::Numeric {
             prompts: &[0],
             phase: "first",
@@ -1607,6 +1681,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float",
         scope: RDNA4_FLOAT,
+        route: DefectRoute::Other,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "F16-operand"],
@@ -1620,6 +1695,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: RDNA4_FLOAT,
+        route: DefectRoute::Other,
         matcher: DefectMatch::Numeric {
             prompts: &[0],
             phase: "first",
@@ -1635,6 +1711,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-ub32",
         scope: RDNA4_FLOAT,
+        route: DefectRoute::Other,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "F16-operand"],
@@ -1648,6 +1725,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-static",
         scope: RDNA4_FLOAT,
+        route: DefectRoute::Other,
         matcher: DefectMatch::Numeric {
             prompts: &[0],
             phase: "first",
@@ -1663,6 +1741,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-float-static",
         scope: RDNA4_FLOAT,
+        route: DefectRoute::Other,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "F16-operand"],
@@ -1676,6 +1755,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-F16.gguf",
         config: "gpu",
         scope: float_coopmat_on(RDNA4_QUANT),
+        route: DefectRoute::Other,
         matcher: DefectMatch::Numeric {
             prompts: &[0],
             phase: "first",
@@ -1692,6 +1772,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-F16.gguf",
         config: "gpu",
         scope: float_coopmat_on(RDNA4_QUANT),
+        route: DefectRoute::Other,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "F16-operand"],
@@ -1707,6 +1788,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-F16.gguf",
         config: "gpu-ub32",
         scope: float_coopmat_on(RDNA4_QUANT),
+        route: DefectRoute::Other,
         matcher: DefectMatch::Numeric {
             prompts: &[0],
             phase: "first",
@@ -1723,6 +1805,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-F16.gguf",
         config: "gpu-ub32",
         scope: float_coopmat_on(RDNA4_QUANT),
+        route: DefectRoute::Other,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "F16-operand"],
@@ -1738,6 +1821,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-F16.gguf",
         config: "gpu-float-static",
         scope: float_coopmat_on(RDNA4_FLOAT),
+        route: DefectRoute::Other,
         matcher: DefectMatch::Numeric {
             prompts: &[0],
             phase: "first",
@@ -1754,6 +1838,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-F16.gguf",
         config: "gpu-float-static",
         scope: float_coopmat_on(RDNA4_FLOAT),
+        route: DefectRoute::Other,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "F16-operand"],
@@ -1769,6 +1854,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA4_QUANT,
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F16-operand", "Int8/b32"],
@@ -1782,6 +1868,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "Qwen3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA4_QUANT,
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F16-operand", "Int8/b32"],
@@ -1800,6 +1887,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu",
         scope: RDNA2_QUANT,
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "Int8/b32"],
@@ -1814,6 +1902,7 @@ pub const KNOWN_DEFECTS: &[KnownDefect] = &[
         model: "LFM3-1.7B-Q4_K_M.gguf",
         config: "gpu-ub32",
         scope: RDNA2_QUANT,
+        route: DefectRoute::Int8,
         matcher: DefectMatch::MixedPhase {
             phase: "prefill",
             linear_math: &["F32", "Int8/b32"],

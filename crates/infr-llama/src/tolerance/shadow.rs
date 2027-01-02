@@ -518,13 +518,14 @@ impl ShadowRunOutcome {
         }
     }
 
-    /// Format the known-defect matches, unexpected shadow failures, and stale known defects for
-    /// structured run logs (`None` when all three lists are empty).
+    /// Format the known-defect matches, unexpected shadow failures, stale known defects, and
+    /// entries not exercised for structured run logs (`None` when all four lists are empty).
     pub fn format_known_defect_lines(&self, label: &str) -> Option<String> {
         let kd = &self.known_defects;
         if kd.matched_known.is_empty()
             && kd.unexpected_failures.is_empty()
             && kd.stale_defects.is_empty()
+            && kd.not_exercised.is_empty()
         {
             return None;
         }
@@ -537,6 +538,9 @@ impl ShadowRunOutcome {
         }
         for s in &kd.stale_defects {
             let _ = writeln!(out, "{label} shadow: STALE: {}", s.summary());
+        }
+        for n in &kd.not_exercised {
+            let _ = writeln!(out, "{label} shadow: NOT_EXERCISED: {}", n.summary());
         }
         Some(out)
     }

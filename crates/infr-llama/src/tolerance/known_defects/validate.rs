@@ -1,8 +1,9 @@
 //! The checks that hold a known-defects table to the tolerance table, the GPU configurations and
 //! the backlog.
 
-use super::{DefectMatch, KnownDefect};
-use crate::tolerance::gate::GPU_CONFIGS;
+use super::{DefectMatch, DefectRoute, KnownDefect};
+use crate::EngineConfig;
+use crate::tolerance::gate::{GPU_CONFIGS, gpu_config};
 use crate::tolerance::table::TABLE;
 use infr_core::precision::{Int8Act, Math, MathClass};
 use std::collections::BTreeSet;
@@ -95,6 +96,21 @@ pub fn validate_table(table: &[KnownDefect], backlog_readme: &str) -> Vec<String
             ));
         }
 
+        // A configuration that turns the packed int8 dot off never dispatches the int8 route, so
+        // such an entry could never go stale.
+        if d.route == DefectRoute::Int8
+            && let Ok(config) = gpu_config(d.config)
+        {
+            let mut edited = EngineConfig::default();
+            (config.edit)(&mut edited);
+            if !edited.kernels.vulkan.i8_dot {
+                errors.push(format!(
+                    "{}: route Int8 on config {:?}, which runs no int8 kernel",
+                    d.id, d.config
+                ));
+            }
+        }
+
         match d.matcher {
             DefectMatch::MixedPhase { phase, linear_math } => {
                 if !matches!(phase, "prefill" | "decode") {
@@ -131,6 +147,12 @@ pub fn validate_table(table: &[KnownDefect], backlog_readme: &str) -> Vec<String
                             d.id, name
                         )),
                     }
+                }
+                if classes.contains(&MathClass::Int8) != (d.route == DefectRoute::Int8) {
+                    errors.push(format!(
+                        "{}: MixedPhase linear_math {:?} and route {:?} disagree on int8",
+                        d.id, linear_math, d.route
+                    ));
                 }
                 if classes.len() < 2 {
                     errors.push(format!(

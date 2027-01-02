@@ -1552,7 +1552,7 @@ fn nothing_on_the_reference_path_names_an_excluded_module() {
         (
             "tolerance/gate/evaluate.rs",
             &[
-                "use crate::tolerance::known_defects::RunEnv;",
+                "use crate::tolerance::known_defects::{Int8Phases, RunEnv};",
                 "use crate::tolerance::order_floor::OrderFloor;",
                 "use crate::tolerance::shadow::{ShadowRunOutcome, ShadowVerdict};",
                 "pub shadow: Option<ShadowRunOutcome>,",
@@ -1563,6 +1563,7 @@ fn nothing_on_the_reference_path_names_an_excluded_module() {
                 "\"{} prompt {} ({} tokens): not emulated, so no run has a shadow verdict for it: {why}\",",
                 "let shadow = ShadowRunOutcome::finalize_for(",
                 "if let Some(lines) = shadow.format_known_defect_lines(&format!(\"{} {name}\", self.cmp.key)) {",
+                "for d in &shadow.known_defects.not_exercised {",
                 "(shadow, check_known)",
                 "shadow: &ShadowRunOutcome,",
                 "if shadow.emulated_prompts == 0 {",

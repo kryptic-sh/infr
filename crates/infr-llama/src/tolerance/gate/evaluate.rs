@@ -6,7 +6,7 @@ use super::{
     entry, gpu_config, overridden,
 };
 use crate::seam::{EmulationRefused, ForcedLogits, ForcedOn};
-use crate::tolerance::known_defects::RunEnv;
+use crate::tolerance::known_defects::{Int8Phases, RunEnv};
 use crate::tolerance::order_floor::OrderFloor;
 use crate::tolerance::shadow::{ShadowRunOutcome, ShadowVerdict};
 use crate::tolerance::{
@@ -690,7 +690,11 @@ impl Evaluator<'_> {
     ) {
         let Some(om) = &g.precision else { return };
         state.saw_precision = true;
-        state.run_env = Some(RunEnv::from_forced(g));
+        let mut env = RunEnv::from_forced(g);
+        // The prompts before this one keep their records: staleness is judged prompt by prompt.
+        env.int8 = state.run_env.take().map_or_default(|e| e.int8);
+        env.int8.push((at.pi, Int8Phases::from_report(Some(om))));
+        state.run_env = Some(env);
         (self.log)(Event::Values(&format!("{}, precision:\n{om}", at.label)));
         match &mut outcome.precision {
             Some(m) => m.merge(om),
@@ -820,6 +824,9 @@ impl Evaluator<'_> {
         );
         if let Some(lines) = shadow.format_known_defect_lines(&format!("{} {name}", self.cmp.key)) {
             (self.log)(Event::Values(&lines));
+        }
+        for d in &shadow.known_defects.not_exercised {
+            self.findings.not_exercised.push(d.summary());
         }
         (shadow, check_known)
     }

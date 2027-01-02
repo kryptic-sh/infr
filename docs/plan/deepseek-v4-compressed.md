@@ -1,5 +1,9 @@
 # DeepSeek V4: the real file and the GPU backends, then performance
 
+**Status:** S0 to S7 are done on the CPU, and Metal implements the compressed
+layers with no whole-model check. S8 (the real file) and S9 (Vulkan) are not
+started; the performance list is partly done.
+
 What is left of `deepseek4`. Every V4 layer tier (ratio 0, 128 HCA, 4 CSA with
 the lightning indexer) generates on the CPU backend under either routing, and
 matches llama.cpp at `5676dfbe0` on synthetic files; batched and layer-major
@@ -18,7 +22,7 @@ unchanged.
 | #   | Slice                                                                                                                                                                                                                                            | Verification that can fail                                                                                  |
 | --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
 | S8  | Real-file CPU oracle against llama.cpp. Delivers: the shipped V4-Flash file's numbers checked, which no oracle has done yet ([`dsv4-graph-left`](../backlog/dsv4-graph-left.md), [`dsv4-real-file-on-cpu`](../backlog/dsv4-real-file-on-cpu.md)) | `cpu_prefill_matches_llama_debug_dump` on V4-Flash, one prompt under 100 tokens and one over 300 (HCA live) |
-| S9  | Vulkan whole model; then paged MoE with hash routing and the SwiGLU clamp (both refused today; the model exceeds 24 GB). Delivers: a V4 file with compressed layers on Vulkan                                                                    | synthetic GPU-vs-CPU of the whole tier and of the chunked graph; the real-file dump comparison on Vulkan    |
+| S9  | The compressed layers on Vulkan (refused today), then the real file, which exceeds 24 GB and so needs the paged MoE path. Delivers: a V4 file with compressed layers on Vulkan                                                                   | synthetic GPU-vs-CPU of the whole tier and of the chunked graph; the real-file dump comparison on Vulkan    |
 
 ### S8: the real file against llama.cpp
 
@@ -54,17 +58,19 @@ holds twelve strings to `llama-tokenize`'s ids;
 
 A compressed layer on Vulkan is refused by name in
 `refuse_dsv4_compressed_on_gpu`
-(`gpu_synthetic_deepseek4_refuses_a_compressed_layer_on_vulkan`; Metal already
-implements compressed layers, `Op::GatherI32`, `MAX_HD = 512`, and
-`SqrtSoftplus` in `crates/infr-metal`, awaiting macOS CI verification).
-`Op::GatherRows`, `Op::CompressPool`, `Op::EmbedGather` over an f32 APE table,
-the ring persisted by `Op::Copy` into an f32 Input and the two-segment attention
-all exist on Vulkan, but no GPU-vs-CPU test of the whole tier exists, and a
-multi-row ratio-0 V4 graph (hyper-connection ops, `Op::GatherI32`, the sinks
-attention at `rows > 1`) has never run on Vulkan, so batched prefill stays the
-CPU's. The Vulkan paged MoE path refuses `expert_ids` and the clamp
-([`dsv4-hash-moe-clamp`](../backlog/dsv4-hash-moe-clamp.md)). Lifting the
-refusal needs a GPU-vs-CPU test of the tier and of the chunked graph first
+(`gpu_synthetic_deepseek4_refuses_a_compressed_layer_on_vulkan`). Metal admits
+them (`Op::GatherI32`, `MAX_HD = 512` and `SqrtSoftplus` in `crates/infr-metal`)
+and no test compares them with the CPU there, so the tier's test should run on
+Metal too. `Op::GatherRows`, `Op::CompressPool`, `Op::EmbedGather` over an f32
+APE table, the ring persisted by `Op::Copy` into an f32 Input and the
+two-segment attention all exist on Vulkan, but no GPU-vs-CPU test of the whole
+tier exists, and a multi-row ratio-0 V4 graph (hyper-connection ops,
+`Op::GatherI32`, the sinks attention at `rows > 1`) has never run on Vulkan, so
+batched prefill stays the CPU's. The paged MoE path takes hash routing and the
+clamp since 2026-12-29 (`paged_moe_hash_routing_and_preact_clamp_parity`), and
+`deepseek41`, which shares much of the graph, runs on Vulkan against the CPU
+(`synthetic_deepseek41_vulkan_matches_cpu`). Lifting the refusal needs a
+GPU-vs-CPU test of the tier and of the chunked graph first
 ([`dsv4-graph-left`](../backlog/dsv4-graph-left.md)).
 
 ## 2. Performance, after correctness
@@ -72,14 +78,10 @@ refusal needs a GPU-vs-CPU test of the tier and of the chunked graph first
 Measure against `llama-bench` (CPU and Vulkan builds) on the same file; accuracy
 rules first (bit-identical output, or within the tolerance rows). In order:
 
-1. The CPU attention reading the kept rows once per head, a single KV head read
-   64 times from L2/L3
-   ([`dsv4-cpu-attention-rereads`](../backlog/dsv4-cpu-attention-rereads.md)).
-   Test: the bit-for-bit attention tests stay green and
-   `crates/infr-llama/tests/dsv4_cpu_bench.rs` shows the layer's time at 64k
-   context. It changes the attention dispatch every model uses, so measure
-   across models.
-2. Paged MoE with hash routing and the clamp on Vulkan (S9), then
+1. The CPU attention: each KV row is read once per group of query heads since
+   `a6e7851a7` (1.17 to 1.58 times on `dsv4_cpu_op_bench`). What is not measured
+   is [`dsv4-cpu-attention-rereads`](../backlog/dsv4-cpu-attention-rereads.md).
+2. The paged MoE path on the real file (S9), then
    [`moe-gap-rx7900xtx`](../backlog/moe-gap-rx7900xtx.md).
 3. The sinks and compressed attention tiers on Vulkan, gathering the CSA top-k
    at long context instead of masking: the scalar `-DCOMP` kernel attends every
@@ -98,19 +100,16 @@ rules first (bit-identical output, or within the tolerance rows). In order:
    ([`dsv4-attention-primitives`](../backlog/dsv4-attention-primitives.md),
    [`dsv4-hash-moe-clamp`](../backlog/dsv4-hash-moe-clamp.md)).
 
-`deepseek2` / V3: an `Op::Mla` split-K decode arm and a prefill tier
-([`deepseek-mla-occupancy-arm`](../backlog/deepseek-mla-occupancy-arm.md) has
-the gaps);
+`deepseek2` / V3: [latent-attention-prefill](latent-attention-prefill.md) has
+the faster `Op::Mla` routes and their open points, and
+[`deepseek-mla-occupancy-arm`](../backlog/deepseek-mla-occupancy-arm.md) the
+decode arm;
 [`cpu-decode-attention-depth`](../backlog/cpu-decode-attention-depth.md) on CPU
 at depth. Do not reopen the activation-precision decision
 (`docs/models/deepseek.md`, "Activation precision: int8 is not a DeepSeek
 defect"). No `deepseek2` file is cached on the Windows box; V2-Lite has to be
 converted first ([`deepseek-test-files`](../backlog/deepseek-test-files.md)).
 
-## 3. Not in this phase
-
-`deepseek41` subclasses `deepseek4` with ratios 2 and 1, no overlap, index keys
-stored beside the compressed row, cross-layer cache sharing, a two-level
-candidate top-k and n-gram embedding lookups (`build_attention41` only skimmed).
-Its published files are 233 GB and up, beyond this box. It reuses S3 to S7 and
-needs its own phase.
+`deepseek41` was not part of this phase and runs on CPU and Vulkan from
+synthetic files; its real files (233 GB and up) are in
+[`hot-models-real-file-checks`](../backlog/hot-models-real-file-checks.md).

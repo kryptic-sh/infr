@@ -117,3 +117,6 @@ remaining short-turn gap (`pp4@d0` 0.843x, `pp8@d0` 0.862x — led by
 overhead), finish closing `tg256@d32768` (`native_q8_0` and
 `attn_decode_hd256_dynac`), and re-sweep the remaining Run 14 `pp8k..pp32k@d0`,
 `@d16k`, and `@d32k` cells in `rx7900xtx-radv.md`.
+
+Reading less of a conversation again after each message is planned in
+[conversation-checkpoints](../plan/conversation-checkpoints.md).

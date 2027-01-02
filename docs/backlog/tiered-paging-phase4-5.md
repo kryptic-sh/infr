@@ -80,3 +80,6 @@ rediscovered:
 
 Exclusive placement and frequency-warmed DRAM are tracked in
 [`moe-eviction-policy`](moe-eviction-policy.md).
+
+The reader's fan-out does not reach single experts, which are smaller than its
+smallest piece: [paged-moe-staging](../plan/paged-moe-staging.md).

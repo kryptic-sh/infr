@@ -48,3 +48,6 @@ pipeline creation within a process and so changes how much this is worth; and
 before the float lineup's kernel slices
 ([float-lineup](../plan/float-lineup.md), S3 on), which edit shaders in every
 slice.
+
+Compiling ahead of the first request is planned in
+[cold-start](../plan/cold-start.md).

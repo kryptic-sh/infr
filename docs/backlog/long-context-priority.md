@@ -55,3 +55,8 @@ In order:
 
 Accuracy rules still apply: a long-context speedup is held to the tolerance gate
 and to the deep-context tolerance tests (`-E 'test(gpu_deep_tolerance)'`).
+
+Plans from the review of 2027-01-02:
+[conversation-checkpoints](../plan/conversation-checkpoints.md),
+[reuse-across-agent-requests](../plan/reuse-across-agent-requests.md) and
+[batched-decode](../plan/batched-decode.md).

@@ -26,3 +26,6 @@ expert GEMMs: blocking and task order, measured".
 - **Largest-first order** lost about 3% on real text; why is unknown.
 - **Cache detection:** the Intel Mac arm has only a fixture; the CPUID fallback
   was checked on the 9950X3D only.
+
+Packed weights below AVX-512 are planned in
+[cpu-packed-prefill](../plan/cpu-packed-prefill.md).

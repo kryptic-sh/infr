@@ -21,3 +21,7 @@ confirmed: 8 tasks over 6 threads instead of 16. To do:
 
 **Not measured:** decode at d32768, prefill at d16384 and d32768,
 Ternary-Bonsai-1.7B since the fix.
+
+`b3c521c67` (2026-12-30) put a task split of this kind on main. No loss shows on
+the i7-1355U; the other hosts, and the rest of this item, are in
+[cpu-attention-at-depth](../plan/cpu-attention-at-depth.md).

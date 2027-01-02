@@ -76,3 +76,6 @@ counters `INFR_PAGER_STATS` reports. What follows is what it left open.
 
 - **The GPU-side cost of an eviction was never measured:** the LUT write, the
   ring rotation, and whether the uploads of one batch of misses go together.
+
+Paged MoE prefill is planned in
+[paged-moe-staging](../plan/paged-moe-staging.md).

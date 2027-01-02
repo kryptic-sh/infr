@@ -117,3 +117,6 @@ Profile `native_gemm_mmq_wide.comp` `-DACT_LO`
 `pp512` gaps (`Qwen3-0.6B` 0.888x `Q4_K_M`, 0.825x `Q4_0` on 2026-12-28) without
 compromising `gemma-3` accuracy; re-sweep the Xe1's other models and update its
 page and `docs/perf/results.md`.
+
+The attention part is planned in
+[scalar-flash-attention](../plan/scalar-flash-attention.md).

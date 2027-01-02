@@ -65,3 +65,6 @@ step".
   off (`MoePagerSession::fills_off`, on a failed fill or a dead reader) and the
   last staged slot of an off session (`release_staged_fills`) drop it in place,
   waiting for a read in progress. Once per session at most; left as is.
+
+A reader with several reads in flight is planned in
+[paged-moe-staging](../plan/paged-moe-staging.md).

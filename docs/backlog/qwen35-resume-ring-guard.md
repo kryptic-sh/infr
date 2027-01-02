@@ -36,3 +36,6 @@ instead of from zero. Left:
   `tests/cpu_backend/diffusion_gemma.rs` have not been re-run since the seeded
   RNG changed (every even seed, the default 42 included, now draws a different
   stream); the model is not on the dev machine.
+
+More than one snapshot per slot is planned in
+[conversation-checkpoints](../plan/conversation-checkpoints.md).

@@ -754,8 +754,8 @@ drop (`retire_pager`) are what must read the share once M3 exists.
 
 ## Out of scope
 
-- Continuous batching, within or across models (`parallel.rs` explains why there
-  is none).
+- Continuous batching, within or across models: within one model it is planned
+  in [batched-decode](batched-decode.md).
 - Multi-GPU splits of one model (pipeline, tensor and expert parallel) under the
   manager: they bypass the tiers too (the closed streaming plan item A5); a
   declared model that asks for one is refused by name.

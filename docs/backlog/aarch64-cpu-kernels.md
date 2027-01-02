@@ -24,3 +24,7 @@ Open:
   `crates/infr-cpu/src/kernels/neon.rs`): `vmmlaq_s32` is still unstable in Rust
   `stdarch`; once stabilized, verify tier parity and benchmark prefill/decode on
   `i8mm`-capable ARM64 hardware.
+
+Dense prefill does not use the multi-row tiles yet (`q4k_tiles` in
+`linear_prefill`). [cpu-packed-prefill](../plan/cpu-packed-prefill.md) plans
+that and the packed layout.

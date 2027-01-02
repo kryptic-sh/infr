@@ -27,3 +27,6 @@ without `m = 1` re-verify:
   `Op::MoeFfn` verify batch takes the int8 multi-row id-GEMV when
   `caps.i8_dot && moe.int8_experts`, while decode (`rows == 1`) stays on the
   float id-GEMV, so that pair carries the decode/verify bit-identity gap.
+
+[prompt-lookup-speculation](../plan/prompt-lookup-speculation.md) asks the same
+question for its checks at depth.

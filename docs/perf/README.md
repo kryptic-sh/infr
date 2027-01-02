@@ -243,7 +243,9 @@ referenced by those tables — nothing else.
    before the next model.
 3. Put its cells on the page, delete what they supersede, and commit. The model
    gets a `Runs` entry of its own with date, sha, oracle build, driver, command,
-   reps and load.
+   reps and load. Every sweep ends this way (owner, 2027-01-02). A card without
+   a page gets one from its first sweep, with its line in the table of owners
+   above and in `results.md`.
 4. Then the next model, only among those a change touches since their last
    sweep, and models new to the card. The others keep their figures.
 
@@ -274,6 +276,11 @@ change speed, not only the sweeps, so that it stays current:
    stays as long as a row names it, either way.
 5. Commit the page on its own right after the slice, since it names the slice's
    sha.
+
+**When a measurement shows that a page is out of date,** refresh its cells from
+what `main` does by default right away, and again when the fix lands (owner,
+2027-01-02). A figure taken with settings that are not the default never goes in
+the tables.
 
 A full sweep measures both tools and renews the references. If the driver, the
 memory or the tool's settings have changed since the reference was taken, say so

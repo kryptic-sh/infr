@@ -35,29 +35,34 @@ impl KqFmaCase {
     /// `t64` (`m.div_ceil(128) <= 2 < cu * 64`); `0` takes `t128`; `split_k_per_cu = 64` fills
     /// `splits` up to the kernel's power-of-two cap (`KQ_FMA_MAX_SPLITS = 8`, bounded by the
     /// largest power of two dividing `k` in the format's blocks,
-    /// [`crate::kernels::native_gemm_kq_fma_block`]).
+    /// [`crate::kernels::native_gemm_kq_fma_block`]). `mmv_mrow.m16 = false` keeps the 12-row
+    /// cases on the tile.
     pub(super) fn tune(&self) -> &'static [(&'static str, &'static str)] {
         const DIRECT_T64: &[(&str, &str)] = &[
             ("gemm.kq_fma", "true"),
             ("gemm.kq_fma_split_k", "false"),
             ("gemm_kq_fma.wide_fill_per_cu", "64"),
+            ("mmv_mrow.m16", "false"),
         ];
         const DIRECT_T128: &[(&str, &str)] = &[
             ("gemm.kq_fma", "true"),
             ("gemm.kq_fma_split_k", "false"),
             ("gemm_kq_fma.wide_fill_per_cu", "0"),
+            ("mmv_mrow.m16", "false"),
         ];
         const SPLIT_T64: &[(&str, &str)] = &[
             ("gemm.kq_fma", "true"),
             ("gemm.kq_fma_split_k", "true"),
             ("gemm_kq_fma.wide_fill_per_cu", "64"),
             ("gemm_kq_fma.split_k_per_cu", "64"),
+            ("mmv_mrow.m16", "false"),
         ];
         const SPLIT_T128: &[(&str, &str)] = &[
             ("gemm.kq_fma", "true"),
             ("gemm.kq_fma_split_k", "true"),
             ("gemm_kq_fma.wide_fill_per_cu", "0"),
             ("gemm_kq_fma.split_k_per_cu", "64"),
+            ("mmv_mrow.m16", "false"),
         ];
         match (self.bn, self.splits > 1) {
             (64, false) => DIRECT_T64,
@@ -102,8 +107,8 @@ pub(super) fn kq_fma_cases() -> Vec<KqFmaCase> {
         (128, 64, 1536, N, 0, 2),
         (64, 64, 1024, N, 0, 4),
         (128, 64, LONG_K, N, 0, 8),
-        // A 12-token prompt, a partial 64-row tile: `gemm.kq_fma` takes these rows off the
-        // int8 multi-row GEMV and the `mmq` tile.
+        // A 12-token prompt, a partial 64-row tile. The route gives 9..=16 rows to the
+        // multi-row GEMV before the tiles, so [`KqFmaCase::tune`] turns that band off.
         (64, 12, 512, N, 0, 1),
         (128, 12, 1536, N, 0, 2),
     ];

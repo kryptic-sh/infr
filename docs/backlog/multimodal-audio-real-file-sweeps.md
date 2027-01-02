@@ -8,15 +8,12 @@ All 10 text/phoneme backbones (`qwen2vl`, `qwen3vl`, `qwen3vlmoe`, `paddleocr`,
 (`crates/infr-llama/tests/`). Metal parity is in
 [`metal-new-model-parity`](metal-new-model-parity.md).
 
-Still open:
+Vision towers, deepstack injection and `image_url` splicing are in
+[`image-input`](../plan/image-input.md). Still open:
 
 - **Real-file tolerance and ABBA sweeps:** dump real GGUFs where available,
   verify metadata/tokenizer/EOG, capture CPU goldens, and run real-file
   computed-limit `gpu_tolerance` rows and `infr compare` ABBA sweeps.
-- **Vision projectors & image splicing:** `mmproj` / `clip` vision towers,
-  deepstack feature injection, and `image_url` splicing for `qwen2vl`,
-  `qwen3vl`, `qwen3vlmoe`, `paddleocr`, `deepseek2-ocr`, and `hunyuan_vl` belong
-  to [`image-input`](../plan/image-input.md).
 - **Audio codec heads & vocoders:** Conv1D/transposed-Conv1D vocoders, iSTFT
   waveform synthesis (`kokoro`), RVQ audio-token heads (`qwen3tts`),
   depformer/full-duplex speech codecs (`moshi`, `zonos3`), and Mimi-style audio

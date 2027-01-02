@@ -289,6 +289,8 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [Encoders, diffusion and drafters: real-file tolerance cases and throughput checks](encoders-diffusion-drafters-real-file-sweeps.md)
 - [The native EXL3 Vulkan path: what is left after S7d-3](exl3-vulkan-left.md)
 - [What the optional shared-layer K/V slice did NOT verify](gemma4-shared-kv-unverified.md)
+- [Prompt chunks run Gemma's shared-KV layers for nothing](gemma4-skip-shared-layers.md)
+  (#248)
 - [Refuse the malformed GGUF metadata that llama.cpp refuses](gguf-strictness.md)
 - [Hot model families: remaining real-GGUF, tolerance and iGPU checks](hot-models-real-file-checks.md)
 - [`hy_v4_flash` NextN and `DFlash2` draft path decision](hy-v4-flash-nextn-draft.md)

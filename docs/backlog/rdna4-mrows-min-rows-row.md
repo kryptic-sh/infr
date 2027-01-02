@@ -1,4 +1,4 @@
-# An RDNA4 RADV row for `attn_mrows.min_rows = 3` waits on its tolerance spread
+# An RDNA4 RADV row for `attn_mrows.min_rows = 3`, to judge by the gates
 
 2026-12-14.
 
@@ -18,14 +18,14 @@ reads 171.1 us a dispatch for `attn_partial_mrows_c256_bda` with the row and
 AMD RDNA4 under Mesa RADV), to be written again with its tuning tests and
 snapshot.
 
-**Blocked on** the owner's rule (c)
-(`docs/testing/gpu-tolerance/yarn-and-depth.md`, "Gating a route change at
-depth"). Measured at 16k, `gpu-float` only, heights 3 to 7: the row's decode KL
-at height 4 is 2.06e-4, over the 2.0e-4 bound, and the default's worst over
-those heights is 1.00e-4 (same doc, "The RDNA4 RADV mrows row, ub3 to ub7").
-Owed before it can be judged, both arms on one build: heights 2 and the default,
-the Int8 and q8-KV runs, and depth 32768. If the default does not reach 2.06e-4
-at height 2 or the default height, the row fails.
+**Judged anew.** The rule of 2026-12-14 held it: at 16k, height 4, its
+`gpu-float` decode KL was 2.06e-4 against the default's worst of 1.00e-4
+(`docs/testing/gpu-tolerance/yarn-and-depth.md`, "The RDNA4 RADV mrows row, ub3
+to ub7"). The three accuracy gates have replaced that rule
+([engineering rules](../contributing/engineering-rules.md#what-to-work-on)).
+First see whether the flash route
+([`rdna4-flash-few-rows-row`](rdna4-flash-few-rows-row.md)) makes this row
+needless, as it does on AMD Windows; if not, take it through the gates.
 
 **Separate, the Raphael iGPU (RADV):** a partial A/B on Qwen3-0.6B points at 3
 there too (`docs/perf/devices/raphael-radv-ddr5-6000-64gb.md`, "2026-12-20").

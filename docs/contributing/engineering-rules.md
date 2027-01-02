@@ -19,7 +19,9 @@ invariants live in [`AGENTS.md`](../../AGENTS.md).
   1. **Correct:** the tolerance tests against the emulated reference, with
      computed limits. They repeat the kernel's own rounding, so they prove that
      we compute what we meant to and catch bugs. They do not say whether that
-     rounding is acceptable. A limit is never widened to fit.
+     rounding is acceptable. A limit is never widened to fit. A fail against the
+     older fitted rows (`TABLE`, `DEEP_TABLE`) where the computed limit passes
+     does not count: those rows are being replaced.
   2. **Coherent:** greedy replies of the real model read well. This is needed
      but never enough: a doubled residual in every DeepSeek-V2 style model went
      unnoticed because its text read well.

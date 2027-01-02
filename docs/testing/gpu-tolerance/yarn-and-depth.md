@@ -372,31 +372,25 @@ reference-summary lines (weights hashed, computed, and read from the cache).
 With `INFR_TOL_UBATCH` set, every configuration runs at that chunk height, its
 own included, so `gpu-float-ub32` then measures the same thing as `gpu-float`.
 
-**Gating a route change at depth (decided by the owner, 2026-12-14).** Deep KL
-moves with the prefill chunk height (`INFR_TOL_UBATCH`) as well as with the
-route, so a pass at the shipped heights alone says little about a tuning row or
-route change that alters small-chunk prefill at depth. Such a change is judged
-on a spread: `measure_gpu_tolerance` on one build, at each depth the change
-reaches, for chunk heights 2 to 7 and the default (`INFR_TOL_UBATCH` unset, the
-only point where `gpu-float-ub32` runs at 32), on the default route and on the
-changed one, restricted with `INFR_TOL_ONLY` to the runs `deep_runs_for` gates.
-Each gated cell (run and phase) and each of its checks against `DEEP_TABLE`'s
-row (KL, mean KL, top-k cosine, logit deviation, top-1 misses, rank) is judged
-on its own: take the change's worst value of that check over the whole spread.
-The change passes the check when that worst is within the row's bound, or, where
-it is over, when it is no worse than the default route's worst of the same check
-over the same spread. A change may move a check that stays inside its bound; it
-may not add an exceedance the default does not have, however small, nor make the
-default's worse. The change's report lists every check that moved, with both
-arms' worst values, so the trade-offs it makes inside the bounds are visible.
-The bounds themselves do not change, and a default route that is already over a
-bound at some height is a defect of its own, in the backlog.
+**Gating a route change at depth.** The three accuracy gates judge it
+([engineering rules](../../contributing/engineering-rules.md#what-to-work-on)),
+and the first one needs `INFR_TOL_DEEP_EMULATE=1` at depth. Deep KL moves with
+the prefill chunk height (`INFR_TOL_UBATCH`) as well as with the route, so a
+change to small-chunk prefill also runs at a height it changes, not only at the
+default.
+
+From 2026-12-14 to 2027-01-02 a spread decided instead ("rule (c)"): over chunk
+heights 2 to 7 and the default, the changed route's worst value of each check
+against `DEEP_TABLE` had to be inside the row's bound or no worse than the
+default route's worst. The owner replaced it: those rows were fitted to what the
+devices of the time gave, so a fail against them does not show that a kernel is
+wrong. The sections below still report their runs by it.
 
 **The AMD Windows mrows row at ub4 (2026-12-14).**
 [`amdwin-mrows-row-depth4096`](../../backlog/amdwin-mrows-row-depth4096.md)
 keeps the findings and the spread still owed. The chunk height was 4 in every
 run below (`INFR_TOL_UBATCH=4`), so only the route's effect was measured; the
-spread rule above is what the row waits on.
+spread rule above is what the row waited on.
 
 **Setup.**
 `cargo nextest run -p infr-llama --release --locked --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture -E 'test(=measure_gpu_tolerance)'`

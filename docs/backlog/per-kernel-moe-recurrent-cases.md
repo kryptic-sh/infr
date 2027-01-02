@@ -12,14 +12,16 @@ Left:
   discrete and the check only handles near-ties in the final top-k. Holding the
   group choice to the reference across a near-tie needs the same
   either-side-passes rule applied to the group ranking.
-- **No case yet:** the paged expert GEMMs (`native_gemm_mmq_*_xpg*`), the float
-  expert GEMVs (`native_id_*`, the small-m arm), `native_mmv_id_q4k`,
+- **No case yet, in [retire-exact-tests](../plan/retire-exact-tests.md) B9:**
+  the paged expert GEMMs (`native_gemm_mmq_*_xpg*`), the small-m arm's expert
+  GEMVs (`native_mmv_id*` or the paged float ones), `moe_shared_expert_add` and
+  `deltanet_strided`.
+- **No case yet, in no slice:** the resident float expert GEMVs (`native_id_*`),
   `add_scaled_id` (a weighted MoE expert accumulate), the bucket sort
-  (`moe_bucket_*`), `moe_ep_band_remap`, `moe_shared_expert_add`, the two-code
-  and row-scale quantizers (`quant_q8_lo`, `quant_q8_row*`), and the chunked and
-  sequence-split DeltaNet kernels (`deltanet_chunked`, `deltanet_prep`,
-  `deltanet_gates*`, `deltanet_scan`, `deltanet_norm`, `deltanet_seq`,
-  `deltanet_strided`).
+  (`moe_bucket_*`), `moe_ep_band_remap`, the two-code and row-scale quantizers
+  (`quant_q8_lo`, `quant_q8_row*`), and the chunked and sequence-split DeltaNet
+  kernels (`deltanet_chunked`, `deltanet_prep`, `deltanet_gates*`,
+  `deltanet_scan`, `deltanet_norm`, `deltanet_seq`).
 - **The outlier inputs are invented.** The cases and the S10 measurements plant
   single activations of 100, 1500 and 10000 (`OUTLIER`, `OUTLIER_SWEEP` in
   `kernel_precision/moe/quantizers.rs`) at random lanes. Real massive

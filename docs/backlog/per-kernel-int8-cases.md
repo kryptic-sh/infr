@@ -8,25 +8,26 @@ still carry a `reason` name what has no case (the `native_mmv_mrow` builds among
 them that state an order are held bit for bit by
 `int8_mmv_reproduces_its_order_bit_for_bit`, but not by the tolerance harness):
 
-- Formats: the GEMV's Q4_1, Q5_0, Q5_1, IQ4_NL, IQ4_XS, Q2_0, Q2_K, Q3_K and
-  Q5_K arms; `mmq`'s other formats; the dp4a GEMM's Q5_K; the int8 coopmat
-  GEMM's Q2_0, Q2_K, Q3_K, Q4_1, Q5_K and IQ4 builds. Their decomposition
-  mirrors stay (`kq_gemm_tests.rs`, `mmv_mrow_legacy_formats.rs`,
-  `mmv_mw_parity.rs`).
-- Builds: the GEMV's 16-row (`_m16`), row-tile (`_m16_rt` and its two-code twin
-  `_m16_rt_lo`), residual (`_res`), fused-quantizer (`_fuseq`) and non-packed
-  Q4_K four-output builds (the one-row `_m1` builds have their cases), the
-  expert GEMVs (`native_mmv_id_*`), `native_mmv_mw_*` and `native_mmv_q*`;
-  `mmq`'s expert (`_xp`), split two-code (`_lo`, including
+- **In a slice of [retire-exact-tests](../plan/retire-exact-tests.md):** the
+  GEMV's other formats, its `_m16` and `_fuseq` builds, non-packed Q4_K and
+  `native_mmv_mw_*`, the wide `mmq` tile in seven formats, and the int8 coopmat
+  GEMM's other formats, `_gfx12` builds and Q8_0 kernel
+  (`native_gemm_i8cm_q8_0`, `_streamed`, `_rowscale`, the last through the
+  row-scale quantizer) in B7; the `_res` builds in B1; the paged expert GEMMs,
+  and the expert GEMVs (`native_mmv_id_*`) if the small-row arm takes them, in
+  B9. Until then a device that takes the `_gfx12` builds prints the family as
+  skipped, and `i8cm_kq_matches_its_decomposition` keeps their decomposition for
+  every format.
+- Formats in no slice: the 64x64 `mmq` tile's other formats, the wide tile's
+  that B7 does not list, and the dp4a GEMM's Q5_K. The decomposition mirrors
+  stay (`kq_gemm_tests.rs`, `mmv_mrow_legacy_formats.rs`, `mmv_mw_parity.rs`).
+- Builds in no slice: the GEMV's row-tile builds (`_m16_rt` and its two-code
+  twin `_m16_rt_lo`; the one-row `_m1` builds have their cases); `mmq`'s
+  resident expert (`_xp`), split two-code (`_lo`, including
   `native_gemm_mmq_q4_0_lo` and `native_gemm_mmq_iq4_xs_lo`; the joint
-  `_lo_joint` builds have the `int8_mmq_joint` case), wide (but for its joint
-  builds) and bound-weight (`native_gemm_mmq_q4k`, `native_gemm_mmq_q6k`)
-  builds; the dp4a `_lo` builds; the RDNA4 (`_gfx12`) int8 coopmat builds (a
-  device taking them prints the family as skipped, and
-  `i8cm_kq_matches_its_decomposition` keeps their decomposition for every
-  format), the Q8_0 int8 coopmat kernel (`native_gemm_i8cm_q8_0`, `_streamed`)
-  and its row-scale build (`_rowscale`, which needs a case through the row-scale
-  quantizer).
+  `_lo_joint` builds have the `int8_mmq_joint` case) and bound-weight
+  (`native_gemm_mmq_q4k`, `native_gemm_mmq_q6k`) builds; and the dp4a `_lo`
+  builds.
 - The fp8 path: the E4M3 coopmat GEMM (`native_gemm_f8cm_*`), its row quantizer
   (`quant_f8_row`) and the Q8_0-to-E4M3 weight repack (`repack_q8_to_f8`).
   Covering them takes an E4M3 emulation of the activations and the repacked

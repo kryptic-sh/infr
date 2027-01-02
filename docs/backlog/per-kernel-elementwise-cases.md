@@ -5,13 +5,14 @@
 The rows in `precision_table/table.rs` that name this item have no case, and the
 cases have these gaps:
 
-- The fused per-head norm and rope (`qk_norm_rope*`,
-  `qk_norm_rope_interleaved*`), the record-once and device-address f16 rope
-  (`rope_f16_dyn*`, `rope_f16_bda`, `rope_f16_ff_bda`), the scaled adds
-  (`add_scaled`, `add_scaled_id`), `head_gate`, `argmax_prob`, the samplers and
-  `topk_mask`, `dg_eb_sample`, the quantized `embed_gather_*` builds and the
-  `embed_transpose_*` builds, `gather_i32`, `gather_rows`, `id_log`,
-  `params_advance` and the `hyper_*` mixes.
+- The fused per-head norm and rope (`qk_norm_rope*`), the record-once and
+  device-address f16 rope (`rope_f16_dyn*`, `rope_f16_bda`, `rope_f16_ff_bda`)
+  and `head_gate` get their cases in
+  [retire-exact-tests](../plan/retire-exact-tests.md) B6 and B2.
+- No slice has the scaled adds (`add_scaled`, `add_scaled_id`), `argmax_prob`,
+  the samplers and `topk_mask`, `dg_eb_sample`, the quantized `embed_gather_*`
+  builds and the `embed_transpose_*` builds, `gather_i32`, `gather_rows`,
+  `id_log`, `params_advance` and the `hyper_*` mixes.
 - The MLA rope. `mla.comp` rotates `q_pe` with the same `rope_angle.glsl`
   arithmetic as `rope.comp` (`precise float ang`, `exact_div`, `rope_sincos`,
   then `a·c − b·s`). `mla_inputs`, `mla_reference` (at `ROPE_SINCOS_ABS`) and

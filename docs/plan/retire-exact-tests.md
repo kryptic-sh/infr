@@ -57,8 +57,8 @@ So the fused `Linear` + `Add` tests are in B, although the table reads as if
 they were covered. Only `f16_gemv`, `sg_gemv`, `kq_gemv` and `moe_accumulate`
 run residual builds. The table needs a check that every cased stem is one its
 case list expects; without it, retiring by table lookup removes real coverage.
-`docs/backlog/per-kernel-int8-cases.md` already lists the int8 residual builds
-as open.
+[`per-kernel-int8-cases`](../backlog/per-kernel-int8-cases.md) names B1 and B7
+for the int8 ones.
 
 ## A. Retire
 
@@ -94,6 +94,15 @@ Do not delete one of these by the table alone.
 Grouped by missing case; B3's case exists, and its tests wait on what its
 section lists. The slice column points to "Slices" below. Paths are under
 `crates/infr-vulkan/src/kernel_precision/` unless they say otherwise.
+
+The kernels that have no case and no exact test either stay in the backlog:
+[attention](../backlog/per-kernel-attention-cases.md) (B4, B5, B6, B8),
+[elementwise](../backlog/per-kernel-elementwise-cases.md) (B2, B6),
+[GEMV and GEMM](../backlog/per-kernel-gemv-gemm-cases.md) (B1, B3, B9),
+[int8](../backlog/per-kernel-int8-cases.md) (B1, B7, B9) and
+[MoE and recurrent](../backlog/per-kernel-moe-recurrent-cases.md) (B9). The
+slice that adds a case updates the reason in `precision_table/table.rs` and the
+item.
 
 | Id  | Gap                                                          | Tests                   | Slice |
 | --- | ------------------------------------------------------------ | ----------------------- | ----- |

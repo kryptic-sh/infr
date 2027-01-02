@@ -2014,8 +2014,12 @@ records, where it records one, names none, either because `caps.i8_dot` is off
 (`kernels.vulkan.i8_dot`, or a device without the dot) or because every int8
 route is off by tuning — whose Int8 row the float kernels then met, are named
 the same way (`not_exercised` in the JSON). The check is per run, not per phase:
-a run whose prefill scores int8 and whose decode scores float is not named. The
-log goes to stderr; `RUST_LOG=debug` adds every prompt's values.
+a run whose prefill scores int8 and whose decode scores float is not named.
+Where a run is also judged against its emulated reference, a known defect of the
+int8 kernels that did not show under changed kernel settings, which kept the run
+off them, is listed there too
+([Known defects](gpu-tolerance/precision-and-op-tap.md#the-precision-report)).
+The log goes to stderr; `RUST_LOG=debug` adds every prompt's values.
 
 ```text
 row:      Qwen3-0.6B-Q4_K_M.gguf (matched by file name only)

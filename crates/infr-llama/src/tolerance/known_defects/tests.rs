@@ -877,6 +877,7 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
         integrated: None,
         device_id: None,
         int8: Vec::new(),
+        kernel_settings_changed: false,
     };
     let rdna4 = RunEnv {
         has_f16_coopmat: true,
@@ -889,6 +890,7 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
         integrated: None,
         device_id: None,
         int8: Vec::new(),
+        kernel_settings_changed: false,
     };
     let pass_clean = evaluate_prompt(&clean_report, &scores, &scores, None, None);
     let rep_xe1 = evaluate_default_run(
@@ -934,6 +936,7 @@ fn device_scoped_defect_is_not_stale_on_other_device_class() {
         integrated: Some(true),
         device_id: None,
         int8: Vec::new(),
+        kernel_settings_changed: false,
     };
     let rdna2_entry = "gemma3-1b-gpu-int8-prefill-top1-rdna2";
     let stale_on = |env: &RunEnv| {
@@ -982,6 +985,7 @@ fn office_xe1_env() -> RunEnv {
         integrated: Some(true),
         device_id: Some(0xa721),
         int8: Vec::new(),
+        kernel_settings_changed: false,
     }
 }
 
@@ -998,6 +1002,7 @@ fn office_mx550_env() -> RunEnv {
         integrated: Some(false),
         device_id: Some(0x1f9f),
         int8: Vec::new(),
+        kernel_settings_changed: false,
     }
 }
 
@@ -1225,6 +1230,7 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 integrated: None,
                 device_id: None,
                 int8: Vec::new(),
+                kernel_settings_changed: false,
             },
         ),
         (
@@ -1240,6 +1246,7 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 integrated: None,
                 device_id: None,
                 int8: Vec::new(),
+                kernel_settings_changed: false,
             },
         ),
         (
@@ -1255,6 +1262,7 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 integrated: None,
                 device_id: None,
                 int8: Vec::new(),
+                kernel_settings_changed: false,
             },
         ),
         (
@@ -1270,6 +1278,7 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 integrated: None,
                 device_id: None,
                 int8: Vec::new(),
+                kernel_settings_changed: false,
             },
         ),
         (
@@ -1285,6 +1294,7 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 integrated: None,
                 device_id: None,
                 int8: Vec::new(),
+                kernel_settings_changed: false,
             },
         ),
         (
@@ -1300,6 +1310,7 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 integrated: None,
                 device_id: None,
                 int8: Vec::new(),
+                kernel_settings_changed: false,
             },
         ),
         (
@@ -1315,6 +1326,7 @@ fn the_office_machine_entries_stay_scoped_to_their_devices() {
                 integrated: None,
                 device_id: None,
                 int8: Vec::new(),
+                kernel_settings_changed: false,
             },
         ),
     ];
@@ -1491,6 +1503,7 @@ fn the_rx_9060_xt_cells_are_all_accounted_for() {
         integrated: None,
         device_id: None,
         int8: Vec::new(),
+        kernel_settings_changed: false,
     };
     let bonsai = "Bonsai-1.7B-Q1_0.gguf";
     let ernie = "ERNIE-4.5-0.3B-PT-Q4_K_M.gguf";
@@ -1663,6 +1676,7 @@ fn the_lfm3_q4_first_kl_mean_cells_follow_the_fresh_acc_setting() {
         integrated: None,
         device_id: None,
         int8: Vec::new(),
+        kernel_settings_changed: false,
     };
     let model = "LFM3-1.7B-Q4_K_M.gguf";
     let verdict = |failures| ShadowVerdict::Fail {
@@ -1778,6 +1792,7 @@ fn the_synthetic_f16_tail_conflict_follows_the_float_coopmat_setting() {
         integrated: None,
         device_id: None,
         int8: Vec::new(),
+        kernel_settings_changed: false,
     };
     for (label, env) in [
         ("RDNA3 XTX RADV", env(true, true, "AmdRdna3", "MESA_RADV")),
@@ -1818,6 +1833,7 @@ fn the_rx_9060_xt_entries_stay_scoped_to_rdna4_radv() {
         integrated: None,
         device_id: None,
         int8: Vec::new(),
+        kernel_settings_changed: false,
     };
     // The shipped RDNA4 RADV run: the `radv-rdna4-coopmat-fresh-acc` row has fresh accumulators on.
     let own = RunEnv {
@@ -2002,6 +2018,7 @@ fn the_qwen3_tail_conflict_entries_cover_their_classes() {
         integrated: None,
         device_id: None,
         int8: Vec::new(),
+        kernel_settings_changed: false,
     };
     let covered = [
         ("RDNA3 AMDVLK", env(true, "AmdRdna3", "AMD_OPEN_SOURCE")),
@@ -2081,6 +2098,7 @@ fn the_exl3_tail_conflict_entries_cover_each_coopmat_class_no_run_has_cleared() 
         integrated: None,
         device_id: None,
         int8: Vec::new(),
+        kernel_settings_changed: false,
     };
     let applies = |env: &RunEnv| {
         KNOWN_DEFECTS
@@ -2195,6 +2213,7 @@ fn fixture_devices() -> Vec<FixtureDevice> {
                 integrated: Some(device.integrated),
                 device_id: Some(device.device_id),
                 int8: Vec::new(),
+                kernel_settings_changed: false,
             };
             FixtureDevice { id, env, report }
         })

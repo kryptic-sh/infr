@@ -1,8 +1,9 @@
 //! The checks that hold a known-defects table to the tolerance table, the GPU configurations and
 //! the backlog.
 
-use super::{DefectMatch, DefectRoute, KnownDefect};
+use super::{DefectMatch, DefectRoute, DeviceScope, KnownDefect};
 use crate::EngineConfig;
+use crate::tolerance::PathClass;
 use crate::tolerance::gate::{GPU_CONFIGS, gpu_config};
 use crate::tolerance::table::TABLE;
 use infr_core::precision::{Int8Act, Math, MathClass};
@@ -94,6 +95,26 @@ pub fn validate_table(table: &[KnownDefect], backlog_readme: &str) -> Vec<String
                 "{}: config {:?} is not in runs_for({:?})",
                 d.id, d.config, d.model
             ));
+        }
+
+        if d.route == DefectRoute::Int8 {
+            // Only a quantized model has an Int8 row, and only its weights take int8 kernels.
+            if !TABLE
+                .iter()
+                .any(|e| e.model == d.model && e.class == PathClass::Int8)
+            {
+                errors.push(format!(
+                    "{}: route Int8 on model {:?}, which has no Int8 row",
+                    d.id, d.model
+                ));
+            }
+            if let DeviceScope::Targeted {
+                i8_dot: Some(false),
+                ..
+            } = d.scope
+            {
+                errors.push(format!("{}: route Int8 scoped to `i8_dot` off", d.id));
+            }
         }
 
         // A configuration that turns the packed int8 dot off never dispatches the int8 route, so

@@ -539,6 +539,14 @@ impl ShadowRunOutcome {
         for s in &kd.stale_defects {
             let _ = writeln!(out, "{label} shadow: STALE: {}", s.summary());
         }
+        for m in &kd.wrong_route {
+            let _ = writeln!(
+                out,
+                "{label} shadow: WRONG_ROUTE: {} [prompt {}] matched a failure in a run that \
+                 dispatched no int8-activation kernel for it: its route is not Int8",
+                m.id, m.prompt
+            );
+        }
         for n in &kd.not_exercised {
             let _ = writeln!(out, "{label} shadow: NOT_EXERCISED: {}", n.summary());
         }

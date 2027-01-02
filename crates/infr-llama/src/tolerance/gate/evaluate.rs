@@ -694,6 +694,10 @@ impl Evaluator<'_> {
         // The prompts before this one keep their records: staleness is judged prompt by prompt.
         env.int8 = state.run_env.take().map_or_default(|e| e.int8);
         env.int8.push((at.pi, Int8Phases::from_report(Some(om))));
+        // The settings under test, not the gate configuration's edit of them: an entry is scoped
+        // by its configuration's name already.
+        env.kernel_settings_changed = self.cmp.test.model.engine_config().kernels.vulkan
+            != crate::EngineConfig::default().kernels.vulkan;
         state.run_env = Some(env);
         (self.log)(Event::Values(&format!("{}, precision:\n{om}", at.label)));
         match &mut outcome.precision {

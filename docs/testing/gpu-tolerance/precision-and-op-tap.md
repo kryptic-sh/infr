@@ -1050,28 +1050,44 @@ Every run's `ShadowRunOutcome::known_defects` (`KnownDefectReport`) partitions
 shadow findings into `matched_known` (logged as `known, <backlog> (<id>)`),
 `unexpected_failures` (logged as `UNEXPECTED: …`), and `stale_defects` (logged
 as `STALE: …`). Any entry applicable to `(model, config, env)` that matched zero
-times during a run which may have dispatched its route is reported stale and
-fails both `GateMode::Emulated` and `forced::settle` on live GPU runs, so
-entries are removed as soon as a path stops mixing or stops failing.
+times during a run which could have shown it is reported stale and fails both
+`GateMode::Emulated` and `forced::settle` on live GPU runs, so entries are
+removed as soon as a path stops mixing or stops failing.
 
 Every entry states its route (`KnownDefect::route`, which has no default).
 `DefectRoute::Int8` is a defect of the int8-activation Linear kernels: every
 `MixedPhase` entry naming an `Int8` data type, and a `Numeric` entry measured on
-those kernels. Such an entry goes stale only where the precision report does not
-rule them out in the phase its matcher names: the first rows are the prefill's,
-a `routing` or `NotEmulated` matcher names no phase and takes any, and a
-`Numeric` entry is judged prompt by prompt, a run-wide one by all of the run's
-prompts. A prefill or decode that records no Linear, a phase holding an untagged
-op and a prompt with no report rule nothing out. Elsewhere the entry, or that
-prompt of it, is logged as `NOT_EXERCISED: …`, listed in the verdict's
-`not_exercised` and fails nothing. This comes from the report alone, which a
-saved run carries, so the score step of the gate in three steps decides it the
-same way. A change that moves a phase off int8 therefore leaves its `Int8`
-entries not exercised, not stale: remove them with that change. Every other
-entry is `DefectRoute::Other` and goes stale on any run it applies to. A failure
-that matches an entry is a known defect, and one that matches none is
-unexpected, whatever ran. Runs with `precision: None` (Metal) and deep cases
-(`Case::tail.is_some()`) skip Vulkan known-defect staleness cleanly. CI tests
+those kernels. Every other entry is `DefectRoute::Other` and goes stale on any
+run it applies to.
+
+An `Int8` entry is excused only where both hold:
+
+- the settings under test have a `kernels.vulkan` section other than the shipped
+  one (`--set`, `INFR_TUNE`, a tuning file, a kernel switch such as
+  `INFR_COOPMAT=0`), whatever that change was. The edit a gate configuration
+  makes is no such setting. Under the shipped settings an int8 phase that became
+  float is the defect gone, and the entry is stale.
+- the precision report rules int8 out where the defect shows. A `MixedPhase`
+  entry asks its own phase. A `Numeric` one asks the prefill for the first and
+  prefill rows, and either phase for the decode rows, which read the KV cache
+  the prefill wrote. A `routing` or `NotEmulated` matcher takes any phase. A
+  `Numeric` entry is judged prompt by prompt, a run-wide one by all of the run's
+  prompts.
+
+These rule nothing out: a prefill or decode that records no Linear, a phase
+holding an untagged op or an inconsistent dispatch, and a prompt with no report.
+A kernel dispatched outside every classified op, or marked neutral beside a
+tagged one, is not looked at.
+
+An excused entry, or that prompt of it, is logged as `NOT_EXERCISED: …`, listed
+in the verdict's `not_exercised` and fails nothing. A saved run carries the
+report, and the score step holds the settings to the ones the run was saved
+under, so the gate in three steps decides it the same way. A failure that
+matches an entry is a known defect, and one that matches none is unexpected,
+whatever ran; an `Int8` entry matched by a prompt whose report rules int8 out is
+logged as `WRONG_ROUTE: …`, its route being wrong. Runs with `precision: None`
+(Metal) and deep cases (`Case::tail.is_some()`) skip Vulkan known-defect
+staleness cleanly. CI tests
 (`known_defects_table_is_valid_and_references_open_backlog_entries` and its
 unit/integration companions) hold every entry to valid `TABLE`/`GPU_CONFIGS`
 names, canonical sorted math signatures, positive numeric ceilings, and an open

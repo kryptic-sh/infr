@@ -18,8 +18,8 @@ when a pull request forced them:
   both parameters had failed or lost ground on gemma-3. But the tile with one
   running sum also missed gemma-3's `FloatNoCoopmat` row in pure-float runs
   (worst KL 4.01e-3 and 2.56e-3 against 1.8e-3), and today's 32-element order
-  was measured on prompt 1 on the Raphael only (6.87e-4, inside). No gate has
-  run with the lineup as it is now. What is owed is in
+  was measured on prompt 1 on the Raphael only (6.87e-4, inside). With the
+  lineup as it is now only gemma-3 has run the gate. What is owed is in
   [`kq-fma-gemm-default`](kq-fma-gemm-default.md).
 - **To do:** for every default that depends on a device fact (the tuning
   parameters in `tuning/families/` whose default is a rule, and every kernel

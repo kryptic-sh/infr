@@ -2,8 +2,8 @@
 //! (`GPU_CONFIGS`), device/capability scope, and narrow failure signature, with staleness checks
 //! that fail any entry whose run no longer mixes or no longer fails.
 //!
-//! An entry on the int8 route ([`DefectRoute::Int8`]) is stale only where the run may have
-//! dispatched an int8 kernel; elsewhere it is reported as not exercised.
+//! An entry on the int8 route ([`DefectRoute::Int8`]) that does not show in a run with changed
+//! Vulkan kernel settings, which dispatched no int8 kernel for it, is not exercised, not stale.
 //!
 //! No blanket wildcards exist here:
 //! - [`DefectMatch::MixedPhase`] matches ONLY when a phase is mixed AND its sorted canonical
@@ -54,19 +54,30 @@ pub struct RunEnv {
     /// What each prompt's dispatch report shows of the int8 route, by prompt index. A prompt
     /// with no record is unknown, and excuses nothing.
     pub int8: Vec<(usize, Int8Phases)>,
+    /// Whether the settings under test had a `kernels.vulkan` section other than the shipped
+    /// one, so that they may be what kept a run off a route. `false`, also where the settings are
+    /// not at hand, excuses nothing.
+    pub kernel_settings_changed: bool,
 }
 
 impl RunEnv {
+    /// What prompt `pi`'s record says of the int8 route.
+    fn int8_of(&self, pi: usize) -> Int8Phases {
+        self.int8
+            .iter()
+            .find(|(p, _)| *p == pi)
+            .map_or(Int8Phases::UNKNOWN, |&(_, ran)| ran)
+    }
+
     /// Whether prompt `pi`'s run could have shown a defect on `route` that `matcher` describes.
+    /// Under the shipped settings it always could: a phase that stopped running int8 there is
+    /// the defect gone.
     fn exercises(&self, pi: usize, route: DefectRoute, matcher: &DefectMatch) -> bool {
         match route {
             DefectRoute::Other => true,
-            DefectRoute::Int8 => self
-                .int8
-                .iter()
-                .find(|(p, _)| *p == pi)
-                .map_or(Int8Phases::UNKNOWN, |&(_, ran)| ran)
-                .could_show(matcher),
+            DefectRoute::Int8 => {
+                !self.kernel_settings_changed || self.int8_of(pi).could_show(matcher)
+            }
         }
     }
 
@@ -83,6 +94,7 @@ impl RunEnv {
             integrated: None,
             device_id: None,
             int8: Vec::new(),
+            kernel_settings_changed: false,
         }
     }
 
@@ -99,6 +111,7 @@ impl RunEnv {
             integrated: None,
             device_id: None,
             int8: Vec::new(),
+            kernel_settings_changed: false,
         }
     }
 
@@ -115,6 +128,7 @@ impl RunEnv {
             integrated: g.device_integrated,
             device_id: g.device_id,
             int8: Vec::new(),
+            kernel_settings_changed: false,
         }
     }
 }
@@ -263,9 +277,8 @@ impl MatchedDefect {
 }
 
 /// An applicable [`KnownDefect`] for `(model, config, env)` (or one of its scoped prompts for
-/// [`DefectMatch::Numeric`]) that matched zero times during a run which may have dispatched its
-/// route: the path no longer mixes or no longer fails, so the prompt or entry is stale and must be
-/// removed.
+/// [`DefectMatch::Numeric`]) that matched zero times during a run which could have shown it: the
+/// path no longer mixes or no longer fails, so the prompt or entry is stale and must be removed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StaleDefect {
     pub id: &'static str,
@@ -308,9 +321,12 @@ pub struct KnownDefectReport {
     pub unexpected_failures: Vec<String>,
     /// Applicable [`KnownDefect`] entries that matched zero times during this run.
     pub stale_defects: Vec<StaleDefect>,
-    /// Applicable [`KnownDefect`] entries that matched zero times in a run that did not dispatch
-    /// their route.
+    /// Applicable [`KnownDefect`] entries that matched zero times in a run whose settings kept it
+    /// off their route.
     pub not_exercised: Vec<NotExercisedDefect>,
+    /// Matches of [`DefectRoute::Int8`] entries by a prompt whose record rules int8 out where the
+    /// defect shows, which proves the entry's route wrong. Each is in [`Self::matched_known`] too.
+    pub wrong_route: Vec<MatchedDefect>,
 }
 
 /// Classify every shadow failure and `NotEmulated` prompt of one `(model, config)` run against
@@ -404,12 +420,18 @@ pub fn evaluate_run(
                                     hit_counts[idx] += 1;
                                     hit_prompts[idx].insert(*pi);
                                     matched_any = true;
-                                    report.matched_known.push(MatchedDefect {
+                                    let found = MatchedDefect {
                                         id: d.id,
                                         backlog: d.backlog,
                                         prompt: *pi,
                                         detail: message.clone(),
-                                    });
+                                    };
+                                    if d.route == DefectRoute::Int8
+                                        && !env.int8_of(*pi).could_show(&d.matcher)
+                                    {
+                                        report.wrong_route.push(found.clone());
+                                    }
+                                    report.matched_known.push(found);
                                 }
                             }
                         }

@@ -91,6 +91,7 @@ fn amd_windows_device(arch: &'static str, has_f16_coopmat: bool) -> RunEnv {
         integrated: None,
         device_id: None,
         int8: Vec::new(),
+        kernel_settings_changed: false,
     }
 }
 
@@ -369,6 +370,7 @@ fn the_amd_windows_entries_stay_scoped_to_their_devices() {
         integrated: None,
         device_id: None,
         int8: Vec::new(),
+        kernel_settings_changed: false,
     };
     let foreign = [
         ("RDNA3 XTX RADV", env("AmdRdna3", true, true, "MESA_RADV")),

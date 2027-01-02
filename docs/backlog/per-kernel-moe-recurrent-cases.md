@@ -2,9 +2,9 @@
 
 2026-12-09.
 
-S5h's cases are in `kernel_precision/{moe,moe_mmq,exl3,recurrent}.rs`; the
-kernels they cover are listed in
-[tolerance-by-data-type](../plan/tolerance-by-data-type.md)'s S5h row. Left:
+The cases are in `kernel_precision/{moe,moe_mmq,exl3,recurrent}.rs`, and the
+kernels they cover are the rows of `precision_table/table.rs` that name one.
+Left:
 
 - **Group-limited routing's near-ties are not exercised.** The router's inputs
   are redrawn until no kept group's top-two sum overlaps a dropped group's and

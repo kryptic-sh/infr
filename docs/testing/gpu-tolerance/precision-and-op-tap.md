@@ -1043,8 +1043,8 @@ does not run the row
 
 Under `GateMode::TableWithShadow` the shadow verdicts are advisory:
 `forced::settle` fails on harness, bound and stale known-defect failures only,
-and an `UNEXPECTED` line is logged, not failed. It becomes binding at the plan
-23 S9 switch-over, a later slice.
+and an `UNEXPECTED` line is logged, not failed. It becomes binding at the
+switch-over, a later slice.
 
 Every run's `ShadowRunOutcome::known_defects` (`KnownDefectReport`) partitions
 shadow findings into `matched_known` (logged as `known, <backlog> (<id>)`),

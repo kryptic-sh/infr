@@ -8,7 +8,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 Open plans hold their own questions: see [the list of plans](../plan/README.md).
 
-- [The activation split's ratio: speed against margin](int8-activation-split-ratio.md)
 - [What the GPU tolerance gate (`testing/gpu-tolerance.md`) cannot see, and left](tolerance-gate-blind-spots.md)
 
 ## Work queue
@@ -258,6 +257,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [What the CPU backend still leaves on prefill and decode](cpu-prefill-decode-remaining.md)
 - [CPU tuning per CPU and per data type](cpu-tuning-table.md)
 - [The EXL3 CPU path keeps a dense F16 copy of every weight](exl3-cpu-dense-copy.md)
+- [The activation split's ratio: 16 or 8](int8-activation-split-ratio.md)
 - [One thread per physical core is the default on Windows only](physical-core-threads-off-windows.md)
 
 ## Metal

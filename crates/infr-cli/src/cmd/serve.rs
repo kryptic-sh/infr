@@ -39,7 +39,7 @@ use embeddings::{PreparedEmbeddings, prepare_embeddings_for_server, run_embeddin
 #[cfg(vulkan_backend)]
 use generator::ParallelGenerator;
 use generator::{GenBackend, SeamGenerator};
-use listen::Listen;
+use listen::{Bound, Listen};
 use prepare::{Prepared, PreparedCompletion, prepare_completion_for_server, prepare_for_server};
 use reply::{run_chat, run_completion, run_completion_tokens, run_prepared};
 
@@ -294,17 +294,18 @@ pub fn cmd_serve(
                 ready.model_id,
             ),
         };
+        let (bound, _socket_file) = listen.open()?;
         // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
         println!("{banner}");
-        return match listen {
-            Listen::Addr(sockaddr) => rt.block_on(infr_server::serve(
+        return match bound {
+            Bound::Addr(sockaddr) => rt.block_on(infr_server::serve(
                 ready.generator,
                 ready.model_id,
                 sockaddr,
                 ready.n_slots,
                 cfg.clone(),
             )),
-            Listen::Inherited(listener) => rt.block_on(infr_server::serve_activated(
+            Bound::Listener(listener) => rt.block_on(infr_server::serve_activated(
                 ready.generator,
                 ready.model_id,
                 listener,
@@ -526,15 +527,17 @@ pub fn cmd_multi(
         }
 
         // Print the model → device routing so the demo shows exactly which model landed on which GPU.
+        let on = listen.banner();
+        let (bound, _socket_file) = listen.open()?;
         // print-ok: program OUTPUT — the serve/multi startup banner and routing listing.
-        println!("{}", format_multi_banner(&listen.banner(), &routing));
+        println!("{}", format_multi_banner(&on, &routing));
 
         let rt = tokio::runtime::Runtime::new()?;
-        match listen {
-            Listen::Addr(sockaddr) => {
+        match bound {
+            Bound::Addr(sockaddr) => {
                 rt.block_on(infr_server::serve_multi(entries, sockaddr, cfg.clone()))
             }
-            Listen::Inherited(listener) => rt.block_on(infr_server::serve_multi_activated(
+            Bound::Listener(listener) => rt.block_on(infr_server::serve_multi_activated(
                 entries,
                 listener,
                 cfg.clone(),

@@ -289,3 +289,27 @@ async fn systemd_socket_activation_serves_a_unix_socket() {
         .unwrap();
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
 }
+
+/// A socket the server's caller made answers, and its file is gone once the server has stopped
+/// at its idle time and the guard is dropped, as `infr serve --addr unix:` holds it.
+#[tokio::test]
+async fn an_idle_exit_leaves_no_socket_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("infr.sock");
+    let (listener, file) = infr_plat::socket_file::bind_owner_only(&path).unwrap();
+    let mut cfg = Config::default();
+    cfg.serve.idle_exit_secs = 1;
+    let server = tokio::spawn(serve_activated_state(
+        AppState::headless("m", Arc::new(cfg)),
+        ActivatedListener::Unix(listener),
+    ));
+    let response = get(&path, "localhost").await;
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    tokio::time::timeout(std::time::Duration::from_secs(30), server)
+        .await
+        .expect("the idle exit")
+        .unwrap()
+        .unwrap();
+    drop(file);
+    assert!(!path.exists());
+}

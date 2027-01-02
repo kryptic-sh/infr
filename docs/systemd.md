@@ -18,7 +18,8 @@ Environment=INFR_SERVE_IDLE_EXIT_SECS=600
 Socket activation is Linux-only. On any other platform, a `LISTEN_PID` that
 names this process is an error. An unset or foreign `LISTEN_PID`, like a
 `LISTEN_PIDFDID` naming another process, means "no inherited socket", and infr
-binds `--addr` as usual.
+binds `--addr` as usual. Without systemd, `--addr unix:/path` opens a Unix
+socket too ([server.md](server.md#unix-socket)).
 
 ## Install user units
 

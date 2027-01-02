@@ -3,12 +3,30 @@
 use anyhow::Context as _;
 
 /// The listener `infr serve` and `infr multi` serve on: the `--addr` this process binds, or the
-/// listener systemd handed it (see `infr_plat::socket`). The CLI owns socket activation;
-/// `infr_server::serve` keeps binding `addr` and does not read `LISTEN_*`, so an embedder that
-/// called it is unchanged.
+/// listener systemd handed it (see `infr_plat::socket`). The CLI owns socket activation and the
+/// Unix socket; `infr_server::serve` keeps binding `addr` and does not read `LISTEN_*`, so an
+/// embedder that called it is unchanged.
 pub(super) enum Listen {
     Addr(std::net::SocketAddr),
+    /// `--addr unix:/path`, not made yet (see [`Listen::open`]).
+    #[cfg(unix)]
+    Unix(std::path::PathBuf),
     Inherited(infr_plat::socket::ActivatedListener),
+}
+
+/// What a [`Listen`] is served as, once opened.
+pub(super) enum Bound {
+    /// For the server to bind.
+    Addr(std::net::SocketAddr),
+    /// For the server's `*_activated` entry points.
+    Listener(infr_plat::socket::ActivatedListener),
+}
+
+/// Keeps what this process made for a [`Bound`]: dropping it removes the Unix socket's file.
+#[must_use = "the socket file is removed when this is dropped"]
+pub(super) struct SocketGuard {
+    #[cfg(unix)]
+    _file: Option<infr_plat::socket_file::SocketFile>,
 }
 
 impl Listen {
@@ -17,14 +35,59 @@ impl Listen {
     pub(super) fn resolve(addr: &str) -> anyhow::Result<Self> {
         match inherited_listener()? {
             Some(listener) => Ok(Self::Inherited(listener)),
-            None => Ok(Self::Addr(addr.parse().context("invalid --addr")?)),
+            None => match addr.strip_prefix("unix:") {
+                Some(path) => Self::unix(path),
+                None => Ok(Self::Addr(addr.parse().context("invalid --addr")?)),
+            },
         }
+    }
+
+    #[cfg(unix)]
+    fn unix(path: &str) -> anyhow::Result<Self> {
+        let path = std::path::PathBuf::from(path);
+        anyhow::ensure!(
+            path.is_absolute(),
+            "invalid --addr: `unix:` takes an absolute path, as in unix:/run/infr.sock"
+        );
+        Ok(Self::Unix(path))
+    }
+
+    #[cfg(not(unix))]
+    fn unix(_path: &str) -> anyhow::Result<Self> {
+        anyhow::bail!("invalid --addr: a Unix socket needs Linux or macOS; give IP:PORT")
+    }
+
+    /// Make the Unix socket where that is what was asked for. Call it last before serving: a
+    /// client that connects from here on waits to be answered.
+    ///
+    /// # Errors
+    ///
+    /// The socket cannot be made (see `infr_plat::socket_file::bind_owner_only`).
+    pub(super) fn open(self) -> anyhow::Result<(Bound, SocketGuard)> {
+        let bound = match self {
+            Self::Addr(addr) => Bound::Addr(addr),
+            Self::Inherited(listener) => Bound::Listener(listener),
+            #[cfg(unix)]
+            Self::Unix(path) => {
+                let (listener, file) = infr_plat::socket_file::bind_owner_only(&path)
+                    .with_context(|| format!("--addr unix:{}", path.display()))?;
+                let listener = infr_plat::socket::ActivatedListener::Unix(listener);
+                return Ok((Bound::Listener(listener), SocketGuard { _file: Some(file) }));
+            }
+        };
+        let guard = SocketGuard {
+            #[cfg(unix)]
+            _file: None,
+        };
+        Ok((bound, guard))
     }
 
     /// The address [`infr_server::check_serve_config`]'s exposure rule reads.
     pub(super) fn check_addr(&self) -> anyhow::Result<std::net::SocketAddr> {
         match self {
             Self::Addr(addr) => Ok(*addr),
+            #[cfg(unix)]
+            Self::Unix(_) => Ok(infr_server::LOCAL_ONLY),
             Self::Inherited(listener) => infr_server::activated_addr(listener),
         }
     }
@@ -33,6 +96,8 @@ impl Listen {
     pub(super) fn banner(&self) -> String {
         match self {
             Self::Addr(addr) => format!("http://{addr}"),
+            #[cfg(unix)]
+            Self::Unix(path) => format!("unix:{}", path.display()),
             Self::Inherited(listener) => activated_where(listener),
         }
     }
@@ -65,3 +130,7 @@ fn activated_where(listener: &infr_plat::socket::ActivatedListener) -> String {
         _ => "systemd socket".to_string(),
     }
 }
+
+#[cfg(test)]
+#[path = "listen_tests.rs"]
+mod tests;

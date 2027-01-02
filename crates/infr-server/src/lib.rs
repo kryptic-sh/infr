@@ -94,6 +94,8 @@ mod turn;
 mod uds_tests;
 mod unsupported;
 
+#[cfg(unix)]
+pub use host::LOCAL_ONLY;
 pub use infr_chat::ToolChoice;
 pub use logprobs::{ChatLogprobs, ChatTokenLogprob, ChatTokenLogprobAlt, LogprobStops, TokenText};
 pub use manager::{

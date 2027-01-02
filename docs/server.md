@@ -23,7 +23,8 @@ An `infr serve` and `curl` example is in the README's
 [Serving](../README.md#serving) section.
 
 On Linux, systemd can pass in the listening socket (a TCP port or a filesystem
-Unix socket) instead of `--addr`. See [systemd.md](systemd.md). Set
+Unix socket) instead of `--addr`. See [systemd.md](systemd.md). To have infr
+open a Unix socket itself, see [Unix socket](#unix-socket). Set
 `serve.idle_exit_secs` (`INFR_SERVE_IDLE_EXIT_SECS`) to exit after that many
 seconds with nothing in flight. Under socket activation the next connection then
 starts the process again; without it the server stays down. The default, `0`,
@@ -1514,6 +1515,26 @@ given, and exports:
 - Anthropic: `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`,
   `ANTHROPIC_MODEL`
 - `infr`: `INFR_BASE_URL` (`http://127.0.0.1:<port>`), `INFR_MODEL`
+
+## Unix socket
+
+On Linux and macOS, `--addr unix:/absolute/path` makes `infr serve` and
+`infr multi` listen on a Unix-domain socket in place of a TCP port:
+
+```bash
+infr serve YOUR_MODEL_ID --addr "unix:$XDG_RUNTIME_DIR/infr.sock"
+curl --unix-socket "$XDG_RUNTIME_DIR/infr.sock" http://localhost/v1/models
+```
+
+The socket is made after the models are loaded, mode `0600`, so only your user
+can connect; nobody can before the mode is set. Its directory must exist. A
+socket left by a crash is replaced. The start fails where a server answers on
+the path, where the path is anything but a socket, or a socket of another
+user's, and on a path longer than a socket address takes (about 100 bytes). The
+file is removed when the server stops, by a signal or at its idle time, unless
+another file has taken its place. Keyless, it follows the loopback `Host` policy
+([systemd.md](systemd.md#listen-on-a-unix-socket)). Windows has no `unix:`
+address.
 
 ## Authentication, `/health` and the prefix cache
 

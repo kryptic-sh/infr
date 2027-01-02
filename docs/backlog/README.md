@@ -332,7 +332,6 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [`/v1/messages`: what a client may still meet](messages-api-leftovers.md)
 - [The MoE outlier quantizer: builds without an op test, and a cost measured before its rewrite](pr-audit-findings.md)
 - [A deadline that fires during prefill answers 504](prefill-deadline-status.md)
-- [`infr serve` can't open a Unix socket by itself](serve-addr-unix-socket.md)
 - [`infr serve`: what JSON mode, the Host check and prepare-once left](serve-json-mode-leftovers.md)
 - [What `/status` and `/metrics` do not report](serve-metrics-gaps.md)
 - [Change the served models on a running server](serve-model-hot-reload.md)

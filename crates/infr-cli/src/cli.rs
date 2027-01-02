@@ -606,6 +606,8 @@ pub enum Cmd {
         /// eagerly loaded; multiple models (or none when `[serve.models.<id>]` is configured in
         /// `infr.toml`) run under the model manager.
         models: Vec<String>,
+        /// Where to listen: `IP:PORT`, or `unix:/absolute/path` for a Unix socket that only this
+        /// user can open (Linux and macOS).
         #[arg(long, default_value = "127.0.0.1:8080")]
         addr: String,
         /// Concurrent generation slots (llama-server's `-np`). N requests generate at once, each
@@ -679,6 +681,8 @@ pub enum Cmd {
         /// suffix are assigned round-robin over the enumerated GPUs.
         #[arg(num_args = 1.., required = true, value_name = "MODEL[@VulkanN]")]
         models: Vec<String>,
+        /// Where to listen: `IP:PORT`, or `unix:/absolute/path` for a Unix socket that only this
+        /// user can open (Linux and macOS).
         #[arg(long, default_value = "127.0.0.1:8080")]
         addr: String,
         /// Concurrent generation slots PER MODEL (each slot owns a full KV cache on that model's

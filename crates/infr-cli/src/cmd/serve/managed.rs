@@ -385,15 +385,17 @@ pub(super) fn cmd_serve_managed(
 
     let manager = infr_server::ModelManager::new(managed_models)
         .with_policy(infr_server::ManagerPolicy::from_config(cfg));
+    let on = listen.banner();
+    let (bound, _socket_file) = listen.open()?;
     // print-ok: program OUTPUT — the serve startup banner and model listing.
-    print!("{}", format_managed_banner(&listen.banner(), &banner_rows));
+    print!("{}", format_managed_banner(&on, &banner_rows));
 
     let rt = tokio::runtime::Runtime::new()?;
-    match listen {
-        super::Listen::Addr(sockaddr) => {
+    match bound {
+        super::Bound::Addr(sockaddr) => {
             rt.block_on(infr_server::serve_manager(manager, sockaddr, cfg.clone()))
         }
-        super::Listen::Inherited(listener) => rt.block_on(infr_server::serve_manager_activated(
+        super::Bound::Listener(listener) => rt.block_on(infr_server::serve_manager_activated(
             manager,
             listener,
             cfg.clone(),

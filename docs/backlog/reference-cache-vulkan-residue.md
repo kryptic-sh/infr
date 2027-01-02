@@ -10,17 +10,15 @@ hash `infr-vulkan`. The 2026-12-07 review found the CPU reference deciding from
 its dtype tables; those now live in `infr-core`, `embed_gather_host_parity` in
 `infr-cpu` holds the two embed paths bit-identical, and the "not hashed" claims
 are corrected. A grep of the non-test `infr_vulkan::` uses in
-`crates/infr-llama/src` found two reads left, neither verified to matter; the
-uses inside the Vulkan and Metal sessions, which the CPU reference does not run,
-were not traced further:
+`crates/infr-llama/src` found one read left, not verified to matter, and one
+test owed; the uses inside the Vulkan and Metal sessions, which the CPU
+reference does not run, were not traced further:
 
-- `infr_vulkan::Recorder::SAMPLE_KMAX` in the `gpu_sample` gate
-  (`seam/runner.rs`): the CPU backend reports `gpu_sample`, so a sampled
-  reference (temperature above 0, `top_k` in range) takes `Op::Sample` or the
-  host sampler by that constant. The tolerance gate's references are greedy or
-  forced, so it is not reached today (read from the code, not run). Fix: move
-  the constant to `infr-core` and test that `Op::Sample` on the CPU backend
-  matches the host sampler.
+- A sampled reference (temperature above 0) takes `Op::Sample` or the host
+  sampler by `SAMPLE_KMAX`, which is in `infr-core` now, so a change of it
+  reaches the fingerprint. No test holds `Op::Sample` on the CPU backend to the
+  host sampler. The gate's references are greedy or forced, so it is not reached
+  today.
 - `infr_vulkan::decode_logits_direct_for` and `mapped_device_local` in
   `seam/logits.rs` `write_direct`: chooses a copy path for the logits row, not a
   value. Not checked whether a CPU buffer reaches it.

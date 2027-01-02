@@ -20,7 +20,7 @@ the cosine there is a report, not the gate. What still gates on it, all in
 
 - `gpu_seam_matches_cpu_qwen35moe`: top-5 overlap plus `cos > 0.5`.
 - `gpu_seam_matches_cpu_diffusion_gemma`: `overlap || cos > 0.78`, then
-  `cos > 0.7`. On the this item numbers an unrelated row clears both.
+  `cos > 0.7`. By the figures above an unrelated row clears both.
 - `gpu_seam_matches_cpu_diffusion_gemma_denoise`: per row
   `overlap || mask_tie || cos > 0.8`, and a min-row floor of `0.75`.
 

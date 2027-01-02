@@ -1,4 +1,4 @@
-# The reference cache overflows its cap, and a bound edit empties it
+# The reference cache's working set is over its size cap
 
 2026-12-13.
 

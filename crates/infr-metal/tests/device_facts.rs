@@ -88,6 +88,8 @@ fn cap_checked_kernels() -> Vec<(String, u64)> {
         add(format!("attnflash2_q8kv_hd{hd}"), 128);
     }
     add("attnflash2_c128_f16kv_hd128".into(), 128);
+    add("attnflash2_c256_f16kv_hd64".into(), 128);
+    add("attnflash2_c256_f16kv_hd128".into(), 128);
     add("attnflash2_canvas_f16kv_hd256".into(), 128);
     for name in [
         "attnsplit32_f16kv",

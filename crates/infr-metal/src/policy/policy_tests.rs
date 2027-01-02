@@ -16,7 +16,7 @@ fn deltanet_picks_only_an_exact_lane_width() {
 
 /// One past the highest KV row `kernel` reads, by walking the shader's own loops (no
 /// sliding window: a window only raises where the loops start). The cooperative kernel is
-/// walked at both of its KV step widths.
+/// walked at all three of its KV step widths (64, 128, 256).
 fn simulated_rows_read(kernel: FlashKernel, pos: usize, rows: usize) -> usize {
     let mut end = 0;
     let mut r0 = 0;
@@ -38,7 +38,7 @@ fn simulated_rows_read(kernel: FlashKernel, pos: usize, rows: usize) -> usize {
             }
         }
         FlashKernel::Coop => {
-            for c in [64, 128] {
+            for c in [64, 128, 256] {
                 let mut r0 = 0;
                 while r0 < rows {
                     let abs_max = pos + (rows - 1).min(r0 + 7);
@@ -69,7 +69,7 @@ fn simulated_rows_read(kernel: FlashKernel, pos: usize, rows: usize) -> usize {
 #[test]
 fn flash_reads_match_the_kernel_loops() {
     for kernel in [FlashKernel::Single, FlashKernel::Coop] {
-        for pos in 0..200 {
+        for pos in 0..600 {
             for rows in 1..=40 {
                 assert_eq!(
                     flash_kv_rows_read(kernel, pos, rows),
@@ -158,7 +158,8 @@ fn wide_f16_prefill_takes_flash_per_head_size() {
     );
     // Without its pipeline the cooperative kernel's head sizes up to 128 fall back to the
     // single-simdgroup one; hd 256 has none and leaves flash.
-    let no_flash2 = |p| p != AttnPipe::Flash2 && p != AttnPipe::Flash2C128;
+    let no_flash2 =
+        |p| p != AttnPipe::Flash2 && p != AttnPipe::Flash2C128 && p != AttnPipe::Flash2C256;
     assert_eq!(
         pick(shape(true, 512, 32, 512, 128), no_flash2),
         AttnKernel::Flash
@@ -365,6 +366,149 @@ fn four_row_launches_take_the_c128_flash_only_where_it_runs() {
     assert!(
         !asked.get(),
         "non-four-row shapes must not build the C128 pipeline"
+    );
+}
+
+#[test]
+fn deep_wide_f16_prefill_takes_c256_flash_and_degrades_cleanly() {
+    let deep = |rows: usize, nh: usize, nkv: usize, pos: usize, hd: usize, window: usize| {
+        let kv_len = pos + rows;
+        AttnShape {
+            f16: true,
+            rows,
+            n_head: nh,
+            n_kv: nkv,
+            kv_len,
+            head_dim: hd,
+            pos,
+            window,
+            cap_rows: 0,
+            kv_cap_rows: kv_len.next_multiple_of(KV_ROW_ALIGN),
+        }
+    };
+    let check_not_asked = |s: AttnShape, want: AttnKernel, msg: &str| {
+        let asked = std::cell::Cell::new(false);
+        let got = pick(s, |p| {
+            asked.set(asked.get() || p == AttnPipe::Flash2C256);
+            true
+        });
+        assert_eq!(got, want, "{msg}");
+        assert!(!asked.get(), "{msg}: must not query Flash2C256");
+    };
+
+    // Constants match attention.metal and the chosen M3 Pro crossovers.
+    assert_eq!(ATTN_FLASH2_C256_KV_BLOCK, 256);
+    assert_eq!(ATTN_FLASH2_C256_MIN_ROWS, 256);
+    assert_eq!(ATTN_FLASH2_C256_HD64_MIN_KV, 4096);
+    assert_eq!(ATTN_FLASH2_C256_HD128_MIN_KV, 8192);
+
+    // hd=64 threshold: pos + rows / 2 >= 4096 takes C=256; 4095 does not query it.
+    assert_eq!(
+        pick(deep(256, 4, 1, 3968, 64, 0), any),
+        AttnKernel::Flash2C256
+    );
+    check_not_asked(
+        deep(256, 4, 1, 3967, 64, 0),
+        AttnKernel::Flash2,
+        "hd=64 avg_prefix 4095",
+    );
+    // hd=128 threshold: pos + rows / 2 >= 8192 takes C=256; 8191 does not query it.
+    assert_eq!(
+        pick(deep(256, 4, 1, 8064, 128, 0), any),
+        AttnKernel::Flash2C256
+    );
+    check_not_asked(
+        deep(256, 4, 1, 8063, 128, 0),
+        AttnKernel::Flash2,
+        "hd=128 avg_prefix 8191",
+    );
+    check_not_asked(
+        deep(512, 16, 8, 4096, 128, 0),
+        AttnKernel::Flash2,
+        "hd=128 at d4096",
+    );
+    // hd=256 never takes or queries C=256.
+    check_not_asked(
+        deep(512, 4, 1, 16384, 256, 0),
+        AttnKernel::Flash2,
+        "hd=256 at d16384",
+    );
+    // Launches below MIN_ROWS (e.g. 255 or 16) never take or query C=256.
+    check_not_asked(
+        deep(255, 8, 2, 16384, 64, 0),
+        AttnKernel::Flash2,
+        "rows=255 deep causal",
+    );
+    check_not_asked(
+        deep(16, 32, 8, 16384, 64, 0),
+        AttnKernel::Flash2Gqa {
+            n_splits: attn_gqa_splits(&deep(16, 32, 8, 16384, 64, 0)),
+        },
+        "rows=16 deep causal",
+    );
+    // pp2048@d0 and pp4096@d0 have avg_prefix < 4096, so they stay on C=64.
+    check_not_asked(
+        deep(2048, 32, 8, 0, 64, 0),
+        AttnKernel::Flash2,
+        "pp2048@d0 hd=64",
+    );
+    check_not_asked(
+        deep(4096, 32, 8, 0, 64, 0),
+        AttnKernel::Flash2,
+        "pp4096@d0 hd=64",
+    );
+    // Windowed SWA (unwrapped or wrapped) stays on C=64 until timed.
+    check_not_asked(
+        deep(512, 32, 8, 16384, 64, 512),
+        AttnKernel::Flash2,
+        "SWA window=512",
+    );
+    check_not_asked(
+        deep(512, 32, 8, 16384, 64, 4096),
+        AttnKernel::Flash2,
+        "SWA window=4096",
+    );
+    let wrapped = |cap_rows: usize| AttnShape {
+        f16: true,
+        rows: 256,
+        n_head: 16,
+        n_kv: 4,
+        kv_len: 5256,
+        head_dim: 64,
+        pos: 5000,
+        window: 4096,
+        cap_rows,
+        kv_cap_rows: cap_rows,
+    };
+    check_not_asked(
+        wrapped(4608),
+        AttnKernel::Flash2,
+        "wrapped ring window=4096",
+    );
+    check_not_asked(wrapped(4672), AttnKernel::Flash2, "wrapped ring % 256 != 0");
+    // Unwindowed launches still require coop_fits(256) to hold every tail row and reject wrapped
+    // causal caches.
+    check_not_asked(
+        AttnShape {
+            kv_cap_rows: 4362,
+            ..deep(259, 4, 1, 4103, 64, 0)
+        },
+        AttnKernel::Vec,
+        "buffer too short for C=256 tail read",
+    );
+    check_not_asked(
+        AttnShape {
+            window: 0,
+            ..wrapped(4608)
+        },
+        AttnKernel::Vec,
+        "causal launch on a wrapped cache",
+    );
+    // Missing C=256 pipeline falls back cleanly to C=64.
+    assert_eq!(
+        pick(deep(512, 32, 8, 16384, 64, 0), |p| p
+            != AttnPipe::Flash2C256),
+        AttnKernel::Flash2
     );
 }
 

@@ -1027,6 +1027,11 @@ impl MetalBackend {
             256 => Some("attnflash2_gqa_f16kv_hd256"),
             _ => None,
         };
+        let c256_flash2_kern = match hd {
+            64 => Some("attnflash2_c256_f16kv_hd64"),
+            128 => Some("attnflash2_c256_f16kv_hd128"),
+            _ => None,
+        };
         let standard_flash2_kern = match hd {
             64 => Some("attnflash2_f16kv_hd64"),
             128 => Some("attnflash2_f16kv_hd128"),
@@ -1098,6 +1103,7 @@ impl MetalBackend {
             Ok(match pipe {
                 P::Flash2Gqa => gqa_flash2_kern.is_some_and(|kn| pipe_ok(kn, 128)),
                 P::Flash2Reduce => pipe_ok("attnflash2_gqa_reduce_f32", 32),
+                P::Flash2C256 => c256_flash2_kern.is_some_and(|kn| pipe_ok(kn, 128)),
                 P::Flash2C128 => pipe_ok("attnflash2_c128_f16kv_hd128", 128),
                 P::Flash2 => standard_flash2_kern.is_some_and(|kn| pipe_ok(kn, 128)),
                 P::Vec => vec_kern.is_some_and(|kn| pipe_ok(kn, vec_nsg as u64 * 32)),
@@ -1117,13 +1123,16 @@ impl MetalBackend {
             let kern = gqa_flash2_kern.expect("Flash2Gqa is chosen only for a named pipeline");
             return self.attention_gqa_split(r, a, kern, n_splits, k_raw, v_raw);
         }
-        let flash = matches!(choice, K::Flash2C128 | K::Flash2 | K::Flash);
-        let flash2 = matches!(choice, K::Flash2C128 | K::Flash2);
+        let flash = matches!(choice, K::Flash2C256 | K::Flash2C128 | K::Flash2 | K::Flash);
+        let flash2 = matches!(choice, K::Flash2C256 | K::Flash2C128 | K::Flash2);
         let vec = choice == K::Vec;
         let split32 = choice == K::Split32;
         let split = choice == K::Split;
         let kern = match (choice, f16) {
             (K::Flash2Gqa { .. }, _) => unreachable!("handled above"),
+            (K::Flash2C256, _) => {
+                c256_flash2_kern.expect("Flash2C256 is chosen only for a named pipeline")
+            }
             (K::Flash2C128, _) => "attnflash2_c128_f16kv_hd128",
             // The selection only names these where the head size has an instantiation.
             (K::Flash2, _) => {

@@ -77,6 +77,15 @@ fn four_row_attention_has_a_wide_kv_chunk() {
 }
 
 #[test]
+fn deep_prefill_attention_has_c256_kv_chunks() {
+    let src = include_str!("../shaders/attention.metal");
+    asserts_token_seq(src, "host_name(\"attnflash2_c256_f16kv_hd64\")");
+    asserts_token_seq(src, "host_name(\"attnflash2_c256_f16kv_hd128\")");
+    asserts_token_seq(src, "attnflash2_f16kv_rego_t<64, 4, 256>");
+    asserts_token_seq(src, "attnflash2_f16kv_t<128, 4, 256>");
+}
+
+#[test]
 fn small_batch_depth_attention_uses_gqa_split_flash() {
     let src = include_str!("../shaders/attention.metal");
     asserts_token_seq(src, "host_name(\"attnflash2_gqa_f16kv_hd64\")");

@@ -767,8 +767,8 @@ is not here — it stays on the request. Four more keys shape the HTTP surface:
 | `sse_keepalive_secs`   | `INFR_SERVE_SSE_KEEPALIVE_SECS`   | how long a streamed reply may stay silent before the server sends an SSE comment line (on `/v1/messages`, a `ping` event); `0` sends none       |
 | `max_body_bytes`       | `INFR_SERVE_MAX_BODY_BYTES`       | the largest request body accepted; a larger one is a `413`                                                                                      |
 | `max_resident`         | —                                 | maximum simultaneously resident models per device (unset: the byte budget decides; `0` is refused)                                              |
-| `min_resident_secs`    | —                                 | minimum residency duration in seconds before a loaded model may be parked (`0` = no hold)                                                       |
-| `switch_hold_secs`     | —                                 | batching hold in seconds before switching to another waiting model (`0` = no hold)                                                              |
+| `min_resident_secs`    | —                                 | minimum residency duration in seconds before a loaded model may be parked (`0` = no hold); read but not applied yet                             |
+| `switch_hold_secs`     | —                                 | batching hold in seconds before switching to another waiting model (`0` = no hold); read but not applied yet                                    |
 | `queue_timeout_secs`   | —                                 | optional tighter deadline in seconds for waiting on a model load or generation slot (`0` = falls back to `request_timeout_secs`)                |
 
 **`[serve.models.<id>]`** declares models for multi-model `infr serve` (config
@@ -776,17 +776,21 @@ file and `--set serve.models.<id>.<field>=<value>` only; no `INFR_*` environment
 twin). Each table is keyed by wire model id (`<id>`), and cannot be combined
 with `[multi]` pipeline/TP/EP splits:
 
-| key         | default                                   | what it does                                                        |
-| ----------- | ----------------------------------------- | ------------------------------------------------------------------- |
-| `path`      | required                                  | model path or Hugging Face `org/repo[:quant]`                       |
-| `dev`       | automatic                                 | target device in `device.dev`'s grammar (`Vulkan0`, `cpu`, `metal`) |
-| `ctx`       | `device.ctx`                              | context per slot (shared size grammar)                              |
-| `parallel`  | `--parallel` (or `1`)                     | concurrent generation slots (`0` is refused)                        |
-| `vram`      | unset (whole device, never co-resident)   | device memory share (shared size grammar)                           |
-| `min_vram`  | unset (park rather than demote)           | smallest share the model may be demoted to (shared size grammar)    |
-| `pin`       | `false`; `true` for a single-model server | load eagerly at startup and never demote or park                    |
-| `priority`  | `0`                                       | eviction priority (higher is demoted or parked later)               |
-| `idle_secs` | `0` (never parked for idleness)           | park after this many seconds unused (ignored when `pin = true`)     |
+| key         | default                                   | what it does                                                                               |
+| ----------- | ----------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `path`      | required                                  | model path or Hugging Face `org/repo[:quant]`                                              |
+| `dev`       | automatic                                 | target device in `device.dev`'s grammar (`Vulkan0`, `cpu`, `metal`)                        |
+| `ctx`       | `device.ctx`                              | context per slot (shared size grammar)                                                     |
+| `parallel`  | `--parallel` (or `1`)                     | concurrent generation slots (`0` is refused)                                               |
+| `vram`      | unset (whole device, never co-resident)   | device memory share, in bytes; a percentage is not resolved yet and counts as unset        |
+| `min_vram`  | unset (park rather than demote)           | smallest share the model may be demoted to (shared size grammar); read but not applied yet |
+| `pin`       | `false`; `true` for a single-model server | load eagerly at startup and never demote or park                                           |
+| `priority`  | `0`                                       | eviction priority (higher is demoted or parked later); read but not applied yet            |
+| `idle_secs` | `0` (never parked for idleness)           | park after this many seconds unused (ignored when `pin = true`)                            |
+
+The shares of co-resident models are not added up against the device yet, so set
+`serve.max_resident`, or shares whose models fit together. What is left is in
+[serve-model-manager](plan/serve-model-manager.md).
 
 **`prefix_cache_per_key` keeps one client from probing another's prompts.** With
 the cache shared, a request whose prompt starts with something an earlier

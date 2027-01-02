@@ -95,16 +95,16 @@ perf wave has landed:
 
 The standing goal: any model size on any hardware, disk to DRAM to VRAM.
 
-| Plan                                                                                   | Status                                                                                                                                                         |
-| -------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Streaming for any model on any hardware                                                | done in part, plan closed 2026-12-24: `docs/internals/disk-streaming.md`; what is open is in the backlog                                                       |
-| Pager eviction: cost and policy                                                        | done (steps 1, 2 and most of 5), plan closed 2026-12-24: `docs/internals/disk-streaming.md` §1.5 and §9; the policy and the per-layer drain are in the backlog |
-| A streamed model that fits runs at resident speed                                      | done 2026-11-15 (steps 0 to 4 and 6), plan closed 2026-12-15: `docs/internals/disk-streaming.md` §9; steps 5 and 7 are in the backlog                          |
-| [A model manager for serve and tests](serve-model-manager.md)                          | in progress: T1 to T3, M1, M2 and most of M3 landed 2026-12-31; left: T0, the rest of M3 (device budget, sizing against the share), M4 to M6                   |
-| [One driver connection and one weight memory for every model](shared-device-memory.md) | draft 2027-01-02, design approved; replaces the manager's D1 to D4                                                                                             |
-| [Paged MoE: copy and read only what is missing](paged-moe-staging.md)                  | planned 2027-01-02                                                                                                                                             |
-| [Dense models over VRAM: some layers on the CPU](cpu-gpu-layer-split.md)               | planned 2027-01-02                                                                                                                                             |
-| [From process start to the first token](cold-start.md)                                 | planned 2027-01-02                                                                                                                                             |
+| Plan                                                                     | Status                                                                                                                                                         |
+| ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Streaming for any model on any hardware                                  | done in part, plan closed 2026-12-24: `docs/internals/disk-streaming.md`; what is open is in the backlog                                                       |
+| Pager eviction: cost and policy                                          | done (steps 1, 2 and most of 5), plan closed 2026-12-24: `docs/internals/disk-streaming.md` §1.5 and §9; the policy and the per-layer drain are in the backlog |
+| A streamed model that fits runs at resident speed                        | done 2026-11-15 (steps 0 to 4 and 6), plan closed 2026-12-15: `docs/internals/disk-streaming.md` §9; steps 5 and 7 are in the backlog                          |
+| [A model manager for serve and tests](serve-model-manager.md)            | in progress: T1 to T3, M1, M2 and most of M3 landed 2026-12-31; left: T0, the rest of M3 (device budget, sizing against the share), M4 to M6                   |
+| [Models that share a card's memory](model-memory-sharing.md)             | draft 2027-01-02, design approved; replaces the manager's D1 to D4                                                                                             |
+| [Paged MoE: copy and read only what is missing](paged-moe-staging.md)    | planned 2027-01-02                                                                                                                                             |
+| [Dense models over VRAM: some layers on the CPU](cpu-gpu-layer-split.md) | planned 2027-01-02                                                                                                                                             |
+| [From process start to the first token](cold-start.md)                   | planned 2027-01-02                                                                                                                                             |
 
 ## Speed: serving and the CPU
 

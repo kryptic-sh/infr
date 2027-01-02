@@ -16,7 +16,7 @@ client (T1 `b92eccbc7`, T2 `cf9f4c89d`, T3 `ce09ad5a6`), the manager in
 `bfc2e5a9f`, `9482dbb4a`) and the per-device ledger (M3 `aa1613284`, with the
 gaps listed under "What is built"). Left: T0, the rest of M3, M4 to M6.
 Shrinking a model's share (the D slices named below) moved to
-[shared-device-memory](shared-device-memory.md). Statements marked **guess** are
+[model-memory-sharing](model-memory-sharing.md). Statements marked **guess** are
 guesses; a cost marked "not measured" names the measurement that would give it.
 
 The expert-placement recovery plan is closed and its file deleted: the shipped
@@ -88,7 +88,8 @@ there.
   decision 3 recommended that it never does.
 
 These keys are read and have no effect until the slice named: `priority`,
-`serve.min_resident_secs`, `serve.switch_hold_secs` (M4), `min_vram` (D3).
+`serve.min_resident_secs`, `serve.switch_hold_secs` (M4), `min_vram`
+([model-memory-sharing](model-memory-sharing.md)).
 
 ## Demotion along the tiers, or park and load
 
@@ -168,14 +169,14 @@ streamed model still holds its non-streaming groups, its pools' floors, its KV
 and its pipelines), it works for every kind of model (MoE, CPU, Metal, models
 whose projections do not stream), and it needs no new mechanism. Partial
 demotion is the refinement after it, for dense Vulkan models first, because it
-needs a VRAM pool that can give slots back (slice D2 here, no plan has it),
-every projection streaming (the closed streaming plan item A1) for full effect,
-and for MoE the paged replay (the closed pager-eviction plan step 5), the
-weight-alias promotion (`pager::WeightAliases`,
-`VulkanBackend::promote_moe_layer`) and the pager drop (`retire_pager`), and a
-bit-identity check of paged against resident MoE. Since shares are the interface
-from M3 on, the D slices change what a model does inside its share, not the
-manager.
+needs a VRAM pool that can give slots back
+([model-memory-sharing](model-memory-sharing.md)), every projection streaming
+(the closed streaming plan item A1) for full effect, and for MoE the paged
+replay (the closed pager-eviction plan step 5), the weight-alias promotion
+(`pager::WeightAliases`, `VulkanBackend::promote_moe_layer`) and the pager drop
+(`retire_pager`), and a bit-identity check of paged against resident MoE. Since
+shares are the interface from M3 on, the D slices change what a model does
+inside its share, not the manager.
 
 ## What a transition costs
 
@@ -189,7 +190,7 @@ parked model that ever ran one must drop it. Per model: not measured.
 | Declared → Parked  | parse, map, tokenizer                                                                                                                                                        | not measured: time and host bytes per model                                                                                                                                                                                                                                                                         |
 | Parked → Resident  | device creation, tuning resolve, the fit, weight upload (from the mapping, or through the host tier), pipeline creation (from the pipeline cache file when warm), slot forks | the startup log prints `warmup: pipelines compiled in`; `docs/testing/gpu-tolerance/reference-cache.md` records ERNIE-21B's first GPU run at 6.4 s against 1.1 s after; `pcache.rs` records about 5 s of cold pipeline creation for a DiffusionGemma forward. Split by part, warm and cold page cache: not measured |
 | Resident → Parked  | queue idle, drop: frees weights, every slot's KV (the prefix cache is lost), the host tier, pipelines; saves the pipeline cache                                              | not measured: time to drop, and the room returned against the room taken                                                                                                                                                                                                                                            |
-| Demote and promote | slots evicted or filled; no rebuild (slices D1 to D3)                                                                                                                        | decode at an evicting budget is the `docs/internals/disk-streaming.md` §9 figures above; the time to give back and refill a share: not measured                                                                                                                                                                     |
+| Demote and promote | slots evicted or filled; no rebuild ([model-memory-sharing](model-memory-sharing.md))                                                                                        | decode at an evicting budget is the `docs/internals/disk-streaming.md` §9 figures above; the time to give back and refill a share: not measured                                                                                                                                                                     |
 
 ## One memory budget across models
 
@@ -373,8 +374,8 @@ blocks nothing.
 | M5  | Streamed models priced in the host ledger, split by recency; give back on park                                                                                                                                                                                      | M3, [kv-disk-store](kv-disk-store.md) R1 and R3 | several streamed models in one server                              |
 | M6  | KV through the disk store at park                                                                                                                                                                                                                                   | M2, [kv-disk-store](kv-disk-store.md) S5 and S6 | parked conversations survive                                       |
 
-Before [kv-disk-store](kv-disk-store.md) lands: T0, M3, M4, D1 and D2. The
-promotion policy (`seam::next_promotable`, `MoePromotion`) and the pager drop
+Before [kv-disk-store](kv-disk-store.md) lands: T0, M3 and M4. The promotion
+policy (`seam::next_promotable`, `MoePromotion`) and the pager drop
 (`retire_pager`) are what must read the share once M3 exists.
 
 ## Open decisions for the owner
@@ -406,7 +407,7 @@ Still open:
 - **14. Demotable models load streamed: no longer a question.** The owner chose
   another design on 2027-01-02: every resident model can shrink, without being
   loaded streamed and without a cost while it is whole. It is
-  [shared-device-memory](shared-device-memory.md), which replaces D1 to D4.
+  [model-memory-sharing](model-memory-sharing.md), which replaces D1 to D4.
 
 ## Out of scope
 
@@ -416,7 +417,7 @@ Still open:
   manager: they bypass the tiers too (the closed streaming plan item A5); a
   declared model that asks for one is refused by name.
 - One backend, pager or allocator shared by several models:
-  [shared-device-memory](shared-device-memory.md).
+  [model-memory-sharing](model-memory-sharing.md).
 - Moving a resident model between devices without a park.
 - Adding models at run time; the set is declared
   ([`serve-model-hot-reload`](../backlog/serve-model-hot-reload.md)).

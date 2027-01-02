@@ -613,6 +613,13 @@ mentions neither thinking nor reasoning.
   effect**: a reasoning block that opens the reply is still returned as
   `reasoning_content`, counted in `reasoning_tokens`, so read the reply.
 
+**A `</think>` that no `<think>` opened, with thinking on,** reads differently
+in the two kinds of reply. In a complete reply the text before it is
+`reasoning_content`. In a stream that text has already gone out as `content` by
+the time the marker comes, and holding every reply back until it ends would cost
+streaming, so the difference stays. A template that opens the block in the
+prompt is not affected.
+
 A level (`minimal` to `max`) on a model that does not reason answers `400` with
 a message holding `unsupported parameter: reasoning_effort` (`"none"` and `null`
 are accepted). `enable_thinking: true` there is accepted and changes nothing:

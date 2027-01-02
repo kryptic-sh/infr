@@ -8,13 +8,12 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 Open plans hold their own questions: see [the list of plans](../plan/README.md).
 
-- [Which of the Bonsai fork's optional extras to build](bonsai-fork-extras.md)
+- [Should infr build the Bonsai fork's K-cache mean-centering?](bonsai-fork-extras.md)
 - [Make `CI verdict` a required status check on `main`?](ci-verdict-required-check.md)
 - [gemma-3-1b's CPU distance is int8 rounding noise](gemma3-cpu-int8-noise.md)
 - [How strict the GGUF reader should be](gguf-strictness.md)
 - [Large staged uploads land wrong on one Raphael iGPU under AMD Windows](igpu-staged-upload-corrupt.md)
 - [The activation split's ratio: speed against margin](int8-activation-split-ratio.md)
-- [`logprobs`: three changes to build, and one open question](logprobs-reply-questions.md)
 - [Two `native_mmv_mw` tests still divide by the result](mmv-floor-metrics.md)
 - [Qwen3-1.7B's Int8 bound is set by one run](qwen3-1-7b-int8-bound.md)
 - [Should the released 0.4.0 changelog MTP claims be edited?](released-changelog-mtp-claims.md)
@@ -25,7 +24,6 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [Tolerance rows are keyed by file name](tolerance-rows-by-content.md)
 - [The top-word check where the reference itself is undecided](top-word-check-undecided-reference.md)
 - [`floor_submit_ceiling_ns(false)` is `WATCHDOG_NS` with no margin](watchdog-ceiling-no-margin.md)
-- [The released binaries' CPU baseline: checked in CI; floor decision open](x86-baseline-release.md)
 
 ## Work queue
 
@@ -286,6 +284,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [BitNet's `TL2` shares type id 42 with `Q2_0`](bitnet-tl2-type-id.md)
 - [BitNet paths no real model has run](bitnet-untested-paths.md)
 - [Support everything the Prism llama.cpp fork supports for Bonsai](bonsai-fork-parity.md)
+- [Run the MTP head of a Bonsai file](bonsai-mtp-head.md)
 - [2025–2026 decoders: real-file tolerance rows and ABBA perf sweeps](decoders-2025-2026-real-file-sweeps.md)
 - [The DeepSeek docs are pinned to an old llama.cpp](deepseek-reference-recheck.md)
 - [Load DeepSeek's own safetensors directories](deepseek-safetensors.md)
@@ -332,6 +331,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [Cancelling a DiffusionGemma request has never been tried on a live server](diffusion-cancel-live-server.md)
 - [`infr run` drops a character that the reply cuts](held-utf8-tail.md)
 - [Model copies, crash leftovers and weak tests in the CLI, hub and platform crates](hub-and-chat-leftovers.md)
+- [`logprobs`: three changes to build](logprobs-reply-questions.md)
 - [Untested parts of the logprobs and completions routes](logprobs-routes-untested.md)
 - [`/v1/messages`: what a client may still meet](messages-api-leftovers.md)
 - [The MoE outlier quantizer: builds without an op test, and a cost measured before its rewrite](pr-audit-findings.md)

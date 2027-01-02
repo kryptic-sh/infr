@@ -234,7 +234,7 @@ replaces `.cargo/config.toml`'s `target-cpu=native` (see below).
   `Check x86_64 baseline CPU` (`.github/scripts/check-x86-baseline.sh`), which
   streams `llvm-tools`'s `llvm-objdump` over the binary and fails if legacy-SSE
   move count is zero or VEX/EVEX moves exceed 25% of legacy-SSE moves
-  ([`x86-baseline-release`](../backlog/x86-baseline-release.md)).
+  ([why](#the-released-binaries-cpu-baseline)).
 - **The `windows` job builds `x86_64-pc-windows-msvc`, and `windows-gnu` builds
   `x86_64-pc-windows-gnu`.** `windows-gnu` exports
   `RUSTUP_TOOLCHAIN=stable-x86_64-pc-windows-gnu` in its job `env` alongside
@@ -382,3 +382,11 @@ They are not. Disassembling the v0.2.0 release assets shows a baseline build:
 legacy-SSE moves outnumber VEX ones 168838 to 4877 in the Linux binary and
 193129 to 6653 in the Windows one, which a `native` build on an AVX2 runner
 would invert. The AVX2/AVX-512 code present is the runtime-dispatched kernels.
+
+**The floor stays plain `x86-64`** (owner, 2027-01-02), so a release runs on
+every x86-64 CPU. The heavy kernels choose their instructions at run time, and
+what the rest of a baseline build costs (scalar loops without AVX2, `mul_add`
+outside `Dots`) is unmeasured, so there is no gain on record to weigh against
+the CPUs a higher floor drops: Intel before Nehalem and AMD before Bulldozer for
+`x86-64-v2`; Intel before Haswell, AMD before Excavator and the AVX-less
+Pentium, Celeron and Atom parts for `x86-64-v3`.

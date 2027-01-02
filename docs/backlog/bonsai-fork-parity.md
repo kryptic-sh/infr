@@ -12,7 +12,8 @@ Reference: the fork at `ref/llama.cpp-bonsai` (branch `prism`, `ba8becb` on
 28 of the plans, last present at `90540239`), which lists what the fork adds;
 its slices S1 to S5 are done, S6 is
 [pq2_0m-kv-cache](../plan/pq2_0m-kv-cache.md), S7 is in
-[`bonsai-fork-extras`](bonsai-fork-extras.md).
+[`bonsai-fork-extras`](bonsai-fork-extras.md) and
+[`bonsai-mtp-head`](bonsai-mtp-head.md).
 
 - **Formats infr does not recognise at all** (no `DType` in `infr_core::tensor`,
   no mapping in `infr-gguf`'s type table): the KV-only `PQ2_0M` (145). A file in

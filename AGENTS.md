@@ -526,8 +526,7 @@ files.
   sessions push clean slices to `<machine>/<slice>`.
 - **Credit reporters:** a change that fixes or builds on a GitHub issue, comment
   or report adds its reporter as a `Co-authored-by:` trailer on the commit
-  (`Name <id+login@users.noreply.github.com>`, id from `gh api users/<login>`) —
-  bug reports and testing are contributions.
+  (`Name <id+login@users.noreply.github.com>`, id from `gh api users/<login>`).
 - **How work is run (gates & batches):** land slices in batches of at most ~10.
   Every slice passes the light gate (`cargo fmt --all -- --check`, workspace
   clippy, `rdeps(<crate>)` + `infr-core` nextest, doc-link check,
@@ -541,9 +540,9 @@ files.
   `lmstudio-community`, `mlx-community`, publisher, or `turboderp` for EXL3;
   never pickle files). Details:
   [`commands-and-tests.md`](docs/contributing/commands-and-tests.md).
-- **Agent Orchestration and Workload:** orchestrator balances work by compute
-  and hardware match and keeps queues filled; every session saturates local
-  compute without thrashing `gatr` or `/proc/pressure/{io,memory}`. Details:
+- **Agent Orchestration and Workload:** the orchestrator matches work to
+  hardware and keeps queues filled; every session saturates local compute
+  without thrashing `gatr` or `/proc/pressure/{io,memory}`. Details:
   [`workflow-and-delivery.md`](docs/contributing/workflow-and-delivery.md).
 
 ### What to work on
@@ -552,6 +551,8 @@ files.
   cleanup; accuracy and depth come first. Details:
   [`engineering-rules.md`](docs/contributing/engineering-rules.md).
 - **Two correct settings:** the more exact one wins if it costs under 3% speed.
+- **New tolerance tests use computed limits** (`emulated_only: true`), never a
+  new `TABLE` or `DEEP_TABLE` row.
 - **No backward compatibility before 1.0:** remove or rename keys, flags, env
   vars, tuning params and public APIs outright with a `Breaking` changelog
   entry. Keep unproven `exp_` kernels behind tuning params (`table.toml` never

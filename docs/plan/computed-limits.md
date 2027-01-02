@@ -13,6 +13,10 @@ This plan orders the open parts of
 [retire-exact-tests](retire-exact-tests.md), which stay as its design record and
 its inventory until the steps that use them are done.
 
+**No new old-style test** (owner, 2027-01-02): a new case is `emulated_only`, so
+the list to migrate only shrinks
+([rule](../contributing/workflow-and-delivery.md)).
+
 ## Steps
 
 1. **Land what is finished:** the switch per card with the rule for phases that

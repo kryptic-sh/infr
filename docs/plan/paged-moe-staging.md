@@ -40,9 +40,6 @@ disk several at a time.
 
 ## Slices
 
-`adapter/paged_moe.rs` is being split on another machine: start after that
-lands.
-
 1. **M0: measure.** `pp512` and `pp4096` of Qwen3-30B-A3B before and after
    `14ba1cd1c`, each from a cold cache and after a decode has filled it, with
    the pager's counters and the path each layer took. RX 7900 XTX at

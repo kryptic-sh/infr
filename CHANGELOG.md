@@ -1176,6 +1176,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Metal builds DiffusionGemma's `sc_embT` weight on the GPU** and gathers the
+  canvas rows there, so a session start no longer makes the host f32
+  `token_embd` table or the host f16 copy. A report measured about 0.9-1.0 s for
+  the host build on an M3 Max with the 26B; the GPU build has not been timed on
+  a Mac yet (#224).
 - **Metal prefill fuses the half-cast row scale into its producers** — the
   per-row scale (`row_scale_f16`) ahead of a quantized matrix prefill is now
   written by the norm or gated activation before it (`rmsnorm_srow_f32`,
@@ -1302,8 +1307,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   a dequant-and-transpose kernel, and the canvas rows are gathered in the
   denoise graph instead of the host, so Vulkan no longer materialises the 2.95
   GB f32 table; the build line drops from 1.01 s to 0.131 s (7.49 ms dispatch)
-  and bench setup from 1.27 to 0.35 s on the RX 7900 XTX. Metal keeps the host
-  session start (DiffusionGemma S1, #224).
+  and bench setup from 1.27 to 0.35 s on the RX 7900 XTX (DiffusionGemma S1,
+  #224).
 - **Fused DiffusionGemma self-conditioning softmax (`Op::SoftmaxLinear`,
   `native_gemm_fma_wide_f16_t64_sc`/`_t128_sc`)** — the next step's
   self-conditioning softmax is computed inside the `sc_embT` GEMM, normalised by

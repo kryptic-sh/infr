@@ -130,6 +130,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Measure the host publish-fence wait in the tensor-parallel all-reduce](bounded-all-reduce-wait.md)
 - [What the bounded GPU waits did not verify](bounded-gpu-waits-unverified.md)
 - [Chained decode has no time bound on a slow-class card before its cap tightens](chained-decode-unbounded.md)
+- [Codebook prefill without cooperative matrices is built and not timed](codebook-prefill-unmeasured.md)
 - [Compute limits: what the workgroup-size guard does not cover](compute-limit-guards.md)
 - [The compute-only queue on Linux: what to measure; display detection declined](compute-queue-on-linux.md)
 - [The coopmat driver rules and the arch bucket exist now, and NONE of their non-RADV arms can be run here](coopmat-vendor-rules-unrun.md)

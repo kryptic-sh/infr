@@ -238,8 +238,14 @@ Opt-in `VK_NV_cooperative_vector` F16 decode (`m = 1`) GEMV
 F16-matrix / F32-result entry in
 `vkGetPhysicalDeviceCooperativeVectorPropertiesNV` and has the
 `vulkanMemoryModel` feature, beyond the `cooperativeVector` feature bit
-(`cvec:y`). Activations are rounded to f16 on the way in, so one past 65504
-becomes inf.
+(`cvec:y`). Activations are rounded to f16 on the way in, after an exact
+power-of-two scale per 32-element block whose largest magnitude is past 32768,
+so a loud one stays finite.
+
+The same switch selects `Q8_0` and `Q4_K` builds (`native_coopvec_q8_0`,
+`native_coopvec_q4k`) on a device that lists the INT8-input / INT32-result
+combination. Builds for a raw INT8 and a raw FP8 matrix exist with no route: no
+weight is stored that way. No parity test runs a quantized build.
 
 **Caveats (shared with [`moe.coopvec`](moe.md#moecoopvec)):** each invocation
 points `coopVecMatMulNV` at its own 16-row matrix tile with `RowMajor` layout,

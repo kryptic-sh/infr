@@ -182,13 +182,13 @@ on 2026-12-26, or on the date an entry gives.
   times their size and could not run; Q5_K repacked to 8 bits (+10-14% native).
   Native is not always faster: Q3_K and Q2_K measured 8% and 2% slower, yet
   Metal reads them natively by default (`kernels.metal.kquant_native`).
-  Elsewhere: on Vulkan, without cooperative matrices, IQ2_XXS, IQ2_XS and
-  IQ3_XXS have no tile, and no device has a multi-row build
-  ([planned](../plan/vulkan-format-and-nextgen-kernels.md)).
+  Elsewhere: Vulkan has a tile and multi-row builds for every grid format since
+  `bcb9c51ec`, untimed without cooperative matrices
+  ([open](../backlog/codebook-prefill-unmeasured.md)).
 - **Small row counts restream the weight** (#59, #60, #63). A multi-row batch in
   a one-row GEMV; time grows with rows. A row tile: BF16 1.9x to 3.9x (2 to 32
   rows), F32 1.8x to 5.6x (2 to 8). Elsewhere: Vulkan has multi-row builds for
-  F16, BF16, F32 and most quants, but no IQ1/IQ2/IQ3 one.
+  F16, BF16, F32 and every quant.
 - **No matrix-unit tile for a float type** (#61, #62). BF16 3x to 5x over the
   row tile; F32 13x to 25x over per-row GEMV at 16 and 32 rows. Elsewhere: on a
   coopmat device Vulkan keeps F32 on the row-tiled GEMV, never reaching its FMA

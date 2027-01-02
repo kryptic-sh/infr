@@ -169,10 +169,12 @@ Opt-in `VK_NV_cooperative_vector` MoE expert GEMV over an F16 expert bank
 alike, in place of the float `native_idm_f16` build. Gated on
 `caps.f16 && caps.coopvec_f16_f32`, `in_f % 32 == 0 && out_f % 16 == 0`, and a
 64-byte aligned arena base and per-expert byte stride; anything else keeps
-`native_idm_f16`. As with `gemv.coopvec` ([`gemv.md`](gemv.md)), activations are
-rounded to f16 on the way in, so one past 65504 (an unnormalised down-projection
-input can get there) becomes inf. Unvalidated on hardware (compile-checked and
-`spirv-val`-validated; `moe_f16_coopvec_gemv_matches_host` is the parity test).
+`native_idm_f16`. As with `gemv.coopvec` ([`gemv.md`](gemv.md)), a block of
+activations past 32768 is scaled by a power of two before it is rounded to f16.
+`Q8_0` and `Q4_K` banks have builds of their own (`native_idm_coopvec_*`), which
+need the INT8 combination and have no parity test. Unvalidated on hardware
+(compile-checked and `spirv-val`-validated; `moe_f16_coopvec_gemv_matches_host`
+is the parity test).
 
 **Caveats before reading a result of `moe.coopvec`:** each invocation points
 `coopVecMatMulNV` at its own 16-row matrix tile with `RowMajor` layout, not one
@@ -180,12 +182,10 @@ shared matrix in `InferencingOptimal` layout (which needs a
 `vkConvertCooperativeVectorMatrixNV` repack at load), so measure that layout too
 before concluding coopvec does not pay. `probe_coopvec_combos` and the
 `caps.coopvec_f16_f32` gate have only run their extension-absent path. Not
-covered: quantized expert banks (coopvec takes f16, fp8 or int8 matrices, so a
-Q8_0 or K-quant bank needs a repack or an int8 path), the paged pager arena and
-the single-slot `linear_native_id`. RADV does not list
-`VK_NV_cooperative_vector` (Mesa 26.1.4 in default and driconf modes; Mesa
-26.3.3 on the RX 7900 XTX and Raphael, `vulkaninfo`), so AMD under RADV cannot
-run it.
+covered: other quantized expert banks, the paged pager arena and the single-slot
+`linear_native_id`. RADV does not list `VK_NV_cooperative_vector` (Mesa 26.1.4
+in default and driconf modes; Mesa 26.3.3 on the RX 7900 XTX and Raphael,
+`vulkaninfo`), so AMD under RADV cannot run it.
 
 ### `moe.paged_decode_handoff`
 

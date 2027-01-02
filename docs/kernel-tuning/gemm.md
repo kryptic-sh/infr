@@ -211,16 +211,18 @@ tokens: `5.20e-7`/`1.57e-6` vs `3.43e-6`/`1.98e-6`; per-kernel RMS error
 - **Type / default:** `bool`, default `false` everywhere.
 
 Selects the 8x8x16 f16 cooperative-matrix tile and the `native_gemm_warp` `_cm8`
-prefill GEMM on a device whose only trusted f16 tile it is and that can pin a
-subgroup of 16 (Intel Arc / ANV XMX; the 16 is what those builds' 8-warp index
-math needs, the matrix unit itself is SIMD8-native); no effect where 16x16x16 is
-available or no usable 8x8x16 tile exists (`infr tune show` and the startup log
-say why). Every other coopmat kernel but the `gemm.float_cm8` GEMMs and
-`attn_flash_cm8` (`attn_flash.cm8`) stays on its non-coopmat fallback on an
-8x8x16 device. Cooperative matrix on Intel pre-Xe2 is a documented regression in
-llama.cpp, so `gemm.cm8` stays off everywhere; `attn_flash.cm8`, measured faster
-there, is on for discrete Intel Xe1 under Mesa ANV
-(`intel-xe1-discrete-attn-flash-cm8`,
+prefill GEMM (F16, BF16, the K-quants, `Q4_0`, `Q5_0`, `Q5_1`, `Q8_0`, the IQ4
+and FP4 formats and the Bonsai ones; the list is
+`native_gemm_warp_cm8_build_spv`) on a device whose only trusted f16 tile it is
+and that can pin a subgroup of 16 (Intel Arc / ANV XMX; the 16 is what those
+builds' 8-warp index math needs, the matrix unit itself is SIMD8-native); no
+effect where 16x16x16 is available or no usable 8x8x16 tile exists
+(`infr tune show` and the startup log say why). Every other coopmat kernel but
+the `gemm.float_cm8` GEMMs and `attn_flash_cm8` (`attn_flash.cm8`) stays on its
+non-coopmat fallback on an 8x8x16 device. Cooperative matrix on Intel pre-Xe2 is
+a documented regression in llama.cpp, so `gemm.cm8` stays off everywhere;
+`attn_flash.cm8`, measured faster there, is on for discrete Intel Xe1 under Mesa
+ANV (`intel-xe1-discrete-attn-flash-cm8`,
 [`kernel-tuning/attention.md`](attention.md)).
 
 **Capability trust rules (`caps::coopmat_trust`):**
@@ -332,7 +334,8 @@ and `*_srow` epilogues undoing the scale in f32; CPU emulation
 `Act::F16RowScaled`). Quiet rows (`amax <= 65504`) keep `e = 0` and remain
 bit-identical to `off`; loud rows scale by `2^-e` before the f16 cast so inputs
 past `65504` stay finite instead of turning into `inf` / `NaN`. Opt-in
-`gemm_warp.direct_a`, `gemm.cm8`, and `gemv.coopvec` remain unscaled.
+`gemm_warp.direct_a` and `gemm.cm8` remain unscaled; the coopvec GEMVs scale per
+32-element block ([`gemv.coopvec`](gemv.md#gemvcoopvec)).
 
 **Real-model dense `Op::Linear` activation loudness (2026-12-30):** measured on
 the CPU reference (`infr_cpu::linear_tap`, `ForcedOn::CpuReference`,
@@ -705,7 +708,14 @@ for `Q4_K` where no warp tile fits); for `Q8_0`, `gemm_f8cm.enabled` and
   `VK_NV_cooperative_matrix2` in-fragment descale epilogue
   (`native_gemm_f8cm_cm2_q8_0`, `native_gemm_f8cm_cm2_q8_0_n128`, built from
   `native_gemm_f8cm_q8_0.comp -DUSE_CM2`), gated on
-  `caps.f8_coopmat && caps.coopmat2 && gemm_f8cm.enabled`.
+  `caps.f8_coopmat && caps.coopmat2 && gemm_f8cm.enabled`. With `caps.coopmat2`
+  the same switch also selects the workgroup-scope builds of other GEMMs, each
+  beside the parameter that turns its plain form on: F16 (`native_gemm_cm2_f16`,
+  `gemm.float_coopmat`), `Q4_K` and `Q6_K` at the medium tile
+  (`native_gemm_i8cm_cm2_*`, `gemm_i8cm_kq.enabled`) and their expert banks
+  (`moe.coopmat_experts`). Those read no fragment layout, so they need no int8
+  layout probe. The BF16 build (`native_gemm_cm2_bf16`) has no route yet. None
+  has run on hardware: no device here passes `caps.coopmat2`.
 - **Native FP4 (`E2M1`) cooperative-matrix GEMM:** blocked on the shader
   toolchain (`GL_EXT_float_e2m1` forbids buffer/shared memory and glslang
   rejects `coopmat<floate2m1_t, ...>`; see

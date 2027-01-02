@@ -99,14 +99,16 @@ without subgroup shuffle and vote keep it off.
 
 - **Type / default:** `bool`, default `false`.
 
-Opt-in `VK_NV_cooperative_matrix2` build (`attn_flash_cm2`, `hd=128`, bound f16
-KV cache), keeping `S`/`P`/`O` as workgroup-scope matrices with in-fragment
-online softmax (`coopMatPerElementNV`, `coopMatReduceNV`). Requires `cm2:y`,
-16x16x16 f16 coopmat, and `attn_flash.warp`; takes precedence over `gqa_fold`,
-`sg_rows`, and `row_own`, always taking the 64-row tile. Output bits move
-against warp builds within CPU bounds. Unvalidated on hardware (compile-checked
-and `spirv-val`-validated; `attention_prefill_flash_coopmat2_matches_cpu` is the
-parity test).
+Opt-in `VK_NV_cooperative_matrix2` builds (`attn_flash_cm2` at `hd` 64, 128, 256
+and 512 with a bound f16 KV cache, and the 576/512 MLA flash), keeping
+`S`/`P`/`O` as workgroup-scope matrices with in-fragment online softmax
+(`coopMatPerElementNV`, `coopMatReduceNV`). Requires `cm2:y`, 16x16x16 f16
+coopmat, and `attn_flash.warp`; takes precedence over `gqa_fold`, `sg_rows`, and
+`row_own`, always taking the 64-row tile (32 rows at `hd=512` and for MLA).
+Output bits move against warp builds within CPU bounds. Unvalidated on hardware
+(compile-checked and `spirv-val`-validated;
+`attention_prefill_flash_coopmat2_matches_cpu` is the parity test, at `hd=128`
+only).
 
 ### `attn_flash.cm8`
 

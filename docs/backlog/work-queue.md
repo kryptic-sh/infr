@@ -99,9 +99,8 @@ free machine takes its highest item.
    2. F32 weights on the FMA tile, then the float crossovers above 16 rows, on
       the RX 7900 XTX and RX 9060 XT
       ([`vulkan-float-prefill-gaps`](vulkan-float-prefill-gaps.md));
-   3. codebook prefill on the Xe1, MX550 and Raphael
-      ([vulkan-format-and-nextgen-kernels](../plan/vulkan-format-and-nextgen-kernels.md)
-      Slice 3);
+   3. timing codebook prefill on the Xe1, MX550 and Raphael
+      ([`codebook-prefill-unmeasured`](codebook-prefill-unmeasured.md));
    4. register spills on Xe1
       ([`xe-anv-register-spills`](xe-anv-register-spills.md));
    5. a wide `lm_head` at 2 to 4 rows (`vulkan-float-prefill-gaps`).

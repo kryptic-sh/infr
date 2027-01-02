@@ -13,12 +13,12 @@ line against later reviews when picking it up.
   `infr.example.toml`'s `[serve]` block. Whether logprobs or a constrained
   decode allocates device buffers per request was not traced.
 - **infr-llama:** MTP sampling (`seam/model/spec.rs`), `ParallelSeam::checkout`,
-  the Metal and diffusion sessions, most of `gpu_tolerance.rs`,
-  `Emulation::from_report`.
-- **infr-chat:** `LogprobStops`, `OaiRenderer`, the `jinja2_text` tests,
-  `token_is_hidden` (whether Gemma's and Qwen's markers reach `ChatStream` as
-  text).
-- **infr-gguf:** `factor_q2_k` to `factor_q6_k` in `dequant/affine.rs`, most of
+  the Metal and diffusion sessions, `grammar.rs`, the streaming-decode window of
+  `tokenizer.rs`, most of `gpu_tolerance.rs`, `Emulation::from_report`.
+- **infr-chat:** `stream.rs`, `tools.rs`, `tool_schemas.rs`, `LogprobStops`,
+  `OaiRenderer`, the `jinja2_text` tests, `token_is_hidden` (whether Gemma's and
+  Qwen's markers reach `ChatStream` as text).
+- **infr-gguf:** the `AffineSink` decoders in `dequant/affine.rs`, most of
   `hf/config.rs` and `hf/tokenizer.rs`, `hf/lfm3.rs`, `watch.rs`, the `hf` and
   `exl3` tests.
 - **infr-hub, infr-plat:** the hub's test bodies and `testhttp.rs`; `persist`,

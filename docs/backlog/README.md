@@ -190,7 +190,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [The shader-core count exists on every vendor; of the occupancy constants, only the prefill GEMM split-K uses it](occupancy-constants-core-count.md)
 - [The GPU idles between chains of decode steps](overlap-decode-chains.md)
 - [Split the paged MoE lowering file](paged-moe-file-split.md)
-- [Values can now be tuned per architecture; a per-kernel subgroup width only for converted kernels](per-architecture-tuning-left.md)
 - [Review findings on the PR 105 to 107 follow-ups, not yet fixed](pr-followup-review-findings.md)
 - [The GPU waits while the next prefill chunk is prepared](prefill-chunk-overlap.md)
 - [What the packed Q4_K header load left](q4k-packed-metadata-left.md)
@@ -361,7 +360,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 ## Chat and tokenizer
 
-- [Chat template and tokenizer: what the 2026-12-21 read left](chat-template-and-tokenizer-fixes.md)
 - [Chat templates: remaining divergences from llama-server](chat-template-python-gaps.md)
 - [DeepSeek: chat-template end tokens and two tokenizer names, unchecked](deepseek-tokenizer-checks.md)
 - [Harmony: what constrained and replayed replies leave out](gpt-oss-harmony-gaps.md)

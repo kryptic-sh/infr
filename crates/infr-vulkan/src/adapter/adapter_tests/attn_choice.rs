@@ -196,7 +196,7 @@ fn the_flash_prefill_tier_turns_over_with_kv_head_parallelism() {
 
 /// An MTP-verify batch below the split-K row limit is never admitted to the coopmat flash
 /// prefill, at any depth or floor: its rows have to bit-match the decode step's split-K
-/// scoring. From the limit up (the MTP prime over a whole prompt) the route is unchanged.
+/// scoring. From the limit up the route is unchanged.
 #[test]
 fn an_mtp_verify_batch_is_not_admitted_to_flash_prefill() {
     let mut t = crate::tuning::tests::fixture_tuning("unknown");

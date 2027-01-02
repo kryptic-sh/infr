@@ -63,12 +63,11 @@ pub fn ensure_mtp_head_cache(
 ///
 /// ## Round structure (ported from `speculative.cpp`'s `common_speculative_impl_draft_mtp` driver
 /// loop around the target decode, adapted to infr's own VERIFY primitive)
-/// 1. **Prime** (once): a single batched VERIFY forward over the WHOLE prompt captures `h` for
-///    EVERY prompt row in one shot (no chunked-prefill h gap for the prompt sizes validated —
-///    a genuinely huge prompt would need the lazy-priming fallback `docs/models/mtp.md` sanctions
-///    instead: MTP attention over a partial-history KV degrades gracefully). `catch_up`
-///    primes the head over the whole prompt — mirrors `mtp_head_forward_finite`'s `prime_head` test
-///    helper exactly (`shifted_h[0]` zero, `pending_h` = the last row).
+/// 1. **Prime** (once): plain generation's prefill of every prompt row but the last, which
+///    returns each row's `h`, then the last token on its own (`docs/models/mtp.md`, "The
+///    prime"). `catch_up` primes the head over the rows before the last — mirrors
+///    `mtp_head_forward_finite`'s `prime_head` test helper (`shifted_h[0]` zero, `pending_h` =
+///    the last of those rows).
 /// 2. **Cycle**: `draft` up to `n_max` tokens off `(id_last, pending_h)`; one batched VERIFY over
 ///    `[committed | drafted]`; `crate::seam::model::spec_accept` picks the longest accepted prefix +
 ///    the target's correction/bonus token — EXACTLY the macOS spec driver's rule, so the same
@@ -79,7 +78,7 @@ pub fn ensure_mtp_head_cache(
 /// the trunk session hasn't been fed yet (the previous cycle's correction/bonus token) — so every
 /// VERIFY call after the first returns `drafted.len() + 1` rows: a leading row that re-confirms/
 /// predicts `drafted[0]`, found at `base = m - (drafted.len() + 1)`. Cycle 1 has NO such leading
-/// row (the prime step already verified — and cached — the WHOLE prompt, so `committed` exactly
+/// row (the prime step already fed — and cached — the WHOLE prompt, so `committed` exactly
 /// equals what's cached when cycle 1's draft is proposed): its leading prediction is instead the
 /// prime step's own LAST logits/h row (the prompt's last token predicting whatever comes right
 /// after it), spliced in as a virtual row so the SAME accept/catch-up code handles cycle 1

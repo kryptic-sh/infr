@@ -18,6 +18,10 @@ without `m = 1` re-verify:
   (`crates/infr-llama/tests/cpu_backend/mtp.rs`) never reaches 8192 keys, so it
   exercises none of those guards. Nothing runs MTP against plain greedy at
   depth.
+- **The prime's last row and short suffixes:** plain generation feeds the last
+  prompt token, and a suffix too short to batch, through the decode replay plan
+  where the backend has one, while the MTP prime reads `h` and so builds a
+  static graph for each. Not compared on a device.
 - **Not fixed, can still break bit-identity** (reviewer's findings, not
   confirmed on a device): with a Q8 KV cache, decode reads Q8 natively while a
   verify batch dequantizes it to f16 first; and the chunk shape differs, since

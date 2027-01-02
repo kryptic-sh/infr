@@ -159,7 +159,10 @@ pub(super) fn run_step(
     // state on the requested step(s).
     let (want_h, h_dim) = match &st.embed {
         Some(acc) => (acc.wants_step(pos), c.embed_out_dim()),
-        None => (st.h_out.is_some() && is_decode && at_frontier, ne),
+        None => (
+            st.h_fed.is_some() || (st.h_out.is_some() && is_decode && at_frontier),
+            ne,
+        ),
     };
     let h_tap_buf = if want_h {
         Some(
@@ -331,6 +334,12 @@ pub(super) fn take_token<F: FnMut(u32)>(
         }
         st.prompt_t += ran.step_t0.elapsed();
         return Ok(pos + 1 >= cx.prompt.len());
+    }
+    if let (Some(out), Some(hb)) = (st.h_fed.as_deref_mut(), &ran.h_tap_buf) {
+        let at = out.len();
+        out.resize(at + ne, 0.0);
+        be.download(hb.as_ref(), bytemuck::cast_slice_mut(&mut out[at..]))
+            .map_err(|e| anyhow!("{e}"))?;
     }
     if ran.is_decode && ran.at_frontier {
         let use_gpu_sample = gpu_sample && !ran.force_host_sample;

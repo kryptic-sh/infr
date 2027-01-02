@@ -87,22 +87,20 @@ pub(super) fn verify_forward(cx: VerifyCtx<'_>) -> AResult<(Vec<u32>, GenStats)>
     // `moe_expert_gemm_widths_ok`, or a backend serving the model's chunks from no batched expert
     // GEMM — neither the packed int8 arm nor the batched fp32 K-quant one), every prefill chunk is
     // held under `infr_core::tensor::MOE_SMALL_M_CHUNK_MAX_ROWS` for it — the top of the range the
-    // small-m path was measured at, past which it hangs the GPU. This
-    // forward is not chunked (the MTP prime feeds the whole un-cached prompt as one batch), so a
-    // batch past the cap is refused by name rather than scheduled at that height. A run with no
-    // cap (a batched expert arm, CPU, Metal) passes. The guard keys on the pinned cap and not on
-    // the `MOE_MMQ_DTYPES` dtype scan: a model whose banks all fall outside that set pins no cap
-    // and fails loudly in the adapter's batched arm instead — `docs/backlog/mtp-moe-verify-chunking.md`.
+    // small-m path was measured at, past which it hangs the GPU. This forward is not chunked, so a
+    // batch past the cap is refused by name rather than scheduled at that height. A run with no cap
+    // (a batched expert arm, CPU, Metal) passes. The guard keys on the pinned cap and not on the
+    // `MOE_MMQ_DTYPES` dtype scan: a model whose banks all fall outside that set pins no cap and
+    // fails loudly in the adapter's batched arm instead —
+    // `docs/backlog/mtp-moe-verify-chunking.md`.
     if let Some(cap) = crate::seam::moe_chunk_cap()
         && m > cap
     {
         return Err(anyhow!(
             "speculative verify: this model's Vulkan expert path is capped at {cap} rows per \
              forward (the small-m MoE path, `MOE_SMALL_M_CHUNK_MAX_ROWS`), and this verify \
-             batch is {m} rows — chunked MoE verify is not built, so a prompt of at most {} \
-             tokens primes under MTP here; use a shorter prompt, or a quant/device that takes \
-             the batched MoE expert arm (see docs/models/mtp.md)",
-            cap + 1,
+             batch is {m} rows — chunked MoE verify is not built; use a shorter batch, or a \
+             quant/device that takes the batched MoE expert arm (see docs/models/mtp.md)"
         ));
     }
     let mut vf_hidden: Vec<f32> = Vec::with_capacity(m * ne);

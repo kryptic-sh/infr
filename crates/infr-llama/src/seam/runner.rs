@@ -498,6 +498,8 @@ pub fn generate_dense_backend_bound(
         verify_ids,
         logits_out,
         h_out,
+        h_fed,
+        decoded_rows,
         denoise_req,
         req,
         prefill_logits,
@@ -565,6 +567,7 @@ pub fn generate_dense_backend_bound(
             || constraint.is_some()
             || logits_out.is_some()
             || h_out.is_some()
+            || h_fed.is_some()
             || prefill_logits.is_some()
             || route.is_some()
             || layer_taps.is_some()
@@ -574,6 +577,11 @@ pub fn generate_dense_backend_bound(
                 "embedding extraction cannot be combined with generation hooks"
             ));
         }
+    }
+    if h_fed.is_some() && (verify.is_some() || denoise_req.is_some()) {
+        return Err(anyhow!(
+            "h_fed reads the prompt's prefill, which a verify or denoise forward does not run"
+        ));
     }
     let route_ask = route.as_deref().map(|t| RouteAsk {
         forced: t.forced.is_some(),
@@ -1094,6 +1102,8 @@ pub fn generate_dense_backend_bound(
         constraint,
         logits_out,
         h_out,
+        h_fed,
+        decoded_rows,
         prefill_logits,
         route,
         embed,

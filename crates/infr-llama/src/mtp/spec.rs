@@ -4,7 +4,12 @@ use super::*;
 use std::ops::ControlFlow;
 
 pub(super) mod trunk;
-use trunk::{run_m1_reverify, run_prime_last, run_verify, run_verify_full};
+use trunk::{
+    restore_prompt, run_m1_reverify, run_prefill, run_prime_last, run_verify, run_verify_full,
+};
+
+#[cfg(test)]
+mod prime_tests;
 
 /// Top-2 logit margin below which a GPU greedy verify row is re-verified at `m = 1` on the
 /// ordinary decode path so int8-activation / multi-row rounding noise cannot flip a close-margin
@@ -45,7 +50,7 @@ pub const DEFAULT_N_MAX: usize = 6;
 /// the per-cycle `tracing` lines `INFR_PROF_STAGES` prints (`docs/models/mtp.md`), returned so a
 /// caller need not scrape the log). `draft_secs`/`verify_secs`/`catchup_secs` sum every
 /// cycle's three timed sections (the SAME three the `[mtp cycle N]` debug line prints); the one-time
-/// prompt-prime VERIFY forward is deliberately excluded — it's already `GenStats::prompt_secs`, not
+/// prompt prime is deliberately excluded — it's already `GenStats::prompt_secs`, not
 /// part of the steady-state decode this breakdown characterizes.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MtpTiming {
@@ -234,9 +239,9 @@ struct Primed {
     leading: Leading,
 }
 
-/// Verify the un-cached prompt suffix, catch the head up over any un-cached prefix rows and
-/// snapshot the trunk. Returns `(verify_secs, n_cached, primed)`, with `primed == None` if the
-/// request aborted on the way.
+/// Prefill the un-cached prompt suffix as plain generation does, catch the head up over any
+/// un-cached prefix rows and snapshot the trunk. Returns `(prime_secs, n_cached, primed)`, with
+/// `primed == None` if the request aborted on the way.
 fn prime(
     cx: &SpecCx<'_>,
     head_sess: &mut MtpHeadSession,
@@ -269,7 +274,22 @@ fn prime(
         }
         head_state.clear();
         let t_prime = std::time::Instant::now();
-        let (ids, mut last_logits, leading_h) = verify_feed(cx, prompt_tokens, trunk_state)?;
+        // The one prompt token is plain generation's first decode step. Without `req`: the
+        // caller polls the request right after this one row.
+        let (rid, mut last_logits, leading_h) = run_prime_last(
+            be,
+            bind,
+            prebound,
+            model.gguf(),
+            cfg,
+            ec,
+            model.embd(),
+            prompt_tokens,
+            trunk_state,
+            max_ctx,
+            need_host_logits,
+            None,
+        )?;
         let prime_verify_secs = t_prime.elapsed().as_secs_f64();
         if crate::sampling::abort_requested(req) {
             return Ok((prime_verify_secs, 0, None));
@@ -277,7 +297,6 @@ fn prime(
         if mtp_ckpt && let Some(st) = trunk_state.as_mut() {
             st.mtp_snapshot_delta(be, cfg)?;
         }
-        let rid = ids.first().copied().unwrap_or(0);
         let pending_h = vec![0f32; ne];
         let (pred, leading_logits) = if need_host_logits {
             if let Some(pen) = penalties {
@@ -334,54 +353,67 @@ fn prime(
     }
 
     let t_prime = std::time::Instant::now();
-    // Match the ordinary decode path's prompt split when `p > 1`: prefill `prompt_tokens[..p - 1]`
-    // in one verify batch (capturing `h` for `catch_up`), then evaluate the frontier token
-    // `prompt_tokens[p - 1]` at `m = 1` via `run_prime_last`. Plain `generate_vulkan_session`
-    // prefills `p - 1` rows and decodes the frontier at `m = 1`; splitting here keeps the trunk's
-    // KV and DeltaNet state bit-identical to plain decode at position `p`.
-    let (h_prefix, rid, mut last_logits, leading_h) = if start_trunk < p - 1 {
-        let (_, _, h_pre) = verify_feed(cx, &prompt_tokens[..p - 1], trunk_state)?;
+    // Plain generation's two steps: its own prefill of every row before the last (which also
+    // gives the `h` of each for `catch_up`), then the last token at `m = 1`. The trunk's KV and
+    // recurrent state then hold what plain generation's kernels leave at position `p` (the limit:
+    // `docs/models/mtp.md`, "The prime"); a verify of those rows would not, since
+    // `Graph::mtp_verify` picks decode's kernels for them.
+    let h_prefix = if start_trunk < p - 1 {
+        let prefill = run_prefill(
+            be,
+            bind,
+            prebound,
+            model.gguf(),
+            cfg,
+            ec,
+            model.embd(),
+            prompt_tokens,
+            trunk_state,
+            max_ctx,
+            req,
+        );
+        let h_pre = match prefill {
+            Ok(h) => h,
+            // The request was cancelled between two prefill chunks: an abort, not a failure.
+            Err(e) if e.is::<infr_core::RequestCancelled>() => {
+                return Ok((t_prime.elapsed().as_secs_f64(), start_trunk, None));
+            }
+            Err(e) => return Err(e),
+        };
         if crate::sampling::abort_requested(req) {
             return Ok((t_prime.elapsed().as_secs_f64(), start_trunk, None));
         }
         let expected_rows = p - 1 - start_trunk;
         anyhow::ensure!(
             h_pre.len() == expected_rows * ne,
-            "prime verify: h_pre length {} != {}*{ne}",
+            "mtp prime: h_pre length {} != {}*{ne}",
             h_pre.len(),
             expected_rows
         );
-        let (id, logits, h_last) = run_prime_last(
-            be,
-            bind,
-            prebound,
-            model.gguf(),
-            cfg,
-            ec,
-            model.embd(),
-            prompt_tokens,
-            trunk_state,
-            max_ctx,
-            need_host_logits,
-            req,
-        )?;
-        (h_pre, id, logits, h_last)
+        h_pre
     } else {
-        let (id, logits, h_last) = run_prime_last(
-            be,
-            bind,
-            prebound,
-            model.gguf(),
-            cfg,
-            ec,
-            model.embd(),
-            prompt_tokens,
-            trunk_state,
-            max_ctx,
-            need_host_logits,
-            req,
-        )?;
-        (Vec::new(), id, logits, h_last)
+        Vec::new()
+    };
+    let frontier = run_prime_last(
+        be,
+        bind,
+        prebound,
+        model.gguf(),
+        cfg,
+        ec,
+        model.embd(),
+        prompt_tokens,
+        trunk_state,
+        max_ctx,
+        need_host_logits,
+        req,
+    );
+    let (rid, mut last_logits, leading_h) = match frontier {
+        Ok(row) => row,
+        Err(e) if e.is::<infr_core::RequestCancelled>() => {
+            return Ok((t_prime.elapsed().as_secs_f64(), start_trunk, None));
+        }
+        Err(e) => return Err(e),
     };
     let prime_verify_secs = t_prime.elapsed().as_secs_f64();
     if crate::sampling::abort_requested(req) {
@@ -729,6 +761,7 @@ fn accept_cycle(
                     ec,
                     model.embd(),
                     &prefix,
+                    run.prompt_len,
                     run.boundary,
                     run.trunk_state,
                     max_ctx,
@@ -881,6 +914,8 @@ fn commit_cycle(
 /// What one speculative run carries from a cycle to the next.
 struct SpecRun<'t> {
     trunk_state: &'t mut Option<crate::seam::SeamKv>,
+    /// The leading rows of `committed` that are the prompt.
+    prompt_len: usize,
     /// Committed-token length of the last snapshot — the rollback window `committed.len() -
     /// boundary` is what the next verify re-prefills after a partial accept (`mtp_reprime`'s doc
     /// in [`generate_mtp_spec_core`]).
@@ -975,6 +1010,7 @@ fn reprime(cx: &SpecCx<'_>, run: &mut SpecRun<'_>) -> Result<()> {
                     ec,
                     model.embd(),
                     &run.committed,
+                    run.prompt_len,
                     prev_boundary,
                     run.trunk_state,
                     max_ctx,
@@ -1040,7 +1076,13 @@ fn run_cycle(
 ) -> Result<ControlFlow<()>> {
     let SpecCx {
         be,
+        bind,
+        prebound,
+        model,
+        cfg,
+        ec,
         req,
+        max_ctx,
         ne,
         mtp_ckpt,
         mtp_reprime,
@@ -1070,6 +1112,22 @@ fn run_cycle(
     let mut feed = run.committed.clone();
     feed.extend_from_slice(cand);
     let t_verify = std::time::Instant::now();
+    // Without a checkpoint a recurrent state is rebuilt from position 0, and the prompt's rows of
+    // it come from plain generation's prefill, not from the verify.
+    restore_prompt(
+        be,
+        bind,
+        prebound,
+        model.gguf(),
+        cfg,
+        ec,
+        model.embd(),
+        &feed,
+        run.prompt_len,
+        run.trunk_state,
+        max_ctx,
+        req,
+    )?;
     // vids: greedy flavor's per-row argmax ids. vlogits: full [m*vocab] logits when host
     // sampling, penalties, logprobs, or tight-margin re-verification is active.
     let (vids, vlogits, h_rows) = verify_feed(cx, &feed, run.trunk_state)?;
@@ -1402,7 +1460,7 @@ pub(super) fn generate_mtp_spec_core_with(
         time_mtp,
     };
 
-    // ── prime: VERIFY the un-cached prompt suffix, then catch the head up over it ─────────
+    // ── prime: prefill the un-cached prompt suffix, then catch the head up over it ─────────
     let (prime_verify_secs, n_cached, primed) = prime(
         &cx,
         head_sess,
@@ -1424,6 +1482,7 @@ pub(super) fn generate_mtp_spec_core_with(
     };
     let mut run = SpecRun {
         trunk_state,
+        prompt_len: p,
         boundary: p,
         leading: Some(leading),
         committed: prompt_tokens.to_vec(),
@@ -1459,10 +1518,12 @@ pub(super) fn generate_mtp_spec_core_with(
         ) {
             Ok(flow) if flow.is_break() => break,
             Ok(_) => {}
-            // The stop reached a forward rather than a poll: the reply ends with what it has.
+            // The abort reached a forward rather than a poll. As plain generation past its
+            // prompt prefill: a cancel ends the reply cleanly, with no token too, and a server
+            // stop does so where the reply has one.
             Err(e)
-                if !run.out.is_empty()
-                    && infr_core::shutdown::is_shutdown_abort(&*e)
+                if (e.is::<infr_core::RequestCancelled>()
+                    || (!run.out.is_empty() && infr_core::shutdown::is_shutdown_abort(&*e)))
                     && crate::sampling::abort_requested(req) =>
             {
                 break;

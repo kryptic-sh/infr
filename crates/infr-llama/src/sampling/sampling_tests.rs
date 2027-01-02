@@ -377,6 +377,18 @@ fn cancel_only_strips_request_overrides_and_keeps_cancel_state() {
     assert!(pre_stripped.aborted());
 }
 
+#[test]
+fn cancel_argmax_pins_temperature_zero_and_turns_configured_penalties_off() {
+    let mut configured = scfg();
+    configured.temp = 1.0;
+    configured.presence_penalty = 0.5;
+    configured.frequency_penalty = 0.25;
+    configured.repeat_penalty = 1.3;
+    let argmax = RequestCtx::new(RequestSampling::default()).cancel_argmax();
+    assert_eq!(Sampler::resolve(Some(&argmax), &configured).temp, 0.0);
+    assert!(!argmax.sampling().resolve_penalties(&configured).is_active());
+}
+
 /// `seed: 42` must reproduce byte-identically no matter how many other sequences are in flight.
 /// Each sequence carries its OWN xorshift state, so interleaving another sequence's draws
 /// between two of ours cannot perturb our stream.

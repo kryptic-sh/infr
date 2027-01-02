@@ -83,6 +83,15 @@ pub struct ForwardJob<'a, 'r> {
     /// `build_graph`). This is the MTP driver's primitive (`h_p` in `docs/models/mtp.md`); it is
     /// also checked against the logits (`lm_head(h_row) == logits_row`).
     pub(crate) h_out: Option<&'a mut Vec<f32>>,
+    /// Appends the LM-head input row of EVERY prompt row this call feeds before the frontier (the
+    /// rows a `max_new == 0` call feeds), `[ne]` each, in position order, whether the batched
+    /// prefill or the per-token loop fed it. The layer ops are the ordinary ones: this is what
+    /// the MTP prime reads, so that its trunk is plain generation's.
+    pub(crate) h_fed: Option<&'a mut Vec<f32>>,
+    /// The rows this call feeds are rows plain generation decodes one at a time (generated
+    /// tokens), so a batched forward of them takes the decode-matching kernels
+    /// (`Graph::mtp_verify`). `false` for prompt rows.
+    pub(crate) decoded_rows: bool,
     /// DiffusionGemma canvas denoise (see [`DenoiseReq`]): short-circuits the call into one
     /// forward over the canvas rows.
     pub(crate) denoise_req: Option<DenoiseReq<'a>>,

@@ -27,6 +27,17 @@ pub(super) fn tiny_qwen35_mtp_model(lead_byte_tail: bool) -> SyntheticModel {
     qwen35_mtp_model_with(32, 2, 2, 16, 16, lead_byte_tail)
 }
 
+/// [`tiny_qwen35_mtp_model`] at other widths.
+pub(super) fn tiny_qwen35_mtp_model_of(
+    ne: usize,
+    n_head: usize,
+    n_kv: usize,
+    hd: usize,
+    rope_dim: usize,
+) -> SyntheticModel {
+    qwen35_mtp_model_with(ne, n_head, n_kv, hd, rope_dim, false)
+}
+
 fn qwen35_mtp_model_with(
     ne: usize,
     n_head: usize,
@@ -230,7 +241,7 @@ fn nonleading_base_guards_underflow() {
 }
 
 /// A pre-cancelled `RequestCtx` returns cleanly with 0 tokens and zero speculative work
-/// (neither prime verify nor draft runs).
+/// (neither the prime nor a draft runs).
 #[test]
 fn mtp_cpu_pre_cancelled_request_returns_zero_tokens() {
     let (_tmp, model, head) = load_tiny_mtp("mtp-pre-cancel", false);
@@ -631,9 +642,9 @@ const SPEC_ASKED: usize = 16;
 
 /// One speculative run with the trunk on `trunk` and the head on `head_be`, so each has its own
 /// count of forwards. Each forward of the head is one of the prime's catch-up, a drafted token or
-/// a cycle's catch-up; each of the trunk, the prime's verify or a cycle's. `on_first` runs as the
-/// first piece of the reply arrives, inside the first cycle's commit. Returns the run, the pieces
-/// streamed and the request.
+/// a cycle's catch-up; each of the trunk, one of the prime's prefill or last row, or a cycle's
+/// verify. `on_first` runs as the first piece of the reply arrives, inside the first cycle's
+/// commit. Returns the run, the pieces streamed and the request.
 fn stopped_spec_run(
     tag: &str,
     trunk: &Interrupted,

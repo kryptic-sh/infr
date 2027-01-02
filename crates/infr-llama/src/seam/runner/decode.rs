@@ -44,6 +44,8 @@ pub(super) struct Drive<'a, 'r, F> {
     pub(super) constraint: Option<&'a mut crate::grammar::Constraint>,
     pub(super) logits_out: Option<&'a mut Vec<f32>>,
     pub(super) h_out: Option<&'a mut Vec<f32>>,
+    pub(super) h_fed: Option<&'a mut Vec<f32>>,
+    pub(super) decoded_rows: bool,
     pub(super) prefill_logits: Option<&'a mut PrefillTap>,
     pub(super) route: Option<&'a mut crate::seam::routing::RouteTap<'r>>,
     pub(super) embed: Option<EmbedTap<'a>>,
@@ -133,6 +135,8 @@ struct DecodeState<'a> {
     constraint: Option<&'a mut crate::grammar::Constraint>,
     logits_out: Option<&'a mut Vec<f32>>,
     h_out: Option<&'a mut Vec<f32>>,
+    /// `ForwardJob::h_fed`.
+    h_fed: Option<&'a mut Vec<f32>>,
     embed: Option<EmbedAccum>,
     /// Host-side mirror of `u_buf`'s 64 slots. `Backend::upload` has no partial-buffer/offset
     /// form, so setting one slot re-uploads the whole 256 bytes from this mirror — negligible cost.
@@ -188,6 +192,8 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
         constraint,
         logits_out,
         h_out,
+        mut h_fed,
+        decoded_rows,
         prefill_logits,
         mut route,
         embed,
@@ -282,6 +288,8 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
         prefill_logits,
         route: route.as_deref_mut(),
         embed: embed_acc.as_mut(),
+        h_fed: h_fed.as_deref_mut(),
+        decoded_rows,
         moe_batched_ok,
         gpu_embed,
         gpu_ple,
@@ -315,7 +323,9 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
     // more. They are not Metal's rules (Metal answers for itself, and also accepts plans its
     // static walk decodes with live positions). INFR_SEAM_REPLAY=0 forces the per-token path
     // (INFR_PROF_OPS per-op GPU timestamps work there; the replay path can't report them).
-    let dyn_replay = !is_embed && replays(be, c, ec, &caps, k_fmt, v_fmt, &h_out);
+    // `h_fed` reads every row's head input, which the one replay plan does not output.
+    let dyn_replay =
+        !is_embed && h_fed.is_none() && replays(be, c, ec, &caps, k_fmt, v_fmt, &h_out);
     // The routing tap's buffers for the per-token graphs (`RouteTap`), one row each: the
     // record-once plan and every per-token rebuild bind these, and each step uploads the
     // reference's selection into them and reads the router's own back.
@@ -404,6 +414,7 @@ pub(super) fn drive<F: FnMut(u32)>(cx: Drive<'_, '_, F>) -> AResult<(Vec<u32>, G
         constraint,
         logits_out,
         h_out,
+        h_fed,
         embed: embed_acc,
         u_ring_host: [0f32; 64],
         hist_host,

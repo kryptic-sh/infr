@@ -127,9 +127,11 @@ pub struct Graph {
     pub replay_only: bool,
     /// Set `true` ONLY for an MTP-verify batched forward — the trunk's speculative VERIFY pass
     /// (`crates/infr-llama/src/mtp/spec/trunk.rs`'s `run_verify`/`run_verify_full`, driven through
-    /// `generate_dense_backend`'s `verify` branch). `false` (the `Graph::default()`/`Graph::new()`
-    /// value) for every other graph this seam builds: the per-token decode loop, the chunked
-    /// ordinary batched-prefill path, and the DiffusionGemma canvas denoise.
+    /// `generate_dense_backend`'s `verify` branch), or a batched forward of rows that plain
+    /// generation decodes one at a time (`infr_llama`'s `ForwardJob::decoded_rows`, the MTP loop's
+    /// re-prime). `false` (the `Graph::default()`/`Graph::new()` value) for every other graph this
+    /// seam builds: the per-token decode loop, the chunked ordinary batched-prefill path, and the
+    /// DiffusionGemma canvas denoise.
     ///
     /// Why this exists: MTP verify's greedy output must bit-match plain (non-speculative) decode
     /// at the same position — that's `mtp_spec_matches_target_only_greedy`'s whole contract, and

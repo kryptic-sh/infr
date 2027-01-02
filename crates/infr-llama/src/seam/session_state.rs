@@ -425,6 +425,21 @@ impl SeamKv {
         }
     }
 
+    /// Every layer's K and V (or recurrent state) buffer, as stored.
+    #[cfg(test)]
+    pub(crate) fn state_bytes(&self, be: &dyn Backend) -> AResult<Vec<Vec<u8>>> {
+        self.kbufs
+            .iter()
+            .chain(&self.vbufs)
+            .map(|b| {
+                let mut bytes = vec![0u8; b.len_bytes()];
+                be.download(b.as_ref(), &mut bytes)
+                    .map_err(|e| anyhow::anyhow!("{e}"))?;
+                Ok(bytes)
+            })
+            .collect()
+    }
+
     /// The prefix position a turn over `prompt` would reuse on this slot, without mutating it.
     pub(crate) fn preview_start(&self, be: &dyn Backend, cfg: &Config, prompt: &[u32]) -> usize {
         super::runner::slot_start::preview_slot_start(be, cfg, self, prompt)

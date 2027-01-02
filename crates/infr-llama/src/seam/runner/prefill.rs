@@ -30,6 +30,10 @@ pub(super) struct PrefillCtx<'a, 'r> {
     pub(super) prefill_logits: Option<&'a mut PrefillTap>,
     pub(super) route: Option<&'a mut crate::seam::routing::RouteTap<'r>>,
     pub(super) embed: Option<&'a mut EmbedAccum>,
+    /// `ForwardJob::h_fed`: every row's head input, appended chunk by chunk.
+    pub(super) h_fed: Option<&'a mut Vec<f32>>,
+    /// `ForwardJob::decoded_rows`.
+    pub(super) decoded_rows: bool,
     pub(super) moe_batched_ok: bool,
     pub(super) gpu_embed: bool,
     pub(super) gpu_ple: bool,
@@ -584,11 +588,13 @@ fn dispatch(
         c,
         ec,
         gpu_embed,
+        decoded_rows,
         bufs,
         build,
         ..
     } = *cx;
     let (prefill_logits, route, embed) = (&mut cx.prefill_logits, &mut cx.route, &mut cx.embed);
+    let h_fed = &mut cx.h_fed;
     let (written_end, prompt_t) = (&mut *cx.written_end, &mut *cx.prompt_t);
     let Turn {
         start_pos: cstart,
@@ -606,10 +612,8 @@ fn dispatch(
     // (whole-chunk output_norm, last-row Copy, vocab-wide Linear, Softcap) is
     // skipped per chunk. On a 262k-vocab model that drops a vocab×n_embd GEMV + a
     // [chunk, n_embd] RmsNorm per chunk.
-    // MTP h-tap gap (docs/models/mtp.md, "Not built"): the chunked BATCHED-PREFILL path
-    // never taps `h`. The MTP catch-up driver needs `h` for EVERY prefill row; wiring
-    // that requires this path to carry `logits_rows == pf_m` on demand. The MTP
-    // loop primes through one batched VERIFY instead, which does tap `h`.
+    // Where the caller reads every row's `h` (`ForwardJob::h_fed`, the MTP prime) or pools it,
+    // the tail runs as far as `output_norm` and copies the rows out, without the LM head.
     // The teacher-forced harness's head (see `prefill_logits`), on the span that
     // ends the stack: a partial span has no finished residual to run it on.
     let head_rows = match &prefill_logits {
@@ -619,6 +623,12 @@ fn dispatch(
     let embed_h_rows = match &embed {
         Some(acc) if span.end == c.n_layer => acc.prefill_h_rows(cstart, ch.m),
         _ => 0,
+    };
+    // Every row's head input, where the caller asked for it. Never beside an embedding call.
+    let fed_h_rows = if h_fed.is_some() && span.end == c.n_layer {
+        ch.m
+    } else {
+        0
     };
     if let Some(tap) = prefill_logits
         .as_deref_mut()
@@ -635,7 +645,7 @@ fn dispatch(
             denoise: false,
             gpu_sc: None,
             dyn_sc_scale: false,
-            h_rows: embed_h_rows,
+            h_rows: embed_h_rows.max(fed_h_rows),
             h_embed: embed_h_rows > 0,
             gpu_argmax: false,
             gpu_sample: false,
@@ -645,7 +655,8 @@ fn dispatch(
             // stack; a later span reads the residual stream that one left behind.
             use_ids: gpu_embed && span.start == 0,
             replay_only: false,
-            mtp_verify: false, // ordinary chunked prefill, not MTP verify
+            // The ordinary chunked prefill, but for rows plain generation decoded.
+            mtp_verify: decoded_rows,
             span: Some(span.clone()),
             layer_taps: Vec::new(),
             shared_kv_tap: Vec::new(),
@@ -701,9 +712,10 @@ fn dispatch(
     } else {
         cx.ne
     };
-    let pf_h_buf = if embed_h_rows > 0 {
+    let h_rows = embed_h_rows.max(fed_h_rows);
+    let pf_h_buf = if h_rows > 0 {
         Some(
-            be.alloc(embed_h_rows * h_dim * 4, BufferUsage::Readback)
+            be.alloc(h_rows * h_dim * 4, BufferUsage::Readback)
                 .map_err(|e| anyhow!("{e}"))?,
         )
     } else {
@@ -735,6 +747,12 @@ fn dispatch(
         be.download(hb.as_ref(), bytemuck::cast_slice_mut(&mut buf))
             .map_err(|e| anyhow!("{e}"))?;
         acc.push_rows(&buf, cstart);
+    }
+    if let (Some(out), Some(hb)) = (h_fed.as_deref_mut(), &pf_h_buf) {
+        let at = out.len();
+        out.resize(at + fed_h_rows * h_dim, 0.0);
+        be.download(hb.as_ref(), bytemuck::cast_slice_mut(&mut out[at..]))
+            .map_err(|e| anyhow!("{e}"))?;
     }
     // INFR_PROF_STAGES: split the per-dispatch prefill wall time into host graph
     // build, plan compile, and execute (record + submit + GPU) — where a small-batch

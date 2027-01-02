@@ -483,6 +483,18 @@ impl RequestCtx {
         })
     }
 
+    /// Like [`cancel_greedy`](Self::cancel_greedy), and with the configured penalties off too, so
+    /// that the sampled id is the argmax of the logits.
+    pub(crate) fn cancel_argmax(&self) -> Self {
+        self.cancel_with_sampling(RequestSampling {
+            temp: Some(0.0),
+            presence_penalty: Some(0.0),
+            frequency_penalty: Some(0.0),
+            repeat_penalty: Some(1.0),
+            ..Default::default()
+        })
+    }
+
     fn cancel_with_sampling(&self, sampling: RequestSampling) -> Self {
         Self {
             sampling,

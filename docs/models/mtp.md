@@ -129,11 +129,10 @@ Parts, all under `crates/infr-llama/src/`:
   draft.
 - **The loop and greedy identity.** `generate_mtp_spec_core` is backend-generic,
   with `generate_mtp_spec_{vulkan,metal,cpu}*` wrappers in `mtp/backends.rs`;
-  the CPU one is the exact f32 acceptance oracle. It primes with the prompt
-  prefix plus an `m = 1` frontier step (matching plain decode's last-position
-  bits) and drafts at `pos0 = committed.len() - 1` (matching
-  `speculative-simple.cpp`; the reprime branch uses the same offset). On GPU
-  greedy verify batches, rows whose top-2 logit margin is below
+  the CPU one is the exact f32 acceptance oracle. It primes as plain generation
+  starts (see "The prime" below) and drafts at `pos0 = committed.len() - 1`
+  (matching `speculative-simple.cpp`; the reprime branch uses the same offset).
+  On GPU greedy verify batches, rows whose top-2 logit margin is below
   `TIGHT_MARGIN_THRESHOLD` (`0.5`) are re-verified in f32 at `m = 1`
   (`run_m1_reverify`) so int8-activation / multi-row rounding noise cannot flip
   close-margin argmax tokens relative to non-speculative greedy decode, and
@@ -151,14 +150,30 @@ Parts, all under `crates/infr-llama/src/`:
   no batched expert GEMM serving the model's experts: the packed int8 arm off or
   unavailable and the batched fp32 K-quant arm not covering their banks) a batch
   taller than `MOE_SMALL_M_CHUNK_MAX_ROWS` is refused by name instead of
-  scheduled at that height (`seam::moe_chunk_cap`); since the prime feeds the
-  whole un-cached prompt as one batch, such a model runs MTP only on prompts up
-  to cap + 1 tokens. What that guard does not cover (the trunk's
-  `MOE_MMQ_DTYPES` dtype scan) and why is in
+  scheduled at that height (`seam::moe_chunk_cap`). The prime is the chunked
+  prefill, so a long prompt is not held to it. What that guard does not cover
+  (the trunk's `MOE_MMQ_DTYPES` dtype scan) and why is in
   [`backlog/mtp-moe-verify-chunking.md`](../backlog/mtp-moe-verify-chunking.md).
   `RequestCtx` sampling overrides (penalties, `logit_bias`, `min_p`,
   `logprobs`), stop sequences, and `natural_stop` propagate through
   `generate_mtp_spec_core`.
+- **The prime.** The trunk must hold what plain generation's would, so the prime
+  is its two steps through its own code: the un-cached prompt up to its last
+  token goes through a plain `max_new == 0` forward (the same chunks, `ubatch`
+  split, kernel choices, layer-major order and per-token fallback), which also
+  returns each row's `h` (`ForwardJob::h_fed`) for the head's catch-up, and the
+  last token is one `m = 1` step. A verify of those rows would not do:
+  `Graph::mtp_verify` picks decode's kernels for them (on Vulkan, Q4_K and Q6_K
+  at 2 to 16 rows take the fp32 GEMV where prefill takes the int8 one). The
+  reverse holds after the prompt: a batched forward of generated rows (the
+  re-prime and the dense `m = 1` re-verification's catch-up) carries
+  `mtp_verify` (`ForwardJob::decoded_rows`). Where a recurrent state is rebuilt
+  from position 0 mid-run, the prompt's rows are prefilled again first. One
+  limit: plain generation feeds the last prompt token, and a suffix too short to
+  batch, through the decode replay plan where the backend has one, and MTP runs
+  static graphs for them
+  ([`mtp-verify-bit-identity`](../backlog/mtp-verify-bit-identity.md)). Tests:
+  `mtp/spec/prime_tests.rs`.
 - **Session reuse and VRAM budget.** `DenseSeamChat` shares its persistent
   `DenseVulkanSession` backend with a cached `MtpHeadCache`
   (`ensure_mtp_head_cache` / `generate_mtp_spec_vulkan_session_tokens`), reusing
@@ -215,10 +230,10 @@ Verify batches and the attention tiers:
   `an_mtp_verify_batch_is_not_admitted_to_the_batched_attention_tier`, and the
   GPU test `an_mtp_verify_graph_dispatches_the_per_row_split_k_kernel`.
 - **Left as it was, by design:** a verify batch of `SPLIT_K_END_ROWS` rows or
-  more (the MTP prime, one un-chunked verify over the whole prompt) still takes
-  flash or non-FA, and differs from decode there. The decode floor serves only
-  the rows `split_ok` takes, and non-FA's score scratch grows with the square of
-  the prompt.
+  more (a recurrent state's rebuild with the checkpoint off, over a long reply)
+  still takes flash or non-FA, and differs from decode there. The decode floor
+  serves only the rows `split_ok` takes, and non-FA's score scratch grows with
+  the square of the prompt.
 - **What reached those tiers before the guard:** flash needed hd 128, f16
   coopmat, `rows * nkv >= attn_flash.min_head_rows`,
   `rows >= attn_flash.min_rows` and `attn_flash.min_kv_deep` keys. nc_fa needed
@@ -285,9 +300,10 @@ the routed down-projection, the shared expert's or the shared-expert gate logit
 each moving them),
 `mtp_on_a_qwen35moe_trunk_matches_target_only_greedy_cpu_and_vulkan` (greedy
 identity on CPU and Vulkan, with `total_drafted > 0`) and
-`a_moe_verify_past_the_small_m_cap_is_refused_where_the_scope_pins_it` (CPU runs
-a prompt past the cap; Vulkan, where the fixture's 32-wide experts pin the
-small-m cap, refuses by name, and a prompt within the cap still runs), and
+`a_moe_verify_past_the_small_m_cap_is_refused_and_the_mtp_prime_is_not` (CPU
+runs a prompt past the cap; Vulkan, where the fixture's 32-wide experts pin the
+small-m cap, refuses a verify of it by name, and the MTP run over it stays
+target-greedy), and
 `a_moe_target_other_than_qwen35moe_is_refused_by_speculative_verify`
 (`seam/runner/runner_tests/verify.rs`: a `qwen3moe` target keeps the refusal).
 The real `ornith-ai/Ornith-1.5-35B-A3B-GGUF:Q4_K_M` file was reported running on
@@ -301,9 +317,6 @@ than plain decode there, see
 - gemma4 mem-shared mode (no separate KV, one graph), `hy_v4_flash` in-file
   NextN draft execution (skipped by trunk, refused on draft), and chained-head
   models (step35).
-- `h` for the batched chunked-prefill path. Priming a long prompt through it
-  needs `logits_rows == pf_m` on demand; the alternative is lazy priming, since
-  MTP attention over a partial-history KV degrades gracefully.
 - chunked MoE verify: a verify batch past the placement scope's small-m expert
   row cap is refused, not chunked
   ([`backlog/mtp-moe-verify-chunking.md`](../backlog/mtp-moe-verify-chunking.md)).

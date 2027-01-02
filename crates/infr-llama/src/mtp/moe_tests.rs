@@ -512,16 +512,17 @@ fn mtp_on_a_qwen35moe_trunk_matches_target_only_greedy_cpu_and_vulkan() {
 /// the batched GEMM tile, so a Vulkan run of it takes the small-m path and pins the cap; the CPU
 /// reference has no such cap and runs the same long prompt, still target-greedy identical.
 #[test]
-fn a_moe_verify_past_the_small_m_cap_is_refused_where_the_scope_pins_it() {
+fn a_moe_verify_past_the_small_m_cap_is_refused_and_the_mtp_prime_is_not() {
     let cap = infr_core::tensor::MOE_SMALL_M_CHUNK_MAX_ROWS;
     let (_tmp, model, head) = load_tiny_qwen35moe_mtp("mtp-moe-cap");
-    // The MTP prime feeds the whole un-cached prompt as one verify: `p - 1` rows.
+    // The MTP prime is plain generation's prefill, chunked under the cap, so a prompt past it
+    // runs; one verify over the same prompt is one batch of `p` rows and does not.
     let prompt = "abc".repeat((cap + 8) / 3);
     let tokens = model.encode(&prompt).expect("encode");
-    let rows = tokens.len() - 1;
+    let rows = tokens.len();
     assert!(
         rows > cap,
-        "the prompt must prime a verify batch past the cap ({rows} rows, cap {cap})"
+        "the prompt must make a verify batch past the cap ({rows} rows, cap {cap})"
     );
 
     // CPU: no placement scope pins a cap, so the long prompt runs — and stays target-greedy
@@ -545,12 +546,12 @@ fn a_moe_verify_past_the_small_m_cap_is_refused_where_the_scope_pins_it() {
         "the MoE head must have drafted tokens: {timing:?}"
     );
 
-    // Vulkan: the small-m cap is pinned for this model's scope, so the same prompt is refused by
-    // name, and a prompt that primes within the cap still runs (the guard is a height check, not
-    // a refusal of MoE verify).
+    // Vulkan: the small-m cap is pinned for this model's scope, so a verify of the same prompt is
+    // refused by name, while the MTP run over it primes, drafts and stays target-greedy.
     #[cfg(vulkan_backend)]
     if let Some(_vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) {
-        let err = super::generate_mtp_spec_vulkan_timed(&model, &head, &prompt, 4, None, |_| {})
+        let err = model
+            .verify_logits_vulkan(&tokens)
             .expect_err("a verify batch past the small-m cap must be refused")
             .to_string();
         assert!(
@@ -560,6 +561,19 @@ fn a_moe_verify_past_the_small_m_cap_is_refused_where_the_scope_pins_it() {
                 && err.contains("docs/models/mtp.md"),
             "{err}"
         );
+
+        let mut plain = Vec::new();
+        model
+            .generate_vulkan_ids(&tokens, 4, |id| plain.push(id))
+            .expect("plain vulkan");
+        let plain = model.decode(&plain).expect("decode");
+        let mut spec = String::new();
+        let (_s, t) = super::generate_mtp_spec_vulkan_timed(&model, &head, &prompt, 4, None, |p| {
+            spec.push_str(p)
+        })
+        .expect("an MTP run past the cap must run");
+        assert!(t.total_drafted > 0, "{t:?}");
+        assert_eq!(spec, plain, "the Vulkan stream over the cap");
 
         let short = "abc".repeat(cap / 3);
         let short_rows = model.encode(&short).expect("encode").len() - 1;
@@ -571,7 +585,7 @@ fn a_moe_verify_past_the_small_m_cap_is_refused_where_the_scope_pins_it() {
         let (_s, t) = super::generate_mtp_spec_vulkan_timed(&model, &head, &short, 2, None, |p| {
             got.push_str(p)
         })
-        .expect("a verify batch at the cap must run");
+        .expect("a prompt within the cap must run");
         assert!(t.total_drafted > 0, "{t:?}");
         assert!(!got.is_empty(), "the short Vulkan run generated nothing");
     }

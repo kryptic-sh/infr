@@ -40,9 +40,10 @@ pub(super) struct BuildArgs {
     // `decode::replay::record_plan`, so position-gated ops like `Op::AttnTemp` are emitted from
     // position 0 for dynamic replay (and for backends without a dynamic kernel to refuse).
     pub(super) replay_only: bool,
-    // Sets `Graph::mtp_verify` — see that field's doc. `true` from ONLY the
-    // speculative-VERIFY call site in `verify` (`ForwardJob::verify` is `Some`);
-    // `false` from every other caller (decode loop, batched prefill, DG denoise).
+    // Sets `Graph::mtp_verify` — see that field's doc. `true` from the speculative-VERIFY
+    // call site in `verify` (`ForwardJob::verify` is `Some`) and from a batched prefill of rows
+    // plain generation decoded (`ForwardJob::decoded_rows`); `false` from every other caller
+    // (decode loop, ordinary batched prefill, DG denoise).
     pub(super) mtp_verify: bool,
     // LAYER SPAN: emit the ops for `span` only, and carry the residual stream in a caller-owned
     // buffer instead of graph scratch — `hidden` becomes an `Input` the caller binds and the ops
@@ -172,8 +173,9 @@ pub(super) struct BuildCx<'a> {
 /// post-norm (always, when `Some`) INSIDE the graph. Baked into the cached plan (the `(cc,p,sc_on)`
 /// key — see `DenoiseCache`) rather than a runtime gate, so the compiled graph never branches at
 /// execute time. `h_tap` (MTP, issue #33): also expose the LM-head input as a second graph Output
-/// (`DecodeHandles::h_out`) — see that field's doc. `true` only from the decode loop and the
-/// speculative-VERIFY call, when their caller passed `h_out: Some(_)` to `generate_dense_backend`.
+/// (`DecodeHandles::h_out`) — see that field's doc. `true` from the decode loop and the
+/// speculative-VERIFY call, when their caller passed `h_out: Some(_)` to `generate_dense_backend`,
+/// and from either prefill path for `h_fed`.
 /// `dyn_sc_scale` (Vulkan & Metal perf, which keeps the self-conditioning logits on the device
 /// between steps via `ScMode::Ping`): only meaningful when `gpu_sc == Some(true)`. `true` declares
 /// an EXTRA 1-element Input (`DecodeHandles::temp_inv`) and wires it as the SC subgraph's

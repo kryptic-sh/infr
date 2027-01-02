@@ -1,4 +1,4 @@
-# Chunked MoE verify: an MTP prime past the small-m expert row cap
+# Chunked MoE verify past the small-m expert row cap
 
 2027-01-01.
 
@@ -12,26 +12,25 @@ of scheduling one `Op::MoeFfn` at that height — the height past which the
 small-m path hangs the GPU (`infr-vulkan`'s `moe_small_m_threshold` table). What
 that leaves open:
 
-- **A prompt longer than cap + 1 tokens refuses MTP on such a model.** The MTP
-  prime feeds the whole un-cached prompt as one verify batch (`mtp/spec.rs`), so
-  on Vulkan a MoE model whose experts take the small-m path (widths failing
-  `moe_expert_gemm_widths_ok`, or no batched expert GEMM covering them: the
-  packed int8 arm off or unavailable and the batched fp32 K-quant arm not
-  serving their banks) gets the refusal and no self-speculative run past that
-  length. Test:
-  `a_moe_verify_past_the_small_m_cap_is_refused_where_the_scope_pins_it`
+- **Which callers can still meet the cap.** The MTP prime is plain generation's
+  chunked prefill, so no prompt length refuses MTP. A tall verify is left in
+  three places: an MTP run with the checkpoint off (`INFR_MTP_CKPT=0`), which
+  verifies every generated row again after a partial accept; one with the
+  re-prime off (`INFR_MTP_REPRIME=0`), whose rollback window grows until a full
+  accept; and `SpecChat`'s tap prefill
+  ([`spec-tap-prefill-verify-kernels`](spec-tap-prefill-verify-kernels.md)).
+  Test: `a_moe_verify_past_the_small_m_cap_is_refused_and_the_mtp_prime_is_not`
   (`crates/infr-llama/src/mtp/moe_tests.rs`).
 - **What chunking would take:** run the verify suffix in prefill-sized chunks
   the way `seam/runner/prefill.rs` does (`work_list`/`PfChunk`/`dispatch`), and
   stitch the per-chunk `h_out`, `verify_ids` and logits rows into the `[m, …]`
   outputs `verify_forward` returns, keeping `mtp_verify`'s attention-tier guard
-  per chunk. The prefill loop's own MTP comment names the h-tap gap a chunked
-  prime has to answer.
+  per chunk.
 - **A tall verify on the batched arm is unbounded too, and separately
   unmeasured:** with no cap pinned, a verify batch is one `Op::MoeFfn` at `m`
   rows while every prefill chunk is held to `ubatch_rows` and the session's
-  activation reserve is priced at that height. No test runs a dense or MoE MTP
-  prime past a default chunk height.
+  activation reserve is priced at that height. No test runs a dense or MoE
+  verify past a default chunk height.
 - **The guard keys on the pinned cap, not the `MOE_MMQ_DTYPES` dtype scan.**
   Banks outside `MOE_MMQ_DTYPES` with 64-multiple widths, on an `i8_dot` device
   with `moe.int8_experts` on, pin no cap, so a verify batch past `moe.small_m`

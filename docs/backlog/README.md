@@ -8,11 +8,9 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 Open plans hold their own questions: see [the list of plans](../plan/README.md).
 
-- [gemma-3-1b's CPU distance is int8 rounding noise](gemma3-cpu-int8-noise.md)
 - [The activation split's ratio: speed against margin](int8-activation-split-ratio.md)
 - [Qwen3-1.7B's Int8 bound is set by one run](qwen3-1-7b-int8-bound.md)
 - [What the GPU tolerance gate (`testing/gpu-tolerance.md`) cannot see, and left](tolerance-gate-blind-spots.md)
-- [`floor_submit_ceiling_ns(false)` is `WATCHDOG_NS` with no margin](watchdog-ceiling-no-margin.md)
 
 ## Work queue
 
@@ -44,6 +42,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [ERNIE-21B does not repeat bit for bit on RDNA4 under AMD Windows](ernie-moe-float-bits.md)
 - [RDNA3's float flash prefill is over the 16k bounds at `d32768`](flash-fold-fresh-acc-spread.md)
 - [`gemm.float_cm8` prefill mixes f32- and f16-operand Linears](float-cm8-mixed-prefill.md)
+- [gemma-3-1b's CPU distance is int8 rounding noise](gemma3-cpu-int8-noise.md)
 - [gemma-3's int8 rows on the non-coopmat dp4a tier: what the two-code fix leaves](gemma3-dp4a-int8-left.md)
 - [Three ops the GPU computes by another formula than the CPU reference](gpu-cpu-formula-splits.md)
 - [Large activations still overflow in Vulkan's cooperative-matrix GEMMs at the defaults](gpu-large-activation-overflow.md)
@@ -96,14 +95,14 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [Short static forwards: what is left of the planning cost](arena-plan-every-forward.md)
 - [`infr bench` cannot time an embedding model](bench-embedding-models.md)
   (#248)
-- [What `infr compare` and `infr bench` leave open](compare-and-bench-left.md)
-- [`infr compare`: other ways to one state at depth, and short prompts](compare-depth-state.md)
 - [The `llama-bench` workload decodes unchained on a GPU](bench-fed-decode-chain.md)
 - [Ternary-Bonsai-2-2B's attention is a third of its deep prefill on the RX 9060 XT](bonsai2-attention-at-depth.md)
 - [Measure the host publish-fence wait in the tensor-parallel all-reduce](bounded-all-reduce-wait.md)
 - [What the bounded GPU waits did not verify](bounded-gpu-waits-unverified.md)
 - [Chained decode has no time bound on a slow-class card before its cap tightens](chained-decode-unbounded.md)
 - [Codebook prefill without cooperative matrices is built and not timed](codebook-prefill-unmeasured.md)
+- [What `infr compare` and `infr bench` leave open](compare-and-bench-left.md)
+- [`infr compare`: other ways to one state at depth, and short prompts](compare-depth-state.md)
 - [Compute limits: what the workgroup-size guard does not cover](compute-limit-guards.md)
 - [The compute-only queue on Linux: what to measure; display detection declined](compute-queue-on-linux.md)
 - [The coopmat driver rules and the arch bucket exist now, and NONE of their non-RADV arms can be run here](coopmat-vendor-rules-unrun.md)
@@ -182,6 +181,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [Vulkan findings confirmed by reading and not fixed](vulkan-review-findings-unfixed.md)
 - [Cross-process Vulkan sharing does not exist on Windows](vulkan-sharing-on-windows.md)
 - [Open Vulkan routing questions only other vendors' hardware can answer](vulkan-vendor-routing-questions.md)
+- [`floor_submit_ceiling_ns(false)` is `WATCHDOG_NS` with no margin](watchdog-ceiling-no-margin.md)
 - [Compute grids that can still exceed `maxComputeWorkGroupCount[0]`](wide-dispatch-grids.md)
 - [The work bound (`internals/dispatch.md`): what it leaves out, and what was not verified](work-bound-gaps.md)
 

@@ -11,9 +11,9 @@ integrated-GPU figure is backed in `infr-core/src/backend/submit.rs`; the AMD
 Windows TDR value is unverified here.
 
 - **Evidence:** documented; the severity is a judgement.
-- **Proposed test (not written):** a unit test that the ceiling for a
-  non-reset-prone device is below `WATCHDOG_NS`; expected to fail today, and
-  whether that margin is wanted is the owner's call.
+- **Decided by the owner (2027-01-02):** give it a small margin, if an A/B shows
+  that it costs no speed. With it, a unit test that the ceiling for a
+  non-reset-prone device is below `WATCHDOG_NS`; it fails today.
 - **Origin:** found by the production dispatch review (2026-12-08, `main` at
   `cbc06bf3`); the bench runner (`docs/internals/dispatch.md`) does not change
   it.

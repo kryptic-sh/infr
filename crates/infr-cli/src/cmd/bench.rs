@@ -5,8 +5,8 @@ use crate::*;
 mod diffusion;
 mod report;
 
-use diffusion::cmd_bench_diffusion_gemma;
 pub use diffusion::{DgBenchResult, dg_bench_run};
+use diffusion::{cmd_bench_diffusion_gemma, dg_plan};
 use report::print_bench_avg;
 #[cfg(any(vulkan_backend, metal_backend))]
 use report::print_bench_avg_mtp;
@@ -31,6 +31,9 @@ fn check_bench_sizes(
         .context("`-p`, `-n`, `-d` and `--pg` ask for more tokens than any context holds")
 }
 
+/// `-p` where it is not given.
+const DEFAULT_N_PROMPT: usize = 512;
+
 /// `--rep-pause-ms` as the time each rep waits.
 fn rep_pause_from_ms(ms: f64) -> anyhow::Result<std::time::Duration> {
     std::time::Duration::try_from_secs_f64(ms / 1e3)
@@ -48,9 +51,11 @@ fn rep_pause_from_ms(ms: f64) -> anyhow::Result<std::time::Duration> {
 )]
 pub fn cmd_bench(
     model: &str,
-    n_prompt: usize,
-    n_gen: usize,
-    depth: usize,
+    // The sizes as given: `None` is a flag left out, which a diffusion-gemma bench tells from a
+    // given value.
+    given_prompt: Option<usize>,
+    given_gen: Option<usize>,
+    given_depth: Option<usize>,
     pg: Option<String>,
     reps: usize,
     ngl: usize,
@@ -61,6 +66,9 @@ pub fn cmd_bench(
     cfg: &Arc<Config>,
 ) -> anyhow::Result<()> {
     let rep_pause = rep_pause_from_ms(rep_pause_ms)?;
+    let n_prompt = given_prompt.unwrap_or(DEFAULT_N_PROMPT);
+    let n_gen = given_gen.unwrap_or(0);
+    let depth = given_depth.unwrap_or(0);
     // `--dev`/`-u`/`-t` reached the engine before the model loads: `--dev` and `-u` through this
     // `cfg` (which `VulkanBackend::new_with` reads its device pick off), `-t` through rayon's
     // global thread pool. So `--dev metal`/`--dev cpu` route here exactly like a raw
@@ -161,26 +169,31 @@ pub fn cmd_bench(
             rep_pause.is_zero(),
             "`--rep-pause-ms` does not apply to diffusion-gemma"
         );
-        if let Some(w) = &workload {
-            anyhow::bail!(
-                "diffusion-gemma bench feeds its own repeated sentence (its sampler needs real \
-                 text); --workload {w} does not apply to it"
-            );
-        }
+        let plan = dg_plan(
+            given_prompt,
+            given_gen,
+            given_depth,
+            pg.is_some(),
+            workload.is_some().then_some(&workload_arg),
+        )?;
         let metal = matches!(backend, Backend::Metal);
         let cpu = matches!(backend, Backend::Cpu);
         return cmd_bench_diffusion_gemma(
             &gguf,
             tok.as_deref(),
-            n_prompt,
-            n_gen,
-            depth,
-            pg,
+            &plan,
             reps,
             cpu,
             metal,
             json,
             cfg,
+        );
+    }
+    if let WorkloadArg::Prompt(p) = &workload_arg {
+        anyhow::bail!(
+            "`--workload prompt:{}` is a chat prompt of the diffusion-gemma bench; this model \
+             takes `llama-bench`, `text` or `text:FILE`",
+            p.name()
         );
     }
     if mtp {

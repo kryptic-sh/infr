@@ -53,7 +53,10 @@ each flag to its config key and `INFR_*` variable. `--set <config.path>=V`
   self-speculative decode arm (`mtp<n>` line, `mtp_ts` and friends in `--json`)
   beside the baseline, and needs a dense qwen35 model whose MTP head infr can
   load, `-n > 0`, no `--pg`, and one Vulkan or Metal device
-  ([`docs/models/mtp.md`](../models/mtp.md)).
+  ([`docs/models/mtp.md`](../models/mtp.md)). On a diffusion-gemma model,
+  `infr bench <model>` with no `-p`, `-n` or `-d` runs fixed chat prompts and a
+  worst-case line, and `--workload prompt:NAME` runs one of the prompts
+  ([`docs/models/diffusion-gemma.md`](../models/diffusion-gemma.md#benchmarking)).
 - `infr compare <model> --ctx 16384,32768 --gen 256 --turn 2048,256`: infr
   against llama.cpp at depth (these are the defaults; `--ctx` is the depth list,
   16384 prints as `16k`). `--sweep <models...>` prints the gap matrix over

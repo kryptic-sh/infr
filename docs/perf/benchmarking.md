@@ -186,6 +186,13 @@ understates `infr run`'s decode by that much (
 [`bench-fed-decode-chain`](../backlog/bench-fed-decode-chain.md)). Not measured:
 the iGPU, Metal, and depth.
 
+A diffusion-gemma model has workloads of its own, since its sampler needs real
+text: fixed chat prompts when no size is given (`prompt:coding`,
+`prompt:question`, `prompt:document`; `--workload prompt:NAME` runs one), and a
+repeated sentence (`[workload sentence]`) for the worst-case line and for runs
+with `-p`, `-n` or `-d`. It takes neither `llama-bench` nor `text`. See
+[`docs/models/diffusion-gemma.md`](../models/diffusion-gemma.md#benchmarking).
+
 ## Short runs can measure clock ramping, not kernels
 
 On the RX 9060 XT under Mesa RADV 25.3.5 (Qwen3-1.7B Q4_K_M, sclk read from
@@ -666,6 +673,12 @@ commit in the run's provenance alongside `build_commit` and the rest of the
 run's metadata.
 
 ### DiffusionGemma
+
+`infr bench <model>` with no size runs the chat prompts, whose `coding` line is
+the figure to quote; the worst-case line and any run with `-p`, `-n` or `-d` use
+the repeated sentence
+([`docs/models/diffusion-gemma.md`](../models/diffusion-gemma.md#benchmarking)).
+`infr compare` uses a prompt of its own, described below.
 
 DiffusionGemma has no upstream-merged `llama-bench` support, so
 `infr compare`/`infr compare --sweep` route `arch=diffusion-gemma` models to a

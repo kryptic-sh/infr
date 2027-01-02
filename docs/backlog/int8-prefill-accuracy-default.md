@@ -17,3 +17,14 @@ The parameter stays, so `INFR_TUNE=gemm_i8cm_kq.enabled=true` opts in. Users see
 a slower prefill on such a card: it needs a changelog entry, a word on the
 `rx7900xtx-amdwin` page that its prefill figures had it on, and a check of the
 tests and docs that name either row.
+
+**Open again since the three accuracy gates** (2027-01-02, the same day;
+[engineering rules](../contributing/engineering-rules.md#what-to-work-on)):
+against the f32 reference its mean KL is level with llama.cpp's Vulkan backend
+on that card, 0.001479 to 0.001792 on Qwen3-1.7B and 0.000335 to 0.000328 on
+SmolLM3-3B, so it may pass the third gate. Measured on 512-token windows of two
+models only. Waiting on the owner:
+
+- a) the gates decide, for every int8 kernel: it stays on, is measured at depth
+  and on more models, and goes off where it fails (recommended);
+- b) off as decided, and an int8 kernel loses to a more exact float one.

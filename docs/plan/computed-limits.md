@@ -21,8 +21,35 @@ its inventory until the steps that use them are done.
    No card is switched by this step.
 2. **Explain the known gaps before switching.** Each gets a fix in the emulation
    or the kernel, never a wider limit:
-   - Bonsai's short prompt, and GLM-4.7-Flash's routing misses
-     ([`glm47-shadow-findings`](../backlog/glm47-shadow-findings.md));
+   - Bonsai's short prompt;
+   - **GLM-4.7-Flash's routing misses** (`gpu_seam_tolerance_glm47_flash`,
+     `Q2_K`, RX 9060 XT, RADV 26.3.1, 2026-12-28): on prompt 0 (12 tokens) in
+     the Int8 runs, 11 of 1,327 selections differ over the emulated near tie of
+     7.8e-3, the widest at a reference margin of 1.87e-2, in layers 21 to 33.
+     The Float runs have none, nor has any run on the model's own prompt (46
+     tokens), and KL is inside its bound wherever there is a verdict (all
+     configurations there, six of eight on prompt 0). The f32 row's near tie
+     (3.0e-2) holds them, but it was set from these same runs. Find the cause,
+     then fix it or enter known defects. The case's other refusals are mixed
+     `Linear` data types in the prefill of every coopmat configuration (`gpu`,
+     `gpu-ub32` and the three float ones; the `nocoopmat` ones pass), which step
+     1's rule is for. It emulates only the prompt that `emulated_prompts_of`
+     names, so its other prompts are held to nothing once the f32 rows stop
+     binding: decide whether they are emulated too or dropped;
+   - **one int8 decode row of Qwen3-0.6B on the Raphael** under AMD's Windows
+     driver 26.12.1 (`gpu_seam_tolerance_qwen3`, `gpu`, prompt 1, position 39,
+     2026-12-28): `kl_max` 1.9864e-2 against a limit of 1.2162e-2, the row's
+     rounding floor. It was at most 6.7432e-3 before the int8 block sum became
+     an integer (`2a3a5a905`), while the same position under `gpu-ub32` went
+     from 1.7116e-2 (limit 3.4142e-2) to 5.24e-3; the limit fell with the
+     emulated run's own offset, from 1.3657e-2 to 2.5328e-3. Over the gate's 18
+     int8 phases the mean of the `kl_mean` went from 1.506e-3 to 1.235e-3, and
+     the float phases did not change. That the row tips with rounding is a
+     reading, not shown. To settle it: the row's margin and entropy in the f32
+     and the emulated reference; the first op whose int8 codes differ between
+     GPU and emulation there, and by how many steps; and the same gate under
+     RADV on that chip. The RX 7900 XTX logs a like line
+     ([`int8-code-sum-xtx`](../backlog/int8-code-sum-xtx.md));
    - the deep Qwen3 position that the fused norm's order of summation explains
      only in part;
    - **Gemma 3's shaky cases, a task of their own:** run the 24 slightly changed
@@ -86,18 +113,29 @@ it. Each step gives the time before and after.
    despite `crates/infr-cpu/src/simd.rs`'s AVX-512 non-reference exception): on
    each machine run
    `python3 scripts/refcache-payload-hashes.py list --name NAME --gen GENERATION --out FILE`
-   and `compare --greedy`, requiring every plain entry of the reference's own
-   greedy runs to match with no key holding two payloads (other entries add
-   where matched and say nothing where missing). Then find a key that does not
-   name the machine (decoupling `CARGO_CFG_TARGET_FEATURE` from
-   `.cargo/config.toml` `target-cpu=native`, `CARGO_ENCODED_RUSTFLAGS`,
-   `TARGET`, `HOST`, `CARGO_CFG_TARGET_OS`, `rustc -vV`'s `host:`, the key's
-   `machine <arch> <os>` line, and the configuration path + `config-debug`), and
-   a safe way to copy that rejects damaged or foreign entries. Emulated
-   references may be shared only between cards running the same kernels and
-   orders (`emulation` line; unproven candidates: RX 9060 XT across RADV and AMD
-   Windows, Raphael iGPU across two PCs). The canary, which recomputes one
-   served entry per case, stays.
+   and `compare --greedy` (the script first has to read today's entries, see
+   below), requiring every plain entry of the reference's own greedy runs to
+   match with no key holding two payloads (other entries add where matched and
+   say nothing where missing). Then find a key that does not name the machine
+   (decoupling `CARGO_CFG_TARGET_FEATURE` from `.cargo/config.toml`
+   `target-cpu=native`, `CARGO_ENCODED_RUSTFLAGS`, `TARGET`, `HOST`,
+   `CARGO_CFG_TARGET_OS`, `rustc -vV`'s `host:`, the key's `machine <arch> <os>`
+   line, and the configuration path + `config-debug`), and a safe way to copy
+   that rejects damaged or foreign entries. Emulated references may be shared
+   only between cards running the same kernels and orders (`emulation` line;
+   unproven candidates: RX 9060 XT across RADV and AMD Windows, Raphael iGPU
+   across two PCs). The canary, which recomputes one served entry per case,
+   stays.
+
+   The script still has `ENTRY_MAGIC = b"INFRTRE4"`, while entries carry the
+   oracle's `ENTRY_MAGIC` (`INFRTRE7` on 2027-01-02), so it refuses them, and
+   its `# magic` list header would name the old format. Take the oracle's magic,
+   keeping the comment that names the oracle's constant as the source, and check
+   for other readers of that header. `scripts/refcache_payload_hashes_test.py`
+   pins the old magic in a hand-written sealed fixture and in the expected
+   headers, so its check that the two constants are equal fails, and no CI job
+   runs the file: derive the magic from the script, or regenerate the fixture.
+
 4. **Slim down the slowest tests.** In that run 16 of the 626 took 55% of the
    time, and two of `attn_flash_few_rows` 325 s alone. Fewer or smaller cases,
    chosen by which planted mistakes each one catches.

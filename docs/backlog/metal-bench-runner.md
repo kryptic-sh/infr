@@ -10,10 +10,7 @@ Needs a Mac.
 host clock. No hang was seen, so this is a missing guarantee.
 
 - A Metal runner over the shared policy in `infr_testkit::bench`, reporting GPU
-  time per segment. `segment_cut` has to move from `infr-vulkan` to `infr-core`.
+  time per segment. `segment_cut` is in `infr-core` (`backend/segment.rs`).
 - A guard that fails a raw Metal bench, shown to fail on a planted one.
 - The budget has nothing to be checked against until macOS compute timeouts are
   known ([`dispatch-seam-unknowns`](dispatch-seam-unknowns.md)).
-
-Needs no Mac: `bandwidth_probe` and `interconnect_probe` carry their own `gbs`;
-call `infr_testkit::bench::gbps`.

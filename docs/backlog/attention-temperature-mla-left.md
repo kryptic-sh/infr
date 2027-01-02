@@ -6,26 +6,8 @@ What shipped is in `docs/models/deepseek.md`: `yarn_mscale_ratio` under "What is
 verified, and what cannot be" and `mla_rope_magnitude` under "Questions that
 were open" (item 6).
 
-- **The Metal kernel has only been compiled for `aarch64-apple-darwin`, never
-  run.** `attn_temp_matches_the_reference_factor` in
-  `infr-metal/tests/parity/attention.rs` runs `attn_temp_f32` in CI's macOS
-  Metal job; the MSL source itself is compiled only at run time on a Mac.
-  Nothing runs a Mistral-Large-3 graph on Metal anywhere.
-- **A graph holding `Op::AttnTemp` loses the decode replay** on Vulkan
-  (`decode_refusal`, `NoDynKernel`) and on Metal (`replay_shape`,
-  `static_walk_live_positions`), because the op's position is baked in. Those
-  refusals can never fire for a decode: the record-once plan is built at
-  position 0 with one row, and the runner emits no `Op::AttnTemp` there. So the
-  runner keeps any model with a temperature off the replay plan itself
-  (`replay_plan_covers_every_step`, tested by
-  `a_temperature_keeps_decode_off_the_replay_plan`); the test bypass of
-  `mirror_admits` does not lift it. Mistral-Large-3 lost nothing by it: its
-  decode was already the per-token rebuild (`mirror_admits` excludes every
-  `deepseek2` model, and both backends refuse `Op::Mla`), which bakes each
-  step's position into the op. llama4 is capped before its temperature would
-  emit. A `_dyn` build reading the position from the replay params, as
-  `rope_f16_dyn` does, plus a plan that holds the op from position 0, would be
-  needed once MLA (or llama4's f16 K write) could otherwise replay.
+- **No Mistral-Large-3 graph has run on Metal.** The kernel itself passes in the
+  macOS CI job (`attn_temp_matches_the_reference_factor`).
 - **The expert-parallel and pipeline wrappers have not run `Op::AttnTemp`.**
   Both pass the op through unchanged (read); no test runs a Mistral-Large-3
   graph through `INFR_EXPERT_PARALLEL` or `INFR_PIPELINE`, though the expert-
@@ -61,16 +43,3 @@ were open" (item 6).
   (`mla_q_rope_gain_rows`), uploaded after the ones-vectors the same way. Not
   run with a magnitude other than 1: the pipeline and expert-parallel wrappers,
   and any real file (none has one).
-- **Validation finding, pre-existing and not introduced here:** under
-  `VK_LOADER_LAYERS_ENABLE=VK_LAYER_KHRONOS_validation`,
-  `cargo test -p infr-vulkan --lib -- --include-ignored` reports
-  `VUID-vkDestroyDevice-device-05137` (child objects alive at device destroy)
-  once each in
-  `recorder::tests::embed::embed_gather_refuses_a_forced_fold_on_an_unaligned_row`,
-  `moe_topk_refuses_above_the_expert_ceiling` and
-  `moe_topk_refuses_groups_it_cannot_route`, on both GPUs. Each test makes a
-  dispatch refuse with an error and drops its recorder without `finish` (read,
-  likely the cause, not confirmed); this slice's diff leaves those tests and the
-  methods they call untouched. Confirmed pre-existing 2026-11-25: a detached
-  worktree of `824c5989` (before the `quant_q8.experts_hi` slice) reported the
-  same error once in each of those three tests on the integrated GPU. Not fixed.

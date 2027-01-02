@@ -4,20 +4,15 @@
 
 **Tag:** streaming · **Blocked on:** nothing; each is its own slice
 
-What dense streaming still lacks after steps 0 to 4 and 6 of the
+What dense streaming still lacks after steps 0 to 6 of the
 streamed-at-resident-speed plan; the record is
 `docs/internals/disk-streaming.md` §9.
 
-- **Step 5, Linear+Add fused for streamed weights**, f16 pairs included:
-  `unfuse_streamed_adds` (adapter) drops the fusion in the static path and the
-  replay though `Recorder::linear_add_at` and its native and mmv variants take
-  an address. Bar: token-identical to resident on a holds-all budget and on an
-  evicting one, no regression on the Qwen3-14B evicting shape
-  (`docs/internals/disk-streaming.md`, "Prefill order decides what a sweep
-  costs").
-- **Step 7, only if a gap remains after step 5:** early submit off for the
-  static forwards of a session that holds every block, decided by measurement;
-  same bar.
+- **Step 7, only if a gap remains after step 5** (`6fd58c542`; no comparison
+  with resident is recorded since)**:** early submit off for the static forwards
+  of a session that holds every block, decided by measurement. Bar:
+  token-identical to resident on a holds-all budget and on an evicting one, no
+  regression on the Qwen3-14B evicting shape.
 - **Not known:** what a barrier that names the transfer stage costs on the AMD
   driver, apart from the per-forward totals; whether address-taking variants
   exist for the multi-weight GEMV route of other vendors' drivers; the Qwen3-14B

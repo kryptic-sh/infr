@@ -14,10 +14,10 @@ wrong graph would not be noticed. The compressed layers of `deepseek4` and
 `GaussianTopk`, `MatchMagnitude`, `AltupPredict`, `PleGate`,
 `HyperConnectMixIndep`, `HyperConnectPostIndep`, `HyperConnectPreGated`,
 `HyperConnectPostGated`, `Xielu`, `ExpSparseSoft` (a host loop,
-[`exp-sparse-sc`](exp-sparse-sc.md)) and the ungated activations `Silu`, `Gelu`,
-`GeluErf` and `ReluSquared`. Of the gated ones, `Activation::Situ` is named by
-the routing tests only. `GeluErf` and `Sigmoid` also run through
-`gatedactfused_f32` and `gatedactfused_srow_f32` in
+[diffusion-gemma-beyond-vulkan](../plan/diffusion-gemma-beyond-vulkan.md) S10)
+and the ungated activations `Silu`, `Gelu`, `GeluErf` and `ReluSquared`. Of the
+gated ones, `Activation::Situ` is named by the routing tests only. `GeluErf` and
+`Sigmoid` also run through `gatedactfused_f32` and `gatedactfused_srow_f32` in
 `crates/infr-metal/src/exec/exec_tests.rs`, which compares one Metal kernel with
 the other, not with the CPU.
 

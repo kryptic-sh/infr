@@ -144,7 +144,7 @@ n128 A_GLOBAL warp tile only; wide, `_direct`, split-K, BM=16/32, float weights
 and the opt-in ternary formats keep the split op
 ([`kernel-tuning/gemm.md`](../kernel-tuning/gemm.md), "Dense projections at
 `m = 256`"). Metal keeps the split op for now
-([`backlog/metal-s4-fused-softmax-and-softcap.md`](../backlog/metal-s4-fused-softmax-and-softcap.md)).
+([diffusion-gemma-beyond-vulkan](../plan/diffusion-gemma-beyond-vulkan.md) S4).
 
 ### Session start on the device
 
@@ -509,7 +509,8 @@ the `.metal` shaders; that takes a Metal device (CI's macOS job, or a Mac).
   `kernels.metal.f16_native` is switched off. The fused self-conditioning
   softmax (`Op::SoftmaxLinear`) is not ported — Metal keeps the split
   `Op::Softmax` + `Op::Linear`
-  ([`metal-s4-fused-softmax-and-softcap`](../backlog/metal-s4-fused-softmax-and-softcap.md)).
+  ([diffusion-gemma-beyond-vulkan](../plan/diffusion-gemma-beyond-vulkan.md)
+  S4).
 - **Batched MoE**: on the device since S4a's grouped `cmm_id` MoE
   (`exec/moe_grouped.rs`), which runs DG's fused `gate_up_exps` +
   `ffn_down_exps.scale`

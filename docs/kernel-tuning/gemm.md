@@ -648,7 +648,8 @@ were declined:
 - **Left open:** the LM head is still at ~7.3 ms against its 3.1 ms f16 compute
   floor, dequant-bound like the dense tiles (the Q4_K LM-head row at 4.67 ms /
   81 TF shows the format is the limit); see
-  [`dense-m256-left`](../backlog/dense-m256-left.md).
+  [diffusion-gemma-beyond-vulkan](../plan/diffusion-gemma-beyond-vulkan.md) S6
+  and S7.
 
 ## Int8, BF16, and FP8 cooperative-matrix prefill GEMMs
 
@@ -1011,7 +1012,7 @@ tile there in those earlier runs (`lin_vocab_in` `946.9` -> `838.4 ms`, `20.1`
 convention), but it regresses small-m F16/F32 prefill (`LFM3-1.7B-F16` `pp64`
 `2557` -> `2439 t/s`, `gemma-4-E2B-it-Q4_K_M` `pp128` `8578` -> `8338 t/s`), so
 no row sets it; a shape rule in the tile choice is left for
-[the BN=128 FMA-wide shape rule](../backlog/dg-sc-embt-wide-tile-shape-rule.md).
+[diffusion-gemma-beyond-vulkan](../plan/diffusion-gemma-beyond-vulkan.md) S3.
 
 The same `sc_embT` shape runs as one fused build on Vulkan (`Op::SoftmaxLinear`,
 `native_gemm_fma_wide_f16_{t64,t128}_sc`, the wide tile with

@@ -812,7 +812,8 @@ a new evidence class or new hardware:
   `ffn_down_exps.scale`, and the real 26B file ran them on an M3 Max (`#224`).
   Still unported there: the fused self-conditioning softmax
   (`Op::SoftmaxLinear`) and the LM-head softcap epilogue
-  ([`metal-s4-fused-softmax-and-softcap`](../backlog/metal-s4-fused-softmax-and-softcap.md)).
+  ([diffusion-gemma-beyond-vulkan](../plan/diffusion-gemma-beyond-vulkan.md)
+  S4).
 - DiffusionGemma's session start runs on the device: `embed_transpose.metal`
   builds `sc_embT` from the resident `token_embd` table, and the canvas rows are
   gathered in the denoise graph. On an M3 Max the weight takes 0.11 s instead of

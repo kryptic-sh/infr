@@ -16,6 +16,17 @@ DiffusionGemma checks green (`gpu_seam_matches_cpu_diffusion_gemma*`,
 [`testing/gpu-tolerance.md`](../testing/gpu-tolerance.md)) and is measured with
 the baseline command below, before and after, on the same machine.
 
+## Waiting on the owner
+
+- **May `exp_` sparse self-conditioning lose accuracy on high-entropy
+  canvases?** (S10) It keeps a row's top 64 logits and drops the rest of the
+  mass. On a real prompt the error bound was 0.001 to 0.188 and the output
+  identical to the dense path; on the bench's random canvases, high-entropy on
+  every row, it reached 2.44 (dropped mass 0.373). It takes `gen128` from 28.6
+  to 36.6 t/s. Options: accept the loss; a larger `K` (fixed at
+  `EXP_SPARSE_SC_K` today); or the dense path for a row whose dropped mass is
+  over a threshold. The knob stays off until the owner decides.
+
 ## Baseline (S0, measured)
 
 Machine: RX 7900 XTX, Mesa/RADV 26.3.3, Linux 7.3.11, measured on `main` at
@@ -371,21 +382,20 @@ softmax, and the LM-head softcap folded into the warp tile's epilogue).
   `CMTYPE float16_t`), and that route is the slower one on this driver; a
   per-row power-of-two upscale would add dispatches to the FMA route for no
   precision gain. Metal's S4d f32 staging has no underflow question either.
-- **Left open
-  ([the BN=128 FMA-wide shape rule](../backlog/dg-sc-embt-wide-tile-shape-rule.md)):**
-  the BN=128 wide tile on the same FMA route
-  (`gemm_kq_fma.wide_fill_per_cu = 0`) cut `lin_vocab_in` from 946.9 to 838.4 ms
-  (20.1 → 17.8 ms per SC call, device total 4.77 → 4.66 s in the earlier
-  S0-profile runs), because it halves the f32 A re-read; four-round ABBA means
-  were 21.13 vs 20.85 t/s at gen128 and 2029.4 vs 1999.9 t/s in-step parallel,
-  ahead in 3 of 4 rounds (the same S0 setup-included rate convention). It is not
-  landable as a device row: the same setting regresses the small-m F16/F32
-  prefill the adjacent `radv-rdna3-fma-wide-min-m` row covers (LFM3-1.7B-F16
-  pp64 2557 → 2439 t/s, −4.6%; gemma-4-E2B pp128 8578 → 8338 t/s, −2.8%;
-  ERNIE-4.5-0.3B-F16 pp64 8224 → 7684 t/s at a wide spread). The follow-up is a
-  shape rule in `fma_wide_plan` (for example preferring BN=128 when `m` spans
-  more than one BM=128 tile, where A traffic dominates), measured across DG and
-  those small-m models.
+- **Left open, a shape rule for the BN=128 wide tile:** the BN=128 wide tile on
+  the same FMA route (`gemm_kq_fma.wide_fill_per_cu = 0`; at the default 1 the
+  shape's 44 BN=128 workgroups against 96 CUs take BN=64) cut `lin_vocab_in`
+  from 946.9 to 838.4 ms (20.1 → 17.8 ms per SC call, device total 4.77 → 4.66 s
+  in the earlier S0-profile runs), because it halves the f32 A re-read;
+  four-round ABBA means were 21.13 vs 20.85 t/s at gen128 and 2029.4 vs 1999.9
+  t/s in-step parallel, ahead in 3 of 4 rounds (the same S0 setup-included rate
+  convention). It is not landable as a device row: the same setting regresses
+  the small-m F16/F32 prefill the adjacent `radv-rdna3-fma-wide-min-m` row
+  covers (LFM3-1.7B-F16 pp64 2557 → 2439 t/s, −4.6%; gemma-4-E2B pp128 8578 →
+  8338 t/s, −2.8%; ERNIE-4.5-0.3B-F16 pp64 8224 → 7684 t/s at a wide spread).
+  The follow-up is a shape rule in `fma_wide_plan` (for example preferring
+  BN=128 when `m` spans more than one BM=128 tile, where A traffic dominates),
+  measured across DG and those small-m models.
 - **Verified by (run 2026-12-31 on the RX 7900 XTX, RADV 26.3.3, `eeb294dba`
   plus this test/doc change):** the adapter test
   `diffusion_gemma_sc_embt_routes_to_the_fma_wide_tile_on_radv` beside
@@ -519,16 +529,14 @@ softmax, and the LM-head softcap folded into the warp tile's epilogue).
   asks `Backend::sc_softmax_linear(rows, vocab, ne)`), and Metal refuses the op
   in `check_supported_graph` and keeps the split pair. The `softcap` core
   pattern is backend-agnostic too, and Metal keeps the split op; both Metal
-  ports are open in
-  [`metal-s4-fused-softmax-and-softcap`](../backlog/metal-s4-fused-softmax-and-softcap.md).
-  The statistics belong to the step whose logits the ping slot holds: any step
-  that writes no statistics (no reducer, or a backend without the stats outputs)
-  clears them, so a fused step whose previous step did not reduce, whose
-  previous step reduced at another sampler temperature, or that is handed
-  supplied or seeded logits (a full-length `Kept` seed after a reset or a failed
-  step, which the fused path has no host-side fallback for — such a block
-  restarts from a self-conditioning-off step) is refused with a message naming
-  the statistics.
+  ports are open ("Left, on Metal" below). The statistics belong to the step
+  whose logits the ping slot holds: any step that writes no statistics (no
+  reducer, or a backend without the stats outputs) clears them, so a fused step
+  whose previous step did not reduce, whose previous step reduced at another
+  sampler temperature, or that is handed supplied or seeded logits (a
+  full-length `Kept` seed after a reset or a failed step, which the fused path
+  has no host-side fallback for — such a block restarts from a
+  self-conditioning-off step) is refused with a message naming the statistics.
 - **Code:** the next step's SC softmax uses the same temperature as this step's
   sampler (`prev_temp_inv = temp_inv` in `denoise_block`), so take S2's row
   `max` and `Z` and compute `exp(l·t − m) / Z` while S3's GEMM loads its
@@ -544,8 +552,20 @@ softmax, and the LM-head softcap folded into the warp tile's epilogue).
   (the 3 remaining calls are prefill rows the warp epilogue does not cover).
 - **Portability:** backend-agnostic graph change (a fused op or an epilogue flag
   on `Op::Linear`); Vulkan folds the `softcap` where its warp-tile epilogue
-  build exists and Metal keeps the split op, its end of both S4 halves open in
-  [`metal-s4-fused-softmax-and-softcap`](../backlog/metal-s4-fused-softmax-and-softcap.md).
+  build exists and Metal keeps the split op.
+- **Left, on Metal:**
+  - **The fused self-conditioning softmax.** `MetalBackend::sc_softmax_linear`
+    is `false` and `check_supported_graph` refuses `Op::SoftmaxLinear`, so the
+    denoise plan keeps the split `Op::Softmax` + `Op::Linear`, and the row
+    `max`/`Z` its `dg_eb_sample` writes wait unused in `EbBufs`
+    ([metal-diffusion-gemma-perf](metal-diffusion-gemma-perf.md) S5). The port
+    is a `-DSC_SOFT` arm of its coopmat f16 GEMM that applies `exp(x·t − m) / z`
+    while loading the activation.
+  - **The LM-head softcap epilogue.** `linear_f16_cmm_ks` takes the same
+    in-place epilogue. The core pass already plans the fold
+    (`FusionCfg::softcap`, `crates/infr-core/src/fusion.rs`) and Metal passes
+    `softcap: None`; the fused GEMM would apply `cap · tanh(y / cap)` where the
+    standalone `softcap` runs today, which stays correct meanwhile.
 
 ### S5 — MoE at ~16 rows per expert, with the Q8 quantize hoisted
 
@@ -647,11 +667,16 @@ softmax, and the LM-head softcap folded into the warp tile's epilogue).
   Q4_K/Q8_0 split-K shapes; end to end gen128 26.5 vs 27.0 t/s, in-step 2540.0
   vs 2587.3 t/s — declined, no RADV row. **Expected gain not met:** 18.2 → ~9 ms
   did not happen; the dense tiles remain dequant-bound (18–53 TF direct), and
-  what is left is in [`dense-m256-left`](../backlog/dense-m256-left.md). The
-  k-aware split-K gate landed 2027-01-01 (`radv-rdna3-split-k-depth`,
-  `split_k.min_k_per_split` 1152): the shallow 88-workgroup `k = 2112` shapes
-  take the direct A_GLOBAL tile, DG gen128 29.9 vs 30.2 t/s (+1.0%) on the
-  2027-01-01 ABBA (see [`kernel-tuning/gemm.md`](../kernel-tuning/gemm.md)).
+  and this is left: the 6.5 ms f16 floor is still 2.6x away, and the in-shader
+  dequant is the limit. Untried: a separate dequant-once weight pass per shape,
+  or a larger N tile with fewer accumulator fragments per warp. The direct
+  A_GLOBAL tiles reach 18–53 TF at these shapes (36–60 TF on the wide ones); the
+  2027-01-01 `dqblk` load-packing moved Q5_0 (`q5_0_ffn_down` 76.5 → 63.9 µs a
+  call) and not the Q4_K and Q6_K shapes. The k-aware split-K gate landed
+  2027-01-01 (`radv-rdna3-split-k-depth`, `split_k.min_k_per_split` 1152): the
+  shallow 88-workgroup `k = 2112` shapes take the direct A_GLOBAL tile, DG
+  gen128 29.9 vs 30.2 t/s (+1.0%) on the 2027-01-01 ABBA (see
+  [`kernel-tuning/gemm.md`](../kernel-tuning/gemm.md)).
 - **Code:** the q/k/v/o and dense-FFN GEMMs run `native_gemm_warp_*` (f16
   coopmat, in-shader dequant) at 2.8× off the f16 floor. Measure the int8
   coopmat route (`native_gemm_i8cm_kq`) and a BM=128 warptile at `m = 256`,
@@ -702,7 +727,8 @@ softmax, and the LM-head softcap folded into the warp tile's epilogue).
   vs 7.3/7.3 ms a call, the 571/568 µs `copy_buffer` gone, `softcap` 576/577 →
   500/509 µs. **Expected gain not met:** 7.6 → ~4 ms did not happen; the LM head
   stays dequant-bound at 54 TF (`q4k_lm_head` reaches 81 TF on the same shape),
-  left open in [`dense-m256-left`](../backlog/dense-m256-left.md).
+  left open: ~7.3 ms against its 3.1 ms f16 floor, dequant-bound like S6's
+  tiles, whose untried directions apply here too.
 - **Code (original plan):** `m256 2816→262144` Q6_K takes the f16 warp tile at
   7.6 ms. Try the int8 coopmat Q6_K route and a wider N tile; keep the f32
   output written once into `sc_ping`. As in S6, int8 cannot raise the ceiling
@@ -953,11 +979,13 @@ softmax, and the LM-head softcap folded into the warp tile's epilogue).
   `the_sparse_self_conditioning_knob_selects_the_exp_plan_only_when_on`,
   `the_sparse_self_conditioning_knob_builds_the_row_major_table_and_runs`,
   `gpu_seam_tolerance_synthetic_diffusion_gemma_exp_sparse_sc`.
-- **What is left:** the owner's accuracy decision on the real GGUF, and a Metal
-  MSL kernel (Metal runs the host reference fallback today, which decodes the
-  f16 table to a cached f32 copy — ~2.9 GB for the 26B model — and trips the
-  working-set guard on a Mac); `K` is fixed at `EXP_SPARSE_SC_K`. Recorded in
-  [`../backlog/exp-sparse-sc.md`](../backlog/exp-sparse-sc.md).
+- **Waiting on the owner:** whether that accuracy loss is acceptable, with the
+  options, is under [Waiting on the owner](#waiting-on-the-owner).
+- **Left:** a Metal MSL kernel. Metal runs the host reference fallback today,
+  correct and slow, untested on an Apple GPU (the M3 Max runs on `#224` had the
+  knob off). It reads the f16 table through `weight_buf`, which decodes it to a
+  cached f32 copy (~2.9 GB for the 26B model), so the working-set guard trips on
+  a Mac.
 - **Note on the synthetic gate:** the synthetic DG fixture has
   `VOCAB = 64 == EXP_SPARSE_SC_K`, so the knob-on gate keeps every probability
   (`dropped == 0`) and checks the wiring, graph shape and kernel parity only,

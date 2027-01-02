@@ -1,9 +1,9 @@
 # What the pre-load fit still cannot price
 
-2026-11-24.
+2026-11-24, updated 2027-01-02.
 
-**Tag:** vram fit · **Blocked on:** nothing (staging term resolved 2026-12-09 in
-S2a; remaining items are inherent or low-priority)
+**Tag:** vram fit · **Blocked on:** nothing; what is left is inherent or
+low-priority
 
 On Vulkan the fit before the load (`SeamModel::preload_held`) holds back what
 the post-load re-clamp (`seam::reclamp_ctx_to_live_room`) will measure: the
@@ -11,36 +11,19 @@ weights as the resident arena commits them at the least
 (`seam::weight_arena_floor` over `seam::weight_upload_units`, the arena's
 geometry from `VulkanBackend::weight_load_cost`) plus the pre-load tail/driver
 allowance (`seam::with_preload_weight_overhead`), the upload staging past the
-reserve (`seam::staging_past_reserve`, `0` today since the ring is freed and
-reclaimed before the re-clamp reads the room), and `POST_KV_DEVICE_RESERVE`. The
-re-clamp never keeps less than `min(MIN_SESSION_CTX, window)`: below it, it
-spills at it under `kv.overflow`, and otherwise refuses (`seam::post_load_ctx`).
-Left:
+reserve (`seam::staging_past_reserve`, `0` today since the ring is freed and,
+where the driver's figure lags, waited for before the re-clamp reads the room:
+[known issues](../known-issues.md#anvs-free-memory-figure-comes-back-late-after-a-free)),
+and `POST_KV_DEVICE_RESERVE`. The re-clamp never keeps less than
+`min(MIN_SESSION_CTX, window)`: below it, it spills at it under `kv.overflow`,
+and otherwise refuses (`seam::post_load_ctx`). Left:
 
-- **The staging ring term and post-load release (resolved 2026-12-09 in S2a).**
-  Before S2a, the staging ring stayed live until after KV allocation, so the
-  pre-load fit held back the full 128 MiB ring beside `POST_KV_DEVICE_RESERVE`
-  (costing 108–816 tokens on integrated GPUs where the driver charged ~12.4 MB
-  less than the ring's size, and refusing models on the 2 GiB MX550). The
-  2026-11-24 throwaway probe had read `alloc_room` straight after the drain
-  (`+0 ms`) and seen `0` returned; live 2026-12-09 measurements explained why.
-  On NVIDIA MX550 (driver 620.85.02), freeing the `4 × 32 MiB` ring updates
-  `VK_EXT_memory_budget` synchronously at `+0 ms` (+384 MiB immediately). On
-  Intel Xe1 (Mesa 26.3.1 ANV, `i915` UMA), ANV subtracts 128 MiB from
-  `heapUsage` at `+0 ms`, while `i915`'s async BO-free workqueue takes ~2 ms to
-  return the `shmem` pages to `MemAvailable`, so `heapBudget` drops -128 MiB at
-  `+0 ms` (net `0` returned) and rebounds +114–128 MiB at `+2 ms`. The runner
-  now closes the weight-load scope before `reclamp_ctx_to_live_room`,
-  `VulkanShared::drain_staging_ring` polls raw driver availability
-  (`max_vram = None`, `held = false`) every 2 ms (up to 100 ms; 0 sleeps on
-  synchronous drivers) until at least 3/4 of the counted ring bytes reappear,
-  and pre-load fits hold back only `staging_past_reserve`.
 - **Not priced, and not knowable before the load:** tails first-fit strands past
   the floor (none on the two cached models; gemma-4-31B's 2.20% tails were
   measured before the floor existed, and how much of them it covers was not),
-  the driver's own memory during the load (the 0.3 MB above on the RX 7900 XTX,
-  none on the integrated GPU), and memory another process takes meanwhile. Each
-  makes the pre-load window larger than the re-clamp's, which cuts it as before.
+  the driver's own memory during the load (about 0.3 MB on the RX 7900 XTX, none
+  on the integrated GPU), and memory another process takes meanwhile. Each makes
+  the pre-load window larger than the re-clamp's, which cuts it as before.
 - **An explicit window can still load and be refused** (medium: the refusal is
   clean and names the sizes, after a full weight load). `refuse_explicit_ctx`
   checks the cache's floor against `alloc_room` alone, and `vulkan_moe_binder`'s

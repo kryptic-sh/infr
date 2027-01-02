@@ -107,13 +107,13 @@ behind compute, +5% 4B pp2048), and the DEC16 decoders use the reference
 dequantize shapes — in-place high nibble with the /16 folded into the scale
 (Q4_K), uint32-lane ql/qh combines (Q6_K), and branch-free FMA decode for
 Q5_0/Q5_1/Q4_0/Q4_1 (avoiding `bi & 1u` simdgroup divergence under
-`il0 = tid & 1u` and fusing the `-16`/`-8` offset) — bit-identical values for
-Q4_K/Q6_K and exact values for Q5_0/Q4_0 (only the sign of zero can differ),
-~+4% more on Q4_K/Q6_K. Each thread dequantizes exactly one 16-block per K-step
-(128 threads = the whole weight tile) and x is cast f32→f16 inline during
-staging. Each simdgroup owns a 32×16 quadrant as 8 f32 accumulators; partial
-token tiles stage through threadgroup memory with a row-guarded copy-out so
-every tile takes the MMA path.
+`il0 = tid & 1u` and fusing the `-16`/`-8` offset) — bit-identical to
+`dequant_block` for all of them (for Q5_0/Q4_0, the previous `d * (q - offset)`
+shader differed only in the sign of zero), ~+4% more on Q4_K/Q6_K. Each thread
+dequantizes exactly one 16-block per K-step (128 threads = the whole weight
+tile) and x is cast f32→f16 inline during staging. Each simdgroup owns a 32×16
+quadrant as 8 f32 accumulators; partial token tiles stage through threadgroup
+memory with a row-guarded copy-out so every tile takes the MMA path.
 
 Precision policy: **decode is algebraically identical to `dequant_block`, FP
 reassociation only** (the mul_mv-shape GEMV reconstructs the exact dequant

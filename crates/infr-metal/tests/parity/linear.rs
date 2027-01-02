@@ -1057,7 +1057,7 @@ fn linear_add_fusion_q5_1_parity() {
 fn dec16_q4_q5_branchless_decode_matches_cpu_bit_for_bit() {
     let (m, in_f, out_f) = (32usize, 32usize, 2usize);
     let mut eye = vec![0f32; m * in_f];
-    for i in 0..32 {
+    for i in 0..m {
         eye[i * in_f + i] = 1.0;
     }
 

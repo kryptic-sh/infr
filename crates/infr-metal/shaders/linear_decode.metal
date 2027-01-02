@@ -119,7 +119,7 @@ inline uint2 decode_k4_scale_min(uint i, uint4 hdr) {
 // NATIVE Q4_K block (144 B / 256 elems): [f16 d][f16 dmin][12 B 6-bit scales][128 B nibbles].
 // 16-block `sub` within the 256-block: quarter j = sub/4 (qs bytes j*32..), low/high nibble half
 // `hi`, and which 16 of the 32 l-values `l0`. Scale/min pair via get_scale_min_k4(2j + hi).
-// scm/dd are unused (dummy bindings). 144 % 4 == 0, so uint loads stay aligned.
+// scm/dd are unused (dummy bindings). 144 % 16 == 0, so uint4 loads stay aligned.
 template<bool WIDE>
 inline void decode16_q4k(device const uchar* codes, uint bi, thread float* wk) {
     device const uchar* blk = codes + (ulong)(bi >> 4) * 144ul;
@@ -149,12 +149,14 @@ inline void decode16_q4k(device const uchar* codes, uint bi, thread float* wk) {
     float scale = (hi != 0u ? d * (1.0f / 16.0f) : d) * (float)sm.x;
     float mn = -(dmin * (float)sm.y);
     uint nibmask = hi != 0u ? 0xF0F0F0F0u : 0x0F0F0F0Fu;
-    device const uint* qw4 = (device const uint*)(blk + 16u + j * 32u + l0);
-    for (uint w = 0; w < 4u; w++) {
-        uint u = qw4[w] & nibmask;
-        for (uint k2 = 0; k2 < 4u; k2++) {
-            wk[w * 4u + k2] = scale * (float)((u >> (8u * k2)) & 0xFFu) + mn;
-        }
+    uint4 qw = *(device const uint4*)(blk + 16u + j * 32u + l0);
+    _Pragma("clang loop unroll(full)")
+    for (uint w = 0u; w < 4u; w++) {
+        uchar4 b = as_type<uchar4>(qw[w] & nibmask);
+        wk[w * 4u]      = scale * (float)b.x + mn;
+        wk[w * 4u + 1u] = scale * (float)b.y + mn;
+        wk[w * 4u + 2u] = scale * (float)b.z + mn;
+        wk[w * 4u + 3u] = scale * (float)b.w + mn;
     }
 }
 
@@ -165,7 +167,7 @@ inline void decode16_q4k(device const uchar* codes, uint bi, thread float* wk) {
 // 16-block `sub`: half h6 = sub/8 (128 elems each), then group off = (sub%8 / 2)*32 with
 // is = sub%2 selecting which 16 l-values; q built from ql/qh nibble+2-bit pieces, scale from the
 // i8 scale at [h6*8 + off/16 + is], min = -32*scale (exact power-of-two scaling of the same f32
-// product the reference computes). 210 % 4 != 0, so all loads are byte loads.
+// product the reference computes). 210 % 4 != 0, so ql/qh use ushort loads (d is read as bytes).
 #define DEC16_Q6K(wk)                                                                             \
     device const uchar* blk = codes + (ulong)(bi >> 4) * 210ul;                                   \
     uint sub = bi & 15u;                                                                          \
@@ -180,7 +182,7 @@ inline void decode16_q4k(device const uchar* codes, uint bi, thread float* wk) {
     float scale = d * (float)(char)scs[h6 * 8u + (off >> 4) + is];                                \
     float mn = -32.0f * scale;                                                                    \
     /* uint32-lane unpack (the reference dequantize_q6_K shape): four 32-bit combines cover the */ \
-    /* 16 codes, nibble/crumb selection folded into masks and power-of-two scale variants — all */ \
+    /* 16 codes, nibble/crumb selection folded into masks, shifts, and uchar4 extraction — all    */ \
     /* exact, so the value is bit-identical to the byte-at-a-time form this replaces            */ \
     uint qlo = (off & 32u);                                                                       \
     uint qhs = off >> 4;                                                                          \
@@ -189,21 +191,17 @@ inline void decode16_q4k(device const uchar* codes, uint bi, thread float* wk) {
     uint kmask1 = (off >= 64u) ? ((qhs > 4u) ? 0xC0C0C0C0u : 0x30303030u)                         \
                                : ((qhs > 0u) ? 0x0C0C0C0Cu : 0x03030303u);                        \
     uint kmask2 = (off >= 64u) ? 0xF0F0F0F0u : 0x0F0F0F0Fu;                                       \
-    float dl0 = scale;                                                                            \
-    float dl1 = dl0 * (1.0f / 256.0f);                                                            \
-    float dl2 = dl1 * (1.0f / 256.0f);                                                            \
-    float dl3 = dl2 * (1.0f / 256.0f);                                                            \
     uint shr_h = (qhs > 4u) ? 2u : 0u;                                                            \
     uint shl_h = (off >= 64u) ? 0u : ((qhs > 0u) ? 2u : 4u);                                      \
     uint shr_l = (off >= 64u) ? 4u : 0u;                                                          \
     for (uint i = 0; i < 4u; i++) {                                                               \
         uint low  = ((uint)ql16[2u * i] | ((uint)ql16[2u * i + 1u] << 16)) & kmask2;              \
         uint high = ((uint)qh16[2u * i] | ((uint)qh16[2u * i + 1u] << 16)) & kmask1;              \
-        uint q = ((high << shl_h) >> shr_h) | (low >> shr_l);                                     \
-        wk[4u * i]      = dl0 * (float)(q & 0xFFu)       + mn;                                    \
-        wk[4u * i + 1u] = dl1 * (float)(q & 0xFF00u)     + mn;                                    \
-        wk[4u * i + 2u] = dl2 * (float)(q & 0xFF0000u)   + mn;                                    \
-        wk[4u * i + 3u] = dl3 * (float)(q & 0xFF000000u) + mn;                                    \
+        uchar4 q = as_type<uchar4>(((high << shl_h) >> shr_h) | (low >> shr_l));                  \
+        wk[4u * i]      = scale * (float)q.x + mn;                                                \
+        wk[4u * i + 1u] = scale * (float)q.y + mn;                                                \
+        wk[4u * i + 2u] = scale * (float)q.z + mn;                                                \
+        wk[4u * i + 3u] = scale * (float)q.w + mn;                                                \
     }
 
 // NATIVE Q5_K block (176 B / 256 elems): [f16 d][f16 dmin][12 B 6-bit scales/mins][32 B qh]
@@ -238,19 +236,19 @@ inline void decode16_q5k(device const uchar* codes, uint bi, thread float* wk) {
     float dmin = (float)as_type<half>((ushort)(dm >> 16));
     float scale = d * (float)sm.x;
     float mn = -(dmin * (float)sm.y);
-    device const uchar* qh = blk + 16u + l0;
-    device const uchar* qs = blk + 48u + j * 32u + l0;
-    device const uint* qh4 = (device const uint*)qh;
-    device const uint* qs4 = (device const uint*)qs;
+    uint4 qh = *(device const uint4*)(blk + 16u + l0);
+    uint4 qs = *(device const uint4*)(blk + 48u + j * 32u + l0);
     uint qshift = is_low ? 0u : 4u;
+    _Pragma("clang loop unroll(full)")
     for (uint k = 0u; k < 4u; k++) {
-        uint q = qs4[k] >> qshift;
-        uint h = qh4[k] >> s;
+        uint q = qs[k] >> qshift;
+        uint h = qh[k] >> s;
         uint packed = (q & 0x0F0F0F0Fu) | ((h & 0x01010101u) << 4u);
-        wk[4u * k] = scale * (float)(packed & 0x1Fu) + mn;
-        wk[4u * k + 1u] = scale * (float)((packed >> 8u) & 0x1Fu) + mn;
-        wk[4u * k + 2u] = scale * (float)((packed >> 16u) & 0x1Fu) + mn;
-        wk[4u * k + 3u] = scale * (float)(packed >> 24u) + mn;
+        uchar4 b = as_type<uchar4>(packed);
+        wk[4u * k] = scale * (float)b.x + mn;
+        wk[4u * k + 1u] = scale * (float)b.y + mn;
+        wk[4u * k + 2u] = scale * (float)b.z + mn;
+        wk[4u * k + 3u] = scale * (float)b.w + mn;
     }
 }
 
@@ -327,8 +325,9 @@ inline void decode16_q3k(device const uchar* codes, uint bi, thread float* wk) {
 // factored form's ~6.1. Element e < 16 is the low nibble of qs[e], e >= 16 the high nibble of
 // qs[e-16]. Branch-free `shr_n = (bi & 1u) * 4u` avoids 50/50 simdgroup divergence under
 // `CMM_KERNEL`'s `il0 = tid & 1u` pairing; `d * (float)q + dm` (`dm = -8.0f * d`) is exact for
-// every finite `f16` scale (11-bit significand times a 4-bit integer fits in f32's 24 bits); only
-// the sign of zero can differ for negative scales at `q == 8` (`-0.0` vs `+0.0`).
+// every finite `f16` scale (11-bit significand times a 4-bit integer fits in f32's 24 bits);
+// against the previous `d * (q - 8)` form, only the sign of zero can differ at `q == 8` with a
+// negative scale (old `-0.0`, new `+0.0`), and for a `-0.0` scale at `q > 8`.
 #define DEC16_Q4_0(wk)                                                                            \
     device const uchar* blk = codes + (ulong)(bi >> 1) * 18ul;                                    \
     device const ushort* b16 = (device const ushort*)blk;                                         \
@@ -775,8 +774,9 @@ constant uint kpow3_tq1[6] = {1u, 3u, 9u, 27u, 81u, 243u};
 // qs[e-16] plus bit e of qh. Branch-free `shr_n = hi * 4u` and `hb = qh >> (hi * 16u)` avoid
 // 50/50 simdgroup divergence under `CMM_KERNEL`'s `il0 = tid & 1u` pairing; `d * (float)q + dm`
 // (`dm = -16.0f * d`) is exact for every finite `f16` scale (11-bit significand times a 5-bit
-// integer fits in f32's 24 bits); only the sign of zero can differ for negative scales at
-// `q == 16` (`-0.0` vs `+0.0`).
+// integer fits in f32's 24 bits); against the previous `d * (q - 16)` form, only the sign of zero
+// can differ at `q == 16` with a negative scale (old `-0.0`, new `+0.0`), and for a `-0.0` scale at
+// `q > 16`.
 #define DEC16_Q5_0(wk)                                                                            \
     device const ushort* b16 = (device const ushort*)(codes + (ulong)(bi >> 1) * 22ul);           \
     float d = (float)as_type<half>(b16[0]);                                                       \

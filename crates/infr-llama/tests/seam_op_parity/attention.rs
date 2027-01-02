@@ -2440,7 +2440,8 @@ fn the_indexer_selection_masks_two_segment_attention_as_defined() {
 
 /// Fast-kernel `Op::Attention` with `sinks: Some(_)` across decode split-K, small-M partial
 /// split-K, coopmat flash prefill (causal), non-FA prefill (SWA), and non-coopmat flash (`nc_fa`,
-/// causal & SWA), with multiple KV heads, sliding/full mixes, non-trivial per-head sinks, and
+/// causal & SWA; also what takes the two coopmat shapes on a device without f16 cooperative
+/// matrices), with multiple KV heads, sliding/full mixes, non-trivial per-head sinks, and
 /// both F16 and Q8_0 KV caches. Asserts parity against CPU AND that the fast kernels ran (never
 /// falling back to scalar `attn_kv_sinks`).
 #[cfg(vulkan_backend)]
@@ -2708,14 +2709,23 @@ fn attention_sinks_fast_tiers_match_cpu_and_avoid_scalar_fallback() {
         built.contains(&"attn_combine_sinks"),
         "expected fast split-K combine with sinks, got {built:?}"
     );
-    assert!(
-        built.contains(&"attn_flash_combine_sinks"),
-        "expected fast flash combine with sinks, got {built:?}"
-    );
-    assert!(
-        built.contains(&"attn_softmax_sinks"),
-        "expected fast nonfa softmax with sinks, got {built:?}"
-    );
+    // The 64-row cases route on the device's f16 cooperative matrix, as the adapter does: the
+    // coopmat flash and non-FA tiers with it, `attn_nc_fa` without.
+    if vk.capabilities().f16_coopmat() {
+        assert!(
+            built.contains(&"attn_flash_combine_sinks"),
+            "expected fast flash combine with sinks, got {built:?}"
+        );
+        assert!(
+            built.contains(&"attn_softmax_sinks"),
+            "expected fast nonfa softmax with sinks, got {built:?}"
+        );
+    } else {
+        assert!(
+            built.contains(&"attn_nc_fa_hd128_sinks"),
+            "expected fast nc_fa sinks kernel on the default backend, got {built:?}"
+        );
+    }
     assert!(
         !built.iter().any(|k| k.starts_with("attn_kv")),
         "sinks fast tiers must not fall back to scalar attn_kv: {built:?}"
@@ -3071,7 +3081,10 @@ fn attention_sinks_decode_replay_is_bit_identical_to_static() {
 #[ignore = "requires a Vulkan GPU"]
 fn quantized_kv_inline_decode_replay_and_flash_dequant_match_cpu() {
     use half::f16;
-    use infr_core::{AttnMask, BufferUsage};
+    use infr_core::{
+        AttnMask,
+        BufferUsage,
+    };
     use infr_cpu::CpuBackend;
     use infr_vulkan::VulkanBackend;
     let cpu = CpuBackend::new();

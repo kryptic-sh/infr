@@ -89,7 +89,7 @@ fn reads_one_call(template: &str) -> bool {
         Instant::now(),
         |(), deadline| {
             let vars = ThinkingVars::flag(true);
-            render_probe_of(template, probe_conversation(), vars, deadline)
+            render_probe_of(template, probe_conversation(), Value::Null, vars, deadline)
         },
         |render| render(()).map(|prompt| !PROBE_CALLS.iter().all(|name| prompt.contains(name))),
     );

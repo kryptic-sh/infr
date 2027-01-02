@@ -322,6 +322,16 @@ allocations in a render.
 rechecked by rendering a tool-less conversation with `tools` left out on the
 reference side through every cached template: all match.
 
+**Tools and replayed calls, as llama-server hands them over** (`common/chat.cpp`
+of llama.cpp). The template gets each tool rebuilt as
+`{type, function: {name, description, parameters}}`: an absent `description` is
+empty, absent `parameters` are `{}`, and every other key is dropped but a true
+`defer_loading`. A tool without `type: "function"`, or with a `description` that
+is not a string, answers `400` naming `tools`. A replayed tool call whose
+`arguments` are not JSON answers `400` naming `messages` where the template
+takes them as an object (learnt by rendering it once), and reaches the template
+as text where it does not.
+
 **Known limits against Python.** `KNOWN_GAPS` in
 `crates/infr-chat/tests/jinja2_text.rs` lists every row of the 600+-case Python
 Jinja2 parity fixture where `infr` differs from Python, and fails when any row

@@ -57,7 +57,7 @@ static ACROSS_SYSTEM_TOOL_RESULT_CACHE: LazyLock<Cache> = LazyLock::new(Cache::d
 pub fn takes_later_system(template: &str) -> Option<bool> {
     takes_in(&CACHE, template, Instant::now(), |systems, deadline| {
         let vars = ThinkingVars::flag(true);
-        render_probe_of(template, conversation(systems), vars, deadline)
+        render_probe_of(template, conversation(systems), Value::Null, vars, deadline)
     })
 }
 
@@ -122,7 +122,10 @@ fn probe_renders_tool(cache: &Cache, template: &str, across_system: bool) -> Opt
         cache,
         template,
         Instant::now(),
-        |(), deadline| render_probe_of(template, tool_conversation(across_system), vars, deadline),
+        |(), deadline| {
+            let turns = tool_conversation(across_system);
+            render_probe_of(template, turns, Value::Null, vars, deadline)
+        },
         |render| render(()).map(|prompt| prompt.contains(TOOL_RESULT)),
     )
 }

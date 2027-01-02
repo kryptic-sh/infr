@@ -83,7 +83,13 @@ fn requires_nine_char_alphanumeric_ids(template: &str) -> bool {
         Instant::now(),
         |id: &str, deadline| {
             let vars = ThinkingVars::flag(true);
-            render_probe_of(template, probe_conversation(id), vars, deadline)
+            render_probe_of(
+                template,
+                probe_conversation(id),
+                Value::Null,
+                vars,
+                deadline,
+            )
         },
         |render| match render(PROBE_INVALID_ID) {
             Ok(_) => Ok(false),

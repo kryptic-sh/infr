@@ -16,6 +16,7 @@ use infr_gguf::Gguf;
 use serde_json::Value;
 use tknz::{TokenId, Tokenizer};
 
+use crate::tool_request::{refuse_text_arguments, tool_block};
 use crate::{ChatMessage, ThinkingVars};
 
 /// Compiled-template cache keyed by the raw template source. A GGUF's chat template never changes
@@ -619,8 +620,13 @@ pub fn render_chat_oai_thinking_with(
     cfg: &Config,
     thinking: ThinkingVars,
 ) -> Result<String, TemplateError> {
+    if let Some(template) =
+        template_override.or_else(|| gguf.metadata().str("tokenizer.chat_template"))
+    {
+        refuse_text_arguments(template, messages).map_err(TemplateError::Render)?;
+    }
     let msgs: Vec<Value> = messages.iter().map(message_to_json).collect();
-    let tools = tools.cloned().unwrap_or(Value::Null);
+    let tools = tools.map_or(Value::Null, tool_block);
     render_core(
         gguf,
         tokenizer,
@@ -870,7 +876,7 @@ pub fn render_probe(
     deadline: Instant,
 ) -> Result<String, RenderError> {
     let msgs = vec![serde_json::json!({"role": "user", "content": "hi"})];
-    render_probe_of(template, msgs, thinking, deadline)
+    render_probe_of(template, msgs, Value::Null, thinking, deadline)
 }
 
 /// One render of a probe's conversation `msgs`. The clock stands at a fixed instant, so that a
@@ -879,13 +885,14 @@ pub fn render_probe(
 pub fn render_probe_of(
     template: &str,
     msgs: Vec<Value>,
+    tools: Value,
     thinking: ThinkingVars,
     deadline: Instant,
 ) -> Result<String, RenderError> {
     let job = RenderJob {
         template,
         msgs,
-        tools: Value::Null,
+        tools,
         bos_token: "",
         eos_token: "",
         add_generation_prompt: true,

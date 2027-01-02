@@ -914,3 +914,17 @@ async fn response_format_reaches_the_generator_or_is_a_400() {
         vec![Some(ResponseFormat::JsonObject)]
     );
 }
+
+/// What llama-server refuses of a tool (`common_chat_tools_parse_oaicompat`).
+#[test]
+fn a_tool_llama_server_would_refuse_is_refused() {
+    for tool in [
+        serde_json::json!({"function": {"name": "f"}}),
+        serde_json::json!({"type": "custom", "function": {"name": "f"}}),
+        serde_json::json!({"type": "function", "function": {"name": "f", "description": null}}),
+        serde_json::json!({"type": "function", "defer_loading": 1, "function": {"name": "f"}}),
+    ] {
+        let err = validate_tools(Some(&serde_json::json!([tool]))).unwrap_err();
+        assert_eq!(err.param, "tools", "{tool}");
+    }
+}

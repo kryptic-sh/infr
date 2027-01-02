@@ -23,6 +23,7 @@ mod stream;
 mod system_turns;
 mod template;
 mod thinking;
+mod tool_request;
 mod tool_schemas;
 mod tools;
 pub mod worker;

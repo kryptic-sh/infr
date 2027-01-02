@@ -8,10 +8,8 @@ operator, tuple/range, and formatting gaps previously pinned in `KNOWN_GAPS`
 `crates/infr-chat/tests/jinja2_text.rs`). What stays open is request-shaping
 behaviour outside the engine:
 
-- **The tool block follows the request, not llama-server.** llama-server
-  rebuilds each tool as `{type, function: {name, description, parameters}}`,
-  dropping other keys and filling an empty `description`. infr passes the
-  request's `tools` on as they came, so another key order or an extra key gives
-  another prompt. Read in the code, not rendered.
-- A tool call's `arguments` string that is not JSON stays a string in infr;
-  llama.cpp refuses it for templates that take an object.
+- A replayed tool call's JSON `arguments` are parsed for every template.
+  llama.cpp parses them only for a template that takes an object
+  (`func_args_not_string`, behind `supports_object_arguments`), so a template
+  that prints them as text gets the request's own string there and a
+  re-serialised value here. Read in the code, not rendered.

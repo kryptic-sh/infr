@@ -1428,8 +1428,8 @@ XT, AMD Windows driver 2.0.416, Qwen3-0.6B / 1.7B / 8B, infr / llama.cpp t/s
 (ratio), from the 2026-12-08 sweep. The 8B Q6_K cells are run 3 of
 `perf/devices/rx9060xt-amdwin.md`; the 0.6B and 1.7B cells are superseded by the
 2026-12-14 sweep there and exist only here and in `docs/backlog.md` at
-`90540239`, [`amdwin-sweep-owed`](../backlog/amdwin-sweep-owed.md), the entry
-that held the whole 2026-12-08 table.
+`90540239`, in the entry of the AMD Windows sweep, which held the whole
+2026-12-08 table.
 
 - pp2@32768: 66/110 (0.60x), 62/95 (0.65x), 32/48 (0.67x)
 - pp4@32768: 75/229 (0.33x), 72/179 (0.40x), 39/90 (0.43x)

@@ -206,7 +206,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [NaN logits on the Ryzen 9 9950X3D's iGPU after the budget probe: never explained](amdwin-igpu-nan-budget.md)
 - [The AMD Windows mrows row fails rule (c) at depth 4096: drop it or narrow it](amdwin-mrows-row-depth4096.md)
 - [The float Q4_K decode GEMV is far below bandwidth under the AMD Windows driver](amdwin-q4k-gemv.md)
-- [Owed on AMD Windows: a sweep per model and two profiles](amdwin-sweep-owed.md)
+- [Owed on AMD Windows: two profiles on the RX 9060 XT](amdwin-sweep-owed.md)
 - [`attn_flash.fresh_acc` has no speed measurement, so no row turns it on](flash-fresh-acc-speed.md)
 - [Q2_0 prefill on a GPU without the int8 dot runs the 64x64 `native_gemm_q2_0` tile](gcn-q2_0-prefill.md)
 - [The RX 9060 XT's decode ladder on other RDNA4 cards, and a `1` step](gqa-decode-ladder-rdna4.md)

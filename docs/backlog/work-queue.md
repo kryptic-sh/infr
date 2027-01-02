@@ -159,9 +159,10 @@ of coders is a start: each session adjusts it to what its machine carries.
   [`amdwin-big-moe-gates`](amdwin-big-moe-gates.md);
   [`amdwin-int8-decode-drift`](amdwin-int8-decode-drift.md);
   [`amdwin-rx9060xt-tuning-recheck`](amdwin-rx9060xt-tuning-recheck.md);
-  `amdwin-deep-float-decode`; [`amdwin-sweep-owed`](amdwin-sweep-owed.md), the
-  Bonsai models against the fork among them;
-  [`activation-retain-wddm`](activation-retain-wddm.md);
+  `amdwin-deep-float-decode`; [`amdwin-sweep-owed`](amdwin-sweep-owed.md);
+  [benchmark-standard](../plan/benchmark-standard.md)'s S4; the Bonsai models
+  against the fork ([`bonsai-gpu-speed`](bonsai-gpu-speed.md), "Gaps on the RX
+  9060 XT"); [`activation-retain-wddm`](activation-retain-wddm.md);
   [`wddm-video-memory-budget`](wddm-video-memory-budget.md) (the reservation
   fill); the Windows timing of `mla-sg-batch-order` and
   [retire-exact-tests](../plan/retire-exact-tests.md)'s S7 runs. The

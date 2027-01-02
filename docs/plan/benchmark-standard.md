@@ -147,8 +147,11 @@ as such, never dropped silently.
   Vulkan/CPU and before the rep loop on Metal) and truncate the KV cache back to
   `depth` between reps instead of refilling on every rep.
 - Remaining in S2: `infr bench` taking several cells at one `-d` (multi-cell
-  sharing one fill), and one `llama-bench` process per (model, depth) so its
-  in-process state cache applies (check the restore actually hits).
+  sharing one fill), so that `--standard` stops starting infr once per cell (a
+  0.6B model takes about 11 minutes at the default depths, much of it loading
+  and filling the same context), and one `llama-bench` process per (model,
+  depth) so its in-process state cache applies (check the restore actually
+  hits).
 - Expected: about 25 to 35 minutes per device, against about 1 hour today (both
   estimates). The only timed run on a page is the 9060 XT RADV page's `pp512`
   d16k/d32k window (about 9 minutes, `docs/perf/devices/rx9060xt-radv.md` at
@@ -171,7 +174,17 @@ card (`docs/perf/README.md`), deleting what it supersedes:
 - mxaddict-pc: Raphael RADV 64 GB.
 - linux-9060xt: Raphael RADV 32 GB.
 - windows-9060xt: 9060 XT AMD Windows (`pp512@dD`, `pp4k@dD` and `pp8k@d0`),
-  Raphael AMD Windows 32 GB.
+  Raphael AMD Windows 32 GB. One model at a time, between slices
+  (`docs/perf/README.md`, "One model at a time"):
+  - The RX 9060 XT's sweeps date from 2026-12-08 and 2026-12-14, on an older
+    driver than 26.12.1, so every model on its page is due once. `Qwen3-0.6B`
+    and `Qwen3-8B` `Q4_K_M` come first, since the integer block sum
+    (`ef535e877`) changed their int8 kernels.
+  - The Raphael owes Qwen3-0.6B's 8- and 16-row and `pp512` cells at 16k and
+    32k, and every depth cell of Qwen3-1.7B and Qwen3-8B Q6_K
+    (`docs/perf/devices/raphael-amdwin-ddr5-5600-32gb.md` marks them). Part of
+    the 0.6B's took about 5 hours, so plan a narrower run first; the 8B at 32k
+    may not be worth it.
 - office-infr: Xe1, MX550.
 - the Arc A750's contributor: everything but `pp512`.
 

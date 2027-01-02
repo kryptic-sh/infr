@@ -161,6 +161,26 @@ Every weight format in `ALL_DTYPES` (`linear.rs`) has a native kernel on Vulkan
   (`attn_decode` with cache-ratio `attn_split.decode_gqa_heads` ladders),
   bidirectional `attn_canvas` (DiffusionGemma), `mla` (DeepSeek), and `deltanet`
   / `deltanet_seq` (Qwen3.5).
+- **Ops of the newer families**, each a variant of an existing body where there
+  was one, and each with a decode-replay form:
+  - **DeltaNet with grouped heads** (`qwen3next`): `deltanet*_grouped` builds,
+    the key head from `deltanet_head.glsl`.
+  - **`Op::Kda`** (Kimi): the DeltaNet tiers again, as `kda_decode`, `kda_seq`
+    with `kda_gates_seq`, `kda_chunked` up to a key dimension of 128, and the
+    serial `kda`.
+  - **`Op::Mamba2`** (Nemotron-H and the hybrids): `mamba2_d128` for a state of
+    128, `mamba2` for any other.
+  - **MLA** takes sinks and no rope (`mla_sg_sinks`, `mla_sg_norope`), and every
+    attention combine and flash build has a `-DSINKS` form, so sinks no longer
+    force the scalar kernel.
+  - **Sparse attention:** `lightning_indexer` with the top-k mask fused in
+    (`lightning_indexer_mask`, block-sparse included) or over candidate blocks
+    (`lightning_indexer_cand_*`), `msa_indexer` with `msa_attention`, and
+    `index_pool` with `index_pool_select`.
+  - **Elementwise and residual:** `ssmax`, `ple_gate`, `hyper_*`, `attn_res`,
+    `relu_squared`, and the post-activation clamp and Situ builds of `silu_mul`.
+    The gates keep their fused int8 quantization (`-DQ8`).
+  - **MoE** runs hash-routed, ungated and latent experts resident and paged.
 - **Shader rules:** All shaders under `crates/infr-vulkan/shaders/` follow the
   eight rules in
   [`internals/shader-guidelines.md`](../internals/shader-guidelines.md)

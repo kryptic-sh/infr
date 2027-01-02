@@ -230,30 +230,32 @@ What it says:
   every device. Only gemma-3 has a row here, because only gemma-3's Float row is
   dominated by the f16 operands of the cooperative-matrix prefill GEMMs
   (`native_gemm_warp_*`); this class is its fine check of what still runs. With
-  the tier off and `gemm.kq_fma` at its default (`false`), the kernels that
-  serve those GEMMs are not built either (`splitk_reduce` and `store_f16`, on
-  the RX 7900 XTX under RADV), so on a device with the tier they, like the
-  GEMMs, are scored only under the Float row; with `gemm.kq_fma` set, its
-  split-K path builds plain `splitk_reduce` as well. That the class runs none of
-  them is a test (`gpu_seam_tolerance_nocoopmat_runs_build_no_coopmat_gemm`:
-  such a run builds no `gemm_warp` kernel, and the Float run on the same model
-  does wherever the device has the tier). On a device without the tier, and with
-  wave64 forced, the Float configurations build the same kernels as these, and
-  are held to the Float row all the same.
+  the tier off and `gemm.kq_fma` off (its default with an accelerated int8 dot,
+  as on our cards), the kernels that serve those GEMMs are not built either
+  (`splitk_reduce` and `store_f16`, on the RX 7900 XTX under RADV), so on a
+  device with the tier they, like the GEMMs, are scored only under the Float
+  row; with `gemm.kq_fma` set, its split-K path builds plain `splitk_reduce` as
+  well. That the class runs none of them is a test
+  (`gpu_seam_tolerance_nocoopmat_runs_build_no_coopmat_gemm`: such a run builds
+  no `gemm_warp` kernel, and the Float run on the same model does wherever the
+  device has the tier). On a device without the tier, and with wave64 forced,
+  the Float configurations build the same kernels as these, and are held to the
+  Float row all the same.
 - **Int8**: quantized weights through the int8-activation kernels, the shipped
-  default. Dominated by the activation quantization. Where `gemv.kq_fma` is on
-  (the default where the driver does not report the packed int8 dot as
-  accelerated; its choice does not look at cooperative matrices), the Q4_K/Q6_K
-  decode Linears take f32 activations instead (the fp32 K-quant GEMVs); where
-  `gemm.kq_fma` is set as well on a device without cooperative matrices, so do
-  the prefill Linears `native_gemm_kq_fma` covers (the fp32 quantized-weight
-  prefill GEMM: Q4_K/Q6_K, and Q4_0/Q5_0/Q8_0/Q4_1/Q5_1/IQ4_NL). The rest stay
-  int8: see
+  default where the int8 dot is accelerated (elsewhere the default is the float
+  lineup, with `gemv.kq_fma` and `gemm.kq_fma` on). Dominated by the activation
+  quantization. Where `gemv.kq_fma` is set (its choice does not look at
+  cooperative matrices), the Q4_K/Q6_K decode Linears take f32 activations
+  instead (the fp32 K-quant GEMVs); where `gemm.kq_fma` is set as well on a
+  device without cooperative matrices, so do the prefill Linears
+  `native_gemm_kq_fma` covers (the fp32 quantized-weight prefill GEMM:
+  Q4_K/Q5_K/Q6_K/Q3_K/Q2_K/IQ4_XS, Q4_0/Q5_0/Q8_0/Q4_1/Q5_1/IQ4_NL and
+  Q2_0/PQ2_0). The rest stay int8: see
   [Mixing f32 and int8 prefill Linears](gpu-tolerance/findings.md#mixing-f32-and-int8-prefill-linears).
   A device with no packed int8 dot (or with `INFR_I8_DOT=0`) takes no int8 arm
   outside the cooperative-matrix tier. Its shipped run is still not the Float
   run kernel for kernel: the Float configuration also sets `mrow = false`, which
-  turns off the f32 dequant multi-row GEMV (`native_mrow_*`, 2 to 8 rows) along
+  turns off the f32 dequant multi-row GEMV (`native_mrow_*`, 2 to 16 rows) along
   with the int8 one, so a chunk in that row band runs other f32 kernels there.
 - **KvQ8**: the Float configuration with a `q8_0` K and V cache, scored against
   the CPU reference running the same cache. The GPU quantizes the f16 RoPE

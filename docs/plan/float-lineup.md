@@ -17,7 +17,11 @@ this is ours to build; they own an RX 580 and can measure it.
 paths use wherever it applies to float ("Tricks to carry over" below). Our own
 machines run no benchmark for it: correctness is verified here with the lineup
 forced, and once S1 and S3 to S6 are on `main` the RX 580's owner is asked to
-test the whole lineup. The default changes (S2) only after that.
+test the whole lineup. The default was to change (S2) only after that. It
+changed first (`924ea8822`, in no release at the time): devices without an
+accelerated int8 dot run `linear.lineup = float` with `gemm.kq_fma` on. The
+accuracy run this plan asked for is owed before v0.13.0
+([`kq-fma-gemm-default`](../backlog/kq-fma-gemm-default.md)).
 
 Of the slices, S1 (the all-float / all-int8 lineup rule and single int8 gate),
 S2 (sane out-of-the-box defaults for class (a)/(b) GPUs without accelerated int8
@@ -59,11 +63,11 @@ the `kernels.vulkan.i8_dot` mask) and `DeviceFacts.dot_accelerated` (the
 driver's `integerDotProduct4x8BitPackedSignedAccelerated`; false when the
 extension is absent).
 
-| Class | Facts                                                            | Today                                                                                                                                                                                 |
-| ----- | ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| (a)   | no int8 dot                                                      | all-float already: every activation quantize sits behind `i8_dot`. Slow: quantized prefill takes the per-row GEMV unless `gemm.kq_fma` is set, and MoE prefill takes the small-m path |
-| (b)   | dot present, not accelerated (RX 580 fixture)                    | a **partial** lineup by default: decode runs Q4_K/Q6_K on f32 (`gemv.kq_fma`) and Q5_0, Q4_0, Q2_K, Q5_1, IQ4_NL on int8; prefill is int8                                             |
-| (c)   | dot accelerated (RX 7900 XTX, RX 9060 XT, Raphael, Intel, MX550) | int8 where gated, coopmat where present; out of scope                                                                                                                                 |
+| Class | Facts                                                            | Today                                                                                                                                                                                                                  |
+| ----- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| (a)   | no int8 dot                                                      | all-float already: every activation quantize sits behind `i8_dot`. `gemm.kq_fma` is on by default, so quantized prefill and MoE experts take the fp32 tile; without it they take the per-row GEMV and the small-m path |
+| (b)   | dot present, not accelerated (RX 580 fixture)                    | all-float by default since S2 (`linear.lineup = float`, `gemv.kq_fma` and `gemm.kq_fma` on); before it decode was part f32, part int8, and prefill int8                                                                |
+| (c)   | dot accelerated (RX 7900 XTX, RX 9060 XT, Raphael, Intel, MX550) | int8 where gated, coopmat where present; out of scope                                                                                                                                                                  |
 
 Other facts (wave64, integrated, shared memory) change submit budgets and
 whether a tile fits, not the routing. A device with f16 matrix units and an
@@ -85,13 +89,14 @@ weight for every row (slow), and a dash means int8 only.
 | Q2_0, PQ2_0                      | T (`in_f` % 64, % 128)       | G        | T (`gemm.kq_fma`)   | Bonsai ternary                                     |
 | the other IQ, TQ and fp4 formats | R                            | G        | — or small-m        | rare                                               |
 
-Every T cell of a quantized format is the tile only under `gemm.kq_fma`; with it
-off, as it is by default, those prefills are R or int8.
+Every T cell of a quantized format is the tile only under `gemm.kq_fma`, on by
+default without an accelerated int8 dot; with it off those prefills are R or
+int8.
 
 Every format has some f32 kernel, so a float lineup is reachable with no new
 kernel. What is missing is speed: the R cells, the MoE batched column, and the T
-cells of the quantized formats, whose kernel (`native_gemm_kq_fma`)
-`gemm.kq_fma` keeps off by default.
+cells of the quantized formats on a device with an accelerated dot, where
+`gemm.kq_fma` keeps their kernel (`native_gemm_kq_fma`) off by default.
 
 ## Tricks to carry over
 
@@ -180,7 +185,8 @@ Under the accuracy rule, each slice shows its output is in the right class.
 - **What forcing cannot show:** a GCN driver's code generation and rounding, its
   limits and watchdog, and speed. Those need the RX 580.
 - **No benchmark on our machines** (owner, 2026-12-22): a slice makes no speed
-  claim, and says so. The kernels stay opt-in until the RX 580 run.
+  claim, and says so. They are on by default without an accelerated int8 dot
+  (S2), ahead of that run, and opt-in elsewhere.
 - **Our GPUs do not change:** with `auto`, an accelerated dot keeps int8, shown
   by the tuning snapshots (one new line) and the kernel lists in the tolerance
   tests.
@@ -191,15 +197,15 @@ Each ships alone through coder then reviewer; what a kernel slice holds and when
 it lands is in [tunable-kernels](tunable-kernels.md#5-slices). Every kernel
 takes its subgroup width from [tunable-kernels](tunable-kernels.md)'s S3
 mechanism, so that slice comes before S3 here. Build order: S1, S3, S5, S4, S6,
-then the RX 580 run, then S2. S7 needs benchmarks on our GPUs and waits outside
-this scope.
+then the RX 580 run, then S2 (S2 landed ahead of that run). S7 needs benchmarks
+on our GPUs and waits outside this scope.
 
 | #   | Slice                                                                                                                                                                                                                                                                                                                                                                        | Unlocks                                                                                      |
 | --- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | S1  | **Done.** `linear.lineup` (`auto` / `float` / `int8`), single `Tuning::int8_dot_active` / `Tuning::int8_coopmat_allowed` gate at every Linear, verify, and MoE lowering site (guarded by a source-scan test), `Backend::moe_experts_int8` lineup awareness, and `linear.lineup` propagation to `gemm.kq_fma` / `gemv.kq_fma`                                                 | opt-in Float for every model; zero int8/f32 mixing                                           |
 | S2  | **Done.** Default `linear.lineup = float` and `gemm.kq_fma = true` (alongside `gemv.kq_fma = true`) on devices without an accelerated packed int8 dot (`!dot_accelerated`: classes (a) and (b)); class (c) (`dot_accelerated = true`) defaults to `linear.lineup = auto` with existing tuning unchanged                                                                      | every model float by default on classes (a) and (b)                                          |
 | S3  | **Arms and gate landed (`60b4e837a`).** Tile arms for the 32-element formats (Q5_0, Q8_0, Q4_1, Q5_1, IQ4_NL) and the multiple-of-32 gate. Left: one gate miss and the order A/B ([`float-prefill-tile-formats`](../backlog/float-prefill-tile-formats.md)), and comparing the register caching and shared-array layout with `native_gemm_mmq_wide` ("Tricks to carry over") | gemma-3 and Qwen2.5 Q4_K_M                                                                   |
-| S4  | **Done (opt-in behind `gemm.kq_fma`).** The f32 expert GEMM (`native_gemm_kq_fma.comp` `-DEXPERT_GRID`), resident (`_xp`/`_xp32`/`_xp128`/`_xp32w`) and paged (`_xpg`/`_xpg32`), wired into `batched` and `paged_moe`                                                                                                                                                        | Qwen3-30B-A3B; ERNIE-21B with S5                                                             |
+| S4  | **Done (behind `gemm.kq_fma`).** The f32 expert GEMM (`native_gemm_kq_fma.comp` `-DEXPERT_GRID`), resident (`_xp`/`_xp32`/`_xp128`/`_xp32w`) and paged (`_xpg`/`_xpg32`), wired into `batched` and `paged_moe`                                                                                                                                                               | Qwen3-30B-A3B; ERNIE-21B with S5                                                             |
 | S5  | **Done (K-quant arms landed).** K-quant arms (Q5_K, Q3_K, Q2_K, IQ4_XS) behind `gemm.kq_fma` (direct and split-K, `t64` and `t128`); generic arm for the remaining formats deferred                                                                                                                                                                                          | Qwen3.5 UD files, low-bit files                                                              |
 | S6  | **Done.** Multi-row f32 GEMVs (`native_gemv_mrow.comp`, `m = 2..=8` and `m = 9..=16` via `-DMRV=GEMV_MROW_M16_ROWS`, plain and `-DUSE_RES`) for all 28 quantized formats (adding `TQ2_0` and the 7 codebook i-quants `IQ2_XXS`/`IQ2_XS`/`IQ2_S`/`IQ3_XXS`/`IQ3_S`/`IQ1_S`/`IQ1_M` and wiring `MROW16_BAND` under `!i8_dot` / `demote_int8_mrow`)                             | small-M (`m = 2..=16`) f32 multi-row coverage in every quantized format                      |
 | S7  | GPUs with a native int8 dot: per kernel family on both GPUs here, float against int8 for accuracy (tolerance rows) and speed (alternated, quiet window); float becomes the default where it is not slower                                                                                                                                                                    | better accuracy at no cost on the hardware most users have; the rest reported for a decision |
@@ -234,10 +240,9 @@ this scope.
   shadow and `TABLE` on `Vulkan1`), while the pre-`tolerance-by-data-type`
   `FloatNoCoopmat` `TABLE` gap on gemma-3 reopens with `gemm.kq_fma` set
   (`4.01e-3` on `Vulkan1` / `2.56e-3` on `Vulkan0` vs `1.8e-3`) until S9 retires
-  `TABLE`. Whether `gemm.kq_fma` goes on under Float stays S1's decision once S9
-  lands and target-class speed measurements are in
-  (`docs/testing/gpu-tolerance/findings.md`, "The fp32 K-quant prefill GEMM in
-  the float runs").
+  `TABLE`. S2 since turned `gemm.kq_fma` on by default without an accelerated
+  int8 dot (`924ea8822`; see `docs/testing/gpu-tolerance/findings.md`, "The fp32
+  K-quant prefill GEMM in the float runs").
 - **Int8 sites the single gate must also cover**, found during the PR #112
   follow-up: the int8 cooperative-matrix arms (`i8cm_q8_0`, `i8cm_kq`) are gated
   by the coopmat probe, not `i8_dot`; class (b) runs the int8 multi-row GEMV at

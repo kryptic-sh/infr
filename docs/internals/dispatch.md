@@ -373,8 +373,8 @@ not run here:
 - The lost device surfaced on a one-shot copy after the forward and did not name
   the forward. Fixed here: see section 0d's third point.
 - Their fork's prefill is 1136.1 t/s against 238.8 on the same card, from its
-  `kq_fma` prefill GEMM, now on `main` from PR 112 as `gemm.kq_fma`, off by
-  default (S4).
+  `kq_fma` prefill GEMM, now on `main` from PR 112 as `gemm.kq_fma` (S4). It is
+  on by default without an accelerated int8 dot since `924ea8822`.
 
 Since then `main` took the fork's compute-ring change (PR 106), now the tuning
 parameter `queue.family`: `auto`, which takes a compute-only family, on every

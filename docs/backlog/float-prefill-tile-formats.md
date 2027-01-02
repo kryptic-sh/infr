@@ -4,8 +4,8 @@
 
 The `native_gemm_kq_fma` builds for `Q5_0`, `Q8_0`, `Q4_1`, `Q5_1` and `IQ4_NL`
 landed (`60b4e837a`, [float-lineup](../plan/float-lineup.md)'s S3), and
-`gemm.kq_fma` is on by default only without an accelerated int8 dot.
-infr-linux-9060xt owns what is left.
+`gemm.kq_fma` is on by default without an accelerated int8 dot (`924ea8822`),
+before the gate miss below was looked at. infr-linux-9060xt owns what is left.
 
 - **One miss on the RX 9060 XT under RADV**, seen on the tile before it landed
   (`60b4e837a`), 2026-12-22: gemma-3-1b, `gpu-float-nocoopmat-ub32` prompt 2

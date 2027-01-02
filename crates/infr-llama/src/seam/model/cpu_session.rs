@@ -536,7 +536,8 @@ impl SeamModel {
             session.pool.retain_on(res.bound.as_ref());
             session.sync_mtp_slots();
             let ctx = crate::seam::one_shot_ctx(&self.cfg, &self.ecfg);
-            // No reply row is kept: an embedding may fill the context.
+            // No reply row is kept here, so an encoder's embedding may fill the context. The
+            // runner still refuses a full one for a model that also generates.
             if tokens.len() > ctx {
                 return Err(crate::ContextOverflow {
                     prompt: tokens.len(),

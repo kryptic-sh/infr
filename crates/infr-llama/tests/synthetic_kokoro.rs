@@ -368,9 +368,13 @@ fn kokoro_allows_cpu_vulkan_metal_and_refuses_ep_text_gen_and_unsupported_poolin
         assert!(err.downcast_ref::<EmbeddingsUnsupported>().is_some());
     }
 
-    let over_ctx = model
+    // An embedding replies nothing, so it may fill the context.
+    model
         .embed_ids(&vec![3; N_CTX_TRAIN])
-        .expect_err("prompt == n_ctx_train exceeds one-shot ctx");
+        .expect("prompt == n_ctx_train");
+    let over_ctx = model
+        .embed_ids(&vec![3; N_CTX_TRAIN + 1])
+        .expect_err("prompt past n_ctx_train");
     assert!(over_ctx.to_string().contains("exceeds"));
 }
 

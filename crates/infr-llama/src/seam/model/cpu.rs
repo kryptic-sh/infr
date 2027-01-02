@@ -391,7 +391,8 @@ impl SeamModel {
     pub fn embed_ids(&self, tokens: &[u32]) -> Result<Vec<f32>> {
         let ctx = crate::seam::one_shot_ctx(&self.cfg, &self.ecfg);
         let want_ctx = crate::seam::model::reply_rows(tokens.len(), 0, ctx);
-        // No reply row is kept: an embedding may fill the context.
+        // No reply row is kept here, so an encoder's embedding may fill the context. The runner
+        // still refuses a full one for a model that also generates.
         if tokens.len() > ctx {
             return Err(crate::ContextOverflow {
                 prompt: tokens.len(),

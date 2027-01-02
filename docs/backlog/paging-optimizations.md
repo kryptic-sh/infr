@@ -52,9 +52,8 @@ counters `INFR_PAGER_STATS` reports. What follows is what it left open.
     gate is `Backend::dense_paged` (or `host_streams` with
     `seam::host_layer_major`), and the E2B arch is refused by
     `layer_major_prefill`'s `spannable` arm (its `per_layer_inp` is
-    prologue-built and a later span cannot see it). A paged MoE prefill has the
-    same `ceil(P/ubatch)` structure and was never swept; whether the expert
-    cache's locality makes it the same win is unknown.
+    prologue-built and a later span cannot see it). Paged MoE is M4 of
+    [paged-moe-staging](../plan/paged-moe-staging.md).
   - **Not measured: more than one prompt length, and any model but this one.**
     The sweep is P=4096 on one dense model, one drive, one GPU. The claim that
     the ratio grows with prompt length is arithmetic (`ceil(P/ubatch)` sweeps
@@ -76,6 +75,3 @@ counters `INFR_PAGER_STATS` reports. What follows is what it left open.
 
 - **The GPU-side cost of an eviction was never measured:** the LUT write, the
   ring rotation, and whether the uploads of one batch of misses go together.
-
-Paged MoE prefill is planned in
-[paged-moe-staging](../plan/paged-moe-staging.md).

@@ -23,11 +23,6 @@ step".
   synchronous handles per shard, `docs/internals/disk-streaming.md` §3.5), and
   reading a run of a bank's adjacent experts in one call (`HostPager::read`
   reads one block).
-- **Fill throughput is the reader's, and it is slow.** One background thread
-  reads one expert at a time; an expert no token routed to was never read, so it
-  comes off the drive cold. More reads in flight would shorten that (one 0.9 MB
-  Qwen3 expert per 1.3 to 6.1 ms, with stalls of 48 to 200 ms, on 2026-11-14),
-  under the same handle caveat as above.
 - **Only a cache that holds every expert fills.** Filling a budget that holds
   only the routed set would need a policy for which free slots a fill may take
   without starving a later routed miss; not designed. The GPU-side LUT with a
@@ -66,5 +61,5 @@ step".
   last staged slot of an off session (`release_staged_fills`) drop it in place,
   waiting for a read in progress. Once per session at most; left as is.
 
-A reader with several reads in flight is planned in
+The reader's slow throughput and several reads in flight are M3 of
 [paged-moe-staging](../plan/paged-moe-staging.md).

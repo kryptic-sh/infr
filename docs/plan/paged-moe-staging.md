@@ -57,11 +57,18 @@ lands.
    common. It needs an address per expert in the kernels.
 4. **M3: reads in a batch** (RX 9060 XT, a model larger than its host's memory).
    Collect a layer's misses over its three roles, merge neighbours, and read
-   them on several lanes. The background fills
-   ([`moe-fill-left`](../backlog/moe-fill-left.md)) use the same reader.
+   them on several lanes. The background fills use the same reader: today one
+   thread reads one expert at a time, and an expert that no token routed to
+   comes off the drive cold (one 0.9 MB Qwen3 expert per 1.3 to 6.1 ms, with
+   stalls of 48 to 200 ms, 2026-11-14). Why those reads slow a short decode is
+   in [`moe-fill-left`](../backlog/moe-fill-left.md), first item; the same
+   caveat applies to more reads in flight.
 5. **M4: layer by layer for a long prompt** (RX 9060 XT), as dense streaming
-   does ([`paging-optimizations`](../backlog/paging-optimizations.md)), if M0
-   shows that chunks still repeat their reads.
+   does, if M0 shows that chunks still repeat their reads. A paged MoE prefill
+   has the same `ceil(P/ubatch)` structure and was never swept; whether the
+   expert cache's locality makes it the same win is unknown. What limits the
+   dense path is in
+   [`paging-optimizations`](../backlog/paging-optimizations.md).
 
 ## Accuracy and other cards
 

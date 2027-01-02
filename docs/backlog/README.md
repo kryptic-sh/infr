@@ -281,7 +281,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 - [The Apple M3 Pro device page predates flash attention on wrapped SWA rings](apple-m3-pro-flash2-swa-ring-perf-page.md)
 - [Metal pipeline archive adds and saves can overlap across backends](metal-archive-concurrent-add.md)
-- [DiffusionGemma's device `sc_embT` buffer is zero-filled for nothing](metal-device-session-start.md)
 - [DiffusionGemma on a Mac that only just holds the 26B is untested](metal-dg-small-mac-untested.md)
 - [Metal's pipeline archive saves leave folders in the GPU archiver cache](metal-gpuarchiver-folders.md)
 - [Metal: most newer architectures and several ops have no check against the CPU](metal-new-model-parity.md)

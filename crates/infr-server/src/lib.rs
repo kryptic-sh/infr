@@ -502,11 +502,7 @@ where
     // The bound address, not the requested one: with port 0 only the listener knows the port a
     // client's `Host` will name. A filesystem Unix socket has no TCP address: only local processes
     // reach it.
-    let check_addr = match bind {
-        host::Bind::Tcp(addr) => addr,
-        #[cfg(unix)]
-        host::Bind::Unix => host::LOCAL_ONLY,
-    };
+    let check_addr = bind.exposure_addr();
     check_serve_config(&state.cfg, check_addr)?;
     let addr = listener.local_addr()?;
     state.bind = Some(bind);

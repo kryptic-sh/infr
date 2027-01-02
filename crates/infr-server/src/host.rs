@@ -2,7 +2,7 @@
 //! (`serve.allowed_hosts`).
 
 use std::{
-    net::{Ipv4Addr, SocketAddr, SocketAddrV4},
+    net::SocketAddr,
     sync::{Mutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -115,9 +115,24 @@ pub enum Bind {
     Unix,
 }
 
+impl Bind {
+    /// The address [`check_exposure`] reads for this listener.
+    pub fn exposure_addr(self) -> SocketAddr {
+        match self {
+            Self::Tcp(addr) => addr,
+            #[cfg(unix)]
+            Self::Unix => LOCAL_ONLY,
+        }
+    }
+}
+
 /// Where a listener with no TCP address sits for [`check_exposure`]: a filesystem Unix socket
 /// reaches only local processes, exactly as a loopback bind does.
-pub const LOCAL_ONLY: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0));
+#[cfg(unix)]
+pub const LOCAL_ONLY: SocketAddr = SocketAddr::V4(std::net::SocketAddrV4::new(
+    std::net::Ipv4Addr::LOCALHOST,
+    0,
+));
 
 /// Whether `bind` is a local listener the default `Host` policy guards.
 fn local_listener(bind: Option<Bind>) -> bool {

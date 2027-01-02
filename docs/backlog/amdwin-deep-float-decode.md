@@ -20,8 +20,8 @@ shipped gate does not see it, since `deep_runs_for` runs the default height and
 
 It matters because a user who sets `device.ubatch` to 2 or 4 gets decode at 16k
 past the bound of the fitted deep rows. Whether it is also outside a computed
-limit (`INFR_TOL_DEEP_EMULATE=1`) was not measured, and decides whether this is
-a defect.
+limit (`INFR_TOL_DEEP_EMULATE=1`) was not measured (the deep gate takes no chunk
+height under 16 yet), and decides whether this is a defect.
 
 **Cause not known.** One-row decode never takes the rows-batched tier, so the
 height reaches decode only through the K/V the prefill wrote; summation order in

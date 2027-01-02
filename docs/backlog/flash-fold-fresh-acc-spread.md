@@ -10,9 +10,9 @@ not at 32k ([`yarn-and-depth.md`](../testing/gpu-tolerance/yarn-and-depth.md),
 
 **Open:**
 
-- At 32k `fresh_acc` with the fold fails the spread rule against `fresh_acc`
-  alone on one check, prefill mean KL: 1.68e-5 against 1.61e-5, bound 1.4e-5. No
-  row sets `attn_flash.fresh_acc`.
+- At 32k `fresh_acc` with the fold failed the spread rule in force until
+  2027-01-02 against `fresh_acc` alone on one check, prefill mean KL: 1.68e-5
+  against 1.61e-5, bound 1.4e-5. No row sets `attn_flash.fresh_acc`.
 - The shipped default is over too: `kl_max` 2.10e-4 at ub 8 against 2.0e-4, and
   4.83e-4 on the `attn_partial_bda` route at ub 2.
 - Whether these are defects: step 4 of

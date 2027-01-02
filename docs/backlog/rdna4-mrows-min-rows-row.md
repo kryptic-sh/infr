@@ -25,7 +25,9 @@ to ub7"). The three accuracy gates have replaced that rule
 ([engineering rules](../contributing/engineering-rules.md#what-to-work-on)).
 First see whether the flash route
 ([`rdna4-flash-few-rows-row`](rdna4-flash-few-rows-row.md)) makes this row
-needless, as it does on AMD Windows; if not, take it through the gates.
+needless, as it may on AMD Windows
+([`amdwin-mrows-row-depth4096`](amdwin-mrows-row-depth4096.md)); if not, take it
+through the gates.
 
 **Separate, the Raphael iGPU (RADV):** a partial A/B on Qwen3-0.6B points at 3
 there too (`docs/perf/devices/raphael-radv-ddr5-6000-64gb.md`, "2026-12-20").

@@ -13,5 +13,5 @@ Left, for an RDNA4 RADV row:
   d32768 on Qwen3 0.6B, 1.7B and 8B, and on one other device class;
 - Qwen3-1.7B decode at d16384 over several prompts, both arms: one position of
   the one prompt used carries most of that cell;
-- the tolerance gate with the row on, then the height-5 rerun in
-  [`rdna4-flash-few-rows-row`](rdna4-flash-few-rows-row.md).
+- the tolerance gate with the row on, then the three gates, height 5 included,
+  in [`rdna4-flash-few-rows-row`](rdna4-flash-few-rows-row.md).

@@ -14,8 +14,10 @@ spread".
 **Likely not needed.** Sending these turns to flash with the GQA fold
 (`attn_flash.min_rows = 4`, `min_head_rows = 16`, `gqa_fold = true`) is faster:
 on the RX 9060 XT at `pp4@d16384` +178% on Qwen3-0.6B and +111% on 8B, against
-+104% and +45% for this row (2027-01-02). If that route passes the gates, this
-item closes. If it doesn't, take `min_rows = 3` through the gates instead.
++104% and +45% for this row (144.2 t/s to 400.6 and 293.6, and 68.1 to 143.8 and
+98.8; Q4_K_M, `52f1da56e`, `attn_flash.sg_rows` on in every arm, 2027-01-02). If
+that route passes the gates, this item closes. If it doesn't, take
+`min_rows = 3` through the gates instead.
 
 **Speed:** `min_rows = 3` takes pp3 and pp4 at 16k and 32k up by 21 to 105%, and
 `min_kv = 4096` adds more at d4096 (figures:

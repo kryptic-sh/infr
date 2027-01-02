@@ -178,9 +178,9 @@ of coders is a start: each session adjusts it to what its machine carries.
   9060 XT"); [`activation-retain-wddm`](activation-retain-wddm.md);
   [`wddm-video-memory-budget`](wddm-video-memory-budget.md) (the reservation
   fill); the Windows timing of `mla-sg-batch-order` and
-  [retire-exact-tests](../plan/retire-exact-tests.md)'s S7 runs. The
-  orchestrator owes the decision in
-  [`amdwin-mrows-row-depth4096`](amdwin-mrows-row-depth4096.md).
+  [retire-exact-tests](../plan/retire-exact-tests.md)'s S7 runs. The flash route
+  for short turns goes through the three gates
+  ([`amdwin-mrows-row-depth4096`](amdwin-mrows-row-depth4096.md)).
 - **Moved from infr-windows-9060xt** (2026-12-28), since another machine can do
   it: to infr-linux-9060xt, `mistral3`'s tolerance gate and speed and
   [retire-exact-tests](../plan/retire-exact-tests.md)'s S7 with its RADV runs;

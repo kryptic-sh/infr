@@ -377,7 +377,10 @@ own included, so `gpu-float-ub32` then measures the same thing as `gpu-float`.
 and the first one needs `INFR_TOL_DEEP_EMULATE=1` at depth. Deep KL moves with
 the prefill chunk height (`INFR_TOL_UBATCH`) as well as with the route, so a
 change to small-chunk prefill also runs at a height it changes, not only at the
-default.
+default. No tool does both below 16 rows yet: `gpu_deep_tolerance_*` emulates
+but takes no `INFR_TOL_UBATCH`, and `measure_gpu_tolerance` takes it but does
+not emulate. From 16 rows up, `INFR_TUNE=submit.ubatch_rows=16` sets the height
+of the deep gate. `INFR_UBATCH` does not reach either.
 
 From 2026-12-14 to 2027-01-02 a spread decided instead ("rule (c)"): over chunk
 heights 2 to 7 and the default, the changed route's worst value of each check
@@ -388,9 +391,9 @@ wrong. The sections below still report their runs by it.
 
 **The AMD Windows mrows row at ub4 (2026-12-14).**
 [`amdwin-mrows-row-depth4096`](../../backlog/amdwin-mrows-row-depth4096.md)
-keeps the findings and the spread still owed. The chunk height was 4 in every
-run below (`INFR_TOL_UBATCH=4`), so only the route's effect was measured; the
-spread rule above is what the row waited on.
+keeps the row's status. The chunk height was 4 in every run below
+(`INFR_TOL_UBATCH=4`), so only the route's effect was measured; the spread rule
+above is what the row waited on.
 
 **Setup.**
 `cargo nextest run -p infr-llama --release --locked --test gpu_tolerance --run-ignored all --test-threads 1 --no-capture -E 'test(=measure_gpu_tolerance)'`

@@ -147,8 +147,9 @@ sat under `0.11.0`; add them under `[Unreleased]` → `### Added` at landing):
 - **Idle exit for `infr serve`.** `serve.idle_exit_secs`
   (`INFR_SERVE_IDLE_EXIT_SECS`, default `0`) exits the process after that many
   seconds with no request in flight and no generation still running. It does not
-  set the process shutdown latch, so a request already running finishes. It is
-  not the SSE keep-alive (`INFR_SERVE_SSE_KEEPALIVE_SECS`).
+  set the process shutdown latch, so a request already running finishes. A model
+  load and every request, `/health` probes included, count as activity;
+  `infr launch` ignores the key.
 - **Linux systemd socket activation.** `infr_plat::socket::activated_listener`
   imports one inherited TCP or filesystem Unix listener (`LISTEN_PID` /
   `LISTEN_FDS` / `LISTEN_PIDFDID`). `infr serve` and `infr multi` pass it to

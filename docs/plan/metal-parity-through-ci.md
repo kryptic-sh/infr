@@ -35,8 +35,8 @@ run the fallback. Route assertions make that visible, and
 - **Whole-model check.** It runs on pushes to `main`, in `ci.yml`'s macOS job.
 - **Bandwidth probes.** `tests/gemv_bw.rs`, `deltanet_bw.rs`, `moe_bw.rs` and
   `dispatch_overhead.rs` move out of the default macOS job into the dispatch
-  workflow. In run 49049926541 they dominate the test step (see Why), not the
-  job, whose time is the cold build.
+  workflow. In run 49049926541 they dominate the test step, not the job, whose
+  time is the cold build.
 - **Order.** Verification first, then Gemma 4's head width 512 (S10), then the
   other features.
 - **Blind, verified on CI.** Metal parity is done without a Mac in the loop.

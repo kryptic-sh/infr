@@ -16,8 +16,8 @@ they already are.
   ([`disk-streaming-crossover`](../backlog/disk-streaming-crossover.md)).
 - No mode runs some layers on the CPU and the rest on the GPU. `multi.pipeline`
   splits layers between Vulkan devices only.
-  [asymmetric-expert-parallel](asymmetric-expert-parallel.md) runs MoE experts
-  on a second GPU and names the CPU as an alternative without planning it.
+  [Asymmetric expert parallel](../setup.md#dgpu--igpu-moe-offload-asymmetric-expert-parallel)
+  runs MoE experts on a second GPU and names the CPU as an alternative.
 - llama.cpp does this with `-ngl`.
 
 ## What it can bring

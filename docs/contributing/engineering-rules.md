@@ -28,8 +28,11 @@ invariants live in [`AGENTS.md`](../../AGENTS.md).
      routes it changes: fitted rows, stored hashes and fixed cosine floors
      become computed limits. Do it in a commit of its own. The new test is seen
      to fail on a planted fault before the old one goes, and covers what that
-     one covered. Where the emulation does not reach a kernel yet, the old test
-     stays and a backlog item says what is missing.
+     one covered. A row that several cards share goes only when the case passes
+     its computed limit on each of them. Tests that stay exact are listed in
+     [workflow-and-delivery](workflow-and-delivery.md). Where the emulation does
+     not reach a kernel yet, the old test stays and a backlog item says what is
+     missing.
 
   2. **Coherent:** greedy replies of the real model read well. This is needed
      but never enough: a doubled residual in every DeepSeek-V2 style model went

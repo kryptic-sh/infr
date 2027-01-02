@@ -321,8 +321,9 @@ missed in a pull request we then had to correct by hand:
   from the emulated or f64 reference. No new row goes into `TABLE` or
   `DEEP_TABLE`, and no limit is set by hand. Where the emulation cannot score a
   path yet, extend it in the same change or before it; a cause that is known but
-  not fixed is a known defect, not a wider limit. The old rows stay until their
-  cards are switched ([computed-limits](../plan/computed-limits.md)).
+  not fixed is a known defect, not a wider limit. An old row goes when a slice
+  moves its case ([engineering rules](engineering-rules.md#what-to-work-on)) or
+  its card is switched ([computed-limits](../plan/computed-limits.md)).
 - **Old bit-for-bit tests are retired as soon as a tolerance test covers them
   (owner, 2026-12-27); don't ask per test.** This holds for kernel against
   kernel, kernel against the CPU's bits, and model text or token ids. Covered

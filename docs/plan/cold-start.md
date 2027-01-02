@@ -20,6 +20,10 @@ No measurement covers it. What the code shows:
   in `crates/infr-vulkan/src/cached_kernels.rs`). The warm-up is a very short
   prompt, so those a long prompt needs are compiled during the first real
   request.
+- **Longer shapes have met this twice** (2027-01-02, both by reading): the
+  warm-up of an embedding model covers only a one-row batch, and
+  DiffusionGemma's bench built the kernels of a reply's second block inside the
+  timed run.
 - After an upgrade that changed any shader, the kernel cache starts empty
   ([`pipeline-cache-per-shader`](../backlog/pipeline-cache-per-shader.md)).
 
@@ -38,6 +42,12 @@ server, not this.
 3. **T2: compile during the upload** (all three cards), several kernels at once,
    from a list of the kernels this model used last time on this device. A wrong
    list costs only time.
+   - For `infr run`, `infr serve` and `infr bench` alike (owner, 2027-01-02).
+   - The first start of a model on a device has no list. Get one by choosing the
+     kernels for the usual shapes without running them: one decode step and
+     prompts of 2, 8, 32, 128 and 512 rows, and one full chunk.
+   - `infr bench` waits for the builds before it times anything. `infr run` and
+     `infr serve` may answer while the rarer ones are still being built.
 4. **T3: a warm-up that covers a long prompt,** or none, if T2 covers it.
 5. **T4: one parsed file and one tokenizer** per process.
 

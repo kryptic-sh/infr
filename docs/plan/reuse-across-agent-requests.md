@@ -6,6 +6,12 @@
 a conversation that changed slightly keeps its slot, and a lone request runs as
 fast on a server with several slots as on one with a single slot.
 
+## Waiting on the owner
+
+- **How many slots `infr serve` starts with** (R5): one, as today, or more. Each
+  slot divides the context, and one slot makes agents take turns. R0's figures
+  come first.
+
 ## What exists today
 
 `ParallelSeam::checkout` (`crates/infr-llama/src/parallel.rs`) and the prefill
@@ -58,8 +64,9 @@ loop (`crates/infr-llama/src/seam/runner/prefill.rs`):
    time, so that a long prompt cannot cut another conversation's decode rate
    below a set share. [batched-decode](batched-decode.md) replaces this part
    once it lands.
-6. **R5: the default number of slots** for `infr serve` (one today), decided by
-   the owner from R0's figures, since each slot divides the context.
+6. **R5: the default number of slots** for `infr serve` (one today),
+   [decided by the owner](#waiting-on-the-owner) from R0's figures, since each
+   slot divides the context.
 
 ## Rules that stay
 

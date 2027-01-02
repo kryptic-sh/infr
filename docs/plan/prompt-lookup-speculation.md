@@ -6,6 +6,16 @@
 conversation speeds up real coding sessions, and if so make it work at depth and
 decide whether it becomes a default.
 
+## Waiting on the owner
+
+- **May a check of several rows pick another token than plain decode on a tie?**
+  (P3) A faster attention order for the check's rows at depth would, which costs
+  the exact match with greedy decode. Options: allow it, or keep the check on
+  the decode order. The same question is open for MTP
+  ([`mtp-verify-bit-identity`](../backlog/mtp-verify-bit-identity.md)). P3's
+  timing comes first.
+- **Default on or off** (P5), from the figures of P0 to P4.
+
 ## What exists today
 
 `--spec-ngram` (`PromptLookupDrafter` in
@@ -42,10 +52,11 @@ than the decode steps it saves, which at depth is not a given on a small card.
 3. **P2: fit the context to memory,** as plain chat does.
 4. **P3: a cheaper check at depth** (RX 7900 XTX, RX 9060 XT, Xe1). Time the
    check's rows per op at 16k and 32k. A faster attention order for them changes
-   which token a tie picks, so this needs the owner's decision beside
-   [`mtp-verify-bit-identity`](../backlog/mtp-verify-bit-identity.md).
+   which token a tie picks, so this needs
+   [the owner's decision](#waiting-on-the-owner).
 5. **P4: grammars,** then more than one slot.
-6. **P5: default on or off,** the owner's decision, from P0 to P4.
+6. **P5: default on or off,** [the owner's decision](#waiting-on-the-owner),
+   from P0 to P4.
 
 ## Accuracy
 

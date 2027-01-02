@@ -41,7 +41,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Priority order and per-machine queues](work-queue.md)
 - [PR #212 (`attn_split.combine_fast`) is rebased and parked on a branch](pr-212-combine-fast.md)
 - [Socket activation and idle exit: S3 half-done on a parked branch](socket-idle-s3-parked.md)
-- [DiffusionGemma on Metal at `67e6360` reported `gen0` where it used to report `gen128`](dg-metal-gen0-67e6360.md)
 - [AMD Windows gates: open reds on the Raphael](amdwin-gates-owed.md)
 - [ERNIE-21B and Qwen3-30B are not gated on RDNA4 under AMD Windows](amdwin-big-moe-gates.md)
 - [Int8 decode moved away from the reference on the RX 9060 XT](amdwin-int8-decode-drift.md)

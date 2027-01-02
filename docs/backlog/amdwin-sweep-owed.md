@@ -6,8 +6,8 @@
   at a time"). The sweeps on `docs/perf/devices/rx9060xt-amdwin.md` date from
   2026-12-08 and 2026-12-14, on an older driver than today's 26.12.1, so every
   model there is due once, between slices. `Qwen3-0.6B` and `Qwen3-8B` `Q4_K_M`
-  come first, once the integer block sum
-  ([`int8-code-sum-xtx`](int8-code-sum-xtx.md)) has landed.
+  come first, since the integer block sum (`ef535e877`) changed their int8
+  kernels.
 - **The Ryzen 5 7600 iGPU at depth.** Qwen3-0.6B's 8- and 16-row and pp512 cells
   at 16k and 32k, and every depth cell of Qwen3-1.7B and Qwen3-8B Q6_K
   (`docs/perf/devices/raphael-amdwin-ddr5-5600-32gb.md` marks them owed). Part

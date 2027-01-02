@@ -21,9 +21,8 @@ are built (both parameters on by default, `docs/internals/int8-activations.md`,
 - **MoE families that now get both defaults and were never measured with them:**
   DiffusionGemma (its denoise canvas runs the batched MoE arm on every step, and
   its denoise loop amplifies numeric noise into different tokens), gemma4moe
-  (gemma-4-26B-A4B), Qwen3.6-MoE (`qwen35moe`) and llama4. None has a GGUF in
-  the local HF cache. Needed: a Q4_K_M (Q4_K/Q6_K experts, so the outlier build
-  is reached) of each, from a source `AGENTS.md` lists, then
+  (gemma-4-26B-A4B), Qwen3.6-MoE (`qwen35moe`) and llama4. Needed: a Q4_K_M
+  (Q4_K/Q6_K experts, so the outlier build is reached) of each, then
   `measure_gpu_tolerance` with `INFR_TOL_ONLY=gpu,gpu-ub32,gpu-moe-switches-off`
   on both GPUs, forced and unforced; for DiffusionGemma also its own
   bit-identity and denoise checks with both parameters off against on.

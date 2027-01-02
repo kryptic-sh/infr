@@ -3,8 +3,8 @@
 2026-12-02.
 
 **Kind:** measurements owed by other machines and a slow local cell, left by the
-cache-aware decode grouping (the closed LLC-sizing work, "S2, as built";
-`docs/perf/vulkan-decode.md`, "Cache-aware decode grouping").
+cache-aware decode grouping (`docs/perf/vulkan-decode.md`, "Cache-aware decode
+grouping").
 
 `attn_split.decode_gqa_heads` defaults to `2` across all devices (promoted from
 `auto` on 2026-12-05 after a bit-identical cross-tier win); `auto` selects the

@@ -58,22 +58,16 @@ the free at once while the free figure came back about 2 s later. Left:
   (`a_pooled_buffer_in_an_open_block_is_admitted_below_its_size`,
   `a_pooled_buffer_that_opens_a_block_is_refused_by_the_guard`) cover it, and
   only on ANV.
-- **The activations' first shared block is not priced after the load.** Under
-  gpu-allocator 0.27, on the iGPU no 256 MiB device-local shared block of
-  gpu-allocator's was open when `seam::reclamp_ctx_to_live_room` measured the
-  room (only the 64 MiB host blocks), so the first pooled activation opened one
-  and took nearly all of `POST_KV_DEVICE_RESERVE`, leaving the activation
-  reserve's own bytes (about 39 MB for Qwen3-0.6B) for everything else. In
-  `auto_ctx_before_the_load_is_the_ctx_after_it` the room after the KV cache was
-  about 307 MB in every row, and a run whose host memory moved more than that
-  slack in between was refused with "256.0 MiB requested (the new shared block a
-  16.0 KiB buffer opens)" (seen at 1300, 1400, 1536 and 1600 MiB). Since 0.28
-  the first device-local block is `MIN_DEVICE_BLOCK`
-  ([`pool-growing-blocks`](pool-growing-blocks.md)), so the unpriced block is
-  far smaller; whether the test still sees the refusal is not measured. If it
-  does, either open the block before the re-clamp reads the room (gpu-allocator
-  keeps a type's last block open when it empties) or price it there; both change
-  the room on every device, so measure the RX 7900 XTX first.
+- **The activations' first shared block is not priced after the load**
+  (`seam::reclamp_ctx_to_live_room`). When that block was a fixed 256 MiB it
+  took nearly all of `POST_KV_DEVICE_RESERVE`, and
+  `auto_ctx_before_the_load_is_the_ctx_after_it` was refused on the iGPU at 1300
+  to 1600 MiB. The pool's first block is `MIN_DEVICE_BLOCK` now, and a refused
+  block is tried again at the request's size
+  ([`pool-growing-blocks`](pool-growing-blocks.md)); whether the test still sees
+  the refusal is not measured. If it does, open the block before the re-clamp
+  reads the room, or price it there; both change the room on every device, so
+  measure the RX 7900 XTX first.
 - **On the iGPU the device room is host memory.** The live figure follows
   `MemAvailable`, so other processes, swap and this process's own host
   allocations move it by tens to hundreds of MB during a run (this box had 15.5

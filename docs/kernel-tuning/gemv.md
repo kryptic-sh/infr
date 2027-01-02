@@ -299,17 +299,16 @@ far.
 
 `gemv_sg.width` (`8`, `16`, `32`, `64`) picks its width. Left alone it is the
 width `device.sg_pref` resolves to, except on a wave64-only device (or under
-`kernels.vulkan.force_wave64`), where it is `64`: this kernel runs the whole
-wave natively there, while every other kernel keeps the `wave64.glsl` emulation.
-There `32` is still accepted and runs the emulation; `8` and `16` are not. On
-any other device the width must be in the device's subgroup range. A width the
-device cannot pin is refused when the backend opens, naming `gemv_sg.width`; a
-built-in table row that asks for one is dropped with a warning. A device whose
-compute stage cannot require a subgroup size is refused as one without size
-control, unless it has only one width, 32 or 64: it is accepted and no size is
-required there (`requiredSubgroupSizeStages` lists all 8 stages on the MX550
-under NVIDIA 620.85.02, and COMPUTE, TASK and MESH on the Xe1 under Mesa
-26.3.1).
+`kernels.vulkan.force_wave64`), where it is `64`, the only width accepted there:
+the 32-lane wave64 emulation that the figures below compare with was removed on
+2026-12-30 (`026213273`). On any other device the width must be in the device's
+subgroup range. A width the device cannot pin is refused when the backend opens,
+naming `gemv_sg.width`; a built-in table row that asks for one is dropped with a
+warning. A device whose compute stage cannot require a subgroup size is refused
+as one without size control, unless it has only one width, 32 or 64: it is
+accepted and no size is required there (`requiredSubgroupSizeStages` lists all 8
+stages on the MX550 under NVIDIA 620.85.02, and COMPUTE, TASK and MESH on the
+Xe1 under Mesa 26.3.1).
 
 Each width splits the K sum over a different number of lanes, so widths are not
 bit-identical to each other. Each is held to its own order (`Order::LaneBlocks`,

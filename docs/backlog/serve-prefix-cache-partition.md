@@ -2,18 +2,13 @@
 
 2026-12-07.
 
-`serve.prefix_cache_per_key` landed (`ParallelSeam::checkout`, the session
-`SlotPool::pick`, `RequestCtx::with_tenant`). Not done, or not verified:
+The prefix cache is kept apart per key by default as soon as more than one key
+is configured (`999807267`; [`server.md`](../server.md));
+`serve.prefix_cache_per_key` overrides that either way. Open:
 
-- **The Metal session pick is unbuilt here.** `SlotPool::pick` is shared and was
-  exercised on Vulkan only
-  (`synthetic_session_prefix_cache_is_partitioned_by_tenant`); the macOS-only
-  call site in `generate_metal_session_constrained` was edited but not compiled
-  on this Linux machine. CI's macOS job is the first check.
-- **Diffusion-gemma keeps one cache** for every key and clears it when the key
-  changes (`CacheOwner`), so keys that take turns reuse nothing, their own
-  earlier turns included. (`SpecChat` now threads `RequestCtx::tenant()` to its
-  target and draft `SlotPool::pick` calls across CPU, Vulkan, and Metal.)
+- **Diffusion-gemma (every backend) and Metal speculative decoding keep one
+  cache** and clear it when the key changes (`CacheOwner`), so keys that take
+  turns reuse nothing, their own earlier turns included.
 - **Decision for the owner: a dedicated CLI flag?** The decision asked for one,
   but no `serve.*` knob has a flag (`api_key` had none, nor do `allowed_hosts`
   or `request_timeout_secs`), so adding one makes this setting the odd one out.

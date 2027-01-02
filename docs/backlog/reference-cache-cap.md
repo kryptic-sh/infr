@@ -1,11 +1,11 @@
-# The reference cache's working set is over its size cap
+# Land the parked reference cache change and size its cap from the working set
 
 2026-12-13.
 
-**The cap.** With the order floor the working set is at least 54.43 GB over two
-GPUs, against `Limits::DEFAULT.size_cap` of 16 GB, so a warm run gets no hit
-from an earlier one (`docs/testing/gpu-tolerance/reference-cache.md`, "The
-reference cache").
+With the order floor the cache's working set is at least 54.43 GB over two GPUs,
+against `Limits::DEFAULT.size_cap` of 16 GB, so a warm run gets no hit from an
+earlier one (`docs/testing/gpu-tolerance/reference-cache.md`, "The reference
+cache").
 
 Direction (owner, 2026-12-13): store only what the checks read, kept exact;
 never evict the current generation mid-run; then size the cap from the measured

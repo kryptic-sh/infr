@@ -235,7 +235,7 @@ pub(crate) use stream_fit::{
 #[cfg(all(test, vulkan_backend))]
 use stream_fit::{
     dense_stream_floor_slots, dense_stream_groups_of, dense_stream_resident_held_for,
-    fit_dense_default_ctx, upload_units_of_tensors,
+    fit_dense_default_ctx, resident_load_held_for, upload_units_of_tensors,
 };
 pub use verify::{TargetTapSpec, TargetTaps, VerifyOutput};
 pub(crate) use verify::{

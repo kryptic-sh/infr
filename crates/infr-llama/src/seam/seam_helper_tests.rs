@@ -24,6 +24,9 @@ mod placement;
 #[cfg(vulkan_backend)]
 #[path = "seam_helper_tests/stream_fit.rs"]
 mod stream_fit;
+#[cfg(vulkan_backend)]
+#[path = "seam_helper_tests/weight_price.rs"]
+mod weight_price;
 
 /// A synthetic GGUF carrying only the split `Q4_K` expert banks of `n_layer` routed layers
 /// (`blk.{l}.ffn_{gate,up,down}_exps.weight`) — the tensors the seam's bank scan reads, and no

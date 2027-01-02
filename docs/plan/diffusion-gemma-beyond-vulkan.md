@@ -578,9 +578,9 @@ softmax, and the LM-head softcap folded into the warp tile's epilogue).
   which expert reads it; `quant_q8_gather` 123.4 ms (2.57 ms/step) became
   `quant_q8` 18.9 ms + `gather_rows` 19.5 ms = 38.4 ms (0.80 ms/step), gen128
   26.2 → 26.7 t/s, device total 4.91 → 4.85 s. **Paged-arm hoist (landed
-  2027-01-02):** the paged batched int8 arm (`paged_moe.rs`) quantizes each of
-  the `rows` rows once into `moe_pgb_q*_row` and gathers them into the packed
-  slots through the resident arm's shared `QuantRowGather`
+  2027-01-02):** the paged batched int8 arm (`paged_moe/batched.rs`) quantizes
+  each of the `rows` rows once into `moe_pgb_q*_row` and gathers them into the
+  packed slots through the resident arm's shared `QuantRowGather`
   (`gather_rows_rounded`), replacing the fused `quant_q8_gather`. The 24 GB card
   keeps DiffusionGemma Q4_K_M's expert banks resident by default, so the paged
   arm needs a paged placement: `INFR_CACHE=8g` paged 30/30 expert layers (3821

@@ -32,7 +32,7 @@ tree has moved (AGENTS.md, "Performance claims").
 | RX 7900 XTX (RDNA3, 24 GB)   | Mesa RADV 26.3.3   | [`devices/rx7900xtx-radv.md`](devices/rx7900xtx-radv.md)                               | 2026-12-26 (`--standard` at `25f3a9b5` for 8B `Q4_K_M`/`Q6_K`, 30B-A3B and Qwen3.6-35B-A3B, and `Bonsai-1.7B`/`Ternary-Bonsai-2-2B PTQ1_0` against the Bonsai fork; at `4f919cdc` for ERNIE and the multi-family `--sweep`); 0.6B/1.7B 2026-12-21; Bonsai `Q2_0`/`PQ2_0`/`Q2_0_g64` 2026-12-22 |
 | RX 7900 XTX (RDNA3, 24 GB)   | AMD Windows driver | [`devices/rx7900xtx-amdwin.md`](devices/rx7900xtx-amdwin.md)                           | 2026-12-05                                                                                                                                                                                                                                                                                     |
 | RX 9060 XT (RDNA4, 16 GB)    | Mesa RADV 26.3.1   | [`devices/rx9060xt-radv.md`](devices/rx9060xt-radv.md)                                 | 2027-01-02 (infr at `52f1da56e`: Qwen3-0.6B) and 2026-12-28 (`--standard` at `1a45735d4`: Qwen3 1.7B and 8B, ERNIE, Gemma-3-1B, and four Bonsai models against the Bonsai fork)                                                                                                                |
-| RX 9060 XT (RDNA4, 16 GB)    | AMD Windows driver | [`devices/rx9060xt-amdwin.md`](devices/rx9060xt-amdwin.md)                             | 2026-12-14                                                                                                                                                                                                                                                                                     |
+| RX 9060 XT (RDNA4, 16 GB)    | AMD Windows driver | [`devices/rx9060xt-amdwin.md`](devices/rx9060xt-amdwin.md)                             | 2027-01-02 (`--standard` at `52f1da56e`: Qwen3 0.6B and 8B `Q4_K_M`); 1.7B 2026-12-14, 8B `Q6_K` 2026-12-08                                                                                                                                                                                    |
 | Ryzen iGPU (Raphael, RDNA2)  | Mesa RADV 26.3.3   | [`devices/raphael-radv-ddr5-6000-64gb.md`](devices/raphael-radv-ddr5-6000-64gb.md)     | 2026-12-26 (`--standard --ctx 4096` for 0.6B, 1.7B and ERNIE; 0.6B `pp512@d16k`/`tg128@d16k` from 2026-12-17)                                                                                                                                                                                  |
 | Ryzen iGPU (Raphael, RDNA2)  | AMD Windows driver | [`devices/raphael-amdwin-ddr5-6000-64gb.md`](devices/raphael-amdwin-ddr5-6000-64gb.md) | 2026-12-05                                                                                                                                                                                                                                                                                     |
 | Ryzen iGPU (Raphael, RDNA2)  | AMD Windows driver | [`devices/raphael-amdwin-ddr5-5600-32gb.md`](devices/raphael-amdwin-ddr5-5600-32gb.md) | 2026-12-08 (partial)                                                                                                                                                                                                                                                                           |
@@ -123,21 +123,24 @@ offload row (infr's automatic expert paging against `llama-bench -ncmoe 12`, two
 different placements, taken at a load above 1) is on the page with both rounds'
 raw `t/s`.
 
-RX 9060 XT / AMD Windows driver 2.0.416, headline from its first full sweep
-(2026-12-14, infr release `633b548e`, llama.cpp `b3dceab`, `-r 3`, three dense
-Qwen3 models at `Q4_K_M`): the biggest gap is the few-row prefill at depth,
-`pp2` to `pp16` at 16k and 32k at 0.31x to 0.80x on all three models (`pp4@32k`
-0.31x on the 0.6B). Prefill throughput trails too: `pp512` 0.84x to 0.89x and
-the context loads at 16k and 32k 0.79x to 0.86x. Decode is near parity except
-the 8B at 32k (`tg256@32k` 0.84x) and the 0.6B `tg128` (0.88x); the 8B's
-`pg8192,512@32k` whole turn is 0.69x. At or above parity are the 1.7B
-`pp4@d4096` (1.20x), the `pp2@d0` and `pp4@d0` of the 1.7B and the `pp4@d0`,
-`pp8@d0` and `pp16@d0` of the 8B, and the 8B `tg128` (1.00x). A per-op profile
-in [`vulkan-long-context.md`](vulkan-long-context.md) ("Attention kernels of the
-short turns at 32k, RX 9060 XT") covers the 1.7B at 32k only (`attn_partial_bda`
-at 2 and 4 rows, `attn_flash_warp_bm32` at 8 and 16); the other models and
-depths, the prefill throughput and the deep decode are not diagnosed. The page
-has the raw `t/s`, the commands and the load.
+RX 9060 XT / AMD Windows driver 2.0.424 (26.12.1), headline from its
+`--standard` sweep of Qwen3-0.6B and Qwen3-8B at `Q4_K_M` (2027-01-02, infr
+release `52f1da56e`, llama.cpp `89a6a470`): `pp512` on an empty context is near
+parity (0.98x and 0.99x), and so is most decode (`tg256@16k` 0.99x and 0.95x),
+with the 0.6B's `tg128` at 0.89x and the 8B's `tg256@32k` at 0.84x. `pp2` to
+`pp16` on an empty context are 0.87x to 0.93x on the 0.6B, except `pp8` at
+1.02x, and 0.98x to 1.25x on the 8B. The gaps are at depth: `pp4` at 4k 0.72x
+and 0.73x, 2 to 16 rows at 16k and 32k at 0.30x to 0.64x on both, `pp512` at 16k
+and 32k 0.71x to 0.80x, and the context loads at 16k and 32k 0.74x to 0.86x. The
+coopmat attention shader is 77% of the 0.6B's GPU time on a 16k prompt
+([`amdwin-long-prompt-loss`](../backlog/amdwin-long-prompt-loss.md)). A per-op
+profile in [`vulkan-long-context.md`](vulkan-long-context.md) ("Attention
+kernels of the short turns at 32k, RX 9060 XT") covers the 1.7B's short turns.
+
+The 1.7B is still from the sweep of 2026-12-14 (infr `633b548e`, llama.cpp
+`b3dceab`, the driver before): `pp512` 0.89x, the context loads 0.85x and 0.86x,
+`pp4@32k` 0.35x, `tg256@32k` 0.95x. The page has the raw `t/s`, the commands and
+the load.
 
 The page also has `Qwen3-8B` `Q6_K` from the 2026-12-08 sweep (infr `a26f2606`,
 same llama.cpp): `pp512` 1365 vs 1804 t/s (0.76x), `pp16k@d0` 976 vs 1318

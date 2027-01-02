@@ -213,6 +213,25 @@ CI, drivers (any vendor, AMD, Mesa, NVIDIA, Metal), the likelier first.
 - **Upstream:** not reported.
 - **Delete when:** unknown, retry at the next upgrade.
 
+## AMD's Windows driver 26.12.1 slows a coopmat attention shader
+
+- **Affects:** AMD Software 26.12.1 (`driver_version=0x8001a8`) on the RX 9060
+  XT, against 26.11.2. Not checked on another card.
+- **Looks like:** long prompts slower with the same infr commit. Qwen3-0.6B
+  `Q4_K_M` `pp16k@d0` at `633b548e` read 7,155 t/s on 2026-12-14 and 6,298 to
+  6,336 on 2027-01-02, rebuilt.
+- **Cause:** seen: in one profile run each of Qwen3-1.7B at 32k with 8 and with
+  16 rows, `attn_flash_warp_bm32` takes 16% longer a dispatch than on
+  2026-12-14, and `attn_partial_bda` with 2 and 4 rows does not
+  ([profiles](perf/vulkan-long-context.md#attention-kernels-of-the-short-turns-at-32k-rx-9060-xt-2026-12-14)).
+  llama.cpp `b3dceab` reads what it read before (8,367 t/s then, 8,352 to 8,400
+  now), so the PC is not slower. Inferred: the driver, the known change between
+  the dates; 26.11.2 was not run again.
+- **Avoid it:** nothing landed;
+  [what is being tried](backlog/amdwin-long-prompt-loss.md).
+- **Upstream:** not reported.
+- **Delete when:** unknown, retry at the next upgrade.
+
 ## Staged uploads land wrong under AMD Windows on one Raphael iGPU
 
 - **Affects:** the AMD Windows driver on one machine's Raphael iGPU. The driver

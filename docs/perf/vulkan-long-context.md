@@ -1391,6 +1391,12 @@ reach only 2 to 7 rows, and `pp8` and `pp16` spend 76% to 80% of their GPU time
 in `attn_flash_warp_bm32`. llama.cpp's attention time was not measured. The
 other models and depths were not profiled.
 
+**Repeated on driver 26.12.1 (2027-01-02)**, the same commit, rebuilt, and the
+same command, under `gatr perf`: `attn_partial_bda` 987.1 µs at P = 2 and
+1,797.7 µs at P = 4, as before; `attn_flash_warp_bm32` 1,058.3 µs at P = 8 and
+1,070.7 µs at P = 16, 16% more
+([known issue](../known-issues.md#amds-windows-driver-26121-slows-a-coopmat-attention-shader)).
+
 ### The split-K partial's cost per dispatch at 32k (`a1381780`, 2026-12-03)
 
 Open work: [`short-turns-at-depth`](../backlog/short-turns-at-depth.md). The
@@ -1426,10 +1432,9 @@ moved to the flash tier by `radv-rdna3-flash-few-rows` (2026-12-25).
 Open work: [`short-turns-at-depth`](../backlog/short-turns-at-depth.md). RX 9060
 XT, AMD Windows driver 2.0.416, Qwen3-0.6B / 1.7B / 8B, infr / llama.cpp t/s
 (ratio), from the 2026-12-08 sweep. The 8B Q6_K cells are run 3 of
-`perf/devices/rx9060xt-amdwin.md`; the 0.6B and 1.7B cells are superseded by the
-2026-12-14 sweep there and exist only here and in `docs/backlog.md` at
-`90540239`, in the entry of the AMD Windows sweep, which held the whole
-2026-12-08 table.
+`perf/devices/rx9060xt-amdwin.md`; the 0.6B and 1.7B cells are superseded by
+later sweeps there and exist only here and in `docs/backlog.md` at `90540239`,
+in the entry of the AMD Windows sweep, which held the whole 2026-12-08 table.
 
 - pp2@32768: 66/110 (0.60x), 62/95 (0.65x), 32/48 (0.67x)
 - pp4@32768: 75/229 (0.33x), 72/179 (0.40x), 39/90 (0.43x)

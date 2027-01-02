@@ -701,17 +701,24 @@ pub enum Cmd {
     },
     /// Benchmark prefill/decode tok/s — same interface as llama.cpp's `llama-bench` (-p/-n/-d/-r),
     /// so the two are directly comparable. Prefill (pp) when -n 0; decode (tg) when -p 0.
+    ///
+    /// A diffusion-gemma model given none of -p, -n and -d runs fixed chat prompts instead: a
+    /// coding task (the main figure), a short question and a long document, each through the
+    /// model's chat template with a reply of at most 512 tokens that ends where the model ends
+    /// it, one run per seed (-r seeds); then the worst case, `-p 0 -n 128`.
     Bench {
         model: String,
-        /// Prompt tokens to process (prefill). pp throughput = n_prompt / time.
-        #[arg(short = 'p', long = "n-prompt", default_value_t = 512)]
-        n_prompt: usize,
+        /// Prompt tokens to process (prefill). pp throughput = n_prompt / time. [default: 512]
+        #[arg(short = 'p', long = "n-prompt")]
+        n_prompt: Option<usize>,
         /// Tokens to generate (decode). tg throughput = n_gen / time. Set -p 0 to measure decode.
-        #[arg(short = 'n', long = "n-gen", default_value_t = 0)]
-        n_gen: usize,
+        /// [default: 0]
+        #[arg(short = 'n', long = "n-gen")]
+        n_gen: Option<usize>,
         /// Context depth pre-filled (untimed) before measuring — matches llama-bench -d.
-        #[arg(short = 'd', long = "n-depth", default_value_t = 0)]
-        depth: usize,
+        /// [default: 0]
+        #[arg(short = 'd', long = "n-depth")]
+        depth: Option<usize>,
         /// Combined prompt+gen turn `P,G` (matches llama-bench -pg): time ingesting P tokens THEN
         /// generating G; throughput = (P+G)/time. Models one coding-agent turn (read a file/tool
         /// result, then emit a reply). Overrides -p/-n when set.
@@ -732,7 +739,9 @@ pub enum Cmd {
         /// its figure. `text`: the built-in text (a frozen sample of infr's own docs and code) for
         /// the prefill and the depth fill, and the model's own greedy tokens for the decode, as a
         /// real session feeds; `text:FILE` does the same from FILE. A text shorter than the run
-        /// needs is refused, never repeated. Every result line names its workload.
+        /// needs is refused, never repeated. Every result line names its workload. On a
+        /// diffusion-gemma model only `prompt:coding`, `prompt:question` or `prompt:document`,
+        /// which runs that one chat prompt (no -p, -n or -d).
         #[arg(long, value_name = "WORKLOAD")]
         workload: Option<String>,
         /// Busy-wait this long before each rep, after the depth is truncated to, restored or
@@ -866,6 +875,8 @@ pub enum WorkloadArg {
         label: String,
         text: std::borrow::Cow<'static, str>,
     },
+    /// One of the diffusion-gemma bench's chat prompts.
+    Prompt(infr_llama::BenchPrompt),
 }
 
 impl WorkloadArg {
@@ -879,6 +890,12 @@ impl WorkloadArg {
                 text: std::borrow::Cow::Borrowed(infr_llama::BENCH_TEXT_BUILTIN),
             });
         }
+        if let Some(prompt) = arg
+            .strip_prefix("prompt:")
+            .and_then(infr_llama::BenchPrompt::from_name)
+        {
+            return Ok(Self::Prompt(prompt));
+        }
         match arg.strip_prefix("text:") {
             Some(path) if !path.is_empty() => Ok(Self::Text {
                 label: arg.to_string(),
@@ -888,7 +905,13 @@ impl WorkloadArg {
                 ),
             }),
             _ => {
-                anyhow::bail!("--workload takes `llama-bench`, `text` or `text:FILE`, not `{arg}`")
+                let prompts = infr_llama::BenchPrompt::ALL_MAIN_FIRST
+                    .map(|p| format!("`prompt:{}`", p.name()))
+                    .join(", ");
+                anyhow::bail!(
+                    "--workload takes `llama-bench`, `text`, `text:FILE` or, for diffusion-gemma, \
+                     one of {prompts}, not `{arg}`"
+                )
             }
         }
     }
@@ -901,6 +924,10 @@ impl WorkloadArg {
         match self {
             Self::LlamaBench => Ok(infr_llama::BenchWorkload::LlamaBench),
             Self::Text { label, text } => model.bench_text(label.clone(), text),
+            Self::Prompt(p) => anyhow::bail!(
+                "`--workload prompt:{}` is a diffusion-gemma bench prompt",
+                p.name()
+            ),
         }
     }
 }

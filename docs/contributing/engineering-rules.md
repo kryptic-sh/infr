@@ -131,7 +131,9 @@ invariants live in [`AGENTS.md`](../../AGENTS.md).
 - `infr bench`'s default workload stays llama-bench compatible:
   `rand() % n_vocab` ids for prefill, the depth fill and decode, as llama-bench
   does, so numbers compare directly. Real text in and the model's own decoded
-  tokens out is an opt-in mode.
+  tokens out is an opt-in mode. DiffusionGemma is the exception: its sampler
+  needs real text, so its default is fixed chat prompts
+  ([`diffusion-gemma.md`](../models/diffusion-gemma.md#benchmarking)).
 - No backward compatibility before 1.0, for a removal as much as a rename. A
   change may rename or remove a config key, `INFR_*` variable, CLI flag, tuning
   parameter, public API or file format outright: no alias, deprecated path or

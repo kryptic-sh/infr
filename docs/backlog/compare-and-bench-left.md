@@ -8,6 +8,12 @@
   DiffusionGemma's fill the context again before every rep.
 - **The speculative-decode (MTP) arms average every rep**, the first one too,
   where the other cells leave the warm-up out.
+- **A DiffusionGemma run with sizes and `-n` above one canvas (256) times
+  one-time work.** The second block's pipelines are built inside the first rep's
+  decode, and each later rep rebuilds the first block's denoise plan on the
+  clock. The chat-prompt lines warm and prepare off the clock
+  ([`diffusion-gemma.md`](../models/diffusion-gemma.md#benchmarking)); runs with
+  `-p`, `-n` or `-d` do neither.
 - **The masked text-diffusion models (`dream`, `llada`, `llada-moe`) have no
   arm.** `infr bench` sends only DiffusionGemma to a diffusion arm; these three
   reach the normal prefill and decode, which refuses them ("text diffusion

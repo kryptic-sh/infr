@@ -227,9 +227,9 @@ fn unknown_set_path_is_a_hard_error_with_a_suggestion() {
 fn bench_cmd() -> Cmd {
     Cmd::Bench {
         model: "m".to_string(),
-        n_prompt: 512,
-        n_gen: 0,
-        depth: 0,
+        n_prompt: None,
+        n_gen: None,
+        depth: None,
         pg: None,
         reps: 3,
         ngl: 999,

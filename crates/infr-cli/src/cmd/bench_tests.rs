@@ -1,3 +1,4 @@
+use super::diffusion::{DgPlan, dg_bench_jobs, dg_jobs};
 use super::report::{bench_json_line, placement_note, spread_note};
 use super::*;
 
@@ -320,9 +321,9 @@ fn metal_is_refused_before_the_model_is_looked_for() {
     cfg.device.dev = Some("metal".into());
     let err = cmd_bench(
         "",
-        1,
-        0,
-        0,
+        Some(1),
+        Some(0),
+        Some(0),
         None,
         1,
         999,
@@ -341,9 +342,9 @@ fn sizes_past_any_context_are_refused() {
     let cfg = Arc::new(Config::default());
     let err = cmd_bench(
         "",
-        1,
-        1,
-        usize::MAX,
+        Some(1),
+        Some(1),
+        Some(usize::MAX),
         None,
         1,
         0,
@@ -363,9 +364,22 @@ fn sizes_past_any_context_are_refused() {
 fn a_rep_pause_is_refused_where_nothing_would_wait() {
     let run = |ms: f64, ngl: usize| {
         let cfg = Arc::new(Config::default());
-        cmd_bench("", 1, 0, 0, None, 1, ngl, false, None, ms, false, &cfg)
-            .unwrap_err()
-            .to_string()
+        cmd_bench(
+            "",
+            Some(1),
+            Some(0),
+            Some(0),
+            None,
+            1,
+            ngl,
+            false,
+            None,
+            ms,
+            false,
+            &cfg,
+        )
+        .unwrap_err()
+        .to_string()
     };
     assert_eq!(run(5.0, 0), "`--rep-pause-ms` is for the Vulkan backend");
     assert_eq!(
@@ -380,17 +394,30 @@ fn a_rep_pause_is_refused_where_nothing_would_wait() {
 #[test]
 fn bench_mtp_is_refused_by_name_where_the_arm_cannot_run() {
     let cfg = Arc::new(Config::default());
-    let err = cmd_bench("", 1, 0, 0, None, 1, 999, false, None, 0.0, true, &cfg)
-        .expect_err("-n 0 + --mtp must be refused")
-        .to_string();
+    let err = cmd_bench(
+        "",
+        Some(1),
+        Some(0),
+        Some(0),
+        None,
+        1,
+        999,
+        false,
+        None,
+        0.0,
+        true,
+        &cfg,
+    )
+    .expect_err("-n 0 + --mtp must be refused")
+    .to_string();
     assert!(err.contains("--mtp"), "{err}");
     assert!(err.contains("-n > 0"), "{err}");
 
     let err = cmd_bench(
         "",
-        0,
-        0,
-        0,
+        Some(0),
+        Some(0),
+        Some(0),
         Some("8,8".into()),
         1,
         999,
@@ -405,9 +432,22 @@ fn bench_mtp_is_refused_by_name_where_the_arm_cannot_run() {
     assert!(err.contains("--mtp"), "{err}");
     assert!(err.contains("--pg"), "{err}");
 
-    let err = cmd_bench("", 1, 16, 0, None, 1, 0, false, None, 0.0, true, &cfg)
-        .expect_err("-ngl 0 + --mtp must be refused")
-        .to_string();
+    let err = cmd_bench(
+        "",
+        Some(1),
+        Some(16),
+        Some(0),
+        None,
+        1,
+        0,
+        false,
+        None,
+        0.0,
+        true,
+        &cfg,
+    )
+    .expect_err("-ngl 0 + --mtp must be refused")
+    .to_string();
     assert!(err.contains("--mtp"), "{err}");
     assert!(err.contains("CPU reference backend"), "{err}");
 
@@ -417,9 +457,9 @@ fn bench_mtp_is_refused_by_name_where_the_arm_cannot_run() {
         cfg.multi.pipeline = Some(vec![0, 1]);
         let err = cmd_bench(
             "",
-            1,
-            16,
-            0,
+            Some(1),
+            Some(16),
+            Some(0),
             None,
             1,
             999,
@@ -458,9 +498,9 @@ fn bench_mtp_is_refused_for_a_model_with_no_mtp_head() {
     });
     let err = cmd_bench(
         gguf.path().to_str().unwrap(),
-        1,
-        16,
-        0,
+        Some(1),
+        Some(16),
+        Some(0),
         None,
         1,
         999,
@@ -498,9 +538,9 @@ fn bench_mtp_does_not_apply_to_diffusion_gemma() {
     });
     let err = cmd_bench(
         gguf.path().to_str().unwrap(),
-        4,
-        4,
-        0,
+        Some(4),
+        Some(4),
+        Some(0),
         None,
         1,
         999,
@@ -617,9 +657,9 @@ fn multi_gpu_is_refused_with_cpu_ngl0_or_metal() {
         set_multi(&mut cfg);
         let err = cmd_bench(
             "",
-            1,
-            0,
-            0,
+            Some(1),
+            Some(0),
+            Some(0),
             None,
             1,
             999,
@@ -639,9 +679,9 @@ fn multi_gpu_is_refused_with_cpu_ngl0_or_metal() {
         set_multi(&mut cfg);
         let err = cmd_bench(
             "",
-            1,
-            0,
-            0,
+            Some(1),
+            Some(0),
+            Some(0),
             None,
             1,
             0,
@@ -662,9 +702,9 @@ fn multi_gpu_is_refused_with_cpu_ngl0_or_metal() {
         set_multi(&mut cfg);
         let err = cmd_bench(
             "",
-            1,
-            0,
-            0,
+            Some(1),
+            Some(0),
+            Some(0),
             None,
             1,
             999,
@@ -690,9 +730,9 @@ fn multi_gpu_is_refused_without_vulkan() {
     cfg.multi.pipeline = Some(vec![0, 1]);
     let err = cmd_bench(
         "",
-        1,
-        0,
-        0,
+        Some(1),
+        Some(0),
+        Some(0),
         None,
         1,
         999,
@@ -724,9 +764,9 @@ fn multi_gpu_is_refused_for_diffusion_gemma_model() {
     cfg.multi.pipeline = Some(vec![0, 1]);
     let err = cmd_bench(
         gguf.path().to_str().unwrap(),
-        4,
-        0,
-        0,
+        Some(4),
+        Some(0),
+        Some(0),
         None,
         1,
         999,
@@ -742,32 +782,31 @@ fn multi_gpu_is_refused_for_diffusion_gemma_model() {
     assert!(err.contains("not compatible"), "{err}");
 }
 
-/// [`dg_bench_run`] reuses one persistent `DiffusionGemmaSession` across multiple reps for both
-/// prefill-only (`n_gen = 0`) and decode (`n_gen > 0`, `depth > 0`) runs.
-#[test]
-fn dg_bench_run_reuses_session_across_multiple_reps() {
+/// A one-layer diffusion-gemma model over `tokens` (GPT-2 tokenizer, id `eos` its end token) with
+/// an 8-token canvas.
+fn tiny_diffusion_gemma(
+    name: &str,
+    tokens: Vec<String>,
+    max_ctx: usize,
+    extra_meta: Vec<(String, infr_testkit::gguf::Meta)>,
+    eos: u32,
+) -> infr_testkit::gguf::TempGguf {
     use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
 
     const NE: usize = 64;
     const NFF: usize = 96;
     const CANVAS: usize = 8;
-    const MAX_CTX: usize = 128;
-
-    // Include GPT-2 byte tokens for space ('Ġ') and printable ASCII (0x21..=0x7e) so
-    // `MTP_SENTENCE` encodes cleanly.
-    let mut tokens: Vec<String> = vec!["\u{0120}".to_string()];
-    tokens.extend((0x21u8..=0x7e).map(|b| (b as char).to_string()));
     let vocab = tokens.len();
 
     let k = |key: &str| format!("diffusion-gemma.{key}");
     let u = |key: &str, v: usize| (k(key), Meta::U32(v as u32));
-    let meta = vec![
+    let meta: Vec<(String, Meta)> = vec![
         (
             "general.architecture".to_string(),
             Meta::Str("diffusion-gemma".into()),
         ),
         u("block_count", 1),
-        u("context_length", MAX_CTX),
+        u("context_length", max_ctx),
         u("embedding_length", NE),
         u("feed_forward_length", NFF),
         u("attention.head_count", 4),
@@ -792,7 +831,7 @@ fn dg_bench_run_reuses_session_across_multiple_reps() {
             "tokenizer.ggml.merges".to_string(),
             Meta::StrArr(Vec::new()),
         ),
-        ("tokenizer.ggml.eos_token_id".to_string(), Meta::U32(2)),
+        ("tokenizer.ggml.eos_token_id".to_string(), Meta::U32(eos)),
         (
             "diffusion.canvas_length".to_string(),
             Meta::U32(CANVAS as u32),
@@ -801,6 +840,7 @@ fn dg_bench_run_reuses_session_across_multiple_reps() {
         u("expert_used_count", 2),
         u("expert_feed_forward_length", 32),
     ];
+    let meta = meta.into_iter().chain(extra_meta).collect();
     let t = |n: String, s: Vec<usize>, f: Fill| TensorSpec::new(n, s, f);
     let embd = TensorSpec::new("v", vec![NE, vocab], Fill::Rand(0.5)).values();
     let rope: Vec<f32> = (0..16).map(|p| if p < 8 { 1.0 } else { 1.0e30 }).collect();
@@ -854,8 +894,18 @@ fn dg_bench_run_reuses_session_across_multiple_reps() {
         t("blk.0.ffn_down_exps.scale".into(), vec![4], Fill::Gain),
         t("blk.0.ffn_gate_inp.scale".into(), vec![NE], Fill::Gain),
     ]);
+    TempGguf::write(name, &SyntheticModel { meta, tensors })
+}
 
-    let gguf = TempGguf::write("bench-dg-reuse", &SyntheticModel { meta, tensors });
+/// [`dg_bench_run`] reuses one persistent `DiffusionGemmaSession` across multiple reps for both
+/// prefill-only (`n_gen = 0`) and decode (`n_gen > 0`, `depth > 0`) runs.
+#[test]
+fn dg_bench_run_reuses_session_across_multiple_reps() {
+    // Include GPT-2 byte tokens for space ('Ġ') and printable ASCII (0x21..=0x7e) so
+    // `MTP_SENTENCE` encodes cleanly.
+    let mut tokens: Vec<String> = vec!["\u{0120}".to_string()];
+    tokens.extend((0x21u8..=0x7e).map(|b| (b as char).to_string()));
+    let gguf = tiny_diffusion_gemma("bench-dg-reuse", tokens, 128, Vec::new(), 2);
     let cfg = Arc::new(Config::default());
 
     let pp_res = dg_bench_run(gguf.path(), None, 4, 0, 0, 2, None, true, false, &cfg)
@@ -892,4 +942,196 @@ fn dg_bench_run_reuses_session_across_multiple_reps() {
         one.setup_secs,
         gen_res.setup_secs
     );
+}
+
+/// Every byte as a GPT-2 token, so any text encodes.
+fn gpt2_byte_tokens() -> Vec<String> {
+    let mut unprintable = 0;
+    (0u32..256)
+        .map(|b| {
+            let c = if matches!(b, 33..=126 | 161..=172 | 174..=255) {
+                b
+            } else {
+                unprintable += 1;
+                255 + unprintable
+            };
+            char::from_u32(c).unwrap().to_string()
+        })
+        .collect()
+}
+
+/// [`tiny_diffusion_gemma`] with a byte tokenizer, a chat template and `eos` as its end token.
+fn tiny_chat_diffusion_gemma(name: &str, eos: u32) -> infr_testkit::gguf::TempGguf {
+    use infr_testkit::gguf::Meta;
+    tiny_diffusion_gemma(
+        name,
+        gpt2_byte_tokens(),
+        2048,
+        vec![
+            ("tokenizer.ggml.bos_token_id".to_string(), Meta::U32(1)),
+            (
+                "tokenizer.chat_template".to_string(),
+                Meta::Str(
+                    "{% for m in messages %}<{{ m['role'] }}>{{ m['content'] }}{% endfor %}<model>"
+                        .into(),
+                ),
+            ),
+        ],
+        eos,
+    )
+}
+
+/// The tokens [`tiny_chat_diffusion_gemma`]'s template makes of `prompt`: one per byte.
+fn rendered_tokens(prompt: infr_llama::BenchPrompt) -> usize {
+    "<user>".len() + prompt.text().len() + "<model>".len()
+}
+
+/// The chat-prompt bench runs on the synthetic model: each line feeds its templated prompt, and
+/// sharing one loaded model and session changes no line's work.
+#[test]
+fn the_chat_prompt_bench_shares_one_session_without_changing_a_lines_work() {
+    use infr_llama::BenchPrompt;
+
+    let gguf = tiny_chat_diffusion_gemma("bench-dg-prompts", 2);
+    let mut cfg = Config::default();
+    cfg.sampling.ignore_eos = true;
+    let cfg = Arc::new(cfg);
+    let run = |prompts: Vec<BenchPrompt>, worst_case| {
+        let plan = DgPlan::Prompts {
+            prompts,
+            worst_case,
+        };
+        dg_bench_jobs(
+            gguf.path(),
+            None,
+            &dg_jobs(&plan, 2, &cfg),
+            true,
+            false,
+            &cfg,
+        )
+        .expect("the chat-prompt bench")
+    };
+
+    let set = run(vec![BenchPrompt::Coding, BenchPrompt::Question], true);
+    assert_eq!(set.len(), 3);
+    for r in &set {
+        assert!(r.steps_min >= 1 && r.steps_min <= r.steps_max);
+        assert!(r.setup_secs > 0.0);
+    }
+    assert_eq!(set[0].last_np, rendered_tokens(BenchPrompt::Coding));
+    assert_eq!(set[1].last_np, rendered_tokens(BenchPrompt::Question));
+    assert_eq!(set[2].last_np, 1, "the worst case is a one-token prompt");
+
+    let work = |r: &DgBenchResult| (r.last_np, r.replies.clone(), r.steps_min, r.steps_max);
+    let alone = run(vec![BenchPrompt::Question], false);
+    assert_eq!(work(&set[1]), work(&alone[0]));
+    let sized = dg_bench_run(gguf.path(), None, 0, 128, 0, 2, None, true, false, &cfg)
+        .expect("-p 0 -n 128");
+    assert_eq!(work(&set[2]), work(&sized));
+}
+
+/// A run per seed draws with that seed, and the decode rates divide by the tokens and the steps
+/// of the run.
+#[test]
+fn a_two_seed_line_is_its_two_seeds_runs() {
+    use infr_llama::BenchPrompt;
+
+    let gguf = tiny_chat_diffusion_gemma("bench-dg-seeds", 2);
+    let cfg = Arc::new(Config::default());
+    let plan = DgPlan::Prompts {
+        prompts: vec![BenchPrompt::Coding],
+        worst_case: false,
+    };
+    let mut jobs = dg_jobs(&plan, 2, &cfg);
+    jobs.extend(dg_jobs(&plan, 1, &cfg));
+    let mut second = dg_jobs(&plan, 1, &cfg);
+    second[0].seeds = vec![43];
+    jobs.extend(second);
+    let results =
+        dg_bench_jobs(gguf.path(), None, &jobs, true, false, &cfg).expect("the chat-prompt bench");
+    let [both, first, second] = &results[..] else {
+        panic!("one result per job");
+    };
+
+    assert_ne!(
+        first.replies, second.replies,
+        "seeds 42 and 43 must differ on this model, or the comparison below proves nothing"
+    );
+    assert_eq!(
+        both.replies,
+        [first.replies[0].clone(), second.replies[0].clone()]
+    );
+    assert_eq!(both.steps, (first.steps + second.steps) / 2.0);
+
+    // One run: both rates are over the same seconds, and the canvas is 8 tokens.
+    let kept = first.replies[0].len();
+    assert!(kept > 0, "a reply to divide by");
+    let want = 8.0 * first.steps / kept as f64;
+    let got = first.parallel_ts / first.gen_ts;
+    assert!((got / want - 1.0).abs() < 1e-9, "{got} != {want}");
+}
+
+/// A chat prompt's reply ends where the model ends it, whatever `sampling.ignore_eos` says.
+#[test]
+fn a_chat_prompt_reply_stops_at_the_end_token_a_bench_otherwise_ignores() {
+    use infr_llama::BenchPrompt;
+
+    let mut cfg = Config::default();
+    cfg.sampling.ignore_eos = true;
+    let cfg = Arc::new(cfg);
+    let reply = |name: &str, eos: u32| {
+        let gguf = tiny_chat_diffusion_gemma(name, eos);
+        let plan = DgPlan::Prompts {
+            prompts: vec![BenchPrompt::Coding],
+            worst_case: false,
+        };
+        dg_bench_jobs(
+            gguf.path(),
+            None,
+            &dg_jobs(&plan, 1, &cfg),
+            true,
+            false,
+            &cfg,
+        )
+        .expect("the chat-prompt bench")[0]
+            .replies[0]
+            .clone()
+    };
+
+    let full = reply("bench-dg-eos-unseen", 2);
+    let first = *full.first().expect("a reply to cut");
+    // The same weights, with the reply's first token declared the end token.
+    assert_eq!(reply("bench-dg-eos-first", first), Vec::<u32>::new());
+}
+
+/// The chat prompts are the diffusion bench's: another model refuses them by name.
+#[test]
+fn a_prompt_workload_is_refused_for_an_autoregressive_model() {
+    use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};
+    let model = SyntheticModel {
+        meta: vec![(
+            "general.architecture".to_string(),
+            Meta::Str("llama".to_string()),
+        )],
+        tensors: Vec::new(),
+    };
+    let gguf = TempGguf::write("bench-prompt-llama", &model);
+    let err = cmd_bench(
+        gguf.path().to_str().unwrap(),
+        None,
+        None,
+        None,
+        None,
+        1,
+        0,
+        false,
+        Some("prompt:coding".into()),
+        0.0,
+        false,
+        &Arc::new(Config::default()),
+    )
+    .expect_err("a chat prompt on a llama model")
+    .to_string();
+    assert!(err.contains("prompt:coding"), "{err}");
+    assert!(err.contains("diffusion-gemma"), "{err}");
 }

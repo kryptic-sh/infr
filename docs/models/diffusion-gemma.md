@@ -395,6 +395,50 @@ first and clap consumes the model as its value.)
 
 ## Benchmarking
 
+Given none of `-p`, `-n` and `-d`, `infr bench` measures what a user gets: three
+fixed chat prompts (`infr_llama::BenchPrompt`), each rendered through the
+model's chat template, with a reply of at most 512 tokens that ends where the
+model ends it (these runs alone do not take the `sampling.ignore_eos` a bench
+otherwise sets). The lines, in order:
+
+1. `coding`, a small coding task: the main figure.
+2. `question`, a short question.
+3. `document`, the start of `--workload text`'s built-in text followed by a
+   question about it: 4,178 tokens in all by the Gemma 4 tokenizer
+   (gemma-4-E2B-it).
+4. The worst case: the near-empty prompt, `-p 0 -n 128`, on the repeated
+   sentence with no template and end tokens ignored. Its entropy never settles,
+   so the block runs to the step cap. It is the same work as that explicit run,
+   so figures recorded that way compare.
+
+The step count depends on the draw, so `-r N` (default 3) runs each prompt once
+per seed 42, 43, 44 and so on, and a line gives the mean steps with their range.
+The worst case runs `N` times at seed 42. Neither follows `sampling.seed`. The
+model is loaded once, and one session sized for the longest prompt serves every
+line. `--workload prompt:NAME` runs one prompt alone. A prompt's text is frozen:
+a changed prompt is a new one, as old figures do not compare with it.
+
+A line holds the prefill rate (`pp<prompt tokens>`), the end-to-end decode rate
+(`gen<tokens kept, mean>`), the steps over all blocks and the in-step parallel
+rate. `--json` prints one array with an object per line: `prompt`, `main`,
+`n_prompt`, `n_gen`, `max_gen`, `avg_ts` (end-to-end), `pp_ts`, `parallel_ts`,
+`steps`, `steps_min`, `steps_max`, `seeds`, `setup_secs`, `workload` and
+`device`.
+
+Every rate is the mean of the runs' rates, not total tokens over total time.
+`setup` does not compare between lines: the first line pays for the pipelines,
+buffers and device tables the later ones find built.
+
+`n_prompt` (`pp<n>` in the text) is the prompt tokens the prefill rate times,
+`max_gen` the reply limit (`-n`, or 512) and `n_gen` the tokens kept, averaged
+over the runs. With `-d`, `n_prompt` counts only the timed tokens: the `-d`
+tokens before them are prefilled off the clock and no field carries them.
+
+With any of `-p`, `-n` or `-d`, whatever its value, the run is one line of that
+shape on the repeated sentence (`[workload sentence]`), following
+`sampling.seed` (42 unset). Its `--json` object has the same measurement fields
+wherever it decodes, without `prompt` and `main`.
+
 `infr bench` builds the session's one-time DiffusionGemma state before it starts
 the clock: after an untimed prefill at the timed prompt length,
 `DiffusionGemmaSession::prepare` builds everything the first denoise step would
@@ -408,6 +452,14 @@ folded into the denoise plans where the backend reduces on device — then reset
 the session's KV slots (`reset`). The lazy builds inside the denoise step stay
 as the fallback for `infr run`/`serve`, so generated output does not depend on
 whether the session was prepared.
+
+A reply of more than one canvas runs a second block: a causal prefill of the
+committed canvas, then a denoise at the longer length. A chat-prompt line runs
+both once, off the clock, so that no seed's run pays for building their
+pipelines, and prepares at the prompt's length again before each run, as the
+plan cache holds one length. The later blocks' prefill and plan builds are
+inside the decode time, as in real use. A run with `-n` above one canvas does
+not warm the second block.
 
 The preparation is timed separately and printed as `setup <secs>` beside pp/gen
 (`"setup_secs"` in `--json`, and in `infr compare`'s `dg-e2e` JSON and markdown

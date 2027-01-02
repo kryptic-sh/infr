@@ -46,6 +46,7 @@ async fn a_replayed_tool_loop_reaches_the_generator_in_order() {
                 name: "weather".into(),
                 arguments: serde_json::json!({"city": "Paris", "at": "noon"}),
                 id: Some("abc123XYZ".into()),
+                arguments_not_json: false,
             }]),
             ..message("assistant", "")
         },

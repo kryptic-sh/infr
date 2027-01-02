@@ -327,11 +327,13 @@ reference side through every cached template: all match.
 of llama.cpp). The template gets each tool rebuilt as
 `{type, function: {name, description, parameters}}`: an absent `description` is
 empty, absent `parameters` are `{}`, and every other key is dropped but a true
-`defer_loading`. A tool without `type: "function"`, or with a `description` that
-is not a string, answers `400` naming `tools`. A replayed tool call whose
-`arguments` are not JSON answers `400` naming `messages` where the template
-takes them as an object (learnt by rendering it once), and reaches the template
-as text where it does not.
+`defer_loading`. A `null` `description` counts as absent, which llama-server
+refuses. A tool without `type: "function"`, with a `description` that is neither
+a string nor `null`, or with a `defer_loading` that is not a boolean, answers
+`400` naming `tools`. An empty `arguments` string is read as `{}`. A replayed
+tool call whose `arguments` are not JSON answers `400` naming `messages` where
+the template takes them as an object (learnt by rendering it once), and reaches
+the template as text where it does not.
 
 **Known limits against Python.** `KNOWN_GAPS` in
 `crates/infr-chat/tests/jinja2_text.rs` lists every row of the 600+-case Python

@@ -57,6 +57,7 @@ pub(super) fn parse_xml_function_body(body: &str, tools: &ToolSchemas) -> Option
         name,
         arguments: Value::Object(args),
         id: None,
+        arguments_not_json: false,
     })
 }
 

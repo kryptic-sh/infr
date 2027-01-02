@@ -921,10 +921,41 @@ fn a_tool_llama_server_would_refuse_is_refused() {
     for tool in [
         serde_json::json!({"function": {"name": "f"}}),
         serde_json::json!({"type": "custom", "function": {"name": "f"}}),
-        serde_json::json!({"type": "function", "function": {"name": "f", "description": null}}),
+        serde_json::json!({"type": "function", "function": {"name": "f", "description": 1}}),
         serde_json::json!({"type": "function", "defer_loading": 1, "function": {"name": "f"}}),
     ] {
         let err = validate_tools(Some(&serde_json::json!([tool]))).unwrap_err();
         assert_eq!(err.param, "tools", "{tool}");
+    }
+}
+
+/// Goose sends one for a tool without a description.
+#[test]
+fn a_tool_with_a_null_description_is_taken() {
+    let tools = serde_json::json!([
+        {"type": "function", "function": {"name": "f", "description": null}},
+    ]);
+    validate_tools(Some(&tools)).unwrap();
+}
+
+#[test]
+fn replayed_arguments_are_marked_only_where_they_do_not_decode() {
+    for (sent, read, not_json) in [
+        (r#"{"a":1}"#, serde_json::json!({"a": 1}), false),
+        (r#""hello""#, serde_json::json!("hello"), false),
+        ("", serde_json::json!({}), false),
+        ("{city", serde_json::json!("{city"), true),
+    ] {
+        let message = serde_json::from_value(serde_json::json!({
+            "role": "assistant",
+            "tool_calls": [{"function": {"name": "f", "arguments": sent}}],
+        }))
+        .unwrap();
+        let calls = crate::oai::dto_to_engine(&message)
+            .unwrap()
+            .tool_calls
+            .unwrap();
+        assert_eq!(calls[0].arguments, read, "{sent:?}");
+        assert_eq!(calls[0].arguments_not_json, not_json, "{sent:?}");
     }
 }

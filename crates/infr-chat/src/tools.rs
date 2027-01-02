@@ -77,6 +77,9 @@ pub struct ToolCall {
     /// call without one) render it. `None` for calls parsed out of fresh model output: the server
     /// assigns those their wire id.
     pub id: Option<String>,
+    /// Set where a request gave this call's arguments as a string that does not decode as JSON:
+    /// `arguments` then holds that string. A decoded JSON string looks the same and is not one.
+    pub arguments_not_json: bool,
 }
 
 /// Normalise a parsed tool-call arguments value into a JSON object, wrapping any non-object value
@@ -217,6 +220,7 @@ pub fn parse_bare_json_call(text: &str, tools: &ToolSchemas) -> Option<ToolCall>
         name,
         arguments,
         id: None,
+        arguments_not_json: false,
     })
 }
 

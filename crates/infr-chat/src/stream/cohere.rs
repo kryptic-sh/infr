@@ -301,6 +301,7 @@ fn read_whole(text: &str, tools: &ToolSchemas, limit: CallLimit) -> (String, Vec
             name,
             arguments: serde_json::from_str(&arguments).expect("serialized just above"),
             id: None,
+            arguments_not_json: false,
         }),
         Delta::Reasoning(_) | Delta::CustomToolCall { .. } | Delta::Logprob(_) => {}
     };

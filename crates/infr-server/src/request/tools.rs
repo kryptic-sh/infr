@@ -45,7 +45,7 @@ pub fn parse_tool_choice(v: &serde_json::Value) -> Result<ToolChoice, ParamError
 /// The request's `tools`, if any, are an array of function tools each with a string
 /// `function.name` — the one field every use of a tool reads — and, as llama-server asks
 /// (`common_chat_tools_parse_oaicompat`), `type: "function"`, a `description` that is a string
-/// where given and a `defer_loading` that is a boolean where given. A malformed tool is the
+/// where given (a `null` one is not given) and a `defer_loading` that is a boolean where given. A malformed tool is the
 /// request's fault, refused here as a `400` naming `tools` rather than failing a grammar build
 /// later.
 pub fn validate_tools(tools: Option<&serde_json::Value>) -> Result<(), ParamError> {
@@ -73,7 +73,12 @@ pub fn validate_tools(tools: Option<&serde_json::Value>) -> Result<(), ParamErro
             return Err(bad(format!("tools[{i}].type must be \"function\"")));
         }
         let function = &t["function"];
-        if function.get("description").is_some_and(|d| !d.is_string()) {
+        // A `null` is read as absent, which llama-server refuses: clients send it for a tool
+        // without a description (goose does), and the other routes take it.
+        if function
+            .get("description")
+            .is_some_and(|d| !d.is_string() && !d.is_null())
+        {
             return Err(bad(format!(
                 "tools[{i}].function.description must be a string"
             )));

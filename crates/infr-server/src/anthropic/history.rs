@@ -463,6 +463,7 @@ fn tool_use(block: &Value, path: &str) -> Result<Block, ParamError> {
         name,
         arguments,
         id: Some(id),
+        arguments_not_json: false,
     }))
 }
 

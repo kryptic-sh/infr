@@ -252,6 +252,7 @@ fn chat_message_roundtrip_normalizes_client_ids_for_mistral() {
                 name: "get_weather".into(),
                 arguments: json!({"city": "Paris"}),
                 id: Some("call_abc123456789".into()),
+                arguments_not_json: false,
             }]),
             ..Default::default()
         },

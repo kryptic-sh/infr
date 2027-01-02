@@ -68,6 +68,7 @@ pub(super) fn parse_hermes_body(body: &str, tools: &ToolSchemas) -> Option<ToolC
             name,
             arguments,
             id: None,
+            arguments_not_json: false,
         });
     }
     parse_xml_function_body(body, tools)

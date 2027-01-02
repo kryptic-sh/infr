@@ -321,6 +321,18 @@ pub fn dto_to_engine(dto: &ChatMessageDto) -> Result<ChatMessage, ParamError> {
     })
 }
 
+/// A replayed call's `arguments` string, decoded, and whether it is not JSON and so is kept as
+/// it came. An empty string is no arguments.
+pub fn decode_arguments(s: &str) -> (serde_json::Value, bool) {
+    if s.is_empty() {
+        return (serde_json::Value::Object(serde_json::Map::new()), false);
+    }
+    match serde_json::from_str(s) {
+        Ok(decoded) => (decoded, false),
+        Err(_) => (serde_json::Value::String(s.to_owned()), true),
+    }
+}
+
 /// Convert an inbound OpenAI `tool_calls` array (`[{function:{name, arguments}}]`, where `arguments`
 /// is a JSON STRING) into engine [`ToolCall`]s with `arguments` parsed to a `Value`. Returns `None`
 /// for an empty array and a [`ParamError`] on `messages` when the field is not an array or an entry
@@ -354,18 +366,17 @@ fn parse_oai_tool_calls(v: &serde_json::Value) -> Result<Option<Vec<ToolCall>>, 
                 ))
             })?
             .to_owned();
-        let arguments = match f.get("arguments") {
-            Some(serde_json::Value::String(s)) => {
-                serde_json::from_str(s).unwrap_or(serde_json::Value::String(s.clone()))
-            }
-            Some(other) => other.clone(),
-            None => serde_json::Value::Object(serde_json::Map::new()),
+        let (arguments, arguments_not_json) = match f.get("arguments") {
+            Some(serde_json::Value::String(s)) => decode_arguments(s),
+            Some(other) => (other.clone(), false),
+            None => (serde_json::Value::Object(serde_json::Map::new()), false),
         };
         let id = c.get("id").and_then(|v| v.as_str()).map(str::to_owned);
         calls.push(ToolCall {
             name,
             arguments,
             id,
+            arguments_not_json,
         });
     }
     Ok(Some(calls))

@@ -462,5 +462,6 @@ pub(super) fn parse_pipe_body(body: &str) -> Body {
         name,
         arguments,
         id: None,
+        arguments_not_json: false,
     })
 }

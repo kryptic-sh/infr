@@ -148,6 +148,7 @@ fn calling(reasoning: &str, city: &str) -> ChatMessage {
             name: "weather".into(),
             arguments: json!({"city": city}),
             id: Some("call".into()),
+            arguments_not_json: false,
         }]),
         ..message("assistant", "")
     }

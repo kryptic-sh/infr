@@ -53,6 +53,13 @@ fn render(
     })
 }
 
+/// A call whose `arguments` string did not decode, as a request's parser hands it on.
+fn call_with_text(text: &str) -> Vec<ChatMessage> {
+    let mut messages = call_with(text.into());
+    messages[0].tool_calls.as_mut().expect("a call")[0].arguments_not_json = true;
+    messages
+}
+
 fn call_with(arguments: Value) -> Vec<ChatMessage> {
     vec![ChatMessage {
         role: "assistant".into(),
@@ -60,6 +67,7 @@ fn call_with(arguments: Value) -> Vec<ChatMessage> {
             name: "weather".into(),
             arguments,
             id: None,
+            arguments_not_json: false,
         }]),
         ..ChatMessage::default()
     }]
@@ -86,6 +94,20 @@ fn the_tool_block_is_rebuilt_as_llama_server_rebuilds_it() {
 }
 
 #[test]
+fn a_null_description_is_rendered_empty() {
+    let tools = json!([{"type": "function", "function": {"name": "a", "description": null}}]);
+    assert_eq!(
+        render(
+            "{{ tools[0].function.description | tojson }}",
+            &[],
+            Some(&tools)
+        )
+        .unwrap(),
+        r#""""#
+    );
+}
+
+#[test]
 fn an_empty_tool_array_is_no_tools() {
     assert_eq!(
         render("{{ tools is none }}", &[], Some(&json!([]))).unwrap(),
@@ -104,7 +126,7 @@ const TAKES_TEXT: &str = "{% for m in messages %}{% for c in m.tool_calls or [] 
 /// llama.cpp's `func_args_not_string` (common/chat.cpp).
 #[test]
 fn arguments_that_are_not_json_are_refused_where_the_template_takes_an_object() {
-    let refused = render(TAKES_OBJECT, &call_with("{city".into()), None).unwrap_err();
+    let refused = render(TAKES_OBJECT, &call_with_text("{city"), None).unwrap_err();
     assert!(
         refused.starts_with("raised: the arguments of the tool call to `weather` are not JSON"),
         "{refused}"
@@ -116,9 +138,21 @@ fn arguments_that_are_not_json_are_refused_where_the_template_takes_an_object() 
 }
 
 #[test]
+fn a_decoded_string_argument_is_not_taken_for_undecoded_text() {
+    let either = "{% for m in messages %}{% for c in m.tool_calls or [] %}\
+        {% if c.function.arguments is mapping %}\
+        {% for k, v in c.function.arguments | items %}{{ k }}={{ v }}{% endfor %}\
+        {% else %}{{ c.function.arguments }}{% endif %}{% endfor %}{% endfor %}";
+    assert_eq!(
+        render(either, &call_with("hello".into()), None).unwrap(),
+        "hello"
+    );
+}
+
+#[test]
 fn arguments_that_are_not_json_reach_a_template_that_takes_text() {
     assert_eq!(
-        render(TAKES_TEXT, &call_with("{city".into()), None).unwrap(),
+        render(TAKES_TEXT, &call_with_text("{city"), None).unwrap(),
         "{city"
     );
 }

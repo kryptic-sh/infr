@@ -118,6 +118,7 @@ fn calling(reasoning: &str) -> infr_chat::ChatMessage {
             name: "get_weather".into(),
             arguments: serde_json::json!({"city": "Pula"}),
             id: Some("call".into()),
+            arguments_not_json: false,
         }]),
         ..chat_message("assistant", "")
     }
@@ -354,6 +355,7 @@ fn calling_two() -> infr_chat::ChatMessage {
         name: name.into(),
         arguments: serde_json::json!({}),
         id: Some(id.into()),
+        arguments_not_json: false,
     };
     infr_chat::ChatMessage {
         tool_calls: Some(vec![call("first", "a"), call("second", "b")]),

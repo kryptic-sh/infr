@@ -4,6 +4,7 @@ use infr_chat::{ChatMessage, ToolCall};
 use serde_json::{Map, Value};
 
 use super::{INPUT_FIELD, reasoning};
+use crate::oai::decode_arguments;
 use crate::{ParamError, unsupported::short_name};
 
 const ROLES: [&str; 4] = ["system", "developer", "user", "assistant"];
@@ -229,12 +230,10 @@ fn flatten_parts(path: &str, role: &str, parts: &[Value]) -> Result<String, Para
 fn read_function_call(i: usize, obj: &Map<String, Value>) -> Result<ToolCall, ParamError> {
     let call_id = non_empty_field(obj, "call_id", &format!("input[{i}].call_id"))?;
     let name = non_empty_field(obj, "name", &format!("input[{i}].name"))?;
-    let arguments = match obj.get("arguments") {
-        None | Some(Value::Null) => Value::Object(Map::new()),
-        Some(Value::String(s)) => {
-            serde_json::from_str(s).unwrap_or_else(|_| Value::String(s.clone()))
-        }
-        Some(other @ Value::Object(_)) => other.clone(),
+    let (arguments, arguments_not_json) = match obj.get("arguments") {
+        None | Some(Value::Null) => (Value::Object(Map::new()), false),
+        Some(Value::String(s)) => decode_arguments(s),
+        Some(other @ Value::Object(_)) => (other.clone(), false),
         Some(_) => {
             return Err(fault(format!(
                 "input[{i}].arguments: must be a JSON string"
@@ -245,6 +244,7 @@ fn read_function_call(i: usize, obj: &Map<String, Value>) -> Result<ToolCall, Pa
         name,
         arguments,
         id: Some(call_id),
+        arguments_not_json,
     })
 }
 
@@ -262,6 +262,7 @@ fn read_custom_tool_call(i: usize, obj: &Map<String, Value>) -> Result<ToolCall,
         name,
         arguments: Value::Object(Map::from_iter([("input".to_owned(), Value::String(input))])),
         id: Some(call_id),
+        arguments_not_json: false,
     })
 }
 

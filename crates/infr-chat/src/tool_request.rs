@@ -19,7 +19,7 @@ static OBJECT_ARGUMENTS_CACHE: LazyLock<probe::Cache<bool>> = LazyLock::new(Defa
 /// `tools` as llama.cpp's `common_chat_tools_parse_oaicompat` and
 /// `common_chat_tools_to_json_oaicompat` rebuild them, so that a template renders the same prompt
 /// as under llama-server: `{type, function: {name, description, parameters}}` in that order, an
-/// absent description empty, absent parameters `{}`, every other key dropped but a true
+/// absent or `null` description empty, absent parameters `{}`, every other key dropped but a true
 /// `defer_loading`. No tools (an empty array) is `null`.
 ///
 /// An entry without a `function` is handed on as it is: serve refuses it before this.
@@ -41,10 +41,12 @@ fn rebuilt(tool: &Value) -> Value {
     if let Some(name) = given.get("name") {
         function.insert("name".into(), name.clone());
     }
+    // A `null` description counts as absent, which llama-server refuses.
     function.insert(
         "description".into(),
         given
             .get("description")
+            .filter(|d| !d.is_null())
             .cloned()
             .unwrap_or_else(|| "".into()),
     );
@@ -66,8 +68,8 @@ fn rebuilt(tool: &Value) -> Value {
 }
 
 /// Refuse a replayed tool call whose `arguments` are not JSON where `template` takes them as an
-/// object, as llama.cpp's `func_args_not_string` does. Such arguments reach this as a string (a
-/// request's JSON arguments are parsed before).
+/// object, as llama.cpp's `func_args_not_string` does. The request's parser says which those are
+/// ([`ToolCall::arguments_not_json`](crate::ToolCall::arguments_not_json)).
 ///
 /// # Errors
 ///
@@ -77,11 +79,7 @@ pub fn refuse_text_arguments(template: &str, messages: &[ChatMessage]) -> Result
     let text_call = messages
         .iter()
         .flat_map(|m| m.tool_calls.iter().flatten())
-        .find(|call| {
-            call.arguments
-                .as_str()
-                .is_some_and(|s| serde_json::from_str::<Value>(s).is_err())
-        });
+        .find(|call| call.arguments_not_json);
     match text_call {
         Some(call) if takes_object_arguments(template) == Some(true) => {
             let message = format!(

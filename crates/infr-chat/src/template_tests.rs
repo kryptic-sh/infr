@@ -611,6 +611,7 @@ fn replayed_tool_call_ids_reach_the_template() {
                 name: "get_weather".into(),
                 arguments: serde_json::json!({"city": "Paris"}),
                 id: Some("a1B2c3D4e".into()),
+                arguments_not_json: false,
             }]),
             ..Default::default()
         },
@@ -644,6 +645,7 @@ fn replayed_reasoning_content_reaches_the_template() {
                 name: "get_weather".into(),
                 arguments: serde_json::json!({"city": "Paris"}),
                 id: Some("a1B2c3D4e".into()),
+                arguments_not_json: false,
             }]),
             ..Default::default()
         },

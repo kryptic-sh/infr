@@ -1,19 +1,16 @@
-# Replies cut inside a character
+# `infr run` drops a character that the reply cuts
 
-2026-12-07.
+2026-12-07, decided by the owner 2027-01-02.
 
-Waiting on the owner.
+A non-streamed server reply returns a held incomplete UTF-8 tail as U+FFFD
+(`finish_stream`). `infr run` drops it without a word, since it has no
+`RequestCtx`.
 
-A non-streamed reply returns a held incomplete UTF-8 tail as U+FFFD
-(`finish_stream`).
+**Decided:** `infr run` flushes at the end of a turn and shows U+FFFD, as the
+server does.
 
-1. **SPM vocabularies give one U+FFFD per byte**, llama.cpp one per sequence.
-   Accept it, or carry the raw bytes to the flush.
-2. **`infr run` drops the cut character**, since it has no `RequestCtx`. Leave
-   it, or flush at the end of a turn.
-
-Recommendation (not an answer): accept 1, flush in 2, so the CLI does not lose
-output silently.
+An SPM vocabulary gives one U+FFFD per byte, llama.cpp one per sequence. That is
+accepted for now; carrying the raw bytes to the flush would change it.
 
 Untested, read only: the flush on the Metal speculative path and on the parallel
 Vulkan server.

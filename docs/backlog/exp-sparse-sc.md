@@ -36,5 +36,5 @@ Open:
   GB for the 26B model), so the working-set guard trips on a Mac.
 - **Tuning:** `K` is the fixed `EXP_SPARSE_SC_K`; the measurement and the op are
   recorded in
-  [diffusion-gemma-beyond-vulkan](../plan/diffusion-gemma-beyond-vulkan.md#s10--exp-sparse-self-conditioning-off-by-default)
+  [diffusion-gemma-beyond-vulkan](../plan/diffusion-gemma-beyond-vulkan.md#s10--exp_-sparse-self-conditioning-off-by-default)
   and `docs/kernel-tuning/device-memory-submit.md`.

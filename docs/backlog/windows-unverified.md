@@ -25,4 +25,5 @@ Nothing here is known to be broken.
   GPU suite was not run, since its dGPU-sized probes can exceed the iGPU
   watchdog, and the selected parity suites do not cover every tile variant.
   Decode results were mixed, so no decode improvement is established. Figures:
-  [the device page](../perf/devices/raphael-amdwin-ddr5-6000-64gb.md#packed-q4_k-follow-up-2026-10-08).
+  `docs/perf/devices/raphael-amdwin-ddr5-6000-64gb.md` at `8922bc0a9~1`, "Packed
+  Q4_K follow-up (2026-10-08)".

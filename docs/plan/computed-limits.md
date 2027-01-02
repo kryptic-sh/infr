@@ -70,11 +70,49 @@ its inventory until the steps that use them are done.
    XT where prompt 1's `1.8629e-4` offset lifts the bound to `4.6573e-4` while
    prompt 0 fails). A card that misses a computed limit for a known cause is
    switched, and that one case is listed as a known defect.
-4. **Move the deep tests** (16k and more) to computed limits.
+4. **Move the deep tests** (16k and more) to computed limits. One limit holds at
+   every depth ([tolerance-by-data-type](tolerance-by-data-type.md), "Design"),
+   so no deep row is left and 32k gets none of its own: a cell past its limit is
+   a defect. To run on the way there:
+   - the deep case at 16,384 with the emulated reference
+     (`INFR_TOL_DEEP_EMULATE=1`) on every card. Only lower depths are recorded
+     so far, among them `gpu_deep_tolerance_qwen3` at 4,096 on the Intel Xe1
+     (`docs/kernel-tuning/attention.md`). The laptop may not have the host
+     memory ([`deep-tolerance-gaps`](../backlog/deep-tolerance-gaps.md));
+   - Qwen3-0.6B at 32k on the RX 7900 XTX, which is over the 16k rows in int8 at
+     chunk heights 4 to 7
+     ([`qwen3-deep-int8-kl-mean`](../backlog/qwen3-deep-int8-kl-mean.md)) and in
+     float at height 2
+     ([`flash-fold-fresh-acc-spread`](../backlog/flash-fold-fresh-acc-spread.md)).
+     The emulated score says whether the kernels compute what they should. It
+     takes a test change: the deep gate has no setting for the chunk height, and
+     `measure_gpu_tolerance`, which has one, does not emulate;
+   - the Raphael's two int8 verdicts under AMD's Windows driver
+     ([`igpu-deep-int8-one-position`](../backlog/igpu-deep-int8-one-position.md)).
 5. **Cover what has no such test:** DiffusionGemma beyond its first case,
    gpt-oss, the large MoE models (before each release rather than per slice,
    since their references need 39 to 50 GB of free memory), and streamed or
-   split models.
+   split models. What a MoE case has to reach, and does not today:
+   - **the two MoE defaults.** No gated case is known to run the outlier
+     quantizer (`quant_q8.experts_hi`: Q4_K or Q6_K resident experts in a
+     batched prefill above `moe.small_m`) or the float decode switch
+     (`mmv_mw.moe_float`: one-row quantized `Linear`s at int8-GEMV size), since
+     `synthetic_moe` has f32 experts and takes no batched prefill.
+     (GLM-4.7-Flash's case is `Q2_K`, so not the first; whether it reaches the
+     second was not checked.) Either a real model (ERNIE-4.5-21B-A3B or
+     Qwen3-30B-A3B; about 70 s forced per model on the RX 7900 XTX, 250 s on the
+     integrated GPU; whether the gate runs one is the owner's question in the
+     [blind spots](../backlog/tolerance-gate-blind-spots.md)), or a synthetic
+     MoE with Q4_K experts, a batched prefill and large enough dense
+     projections. Either way a planted mistake shows that each case can go red;
+   - **the families never measured with those defaults:** DiffusionGemma,
+     gemma4moe (gemma-4-26B-A4B), `qwen35moe` (Qwen3.6-MoE) and llama4, each at
+     Q4_K_M so that the outlier build is reached.
+
+   The DiffusionGemma and Qwen3.5-MoE cases also replace three tests that
+   compare the GPU with the CPU by a whole-vocab cosine
+   ([`vocab-cosine-tests`](../backlog/vocab-cosine-tests.md)).
+
 6. **Replace the bit-for-bit tests** as
    [retire-exact-tests](retire-exact-tests.md) lists them: write the missing
    case, show it red on a planted mistake, delete the old test. Copied bytes and
@@ -146,11 +184,33 @@ it. Each step gives the time before and after.
 
 ## Questions the steps have to answer
 
-- The float rows of `Q1_0`, where the emulated run and the row disagree.
+- The float rows of `Q1_0`, where the emulated run and the row disagree. On the
+  RX 9060 XT under RADV the `gpu-float` prefill is over its row, and the
+  cooperative-matrix GEMM carries it
+  ([`rdna4-q1-float-row`](../backlog/rdna4-q1-float-row.md)).
 - `exl3_qwen3` scores no phase today, and no gate runs `exl3_mmv_mrow` on the
   real model.
-- gemma-3-1b never reaches the coopmat attention at short prompts
-  (`forced_want_ctx`).
+- **The gate's tight cache can drop the coopmat attention.** `forced_want_ctx`
+  sizes the KV cache to the prompt, the forced steps and two rows, below the
+  padding floor (`Backend::kv_row_align`). A prefill chunk whose end, rounded up
+  to the kernel's tile of keys (`FLASH_KV_TILE`, `NONFA_KV_TILE`), passes that
+  size is refused the kernel, and from 64 rows up and at most 512 keys it runs
+  on the scalar `attn_kv`, not split-K (`split_chunk`, `split_ok`). A default
+  session has a long context and takes the coopmat kernel for the same prompt,
+  which the gate has then not scored.
+  - Checked with `infr bench` on the RX 7900 XTX (2026-12-28), prompts of 180
+    and 185 tokens, a cache of the prompt plus 34 rows against a padded one:
+    gemma-3-1b loses `attn_qk_warp`, `attn_softmax` and `attn_pv_warp`,
+    Qwen3-0.6B takes `attn_flash_sg` in both. The gate itself was not run.
+  - A possible fix is the pin of the emulation tests,
+    `attn_flash.min_kv_deep = 0` (`pad_kv_rows` in
+    `crates/infr-llama/tests/gpu_emulated_reference.rs`; read it for what else
+    it moves).
+    `a_context_short_of_the_deep_floor_keeps_its_prefill_tail_on_f32_attention`
+    relies on the refusal on purpose.
+  - It changes which kernels the cases run. First read the dispatched kernels of
+    each gate prompt (`ForcedLogits::kernels`) in both caches, then score every
+    affected case again, and measure again each row that still binds.
 
 ## Done when
 

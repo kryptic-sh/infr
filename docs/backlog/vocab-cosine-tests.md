@@ -29,3 +29,7 @@ record 0.74–0.89), which is exactly the range an unrelated pair also reaches.
 Replace each with a cosine over softmax probabilities, re-measured on the model
 it guards, and show a broken backend fails it. Needs Qwen3.5-MoE and
 DiffusionGemma-26B, plus a GPU the user allows them on.
+
+Step 5 of [computed-limits](../plan/computed-limits.md) gives both models cases
+on the emulated gate. They replace these tests, and this item closes with them;
+the fix above is for a test that is needed sooner.

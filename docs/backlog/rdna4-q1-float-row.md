@@ -16,4 +16,6 @@ A lead, not proven: RDNA4's cooperative-matrix accumulate bias
 `native_gemm.comp` having no fresh-accumulator build.
 
 **Left:** find the cause and fix the kernel or route. The row is not widened
-without the owner's yes.
+without the owner's yes. It stops binding when the card is switched; that the
+emulated run and the `Q1_0` float rows disagree is a question of
+[computed-limits](../plan/computed-limits.md).

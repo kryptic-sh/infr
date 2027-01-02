@@ -18,14 +18,16 @@ are built (both parameters on by default, `docs/internals/int8-activations.md`,
   shipped build against both parameters off is owed.
 - **Win back the integrated GPU's decode speed with `mmv_mw.moe_float` on** (a
   faster float GEMV for its decode), without going back to int8.
-- **MoE families that now get both defaults and were never measured with them:**
-  DiffusionGemma (its denoise canvas runs the batched MoE arm on every step, and
-  its denoise loop amplifies numeric noise into different tokens), gemma4moe
-  (gemma-4-26B-A4B), Qwen3.6-MoE (`qwen35moe`) and llama4. Needed: a Q4_K_M
-  (Q4_K/Q6_K experts, so the outlier build is reached) of each, then
-  `measure_gpu_tolerance` with `INFR_TOL_ONLY=gpu,gpu-ub32,gpu-moe-switches-off`
-  on both GPUs, forced and unforced; for DiffusionGemma also its own
-  bit-identity and denoise checks with both parameters off against on.
+- **MoE families that now get both defaults and were never measured with them**
+  (DiffusionGemma, gemma4moe, `qwen35moe`, llama4): their gate cases, and a gate
+  case that reaches either default at all, are step 5 of
+  [computed-limits](../plan/computed-limits.md). Left here is the comparison
+  behind the defaults: `measure_gpu_tolerance` with
+  `INFR_TOL_ONLY=gpu,gpu-ub32,gpu-moe-switches-off` on a Q4_K_M of each, on both
+  GPUs, forced and unforced; and for DiffusionGemma, whose canvas runs the
+  batched MoE arm on every step and whose denoise loop amplifies numeric noise
+  into different tokens, its own bit-identity and denoise checks with both
+  parameters off against on.
 - **MTP verify on a MoE model with `mmv_mw.moe_float` on (read from code, not
   run):** `quant_linear` (adapter) drops the int8 `mrow` tiers for a verify
   batch of a routed-expert graph
@@ -36,18 +38,6 @@ are built (both parameters on by default, `docs/internals/int8-activations.md`,
   now falls back to the float multi-row tier so greedy identity holds with MTP
   enabled (`docs/models/mtp.md`); remaining 9–16 row MoE verify parity on
   non-coopmat devices should still be tested on a real MoE MTP GGUF.
-- **No gated tolerance row exercises either default.** The real MoE models have
-  no table row, and the synthetic MoE (`synthetic_moe`) has f32 experts and
-  takes no batched prefill, so neither the outlier quantizer (Q4_K/Q6_K resident
-  experts, batched prefill above `moe.small_m`) nor the float decode switch
-  (one-row quantized `Linear`s at int8-GEMV size) is reached by the gate. A row
-  needs either a real MoE model in the gate (Int8 and Float rows for
-  Qwen3-30B-A3B or ERNIE-4.5-21B-A3B, set from both GPUs' shipped figures in
-  `docs/internals/int8-activations.md`, "On by default", and the gate's time:
-  about 70 s forced per model on the RX 7900 XTX, 250 s on the integrated GPU),
-  or a synthetic MoE with Q4_K experts, a batched prefill and quantized dense
-  projections large enough for the int8 decode GEMVs, with a planted bug that
-  shows each row can go red.
 - **ERNIE-21B's first rows on the integrated GPU are worse with the outlier
   quantizer** (forced worst 1.7e-3 to 2.3e-3; its int8 dense prefill GEMM sets
   them). Not investigated.

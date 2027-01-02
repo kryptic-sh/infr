@@ -106,7 +106,6 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [Int8 on prompts of up to 16 tokens costs Gemma-3 its first tokens' accuracy](short-prompt-int8-accuracy.md)
 - [No tolerance row exercises an 8–23-row prefill at depth](short-suffix-tolerance-depth.md)
 - [Only the opt-in deep gate reaches the split-K flash prefill](split-k-flash-tolerance.md)
-- [The tolerance gate's tight cache can drop the coopmat kernels](tolerance-gate-tight-context.md)
 - [Confirm `ernie-21b-moe` tolerance gate on RX 9060 XT after VRAM settle](tolerance-gate-vram-settle.md)
 - [Three CPU-vs-Vulkan tests still pass or fail on a whole-vocab logit cosine](vocab-cosine-tests.md)
 - [Xe1's cooperative-matrix accumulate: what is unmodelled](xe1-coopmat-accumulate.md)

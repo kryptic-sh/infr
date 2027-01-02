@@ -15,7 +15,9 @@ not at 32k ([`yarn-and-depth.md`](../testing/gpu-tolerance/yarn-and-depth.md),
   row sets `attn_flash.fresh_acc`.
 - The shipped default is over too: `kl_max` 2.10e-4 at ub 8 against 2.0e-4, and
   4.83e-4 on the `attn_partial_bda` route at ub 2.
-- Whether 32k gets rows of its own or this is a defect: the decision in
+- Whether these are defects: step 4 of
+  [computed-limits](../plan/computed-limits.md) scores them against the emulated
+  reference. 32k gets no rows of its own. What to look at first is in
   [`qwen3-deep-int8-kl-mean`](qwen3-deep-int8-kl-mean.md).
 - Not run at 32k: the fold off with `fresh_acc` off, on the same tree. One
   model, one card.

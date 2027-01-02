@@ -321,7 +321,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Q2_K and Q3_K: `kernels.metal.kquant_native` on and off are unmeasured](metal-perf-sweep.md)
 - [Metal's prefill levers, in order, once a Mac can measure them](metal-prefill-levers.md)
 - [Metal: what the slice written without a Mac left](metal-replay-leftovers.md)
-- [Metal's notice for untimed replays awaits macOS CI execution](metal-replay-notice.md)
 - [Metal's S4 halves: the fused self-conditioning softmax and the LM-head softcap epilogue](metal-s4-fused-softmax-and-softcap.md)
 - [A Metal MoE row-scale call shares scratch tag 28 with the EB sampler](metal-scratch-tag-28-collision.md)
 - [Measure what the MSL front end costs a real launch](metal-shader-front-end-cost.md)
@@ -348,10 +347,8 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Win back the native EXL3 path's prefill and decode dispatch cost](exl3-native-speed.md)
 - [The native EXL3 Vulkan path: what is left after S7d-3](exl3-vulkan-left.md)
 - [What the optional shared-layer K/V slice did NOT verify](gemma4-shared-kv-unverified.md)
-- [What a read of `infr-gguf` left open](gguf-loader-hardening.md)
 - [Hot model families: remaining real-GGUF, tolerance and iGPU checks](hot-models-real-file-checks.md)
 - [`hy_v4_flash` NextN and `DFlash2` draft path decision](hy-v4-flash-nextn-draft.md)
-- [LFM3 shapes infr refuses](lfm3-refused-shapes.md)
 - [What the LFM3 phase did not verify](lfm3-unverified.md)
 - [Llama 4 past its first attention chunk](llama4-chunked-attention.md)
 - [Mistral Large 4: real-file metadata, tokenizer and oracle checks](mistral-large4-real-file-check.md)
@@ -361,7 +358,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Qwen3.8-Flash-Next: 512-expert synthetic check and real UD-IQ1_S run](qwen38-flash-next-verification.md)
 - [Reranker classification heads: two local reranker GGUFs offered, none wired](reranker-classification-heads.md)
 - [What is left of applying every rope scaling our architectures' models declare](rope-scaling-left.md)
-- [Seam emitters against llama.cpp, 2026-11-12: fixed, capped, refused and left](seam-emitters-capped.md)
 
 ## Chat and tokenizer
 

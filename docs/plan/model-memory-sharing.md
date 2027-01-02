@@ -57,9 +57,12 @@ there.
 - **S1a, a crash stays with its backend.** Each engine gets a cloneable handle
   to its own backend's poison state, since a running generation holds the
   model's lock, and asks that instead of `any_backend_poisoned()`. `/health`
-  names the failed model instead of failing the server. Test: one of two
-  backends is poisoned through `set_gpu_wait_timeout_ms`, and the other model
-  still answers.
+  keeps its empty body and answers 503 while any model needs a restart;
+  `/status` and `/v1/models`, which ask for the key where one is set, name the
+  failed model. Tests: in `infr-vulkan`, one of two backends is poisoned through
+  `set_gpu_wait_timeout_ms` (a test-only function there) and the other still
+  runs a graph; in `infr-server`, with stub generators, the other model still
+  answers.
 - **S1b, load it again after a lost device.** After `ERROR_DEVICE_LOST` the
   engine is dropped and its model loaded again; the manager lifts `suspect` and
   `Failed`. After a timeout the work may still run and its memory stays taken,
@@ -68,7 +71,9 @@ there.
   `release_stamp_query_pool`, `drain_staging_ring` and the others) has to tell
   the two apart, since a device may be destroyed only after its children. Test:
   a planted "lost" on an idle device; the device is destroyed, its memory comes
-  back and the model answers.
+  back and the model answers. `/health` goes back to 200 once the model is
+  loaded, and stays 503 after a timeout; `docs/server.md` ("a restart is the
+  only remedy") follows.
 - **S2, weights by layer.** The binder sets a layer scope, a method of `Backend`
   that does nothing by default. Each layer has two groups: the **movable**
   weights (what `dense_stream_groups` lists) in a dedicated block of exact size,

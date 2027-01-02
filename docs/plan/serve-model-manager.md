@@ -174,10 +174,10 @@ needs a VRAM pool that can give slots back
 (the closed streaming plan item A1) for full effect, and for MoE the paged
 replay (the closed pager-eviction plan step 5), the weight-alias promotion
 (`pager::WeightAliases`, `VulkanBackend::promote_moe_layer`) and the pager drop
-(`retire_pager`), and a bit-identity check of paged against resident MoE. Since
-shares are the interface from M3 on, S4 and S5 of
-[model-memory-sharing](model-memory-sharing.md) change what a model does inside
-its share, not the manager.
+(`retire_pager`), and a bit-identity check of paged against resident MoE. Shares
+are the interface from M3 on. In
+[model-memory-sharing](model-memory-sharing.md), S4 changes what a model does
+inside its share, and S5 lets the manager change the share of a loaded model.
 
 ## What a transition costs
 
@@ -201,9 +201,10 @@ the estimate equals the allocation (the closed caps/refusals plan S2,
 manager's ledger is the single owner, through the shares. Placement sizes
 against the share instead of the whole room (`alloc_room()` capped by it). A
 model with no declared share gets the whole device when resident and is never
-resident beside another model on that device; nothing changes for a single-model
-server. `kernels.vulkan.max_vram` is not a share: it subtracts every other use
-from the limit, other models included.
+resident beside another model on that device (until S5 of
+[model-memory-sharing](model-memory-sharing.md)); nothing changes for a
+single-model server. `kernels.vulkan.max_vram` is not a share: it subtracts
+every other use from the limit, other models included.
 
 **Host memory.** [kv-disk-store](kv-disk-store.md) decided one `HostLedger`
 (slice R1) with a fixed order of classes: live KV spill (mandatory), the
@@ -386,11 +387,12 @@ are what must read the share once M3 exists.
 **Built as this plan recommended; no answer from the owner is recorded:** model
 tables keyed by id (1); `infr multi` kept (2); an unknown id falls back to the
 default model (3, which now also loads it); the `200` held until the slot (6);
-no share means the whole device and no co-residency (7); a reload that cannot
-reproduce the first placement is refused (8); each model's own sampling defaults
-(9); a load whose waiters all left completes (11); the gate's configurations
-outside its prompts (12); `verify` in CI (15). `serve.queue_timeout_secs`
-exists, off by default (5).
+no share means the whole device and no co-residency (7, until S5 of
+[model-memory-sharing](model-memory-sharing.md)); a reload that cannot reproduce
+the first placement is refused (8); each model's own sampling defaults (9); a
+load whose waiters all left completes (11); the gate's configurations outside
+its prompts (12); `verify` in CI (15). `serve.queue_timeout_secs` exists, off by
+default (5).
 
 **Answered (2027-01-02):** the model set changes by a restart for now (13);
 doing it on a running server is
@@ -420,8 +422,9 @@ Still open:
 - Multi-GPU splits of one model (pipeline, tensor and expert parallel) under the
   manager: they bypass the tiers too (the closed streaming plan item A5); a
   declared model that asks for one is refused by name.
-- One backend, pager or allocator shared by several models:
-  [model-memory-sharing](model-memory-sharing.md).
+- One backend, pager or allocator shared by several models. One device for them
+  is S9 of [model-memory-sharing](model-memory-sharing.md), if S0's figures call
+  for it.
 - Moving a resident model between devices without a park.
 - Adding models at run time; the set is declared
   ([`serve-model-hot-reload`](../backlog/serve-model-hot-reload.md)).

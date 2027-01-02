@@ -660,7 +660,7 @@ every other dtype. The options as weighed:
   `crates/infr-cpu/src/exec/moe/ffn.rs`; `expert_acts_kind` gives a Q5_0 bank
   `ActsKind::Blk32` where `in_f` is whole blocks).
 - What int8 activations cost in accuracy in general is
-  [`int8-prefill-accuracy-default`](../backlog/int8-prefill-accuracy-default.md).
+  [`int8-activations.md`](int8-activations.md).
 
 ## The emulated reference of production
 

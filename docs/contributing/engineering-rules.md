@@ -35,8 +35,7 @@ invariants live in [`AGENTS.md`](../../AGENTS.md).
      run the model, the owner decides on the figures.
 
   A kernel that rounds more than today's may become a default once it passes all
-  three, except an int8 kernel in place of a float one: there the more exact one
-  wins (int8 prefill on AMD Windows, owner, 2027-01-02). The change states what
+  three, an int8 kernel in place of a float one included. The change states what
   moved and by how much. Fast and wrong is not an option.
 
 - Performance comes next, ahead of everything else in improvement work. Where a

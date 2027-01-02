@@ -9,7 +9,6 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 Open plans hold their own questions: see [the list of plans](../plan/README.md).
 
 - [`infr compare`: other ways to one state at depth, and short prompts](compare-depth-state.md)
-- [Turn the int8 cooperative-matrix prefill off on AMD Windows](int8-prefill-accuracy-default.md)
 
 ## Work queue
 
@@ -47,6 +46,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [Large activations still overflow in Vulkan's cooperative-matrix GEMMs at the defaults](gpu-large-activation-overflow.md)
 - [The Raphael's int8 deep verdicts sit on their bounds](igpu-deep-int8-one-position.md)
 - [Large staged uploads land wrong on one Raphael iGPU under AMD Windows](igpu-staged-upload-corrupt.md)
+- [Take AMD Windows' int8 prefill through the third accuracy gate](int8-prefill-third-gate.md)
 - [Two Int8 decode cells of the shadow gate are over their limit on the Raphael](int8-shadow-cells-raphael.md)
 - [The RMS check of the Q6_K GEMV cases is looser than its multiple](kq-gemv-q6k-rms-floor.md)
 - [llama.cpp rotates every quantized KV cache; infr rotates none on main](kv-hadamard-rotation.md)

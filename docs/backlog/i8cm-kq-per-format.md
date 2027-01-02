@@ -16,10 +16,8 @@ two, since it holds the kernel to the int8 decomposition. **What it does to
 `Q2_0` on RDNA3 Windows is unknown:** nobody has measured whether it stays in
 its bound there.
 
-The row is to be removed
-([`int8-prefill-accuracy-default`](int8-prefill-accuracy-default.md), owner,
-2027-01-02). After that this matters only to somebody who turns the parameter
-on.
+Whether the row stays is decided by the accuracy gates
+([`int8-prefill-third-gate`](int8-prefill-third-gate.md)).
 
 **First:** on an RDNA3 card under AMD Windows, score Ternary-Bonsai `Q2_0` with
 the parameter on and off.

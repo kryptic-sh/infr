@@ -50,8 +50,7 @@ ms against llama.cpp's 129.4 ms; what is left, largest first:
     2026-11-15 (`internals/disk-streaming.md` §9, step 4).
   - No split-K variant; no tile between the two was tried (the tile figures are
     in `docs/kernel-tuning.md`, the `gemm_i8cm_kq` tile paragraph).
-  - Precision:
-    [`int8-prefill-accuracy-default`](int8-prefill-accuracy-default.md) has the
+  - Precision: [`int8-activations.md`](../internals/int8-activations.md) has the
     measured cost on real text.
   - Q6_K reads `d` and its scale pair as the whole 32-bit word holding them, as
     `native_decode.glsl`'s `ru16` does: for a word-aligned superblock the `d`

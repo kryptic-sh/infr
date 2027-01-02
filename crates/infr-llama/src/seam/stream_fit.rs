@@ -1,5 +1,6 @@
 //! What a dense load holds, what it streams, and whether it fits.
 
+use super::upload_order::UploadOrder;
 use super::*;
 
 // ── one budget, two families of callers ───────────────────────────────────────────────────────
@@ -561,6 +562,41 @@ pub(super) fn weight_upload_units_with_gather(
     accepts_native_q8: impl Fn(u32, u32, u32, u32) -> bool,
     keep: impl Fn(&str) -> bool,
 ) -> Vec<u64> {
+    named_upload_units_with_gather(
+        tensors,
+        has_exl3,
+        cfg,
+        ec,
+        combined_gu,
+        exl3,
+        gpu_embed,
+        gpu_ple,
+        accepts_native_q8,
+        keep,
+    )
+    .into_iter()
+    .map(|(_, bytes)| bytes)
+    .collect()
+}
+
+/// [`weight_upload_units_with_gather`] with each unit named by the tensor the load uploads it
+/// under.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent input of the upload-unit calculation"
+)]
+pub(in crate::seam) fn named_upload_units_with_gather<'a>(
+    tensors: &'a [infr_core::TensorInfo],
+    has_exl3: bool,
+    cfg: &Config,
+    ec: &EngineConfig,
+    combined_gu: bool,
+    exl3: infr_core::Exl3Weights,
+    gpu_embed: bool,
+    gpu_ple: bool,
+    accepts_native_q8: impl Fn(u32, u32, u32, u32) -> bool,
+    keep: impl Fn(&str) -> bool,
+) -> Vec<(&'a str, u64)> {
     let fuse_qkv = runner::fuse_qkv_decision_of(combined_gu, tensors, cfg, ec);
     // The runner uploads native EXL3 linears unfused (each has its own rotation signs).
     let native = exl3 == infr_core::Exl3Weights::Native && has_exl3;
@@ -568,6 +604,7 @@ pub(super) fn weight_upload_units_with_gather(
     let shexp_wgu = runner::shexp_wgu_decision_of(combined_gu, tensors, cfg) && !native;
     upload_units_of_tensors(
         tensors,
+        cfg,
         fuse_qkv,
         fuse_gu,
         shexp_wgu,
@@ -578,16 +615,22 @@ pub(super) fn weight_upload_units_with_gather(
 }
 
 /// [`weight_upload_units_for`] over `tensors`, given the fusion decisions: the pricing itself,
-/// with no model behind it.
-pub(super) fn upload_units_of_tensors(
-    tensors: &[infr_core::TensorInfo],
+/// with no model behind it. The units come in the load's upload order ([`UploadOrder`]), on which
+/// the arena's price depends.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is an independent input of the upload-unit calculation"
+)]
+pub(super) fn upload_units_of_tensors<'a>(
+    tensors: &'a [infr_core::TensorInfo],
+    cfg: &Config,
     fuse_qkv: bool,
     fuse_gu: bool,
     shexp_wgu: bool,
     exl3: infr_core::Exl3Weights,
     accepts_native_q8: impl Fn(u32, u32, u32, u32) -> bool,
     keep: impl Fn(&str) -> bool,
-) -> Vec<u64> {
+) -> Vec<(&'a str, u64)> {
     // The fused unit a tensor belongs to, keyed by its layer and which concatenation it joins.
     let fused_unit = |name: &str| -> Option<(usize, u8)> {
         let (layer, tensor) = name.strip_prefix("blk.")?.split_once('.')?;
@@ -596,33 +639,54 @@ pub(super) fn upload_units_of_tensors(
             "attn_q.weight" | "attn_k.weight" | "attn_v.weight" if fuse_qkv => Some((layer, 0)),
             "ffn_gate.weight" | "ffn_up.weight" if fuse_gu => Some((layer, 1)),
             "ffn_gate_shexp.weight" | "ffn_up_shexp.weight" if shexp_wgu => Some((layer, 2)),
+            // A KDA layer's three conv kernels always go up as one.
+            "ssm_conv1d_q.weight" | "ssm_conv1d_k.weight" | "ssm_conv1d_v.weight"
+                if cfg.is_kda_layer(layer) =>
+            {
+                Some((layer, 3))
+            }
             _ => None,
         }
     };
-    let mut units: Vec<u64> = Vec::new();
-    // Where each fused unit sits in `units`: at its first component, so the units keep the
-    // tensors' order, which the arena's price depends on.
+    let order = UploadOrder::new(cfg, tensors);
+    let mut units = Vec::new();
+    // Where each fused unit sits in `units`.
     let mut fused: std::collections::HashMap<(usize, u8), usize> = Default::default();
     for t in tensors.iter().filter(|t| keep(&t.name)) {
         let widened = crate::weights::mla_weight_widened_f32(t, tensors, &accepts_native_q8);
-        let uploads = crate::weights::upload_units_with(t, exl3, widened);
-        match fused_unit(&t.name) {
+        let mut uploads = crate::weights::upload_units_with(t, exl3, widened).into_iter();
+        let name = t.name.as_str();
+        let rank = order.rank(name);
+        let first = uploads.next().expect("a tensor makes at least one upload");
+        match fused_unit(name) {
             Some(key) => {
                 let at = *fused.entry(key).or_insert_with(|| {
-                    units.push(0);
+                    units.push((rank, name, 0));
                     units.len() - 1
                 });
-                units[at] += uploads.iter().sum::<u64>();
+                // The unit stands where its first component uploads.
+                if rank < units[at].0 {
+                    (units[at].0, units[at].1) = (rank, name);
+                }
+                units[at].2 += first;
             }
-            None => units.extend(uploads),
+            None => units.push((rank, name, first)),
         }
+        // A native trellis's sign vectors go up after every weight.
+        units.extend(uploads.map(|bytes| (rank.signs(), name, bytes)));
     }
+    // Stable: weights of one place keep the file's order.
+    units.sort_by_key(|&(rank, ..)| rank);
+    let mut units: Vec<_> = units
+        .into_iter()
+        .map(|(_, name, bytes)| (name, bytes))
+        .collect();
     // The native path's one `W_hat` scratch is a device allocation of the session beside the
     // weights.
     let scratch =
         crate::weights::exl3_scratch_bytes(tensors.iter().filter(|t| keep(&t.name)), exl3);
     if scratch > 0 {
-        units.push(scratch);
+        units.push(("exl3 scratch", scratch));
     }
     units
 }

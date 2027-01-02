@@ -15,7 +15,7 @@ const EXPERT_FF: usize = 32;
 
 /// The harness's qwen35 (a DeltaNet layer, then a full-attention one) as `arch`, the weights
 /// that can be merged stored in `dtype`.
-fn split_model(arch: &str, dtype: DType) -> SyntheticModel {
+pub(super) fn split_model(arch: &str, dtype: DType) -> SyntheticModel {
     let mut model = qwen35_gguf(true);
     if arch == "qwen35moe" {
         make_moe(&mut model);
@@ -77,7 +77,7 @@ fn make_moe(model: &mut SyntheticModel) {
     }
 }
 
-fn merged_model(arch: &str, dtype: DType) -> SyntheticModel {
+pub(super) fn merged_model(arch: &str, dtype: DType) -> SyntheticModel {
     let mut model = split_model(arch, dtype);
     model.merge_rows(
         "blk.0.attn_qkv_gate.weight",

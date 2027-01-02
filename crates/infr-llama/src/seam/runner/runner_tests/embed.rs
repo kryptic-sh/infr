@@ -15,7 +15,7 @@ const NFF: usize = 32;
 const HD: usize = Q35_NE / 2;
 const EOS_ID: u32 = Q35_VOCAB as u32 - 1;
 
-fn qwen3_embed_model(pooling_type: Option<u32>, add_eos: bool) -> SyntheticModel {
+pub(super) fn qwen3_embed_model(pooling_type: Option<u32>, add_eos: bool) -> SyntheticModel {
     let mut seed = 1u64;
     let mut next_tensor = |name: String, shape: Vec<usize>, base: f32| {
         let len = shape.iter().product();

@@ -51,6 +51,9 @@ mod shutdown;
 mod snapshot;
 #[path = "runner_tests/turns.rs"]
 mod turns;
+#[cfg(vulkan_backend)]
+#[path = "runner_tests/upload_order.rs"]
+mod upload_order;
 #[path = "runner_tests/verify.rs"]
 mod verify;
 #[path = "runner_tests/weight_scales.rs"]

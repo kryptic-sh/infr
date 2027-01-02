@@ -677,6 +677,19 @@ fn alloc_kv(
     })
 }
 
+/// Whether layer `l` of an ungated `jina-bert-v2` FFN stores one up weight twice as wide, gate
+/// and up together.
+pub(in crate::seam) fn jina_fused_ffn_up(
+    c: &Config,
+    tensors: &[infr_core::TensorInfo],
+    l: usize,
+) -> bool {
+    let up = format!("blk.{l}.ffn_up.weight");
+    tensors
+        .iter()
+        .any(|t| t.name == up && t.shape.get(1).copied() == Some(2 * c.layer_n_ff(l)))
+}
+
 /// Compute the [`SessionStable`] derivations — the per-layer tensor scans + real
 /// `load_tensor_dequant`s that are pure in `(backend caps, gguf, config, env)`. Run ONCE at cold
 /// session init (the result is stashed in `SeamKv` and reused via `Arc` on warm calls / forks)
@@ -775,14 +788,7 @@ pub(super) fn session_stable(
         .map(|l| !c.jina_bert_v2 || tensor_present(l, "ffn_gate.weight"))
         .collect();
     let has_fused_ffn_up: Vec<bool> = (0..c.n_layer)
-        .map(|l| {
-            c.jina_bert_v2
-                && !has_ffn_gate[l]
-                && g.tensors().iter().any(|t| {
-                    t.name == format!("blk.{l}.ffn_up.weight")
-                        && t.shape.get(1).copied() == Some(2 * c.layer_n_ff(l))
-                })
-        })
+        .map(|l| c.jina_bert_v2 && !has_ffn_gate[l] && jina_fused_ffn_up(c, g.tensors(), l))
         .collect();
     let has_attn_gate: Vec<bool> = (0..c.n_layer)
         .map(|l| {

@@ -1616,7 +1616,7 @@ fn a_declare_walk_past_the_uploaded_weights_is_refused() {
 /// Minimal 1-layer `deepseek2` lite model with `attn_k_b.weight` in `kb_dt` and
 /// `attn_v_b.weight` in `vb_dt` so the loader's MLA widening gate and `tensor_resident_bytes`
 /// can be checked against the exact bytes uploaded to the backend.
-fn mla_lite_gguf(kb_dt: infr_core::DType, vb_dt: infr_core::DType) -> SyntheticModel {
+pub(super) fn mla_lite_gguf(kb_dt: infr_core::DType, vb_dt: infr_core::DType) -> SyntheticModel {
     let (ne, nh, qk_nope, qk_rope, kv_lora, v_hd, nff, vocab) = (64, 4, 32, 16, 32, 32, 64, 16);
     let q_hd = qk_nope + qk_rope;
     SyntheticModel {

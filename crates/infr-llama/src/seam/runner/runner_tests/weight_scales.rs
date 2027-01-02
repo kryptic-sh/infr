@@ -16,7 +16,7 @@ const HD: usize = Q35_NE / 2;
 
 /// Dense 1-layer `llama` synthetic model with deterministic weights; `dtype` controls the
 /// projection tensors (norm weights stay `F32`).
-fn dense_llama_model(dtype: DType) -> SyntheticModel {
+pub(super) fn dense_llama_model(dtype: DType) -> SyntheticModel {
     let k = |s: &str| format!("llama.{s}");
     let u = |s: &str, v: usize| (k(s), Meta::U32(v as u32));
     let meta = vec![
@@ -683,7 +683,7 @@ fn moe_weight_scales_vulkan_matches_cpu() {
 /// Synthetic dual-FFN `gemma4_moe` GGUF (`2` layers: SWA + full, `4` experts, `2` used, with both
 /// `ffn_down_exps.scale` and `ffn_gate_up_exps.scale`).
 #[cfg(vulkan_backend)]
-fn gemma4_moe_ep_model() -> SyntheticModel {
+pub(super) fn gemma4_moe_ep_model() -> SyntheticModel {
     let ne = 32usize;
     let nff = 32usize;
     let n_expert = 4usize;

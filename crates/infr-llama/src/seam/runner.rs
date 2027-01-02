@@ -64,6 +64,8 @@ use infr_gguf::Gguf;
 use prefill::effective_prefill_ubatch;
 use refusals::{refuse_dsv4_compressed_on_gpu, refuse_dsv4_shapes};
 pub use refusals::{refuse_unimplemented_arch, refuse_unimplemented_arch_on};
+#[cfg(vulkan_backend)]
+pub(in crate::seam) use session_init::jina_fused_ffn_up;
 use session_init::{InitCtx, init_session, session_stable};
 use setup::{HostFeed, ModelDims, Sampling, host_feed, model_dims, reply_room, settle_sampling};
 #[cfg(vulkan_backend)]

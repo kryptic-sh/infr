@@ -66,7 +66,7 @@ fn llama_family_applies_rope_freqs() {
 /// The one-layer synthetic qwen3 (`llama_gguf`'s shapes plus the per-head q/k norms), with
 /// its q-norm weights multiplied by `q_norm_gain` and, when `yarn` is `Some((orig_ctx,
 /// attn_factor))`, declaring YaRN: factor 4 over `orig_ctx`.
-fn qwen3_gguf(yarn: Option<(u32, f32)>, q_norm_gain: f32) -> SyntheticModel {
+pub(super) fn qwen3_gguf(yarn: Option<(u32, f32)>, q_norm_gain: f32) -> SyntheticModel {
     let mut model = llama_gguf("qwen3", None);
     for (name, gain) in [("attn_q_norm", q_norm_gain), ("attn_k_norm", 1.0)] {
         let v = q35_values(Q35_NE / 2, name.len() as u64, 1.0);

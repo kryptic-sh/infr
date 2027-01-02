@@ -105,3 +105,43 @@ fn a_paged_load_is_held_for_the_blocks_its_resident_half_commits() {
     );
     assert_eq!(weights, COMMITTED);
 }
+
+#[test]
+fn a_load_is_priced_in_upload_order_not_file_order() {
+    // A file that alternates a layer's larger weight with another's smaller one. In that order
+    // the two pair up, a block per pair; the load goes layer by layer, and the larger two find no
+    // room after the smaller.
+    let file = [
+        ("blk.1.attn_output.weight", 600),
+        ("blk.0.attn_output.weight", 400),
+        ("blk.1.ffn_down.weight", 600),
+        ("blk.0.ffn_down.weight", 400),
+    ];
+    let tensors: Vec<_> = file
+        .iter()
+        .map(|&(name, kib)| infr_core::TensorInfo {
+            name: name.into(),
+            shape: vec![kib * 256],
+            dtype: DType::F32,
+            offset: 0,
+            nbytes: kib * 1024,
+        })
+        .collect();
+    let file_order = COST.arena_bytes(file.iter().map(|&(_, kib)| kib as u64 * 1024));
+    assert_eq!(file_order, 2 << 20);
+    let (weights, _) = super::resident_load_held_for(
+        &tensors,
+        false,
+        &config(),
+        &EngineConfig::default(),
+        false,
+        infr_core::Exl3Weights::Refused,
+        true,
+        false,
+        |_, _, _, _| false,
+        COST,
+        infr_vulkan::GENERIC_WEIGHT_OVERHEAD_BP,
+        0,
+    );
+    assert_eq!(weights, 3 << 20);
+}

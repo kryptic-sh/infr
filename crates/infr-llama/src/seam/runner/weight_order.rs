@@ -242,6 +242,9 @@ struct Uploader<'a> {
     layer_has_down_scale: Vec<bool>,
     /// The `wspecs` slot `token_embd.weight` was uploaded to (`WeightLayout::token_embd`).
     token_embd: Option<usize>,
+    /// The names bound, in order, which the load is checked against the upload order by.
+    #[cfg(all(debug_assertions, vulkan_backend))]
+    bound: Vec<String>,
 }
 
 impl<'a> Uploader<'a> {
@@ -262,6 +265,8 @@ impl<'a> Uploader<'a> {
             layer_has_in_scale: vec![false; cx.c.n_layer],
             layer_has_down_scale: vec![false; cx.c.n_layer],
             token_embd: None,
+            #[cfg(all(debug_assertions, vulkan_backend))]
+            bound: Vec::new(),
         })
     }
 
@@ -284,6 +289,8 @@ impl<'a> Uploader<'a> {
         // bind_weight returns the EFFECTIVE dtype the buffer holds (the GPU binder may convert
         // float weights to f16), so the graph declares the handle to match what the backend will
         // read.
+        #[cfg(all(debug_assertions, vulkan_backend))]
+        self.bound.push(names[0].to_string());
         let (buf, eff_dt) = (self.cx.bind_weight)(names[0], bytes, dt, numel)?;
         let slot = self.wspecs.len();
         self.wbufs.push(buf);
@@ -329,6 +336,8 @@ impl<'a> Uploader<'a> {
 
     /// Upload owned bytes (already transformed/split at load) under `name` with native dtype `dt`.
     fn upload_owned(&mut self, name: &str, dt: DType, bytes: Vec<u8>, numel: usize) -> AResult<()> {
+        #[cfg(all(debug_assertions, vulkan_backend))]
+        self.bound.push(name.to_string());
         let (buf, eff_dt) = (self.cx.bind_weight)(name, WBytes::Owned(bytes), dt, numel)?;
         let slot = self.wspecs.len();
         self.wbufs.push(buf);
@@ -427,6 +436,8 @@ pub(super) fn load_weights(cx: &LoadCtx<'_>) -> AResult<Loaded> {
     upload_hadamard(&mut up)?;
     let exl3_sign_start = up.wspecs.len();
     upload_exl3_signs(&mut up)?;
+    #[cfg(all(debug_assertions, vulkan_backend))]
+    crate::seam::upload_order::assert_load_follows(cx.c, cx.g.tensors(), &up.bound);
     Ok(Loaded {
         wbufs: up.wbufs,
         wspecs: up.wspecs,

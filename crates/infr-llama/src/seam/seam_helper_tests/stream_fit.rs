@@ -781,6 +781,11 @@ fn fit_math_and_placement_pick_the_same_rung() {
     );
 }
 
+/// The bytes of priced units, without the names they carry.
+fn unit_bytes(units: Vec<(&str, u64)>) -> Vec<u64> {
+    units.into_iter().map(|(_, bytes)| bytes).collect()
+}
+
 /// The arena floor's rounding goes the safe way: never above what the arena's first-fit
 /// placement commits for the same units in any order (a fit priced with it never counts memory
 /// the arena will not commit for them), never below the units' own rounded bytes, and equal to
@@ -822,15 +827,16 @@ fn upload_units_price_native_exl3_as_it_is_uploaded() {
             3 * 32000,
         ),
     ];
-    let mut native = super::upload_units_of_tensors(
+    let mut native = unit_bytes(super::upload_units_of_tensors(
         &tensors,
+        &Config::default(),
         false,
         false,
         false,
         infr_core::Exl3Weights::Native,
         |_, _, _, _| false,
         |_| true,
-    );
+    ));
     native.sort_unstable();
     let (trellis, sign_in, sign_out) = (3 * 16384, 256 * 4, 512 * 4);
     let mut want = vec![
@@ -846,27 +852,29 @@ fn upload_units_price_native_exl3_as_it_is_uploaded() {
     want.sort_unstable();
     assert_eq!(native, want);
     // Dense, with gate and up fused into one unit and the trellises priced as dense weights.
-    let mut dense = super::upload_units_of_tensors(
+    let mut dense = unit_bytes(super::upload_units_of_tensors(
         &tensors,
+        &Config::default(),
         false,
         true,
         false,
         infr_core::Exl3Weights::DenseF16,
         |_, _, _, _| false,
         |_| true,
-    );
+    ));
     dense.sort_unstable();
     assert_eq!(dense, vec![256 * 1000 * 2, 2 * 256 * 512 * 2]);
     // Only the kept tensors count, the scratch included.
-    let only_head = super::upload_units_of_tensors(
+    let only_head = unit_bytes(super::upload_units_of_tensors(
         &tensors,
+        &Config::default(),
         false,
         false,
         false,
         infr_core::Exl3Weights::Native,
         |_, _, _, _| false,
         |n| n == "output.weight",
-    );
+    ));
     assert_eq!(only_head, vec![256 * 1000 * 2]);
 }
 
@@ -900,27 +908,29 @@ fn upload_units_price_mla_weights_for_widened_and_native_q8_routes() {
             vb_q8,
         ),
     ];
-    let mut widened = super::upload_units_of_tensors(
+    let mut widened = unit_bytes(super::upload_units_of_tensors(
         &tensors,
+        &Config::default(),
         false,
         false,
         false,
         infr_core::Exl3Weights::Refused,
         |_, _, _, _| false,
         |_| true,
-    );
+    ));
     widened.sort_unstable();
     assert_eq!(widened, vec![(kb_numel * 4) as u64, (vb_numel * 4) as u64]);
 
-    let mut native = super::upload_units_of_tensors(
+    let mut native = unit_bytes(super::upload_units_of_tensors(
         &tensors,
+        &Config::default(),
         false,
         false,
         false,
         infr_core::Exl3Weights::Refused,
         |nh, kv_lora, qk_nope, v_hd| nh == 4 && kv_lora == 32 && qk_nope == 64 && v_hd == 64,
         |_| true,
-    );
+    ));
     native.sort_unstable();
     assert_eq!(
         native,
@@ -2096,6 +2106,76 @@ fn hybrid_vram() -> infr_vulkan::VramInfo {
     }
 }
 
+/// The hybrid's tensors as a file lists them, which is not the order the load takes them in: the
+/// head and the embedding first, and each layer's names sorted.
+fn hybrid_file_tensors() -> Vec<infr_core::TensorInfo> {
+    let t = |name: String, bytes: u64| infr_core::TensorInfo {
+        name,
+        shape: vec![bytes as usize],
+        dtype: DType::F16,
+        offset: 0,
+        nbytes: bytes as usize,
+    };
+    let norm = 5120 * 4;
+    let mut tensors = vec![
+        t("output.weight".into(), q8(5120, 248_320)),
+        t("output_norm.weight".into(), norm),
+        t("token_embd.weight".into(), q4k(5120, 248_320)),
+    ];
+    for l in 0..64 {
+        let mut layer = vec![
+            ("attn_norm.weight", norm),
+            ("post_attention_norm.weight", norm),
+        ];
+        if l % 4 != 3 {
+            layer.extend([
+                ("attn_gate.weight", q8(5120, 4096)),
+                ("attn_qkv.weight", q8(5120, 12288)),
+                ("ssm_a", 192),
+                ("ssm_alpha.weight", q8(5120, 48)),
+                ("ssm_beta.weight", q8(5120, 48)),
+                ("ssm_conv1d.weight", 4 * 10240 * 4),
+                ("ssm_dt.bias", 192),
+                ("ssm_norm.weight", 512),
+                ("ssm_out.weight", q8(6144, 5120)),
+            ]);
+        } else {
+            layer.extend([("attn_k_norm.weight", 1024), ("attn_q_norm.weight", 1024)]);
+        }
+        layer.sort_unstable();
+        tensors.extend(
+            layer
+                .into_iter()
+                .map(|(name, bytes)| t(format!("blk.{l}.{name}"), bytes)),
+        );
+    }
+    // The streamed groups, which the resident price leaves out.
+    for group in hybrid_groups() {
+        tensors.push(t(group.comps[0].clone(), group.raw as u64));
+    }
+    tensors
+}
+
+/// The resident weights' price, as placement and the streamed fit take it.
+fn hybrid_resident_price(vram: &infr_vulkan::VramInfo) -> u64 {
+    super::dense_stream_resident_held_for(
+        &hybrid_file_tensors(),
+        false,
+        &hybrid_config(),
+        &EngineConfig::default(),
+        false,
+        infr_core::Exl3Weights::Refused,
+        true,
+        false,
+        |_, _, _, _| false,
+        HYBRID_COST,
+        vram.weight_overhead_bp,
+        vram.post_kv_reserve,
+        &hybrid_groups(),
+    )
+    .0
+}
+
 /// What the streamed default-context fit holds back for the load, as `dense_stream_load_held`
 /// prices it.
 fn hybrid_held(vram: &infr_vulkan::VramInfo) -> u64 {
@@ -2103,11 +2183,8 @@ fn hybrid_held(vram: &infr_vulkan::VramInfo) -> u64 {
     let floor = super::dense_stream_floor(&pools);
     let max_slot = super::dense_stream_max_slot(&pools);
     let ring = super::pager_ring_vram_over(floor, None, max_slot, u64::MAX, false);
-    super::weight_arena_price(
-        &hybrid_resident_units(),
-        HYBRID_COST,
-        vram.weight_overhead_bp,
-    ) + super::with_preload_weight_overhead(floor + ring, vram.weight_overhead_bp)
+    hybrid_resident_price(vram)
+        + super::with_preload_weight_overhead(floor + ring, vram.weight_overhead_bp)
         + vram.post_kv_reserve
 }
 
@@ -2161,11 +2238,7 @@ fn hybrid_load(ec: &EngineConfig, want: usize, resident_price: u64) -> (u64, u64
 fn a_streamed_hybrid_gives_up_blocks_before_its_kv_cache() {
     let cfg = hybrid_config();
     let vram = hybrid_vram();
-    let price = super::weight_arena_price(
-        &hybrid_resident_units(),
-        HYBRID_COST,
-        vram.weight_overhead_bp,
-    );
+    let price = hybrid_resident_price(&vram);
     let default = {
         let _scope = PlacementScope::enter(std::sync::Arc::new(PlacementPins::default()));
         super::dense_stream_fit_ctx(
@@ -2234,11 +2307,7 @@ fn a_window_past_the_arena_floor_still_spills_or_is_refused() {
     let want = 100_000;
     let mut ec = EngineConfig::default();
     ec.device.ctx = Some(infr_core::SizeSpec::Bytes(want as u64));
-    let price = super::weight_arena_price(
-        &hybrid_resident_units(),
-        HYBRID_COST,
-        vram.weight_overhead_bp,
-    );
+    let price = hybrid_resident_price(&vram);
     let (load, _, spills) = hybrid_load(&ec, want, price);
     assert!(spills, "the streaming budget is the spilled cache's");
     let live = super::reclamp_ctx_with_host(
@@ -2336,10 +2405,10 @@ fn a_weight_load_is_priced_at_no_less_than_the_arena_commits() {
     );
 }
 
-/// A fused unit stands where its first component does, so the units keep the file's order, on
-/// which the arena's price depends.
+/// The units come in the load's upload order, whatever the file's: a fused unit where the load
+/// uploads the fused tensor, and a weight with no known place after its layer's others.
 #[test]
-fn a_fused_upload_unit_keeps_its_place_in_the_order() {
+fn upload_units_come_in_upload_order_not_file_order() {
     let t = |name: &str, nbytes| infr_core::TensorInfo {
         name: name.into(),
         shape: vec![nbytes],
@@ -2348,21 +2417,112 @@ fn a_fused_upload_unit_keeps_its_place_in_the_order() {
         nbytes,
     };
     let tensors = [
-        t("blk.0.ffn_gate.weight", 1000),
-        t("blk.0.ffn_up.weight", 1000),
-        t("blk.0.ssm_out.weight", 300),
+        t("output.weight", 72),
         t("blk.1.ffn_gate.weight", 500),
         t("blk.1.ffn_up.weight", 500),
-        t("output.weight", 72),
+        t("blk.0.unheard_of.weight", 40),
+        t("blk.0.ffn_gate.weight", 1000),
+        t("blk.0.attn_output.weight", 300),
+        t("blk.0.ffn_up.weight", 1000),
     ];
-    let units = super::upload_units_of_tensors(
+    let cfg = Config {
+        n_layer: 2,
+        ..Default::default()
+    };
+    let units = unit_bytes(super::upload_units_of_tensors(
         &tensors,
+        &cfg,
         false,
         true,
         false,
         infr_core::Exl3Weights::Refused,
         |_, _, _, _| false,
         |_| true,
+    ));
+    assert_eq!(units, [300, 2000, 40, 1000, 72]);
+}
+
+/// A file's layer number is not checked against the model's before the units are priced: one far
+/// past it goes after every weight the load uploads, and nothing is computed from it.
+#[test]
+fn a_layer_number_far_past_the_models_is_priced_last() {
+    let far = format!("blk.{}.ffn_down.weight", usize::MAX);
+    let cfg = hybrid_config();
+    let tensors = [far.as_str(), "output.weight", "blk.0.ffn_down.weight"].map(|name| {
+        infr_core::TensorInfo {
+            name: name.into(),
+            shape: vec![1],
+            dtype: DType::F16,
+            offset: 0,
+            nbytes: 4,
+        }
+    });
+    let units = super::upload_units_of_tensors(
+        &tensors,
+        &cfg,
+        false,
+        false,
+        false,
+        infr_core::Exl3Weights::Refused,
+        |_, _, _, _| false,
+        |_| true,
     );
-    assert_eq!(units, [2000, 300, 1000, 72]);
+    let names: Vec<_> = units.iter().map(|&(name, _)| name).collect();
+    assert_eq!(
+        names,
+        ["blk.0.ffn_down.weight", "output.weight", far.as_str()]
+    );
+}
+
+/// A native trellis's signs go up after every weight, in the order of their weights: those of a
+/// model-wide weight after the last layer's.
+#[test]
+fn exl3_signs_follow_the_order_of_their_weights() {
+    let tensors = [
+        ("altup_proj.weight", 8),
+        ("blk.1.ffn_down.weight", 16),
+        ("blk.0.ffn_down.weight", 32),
+    ]
+    .map(|(name, rows)| infr_core::TensorInfo {
+        name: name.into(),
+        shape: vec![256, rows],
+        dtype: infr_core::DType::Exl3,
+        offset: 0,
+        nbytes: 4,
+    });
+    let cfg = Config {
+        n_layer: 2,
+        ..Default::default()
+    };
+    let units = super::upload_units_of_tensors(
+        &tensors,
+        &cfg,
+        false,
+        false,
+        false,
+        infr_core::Exl3Weights::Native,
+        |_, _, _, _| false,
+        |_| true,
+    );
+    let names: Vec<_> = units.iter().map(|&(name, _)| name).collect();
+    let (first, second, head) = (
+        "blk.0.ffn_down.weight",
+        "blk.1.ffn_down.weight",
+        "altup_proj.weight",
+    );
+    assert_eq!(
+        names,
+        [
+            first,
+            second,
+            head,
+            first,
+            first,
+            second,
+            second,
+            head,
+            head,
+            "exl3 scratch"
+        ]
+    );
 }

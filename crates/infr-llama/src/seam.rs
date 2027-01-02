@@ -49,6 +49,8 @@ mod session_state;
 mod stream_fit;
 #[cfg(vulkan_backend)]
 mod stream_groups;
+#[cfg(vulkan_backend)]
+mod upload_order;
 mod verify;
 mod weights;
 pub(crate) mod wshape;

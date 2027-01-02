@@ -568,8 +568,14 @@ impl indicatif::TermLike for ScreenTerm {
         Ok(())
     }
     fn write_line(&self, line: &str) -> std::io::Result<()> {
+        let width = usize::from(self.width());
         let mut s = self.0.lock().unwrap();
         Self::ensure_row(&mut s);
+        // As on a terminal, text after a row filled to the last column starts the next one.
+        if !line.is_empty() && s.rows[s.cursor].chars().count() >= width {
+            s.cursor += 1;
+            Self::ensure_row(&mut s);
+        }
         let row = s.cursor;
         s.rows[row].push_str(line);
         s.cursor += 1;
@@ -593,7 +599,12 @@ impl indicatif::TermLike for ScreenTerm {
     }
     fn flush(&self) -> std::io::Result<()> {
         let mut s = self.0.lock().unwrap();
-        let visible = s.rows.iter().filter(|r| !r.trim().is_empty()).count();
+        // A finished file's status line stays on screen above the bars; it is not a bar.
+        let visible = s
+            .rows
+            .iter()
+            .filter(|r| !r.trim().is_empty() && !r.starts_with('\u{2713}'))
+            .count();
         s.max_visible = s.max_visible.max(visible);
         s.last_visible = visible;
         Ok(())
@@ -683,7 +694,9 @@ fn a_failed_download_leaves_no_bar_to_corrupt_later_lines() {
     let shown: Vec<&str> = rows
         .iter()
         .map(|row| row.trim())
-        .filter(|row| !row.is_empty())
+        // A pull's own status line is here only while some other test holds a bar: with none, it
+        // goes to stderr.
+        .filter(|row| !row.is_empty() && !row.starts_with(['\u{26a0}', '\u{2713}']))
         .collect();
     assert_eq!(shown, ["between the pulls", "after the pulls"]);
 }

@@ -182,15 +182,13 @@ impl Screen {
         if self.is_handed_over() {
             return;
         }
-        // Nothing can act on a status line that cannot be written. `println` draws nothing on a
-        // hidden group, so a piped run gets the line from `out`.
-        if group.is_hidden() {
+        // `println` draws nothing on a hidden group, so a piped run gets the line from `out`. It
+        // also ends no line, leaving that to a bar below: with none, `out` gets this one too.
+        // Nothing can act on a status line that cannot be written.
+        if group.is_hidden() || !self.has_live_bar() {
             let _ = writeln!(out, "{msg}");
         } else {
-            // `println` ends no line: a bar below does that. With none, it is ended here.
-            if group.println(msg).is_ok() && !self.has_live_bar() {
-                let _ = writeln!(out);
-            }
+            let _ = group.println(msg);
         }
     }
 }
@@ -317,7 +315,8 @@ pub fn spinner_in(group: &MultiProgress, label: &str) -> ProgressBar {
 }
 
 /// Print one clean human-facing status line on its own row, above any active bars in `group`:
-/// through the group where it draws, else to stderr. Dropped while the terminal is handed over.
+/// through the group where it draws a bar, else to stderr. Dropped while the terminal is handed
+/// over.
 pub fn status_line(group: &MultiProgress, msg: &str) {
     screen().write_status(group, msg, &mut std::io::stderr());
 }
@@ -702,8 +701,8 @@ mod tests {
         done.tick();
         done.finish_and_clear();
         screen.write_status(&group, "after the last", &mut out);
-        assert!(term.text().contains("after the last"));
-        assert_eq!(out, b"\n\n");
+        assert_eq!(out, b"before any bar\nafter the last\n");
+        assert!(!term.text().contains("after the last"), "written twice");
     }
 
     /// Byte sizes format cleanly across IEC units without reporting small files as `0 MiB`.

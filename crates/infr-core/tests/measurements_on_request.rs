@@ -145,6 +145,7 @@ const TIMED: &[Listed] = &[
         "infr-vulkan/tests/interconnect_probe.rs",
         "interconnect_probe",
     ),
+    ("infr-vulkan/tests/norm_width_bench.rs", "norm_width_bench"),
 ];
 
 /// Tests a reader might take for measurements that run without `INFR_MEASURE`: the file, the

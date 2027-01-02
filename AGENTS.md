@@ -550,7 +550,7 @@ files.
   cleanup; depth first. **Accuracy gates:** emulated tests pass, text is
   coherent, and real text is no further from f32 than llama.cpp:
   [`engineering-rules.md`](docs/contributing/engineering-rules.md).
-- **Two settings that pass:** the more exact wins if it costs under 3% speed.
+- **Two settings that pass:** more exact if under 3% slower, else the faster.
 - **New tolerance tests use computed limits** (`emulated_only`): no new rows.
 - **No backward compatibility before 1.0:** remove or rename keys, flags, env
   vars, tuning params and public APIs outright with a `Breaking` changelog

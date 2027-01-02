@@ -106,7 +106,7 @@ its op-level parity test.
 ## 2. Performance, after correctness
 
 Measure against `llama-bench` (CPU and Vulkan builds) on the same file; accuracy
-rules first (bit-identical output, or within the tolerance rows). In order:
+rules first (bit-identical output, or the three accuracy gates). In order:
 
 0. The real file on the CPU, ranked (`docs/perf/cpu.md`, "DeepSeek-V4-Flash
    Q2_K_S"):

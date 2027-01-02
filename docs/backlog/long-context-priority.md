@@ -53,8 +53,8 @@ In order:
    accuracy rows, [kv-disk-store](../plan/kv-disk-store.md)'s disk tier, the
    closed streaming plan's streaming) so the longest context fits the device.
 
-Accuracy rules still apply: a long-context speedup is held to the tolerance gate
-and to the deep-context tolerance tests (`-E 'test(gpu_deep_tolerance)'`).
+Accuracy rules still apply: a long-context speedup is held to the three accuracy
+gates and to the deep-context tolerance tests (`-E 'test(gpu_deep_tolerance)'`).
 
 Plans from the review of 2027-01-02:
 [conversation-checkpoints](../plan/conversation-checkpoints.md),

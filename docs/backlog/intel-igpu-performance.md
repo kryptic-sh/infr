@@ -18,7 +18,7 @@ read it. The NVIDIA MX550 in the same laptop gets its own run and its own rows.
 This item is the work beyond that, the kernels and paths themselves, each a
 candidate until measured. The baseline bullet below records what has been
 measured and landed; the other bullets are unmeasured. Each one is held to the
-rule in AGENTS.md: output unchanged or no further from the CPU reference.
+rule in AGENTS.md: output unchanged, or the three accuracy gates.
 
 - **The baseline (2026-11-28).** llama.cpp 9fa7a33cb (`ref/llama.cpp`, Vulkan
   backend, `-ngl 99`) against infr 53d15f19, on the Raptor Lake-U iGPU (Vulkan0,

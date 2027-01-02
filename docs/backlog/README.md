@@ -74,6 +74,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [Where the fitted RDNA3 coopmat accumulate is untested](rdna3-coopmat-accumulate-untested.md)
 - [RDNA4's cooperative-matrix accumulate: what is unmodelled and the speed to win back](rdna4-coopmat-accumulate.md)
 - [Bonsai-1.7B `Q1_0` is over its `Float` row on the RX 9060 XT under RADV](rdna4-q1-float-row.md)
+- [A tool for the third accuracy gate](real-text-accuracy-gate.md)
 - [Land the parked reference cache change and size its cap from the working set](reference-cache-cap.md)
 - [What the CPU-reference cache does not cover yet](reference-cache-uncovered.md)
 - [What the CPU reference still reads from infr-vulkan](reference-cache-vulkan-residue.md)

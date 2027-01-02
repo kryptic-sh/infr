@@ -34,9 +34,9 @@ after it: an unticked box means work still owed.
       config key, `docs/server.md` for a server route or request field, the
       tuning docs (`docs/kernel-tuning.md`) for a tuning parameter
 - [ ] A fix has a test that fails without it, and I saw it fail
-- [ ] A performance change shows its output is unchanged, or within the
-      tolerance rows on every model and configuration it touches, and states
-      what moved away from the CPU reference
+- [ ] A performance change shows its output is unchanged, or passes the three
+      accuracy gates (`docs/contributing/engineering-rules.md`) on every model
+      family and configuration it touches, and states what moved and by how much
 - [ ] New GPU tests use tolerance testing against a reference (the tolerance
       harness, or a host reference for one op), not a stored hash or golden
       value

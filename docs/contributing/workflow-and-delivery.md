@@ -295,9 +295,9 @@ missed in a pull request we then had to correct by hand:
 
 **Tests**
 
-- A performance change shows that its output did not change, or stays within the
-  tolerance rows on every model and configuration it touches, and states which
-  checks moved away from the CPU reference and by how much. See
+- A performance change shows that its output did not change, or passes the three
+  accuracy gates on every model family and configuration it touches, and states
+  what moved and by how much. See
   [`engineering-rules.md`](engineering-rules.md#what-to-work-on).
 - A fix's test exercises the line that changed. Say in the pull request that you
   saw it fail.

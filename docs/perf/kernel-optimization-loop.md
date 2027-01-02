@@ -12,8 +12,8 @@ Two invariants hold throughout every wave:
 - **Exclusive device access:** run builds, tests, profiles, and benchmarks
   serially, one at a time ([playbook.md](playbook.md)).
 - **Accuracy first:** never widen a tolerance bound to fit a speedup. Every
-  change stays bit-identical or within the CPU-reference tolerance rows
-  ([gpu-tolerance.md](../testing/gpu-tolerance.md)).
+  change stays bit-identical or passes the three accuracy gates
+  ([engineering-rules](../contributing/engineering-rules.md#what-to-work-on)).
 
 ## Step 1 — Audit
 

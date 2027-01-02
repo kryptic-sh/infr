@@ -62,7 +62,9 @@ a parameter (`INFR_TUNE=…` or `--set kernels.vulkan.tune.…` on the same comm
 line), after a driver update, or on hardware no table row was written for. It
 needs a model that has rows in the tolerance table, exits 0 within tolerance and
 3 outside it, and takes `--dev` and `--json` like `show`
-([`testing/gpu-tolerance.md`](testing/gpu-tolerance.md), "The command").
+([`testing/gpu-tolerance.md`](testing/gpu-tolerance.md), "The command"). It is
+the first of the three accuracy gates a changed default has to pass, not all of
+them ([engineering rules](contributing/engineering-rules.md#what-to-work-on)).
 
 `infr tune check` has no measuring mode: a model with no row is an error.
 Printing distances with no verdict (`--measure`) was left out, since without a

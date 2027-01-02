@@ -535,10 +535,11 @@ Perf work is only real if the output stays within its accuracy bounds.
   and drivers legitimately differ in the last bits. Output that reads well in
   `infr run` is not evidence: hold GPU changes either to same-device bit
   identity (comparing old and new kernels on the same device and input) or to
-  the CPU reference within the tolerance harness's rows, without ever widening a
-  bound to fit. Prefer designs that are bit-identical by construction:
-  fixed-order reductions instead of atomics, same rounding points, same
-  accumulation order. CPU exact-token goldens remain for bit-identical CPU
+  the three accuracy gates
+  ([engineering-rules](../contributing/engineering-rules.md#what-to-work-on)),
+  without ever widening a limit to fit. Prefer designs that are bit-identical by
+  construction: fixed-order reductions instead of atomics, same rounding points,
+  same accumulation order. CPU exact-token goldens remain for bit-identical CPU
   parity (`docs/internals/math.md`).
 - **Determinism.** Any parallel reduction you introduce must have a fixed
   summation order. Atomics that affect _values_ (not just placement) are out.

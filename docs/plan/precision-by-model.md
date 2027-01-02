@@ -11,8 +11,8 @@ runs) found that they do not follow weight precision or the op's bottleneck, and
 that the tuning table cannot express the choices already measured. The owner
 then asked for per-model or per-format tuning to be a real option, in both
 directions: kernels that are properly accurate where a model or format needs
-them, and faster kernels within the accuracy bounds where a model tolerates
-them.
+them, and faster kernels that pass the three accuracy gates where a model
+tolerates them.
 
 **What "int8" and "float" mean here.** Both decode the same quantized weights;
 they differ in the activations. Int8 kernels round each activation block to int8

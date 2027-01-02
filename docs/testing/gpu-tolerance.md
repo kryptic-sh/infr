@@ -4,9 +4,12 @@ The CPU backend gives the same bits on every system, tier, thread count and
 prefill chunk height ([`internals/math.md`](../internals/math.md)), so it is the
 one reference every GPU is held to. GPU kernels do not reproduce its bits, and
 become tunable per device ([tunable-kernels](../plan/tunable-kernels.md)), so
-the check is a tolerance. This page says how the comparison is made, what it can
-and cannot see, and where the tolerances came from. The values themselves live
-in one place, `infr_llama::tolerance::table::TABLE`
+the check is a tolerance. A pass shows that a kernel computes what was meant,
+not that its rounding is acceptable: that is the third gate of the
+[accuracy rule](../contributing/engineering-rules.md#what-to-work-on). This page
+says how the comparison is made, what it can and cannot see, and where the
+tolerances came from. The values themselves live in one place,
+`infr_llama::tolerance::table::TABLE`
 (`crates/infr-llama/src/tolerance/table/table_rows.rs`, re-exported from
 `crates/infr-llama/src/tolerance/table.rs`); this page does not repeat them.
 

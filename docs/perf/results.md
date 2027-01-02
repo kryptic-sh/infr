@@ -58,10 +58,10 @@ Mesa 26.3.3 for `Qwen3-8B Q6_K`, `Qwen3-30B-A3B`, `Qwen3.6-35B-A3B`,
 `Bonsai-1.7B Q1_0` and `Ternary-Bonsai-2-2B PTQ1_0`, and at `4f919cdc` for
 `ERNIE-4.5-0.3B-PT F16` and the `--sweep` of `Qwen3.5-0.8B`, `gemma-3-1b-it` and
 `gemma-4-E2B-it`; Qwen3-0.6B/1.7B/8B `Q4_K_M` 2027-01-02 at `6250bde24`, with
-infr's reps at depth paused as long as llama.cpp's restore, which the runs of
-2026-12-26 were not; Bonsai `Q2_0`/`PQ2_0`/`Q2_0_g64` 2026-12-22 at `6101a09f`;
-against llama.cpp `7b923e60af` build 13368 for the upstream runs from 2026-12-26
-on, `89a6a470` for the rest, and Bonsai fork `ba8becb`;
+infr's reps at depth paused as long as llama.cpp's restore (the runs of
+2026-12-26 had no pause); Bonsai `Q2_0`/`PQ2_0`/`Q2_0_g64` 2026-12-22 at
+`6101a09f`; against llama.cpp `7b923e60af` build 13368 for the upstream runs
+from 2026-12-26 on, `89a6a470` for the rest, and Bonsai fork `ba8becb`;
 `infr compare --standard`, ABBA, `-r 3`, except the multi-family `--sweep`).
 `pp512@d0`, infr vs llama.cpp t/s: Qwen3-0.6B 41,974 vs 27,068 (1.551x), 1.7B
 16,854 vs 12,567 (1.341x), 8B 4,193 vs 3,300 (1.270x), 30B-A3B 4,028 vs 4,070

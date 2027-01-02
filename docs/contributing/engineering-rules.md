@@ -27,15 +27,20 @@ invariants live in [`AGENTS.md`](../../AGENTS.md).
      are no further from the f32 reference than llama.cpp's on the same device,
      shallow and deep: mean KL within its uncertainty, with the worst KL, the
      top-1 agreement and the perplexity beside it.
-     `crates/infr-llama/tests/int8_prefill_accuracy.rs` has the protocol. Where
-     llama.cpp cannot run the model, the owner decides on the figures.
+     `crates/infr-llama/tests/int8_prefill_accuracy.rs` has the start of it,
+     Vulkan prefill at 512 tokens for one switch; compare its "dumped" rows with
+     llama.cpp's. What it lacks is in
+     [`real-text-accuracy-gate`](../backlog/real-text-accuracy-gate.md), and
+     until that exists the owner decides on the figures. Where llama.cpp cannot
+     run the model, the owner decides on the figures.
 
   A kernel that rounds more than today's may become a default once it passes all
-  three. The change states what moved and by how much. Fast and wrong is not an
-  option.
+  three, except an int8 kernel in place of a float one: there the more exact one
+  wins (int8 prefill on AMD Windows, owner, 2027-01-02). The change states what
+  moved and by how much. Fast and wrong is not an option.
 
-- Performance comes next, ahead of everything else in improvement work. Where
-  accuracy costs speed, take the accuracy, then look for a way to win the speed
+- Performance comes next, ahead of everything else in improvement work. Where a
+  change fails a gate, take the accuracy, then look for a way to win the speed
   back without giving it up. An accuracy gap that exists today is a defect to
   investigate and close, not a cost that was accepted.
 - **Between two settings that pass (owner, 2027-01-02):** where both pass the
@@ -44,9 +49,7 @@ invariants live in [`AGENTS.md`](../../AGENTS.md).
   the speed. Measure both: the accuracy over every gate model, against the f32
   reference, and the speed of prefill and decode. At 3% or more the faster one
   stays, and its docs hold the figures. A tolerance test cannot make this
-  choice, since it passes either setting. It does not choose between float and
-  int8 kernels: there accuracy decides (int8 prefill on AMD Windows,
-  2027-01-02).
+  choice, since it passes either setting.
 - Depth outweighs shallow work. A performance change that makes shallow prefill
   or decode (short prompts, small KV depth) slower is acceptable when it makes
   long or deep prefill and decode (long prompts, deep KV) faster: coding agents

@@ -181,7 +181,7 @@ fn moe_mmq_drift_test() {
 /// Under the all-float lineup (`linear.lineup = float`, default on `!dot_accelerated` cards like
 /// `rx580-gcn-radv` and `unknown`, or forced via `INFR_TUNE=linear.lineup=float` on class (c)),
 /// `small_m_int8_roles` stays off even when `caps.i8_dot` is true, and `batched_kq_fma_ok` is on
-/// out of the box for all 12 covered quantized formats.
+/// out of the box for all 14 covered quantized formats.
 #[test]
 fn float_lineup_keeps_moe_small_m_off_int8_and_arms_batched_kq_fma() {
     use crate::adapter::lower::moe::{batched_kq_fma_ok, small_m_int8_roles};
@@ -203,6 +203,8 @@ fn float_lineup_keeps_moe_small_m_off_int8_and_arms_batched_kq_fma() {
         DType::Q4_1,
         DType::Q5_1,
         DType::Iq4Nl,
+        DType::Q2_0,
+        DType::Pq2_0,
     ];
 
     for id in ["rx580-gcn-radv", "unknown"] {

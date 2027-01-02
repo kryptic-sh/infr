@@ -2,8 +2,8 @@
 //! Live Vulkan GPU parity for the batched-MoE fp32 expert GEMM tiles
 //! (`native_gemm_kq_fma.comp` `-DEXPERT_GRID`, resident `_xp` / `_xp32` / `_xp128` / `_xp32w`
 //! and paged `_xpg` / `_xpg32`):
-//! - verifies all 8 supported weight formats (`Q4_K`, `Q6_K`, `Q4_0`, `Q5_0`, `Q8_0`, `Q4_1`,
-//!   `Q5_1`, `IQ4_NL`) against a host f64 reference over `infr_gguf::dequant::dequant_block`,
+//! - verifies ten weight formats (`Q4_K`, `Q6_K`, `Q4_0`, `Q5_0`, `Q8_0`, `Q4_1`, `Q5_1`,
+//!   `IQ4_NL`, `Q2_0`, `PQ2_0`) against a host f64 reference over `infr_gguf::dequant::dequant_block`,
 //! - exercises partial expert tiles, live-row masking, empty experts (count 0), and multi-tile
 //!   segments,
 //! - proves determinism (two runs in a row bit-identical), resident-vs-paged bit-identity under
@@ -50,7 +50,7 @@ fn synth_bank(dtype: DType, n_elems: usize, seed: u64) -> Vec<u8> {
             DType::Q6K => {
                 b[208..210].copy_from_slice(&d.to_le_bytes());
             }
-            DType::Q4_0 | DType::Q5_0 | DType::Q8_0 | DType::Iq4Nl => {
+            DType::Q4_0 | DType::Q5_0 | DType::Q8_0 | DType::Iq4Nl | DType::Q2_0 | DType::Pq2_0 => {
                 b[0..2].copy_from_slice(&d.to_le_bytes());
             }
             DType::Q4_1 | DType::Q5_1 => {
@@ -310,6 +310,8 @@ fn kq_fma_expert_gemm_matches_host_across_formats_and_tiles() {
         (DType::Q4_1, "q4_1", 256usize),
         (DType::Q5_1, "q5_1", 256usize),
         (DType::Iq4Nl, "iq4_nl", 256usize),
+        (DType::Q2_0, "q2_0", 192usize),
+        (DType::Pq2_0, "pq2_0", 256usize),
     ] {
         // n=192 (% 64 == 0, % 128 != 0) exercises narrow BN=64 tiles for every format.
         run_resident_and_paged(

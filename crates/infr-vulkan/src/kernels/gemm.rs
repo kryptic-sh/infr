@@ -443,6 +443,14 @@ pub fn native_gemm_kq_fma_expert_spv(
         (Iq4Xs, 32, 64, false) => spv!("native_gemm_kq_fma_iq4_xs_xp32"),
         (Iq4Xs, 64, 64, true) => spv!("native_gemm_kq_fma_iq4_xs_xpg"),
         (Iq4Xs, 32, 64, true) => spv!("native_gemm_kq_fma_iq4_xs_xpg32"),
+        (Q2_0, 64, 64, false) => spv!("native_gemm_kq_fma_q2_0_xp"),
+        (Q2_0, 32, 64, false) => spv!("native_gemm_kq_fma_q2_0_xp32"),
+        (Q2_0, 64, 64, true) => spv!("native_gemm_kq_fma_q2_0_xpg"),
+        (Q2_0, 32, 64, true) => spv!("native_gemm_kq_fma_q2_0_xpg32"),
+        (Pq2_0, 64, 64, false) => spv!("native_gemm_kq_fma_pq2_0_xp"),
+        (Pq2_0, 32, 64, false) => spv!("native_gemm_kq_fma_pq2_0_xp32"),
+        (Pq2_0, 64, 64, true) => spv!("native_gemm_kq_fma_pq2_0_xpg"),
+        (Pq2_0, 32, 64, true) => spv!("native_gemm_kq_fma_pq2_0_xpg32"),
         _ => return None,
     })
 }
@@ -488,6 +496,10 @@ pub fn native_gemm_kq_fma_spv(
         (Q5_1, 128) => spv!("native_gemm_kq_fma_q5_1_t128"),
         (Iq4Nl, 64) => spv!("native_gemm_kq_fma_iq4_nl_t64"),
         (Iq4Nl, 128) => spv!("native_gemm_kq_fma_iq4_nl_t128"),
+        (Q2_0, 64) => spv!("native_gemm_kq_fma_q2_0_t64"),
+        (Q2_0, 128) => spv!("native_gemm_kq_fma_q2_0_t128"),
+        (Pq2_0, 64) => spv!("native_gemm_kq_fma_pq2_0_t64"),
+        (Pq2_0, 128) => spv!("native_gemm_kq_fma_pq2_0_t128"),
         _ => return None,
     })
 }
@@ -506,6 +518,8 @@ pub fn native_gemm_kq_fma_block(dtype: infr_core::DType) -> Option<usize> {
     use infr_core::DType::*;
     match dtype {
         Q4K | Q5K | Q6K | Q3K | Q2K | Iq4Xs => Some(256),
+        Pq2_0 => Some(128),
+        Q2_0 => Some(64),
         Q4_0 | Q5_0 | Q8_0 | Q4_1 | Q5_1 | Iq4Nl => Some(KQ_FMA_BK),
         _ => None,
     }

@@ -197,7 +197,8 @@ pub(in crate::adapter) fn quant_linear(
     // This tier remains the Arc DEFAULT; the opt-in `cm8_ok` and `bf16_cm8_ok` XMX tiers above
     // take only the Linears they cover, and only under `gemm.cm8` and `gemm.float_cm8`.
     // Three arms (`nc_gemm_choice`), same padded-dst convention as `is_gemm`:
-    //  • `NcGemm::KqFma`: the tuning parameter `gemm.kq_fma` (off unless set; see its rule)
+    //  • `NcGemm::KqFma`: the tuning parameter `gemm.kq_fma` (on by default without an
+    //    accelerated int8 dot; see its rule)
     //    and a weight it covers (`kq_fma_covers`, `native_gemm_kq_fma_block`'s formats) → the fp32
     //    K-quant tile (`matmul_kq_fma_at`, native_gemm_kq_fma.comp — f32 activations, no int8
     //    prepass).

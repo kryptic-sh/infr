@@ -93,7 +93,9 @@ impl KqFmaCase {
 /// (`2`, `4`, and `8` slices). The 32-element formats: the widths only they cover (`k` no multiple
 /// of 256, Qwen2.5's 896 and gemma-3's 1152 among them), `LONG_K` run direct, ragged and partial
 /// row tiles, a `w_off` of one block, two `t128` column tiles and split-K at `2`, `4` and `8`
-/// slices.
+/// slices. `Q2_0` and `PQ2_0` run their own shapes with a `w_off` of one block (18 and 34 bytes,
+/// which flips the byte parity), and `Q2_0` a width no `PQ2_0` weight has. A split-K depth gives a
+/// format as many slices as its block allows, so each names the depths for its 2 and 4 slices.
 pub(super) fn kq_fma_cases() -> Vec<KqFmaCase> {
     let mut out = Vec::new();
     // (bn, m, k, n, w_off, splits)
@@ -125,6 +127,33 @@ pub(super) fn kq_fma_cases() -> Vec<KqFmaCase> {
         (128, 64, 1152, N, 0, 4),
         (128, 64, LONG_K, N, 32, 8),
     ];
+    let q2 = [
+        (64, 64, 896, N, 0, 1),
+        (64, 12, 1152, N, 64, 1),
+        (128, 130, 896, N, 64, 1),
+        (128, 20, 1152, 256, 64, 1),
+        (128, 12, 128, N, 64, 1),
+        (128, 64, LONG_K, N, 0, 1),
+        // 960 = 15 blocks of 64, no multiple of 128.
+        (64, 64, 960, N, 64, 1),
+        (128, 20, 960, 256, 64, 1),
+        (64, 70, 1152, N, 0, 2),
+        (64, 64, 1280, N, 64, 4),
+        (128, 64, 1280, N, 0, 4),
+        (128, 64, LONG_K, N, 64, 8),
+    ];
+    let pq2 = [
+        (64, 64, 896, N, 0, 1),
+        (64, 12, 1152, N, 128, 1),
+        (128, 130, 896, N, 128, 1),
+        (128, 20, 1152, 256, 128, 1),
+        (128, 12, 128, N, 128, 1),
+        (128, 64, LONG_K, N, 0, 1),
+        (64, 70, 1280, N, 0, 2),
+        (64, 64, 1536, N, 128, 4),
+        (128, 64, 1536, N, 0, 4),
+        (128, 64, LONG_K, N, 128, 8),
+    ];
     // gemma-3-1b's 1152-wide Linears at the tolerance prompts' row counts, one nibble format and
     // Q8_0.
     let real = [(128, 33, 1152, 256, 0, 1), (128, 180, 1152, 256, 0, 1)];
@@ -152,6 +181,8 @@ pub(super) fn kq_fma_cases() -> Vec<KqFmaCase> {
             &blocks32[..],
         ),
         (&[DType::Q5_0, DType::Q8_0][..], &real[..]),
+        (&[DType::Q2_0][..], &q2[..]),
+        (&[DType::Pq2_0][..], &pq2[..]),
     ] {
         for &dtype in dtypes {
             for &(bn, m, k, n, w_off, splits) in shapes {

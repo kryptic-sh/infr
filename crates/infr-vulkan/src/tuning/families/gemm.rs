@@ -209,7 +209,7 @@ pub(super) const PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "the fp32 quantized-weight prefill GEMM and batched/paged fp32 MoE expert GEMM for \
               devices without an accelerated int8 dot: Q4_K/Q5_K/Q6_K/Q3_K/Q2_K/IQ4_XS and \
-              Q4_0/Q5_0/Q8_0/Q4_1/Q5_1/IQ4_NL weights dequantized in-shader \
+              Q4_0/Q5_0/Q8_0/Q4_1/Q5_1/IQ4_NL/Q2_0/PQ2_0 weights dequantized in-shader \
               (native_gemm_kq_fma), where the dp4a mmq tile emulates the int8 dot in ALU. \
               Where it is chosen for a prefill the int8 multi-row GEMV gives up its int8 arm for \
               every Linear of that graph, whatever the format (rows 2 to 16 take the f32 \
@@ -292,7 +292,8 @@ pub(super) const PARAMS: &[Param] = &[
         axis: Axis::None,
         doc: "workgroups per compute unit the fp32 K-quant prefill GEMM's split-K aims its grid \
               at (k slices are a power of two, capped by the kernel, each a whole number of the \
-              weight format's blocks, 256 elements for Q4_K/Q6_K and 32 for the rest; one slice \
+              weight format's blocks, 256 elements for the K-quants and IQ4_XS, 128 for PQ2_0, \
+              64 for Q2_0 and 32 for the rest; one slice \
               when the grid already reaches it, and always at 0)",
         rule: "8",
         default: |_, _| Value::Uint(8),

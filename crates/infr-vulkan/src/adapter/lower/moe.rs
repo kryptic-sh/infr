@@ -42,7 +42,7 @@ pub(in crate::adapter) fn batched_act_ok(
 }
 
 /// Whether the batched fp32 expert tile (`native_gemm_kq_fma.comp` `-DEXPERT_GRID`) serves this
-/// `Op::MoeFfn`: opt-in behind `gemm.kq_fma` (off by default), requires no `i8_dot`, and checks
+/// `Op::MoeFfn`: behind `gemm.kq_fma` (on by default without an accelerated int8 dot), and checks
 /// the format's block alignment, column-tile divisibility, activation support, and shared memory.
 /// Shared by `lower::moe`, `paged_moe`, and `arena_scratch` so scratch collection and dispatch
 /// never disagree.

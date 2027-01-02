@@ -209,7 +209,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [The float Q4_K decode GEMV is far below bandwidth under the AMD Windows driver](amdwin-q4k-gemv.md)
 - [Owed on AMD Windows: two profiles on the RX 9060 XT](amdwin-sweep-owed.md)
 - [`attn_flash.fresh_acc` has no speed measurement, so no row turns it on](flash-fresh-acc-speed.md)
-- [Q2_0 prefill on a GPU without the int8 dot runs the 64x64 `native_gemm_q2_0` tile](gcn-q2_0-prefill.md)
+- [Time `Q2_0` prefill on the fp32 tile on a GPU without the int8 dot](gcn-q2_0-prefill.md)
 - [The RX 9060 XT's decode ladder on other RDNA4 cards, and a `1` step](gqa-decode-ladder-rdna4.md)
 - [The GQA-folded flash tile: the RDNA4 A/B, and shapes under 64 `rows * nkv`](gqa-fold-rdna4.md)
 - [The int8 coopmat GEMM has one switch for every format](i8cm-kq-per-format.md)

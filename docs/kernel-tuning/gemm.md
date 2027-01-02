@@ -195,6 +195,13 @@ of it, and by default chunks of `2..=16` rows take `mmv_mrow`
 (`mmv_mrow.max_m`), so the GEMM starts at 17 rows. Parity test:
 `q2_gemm_coopmat_matches_its_emulation`.
 
+The warp tiles need cooperative matrices, so the parameter does nothing without
+them. Measured on a Vega 7 by the reporter of issue #248 (`main` `8c3ff2a`,
+`Ternary-Bonsai-2-2B-Q2_0`, `ubatch 512`, `gemm_warp.enabled` with
+`gemm.q2_warp@q2_0` against `gemm.kq_fma`, before the fp32 tile took `Q2_0`):
+`pp512` `32.29` vs `32.28`, `pp2048` `32.22` vs `32.22`, `tg64` `21.49` both,
+`tg64_d2048` `20.79` vs `20.78` t/s.
+
 **Prototype measurements (`75d7209b`, RX 9060 XT, AMD Windows 26.11.2,
 2026-12-23):** Ternary-Bonsai-8B `Q2_0_g64` (`infr bench -n 0 -r 6`, first
 dropped): `pp512@d0` `942` (64x64) / `2,576` (warp) / `2,383` (warp `_fa`);
@@ -957,7 +964,8 @@ RADV.
   `linear.lineup` when that is set).
 
 Turns on the fp32 quantized-weight prefill GEMM (`native_gemm_kq_fma`:
-`Q4_K`/`Q6_K` weights with `in_f % 256 == 0`, and
+`Q4_K`/`Q5_K`/`Q6_K`/`Q3_K`/`Q2_K`/`IQ4_XS` weights with `in_f % 256 == 0`,
+`PQ2_0` with `in_f % 128 == 0`, `Q2_0` with `in_f % 64 == 0`, and
 `Q4_0`/`Q5_0`/`Q8_0`/`Q4_1`/`Q5_1`/`IQ4_NL` weights with `in_f % 32 == 0`,
 dequantized in-shader on f32 activations; each 32-element run of `k` summed with
 FMAs from zero and the run sums added in order) on a device without cooperative
@@ -970,8 +978,8 @@ two dimensions past 65,535 workgroups on every device.
 **Graph-level int8 multi-row demotion:** when chosen for a prefill, no row of
 that prefill runs int8: `mmv_mrow.enabled` (`2..=16` rows past
 `mmv_mrow.min_elems`) and `mmv_mrow.untiled_int8` give up their int8 arms for
-every Linear of the graph, so `2..=8` rows take the f32 dequantizing multi-row
-GEMV and `9+` take the tile. If any Linear would still run int8 after that (a
+every Linear of the graph, so `2..=16` rows take the f32 dequantizing multi-row
+GEMV and `17+` take the tile. If any Linear would still run int8 after that (a
 weight the tile cannot cover that goes to `mmq` and int8 routed experts), the
 whole graph keeps its int8 routes. An MTP verify batch is never demoted, since
 its int8 multi-row GEMV must match decode.
@@ -995,13 +1003,14 @@ tile and 20.4 before the batched fp32 expert GEMM.
 - **Type / default:** `bool`, default `true` on every device.
 
 Allows `native_gemm_kq_fma` to split its k range across workgroups when tiles
-alone leave compute units idle (each slice a whole number of blocks: 256 for
-`Q4_K`/`Q6_K`, 32 for the rest); `splitk_reduce` sums the slices. Off, every
-shape runs one slice. On the NVIDIA MX550 (Qwen3-0.6B `Q4_K_M`, prototype with
-one running sum over `k`), one slice measured faster (`pp512` `1415.7`/`1385.2`/
-`1373.5` vs `1308.0`/`1275.4`/`1267.6 t/s`, `pp2048` `1081.7`–`1093.8` vs
-`1018.7`–`1047.6` hitting slow mode later), passing `infr tune check` on
-Qwen3-0.6B both ways; no row sets it because `gemm.kq_fma` has no row there
+alone leave compute units idle (each slice a whole number of blocks: 256 for the
+K-quants and `IQ4_XS`, 128 for `PQ2_0`, 64 for `Q2_0`, 32 for the rest);
+`splitk_reduce` sums the slices. Off, every shape runs one slice. On the NVIDIA
+MX550 (Qwen3-0.6B `Q4_K_M`, prototype with one running sum over `k`), one slice
+measured faster (`pp512` `1415.7`/`1385.2`/ `1373.5` vs
+`1308.0`/`1275.4`/`1267.6 t/s`, `pp2048` `1081.7`–`1093.8` vs `1018.7`–`1047.6`
+hitting slow mode later), passing `infr tune check` on Qwen3-0.6B both ways; no
+row sets it because `gemm.kq_fma` has no row there
 ([`mx550-float-forward`](../backlog/mx550-float-forward.md),
 [`mx550-slow-mode`](../backlog/mx550-slow-mode.md)).
 

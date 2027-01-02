@@ -729,6 +729,8 @@ fn nc_kq_fma_gemm_parity_and_determinism() {
         DType::Q3K,
         DType::Q2K,
         DType::Iq4Xs,
+        DType::Q2_0,
+        DType::Pq2_0,
     ] {
         for bn in [64, 128] {
             // k=768 gives 3 blocks per row, so Q6_K columns alternate 2-byte block alignment.
@@ -744,6 +746,11 @@ fn nc_kq_fma_gemm_parity_and_determinism() {
             // gemma-3-1b's ffn_down: an odd count of superblocks per row, too few to split.
             run_kq_fma(&be, dt, bn, 20, 6912, 1152, 0, None);
         }
+    }
+    // Q2_0 alone has widths that are no multiple of 128, and its one-block offset (18 bytes) flips
+    // every block's byte parity.
+    for bn in [64, 128] {
+        run_kq_fma(&be, DType::Q2_0, bn, 70, 960, 128, 64, None);
     }
 }
 
@@ -765,6 +772,8 @@ fn nc_kq_fma_splitk_matches_the_direct_tile() {
         DType::Q3K,
         DType::Q2K,
         DType::Iq4Xs,
+        DType::Q2_0,
+        DType::Pq2_0,
     ] {
         for bn in [64, 128] {
             for (m, k, n, splits) in [(2, 1024, 128, 4), (130, 1024, 256, 4), (512, 1024, 256, 2)] {

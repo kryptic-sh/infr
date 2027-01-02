@@ -1301,7 +1301,11 @@ fn kq_fma_shared_matches_shader() {
         (Q4_1, "Q4_1"),
         (Q5_1, "Q5_1"),
         (Iq4Nl, "IQ4NL"),
+        (Q2_0, "Q2_0"),
+        (Pq2_0, "Q2_0"),
     ] {
+        // PQ2_0 is the Q2_0 arm at a 128-element block.
+        let group = (dtype == Pq2_0).then_some("\"-DQ2_0_QK=128u\"");
         assert!(native_gemm_kq_fma_block(dtype).is_some(), "{dtype:?}");
         assert!(
             native_gemm_kq_fma_block(dtype)
@@ -1318,6 +1322,12 @@ fn kq_fma_shared_matches_shader() {
             for want in [format!("\"-DFMT_{fmt}\""), format!("\"-DBN={bn}\"")] {
                 assert!(entry.contains(&want), "{name}: {entry} lacks {want}");
             }
+            assert_eq!(
+                entry.contains("-DQ2_0_QK"),
+                group.is_some(),
+                "{name}: {entry}"
+            );
+            assert!(group.is_none_or(|g| entry.contains(g)), "{name}: {entry}");
         }
         for (bm, bn, paged) in [
             (KQ_FMA_EXPERT_BM, 64, false),
@@ -1340,6 +1350,12 @@ fn kq_fma_shared_matches_shader() {
                 assert!(entry.contains(&want), "{name}: {entry} lacks {want}");
             }
             assert_eq!(entry.contains("\"-DPAGED\""), paged, "{name}: {entry}");
+            assert_eq!(
+                entry.contains("-DQ2_0_QK"),
+                group.is_some(),
+                "{name}: {entry}"
+            );
+            assert!(group.is_none_or(|g| entry.contains(g)), "{name}: {entry}");
         }
         if matches!(dtype, Q4K | Q6K) {
             for bm in [KQ_FMA_EXPERT_BM, KQ_FMA_EXPERT_BM_SMALL] {

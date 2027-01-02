@@ -278,6 +278,52 @@ fn quant_coopmat_off_sends_quantized_weights_to_the_non_coopmat_tier() {
     }
 }
 
+/// A device without an accelerated int8 dot takes the fp32 tile for `Q2_0` and `PQ2_0` prefill, at
+/// each format's block alignment and no finer. Where the dot is there and `gemm.kq_fma` is off,
+/// the same Linears keep the dp4a mmq tile.
+#[test]
+fn ternary_weights_take_the_fp32_tile_without_an_int8_dot() {
+    let vk = infr_core::config::VulkanCfg::default();
+    // The resolved tuning of a GCN card, whose int8 dot is emulated: `gemm.kq_fma` is on there
+    // by its default rule.
+    let on = crate::tuning::tests::fixture_tuning("rx580-gcn-radv");
+    let off = crate::tuning::Tuning {
+        gemm_kq_fma: false,
+        ..kq_tuning()
+    };
+    let (no_dot, dot) = (nc_caps(false), nc_caps(true));
+    for (dt, block) in [(DType::Q2_0, 64), (DType::Pq2_0, 128)] {
+        let choice = |t: NcTier<'_>, in_f: usize| {
+            let g = prefill_graph(&[(dt, 32, in_f, 256)]);
+            nc_gemm_choice(t, &g, dt, true, 32, in_f, 256, 0)
+        };
+        for caps in [&no_dot, &dot] {
+            let t = nc_tier(caps, &vk, &on);
+            for in_f in [128, 256, 2048] {
+                assert!(
+                    matches!(choice(t, in_f), Some(NcGemm::KqFma { splits, .. })
+                        if in_f % (block * splits) == 0),
+                    "{dt:?} in_f={in_f} i8_dot={}: {:?}",
+                    caps.i8_dot,
+                    choice(t, in_f)
+                );
+            }
+        }
+        // Half a block is no width for the tile, and the tier has no other GEMM for it.
+        assert_eq!(
+            choice(nc_tier(&no_dot, &vk, &on), block / 2),
+            None,
+            "{dt:?} in_f={}",
+            block / 2
+        );
+        assert_eq!(
+            choice(nc_tier(&dot, &vk, &off), 2048),
+            Some(NcGemm::Mmq),
+            "{dt:?} with the int8 dot"
+        );
+    }
+}
+
 /// `gemm.kq_fma` may be chosen only when the whole prefill is f32: a graph of Q4_K Linears the
 /// fp32 tile covers takes the tile; the same graph with one MXFP4 Linear the tile cannot cover
 /// (it falls to the int8 `mmq` tile) takes the int8 `mmq` for every Linear instead, the Q4_K
@@ -1871,8 +1917,10 @@ fn lineup_rule_routes_class_a_b_c_and_overrides_cleanly() {
         DType::Q4_1,
         DType::Q5_1,
         DType::Iq4Nl,
+        DType::Q2_0,
+        DType::Pq2_0,
     ];
-    let uncovered_formats = [DType::Mxfp4, DType::Q2_0, DType::Iq2S, DType::Iq3S];
+    let uncovered_formats = [DType::Mxfp4, DType::Iq2S, DType::Iq3S];
 
     // Class (a): `!i8_dot`, no coopmat (GCN / Polaris / Vega / unknown).
     // Class (b): emulated `i8_dot = true` on `!dot_accelerated`, both without and with coopmat.
@@ -1922,7 +1970,7 @@ fn lineup_rule_routes_class_a_b_c_and_overrides_cleanly() {
             "{label}: MoE prefill must not run int8"
         );
 
-        // Prefill: non-coopmat picks `KqFma` for all 12 covered formats, never `Mmq`.
+        // Prefill: non-coopmat picks `KqFma` for all 14 covered formats, never `Mmq`.
         if !caps.f16_coopmat() {
             for dt in kq_formats {
                 let g = prefill_graph(&[(dt, 64, 1024, 1024)]);

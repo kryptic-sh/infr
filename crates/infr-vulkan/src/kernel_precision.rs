@@ -276,6 +276,111 @@ fn kq_fma_gemm_matches_its_emulation() {
     assert!(failures.is_empty(), "{ID}:\n{}", failures.join("\n"));
 }
 
+/// The `Q2_0` / `PQ2_0` weights of [`kq_fma_cases`] hold every 2-bit code, so a case reads each
+/// of the four values a code decodes to.
+#[test]
+fn the_ternary_kq_fma_cases_hit_every_code() {
+    let cases: Vec<_> = kq_fma_cases()
+        .into_iter()
+        .filter(|c| matches!(c.dtype, DType::Q2_0 | DType::Pq2_0))
+        .collect();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let (epb, bpb) = infr_gguf::block_layout(case.dtype);
+        let inp = kq_fma_inputs(&case);
+        let blocks = (case.w_off + case.n * case.k) / epb;
+        let mut seen = [false; 4];
+        for block in inp.w_bytes.chunks(bpb).take(blocks) {
+            for byte in &block[2..] {
+                (0..4).for_each(|j| seen[usize::from(byte >> (2 * j)) & 3] = true);
+            }
+        }
+        assert_eq!(seen, [true; 4], "{}", case.label());
+    }
+}
+
+/// `Linear+Add` on a `Q2_0` / `PQ2_0` weight: the tile has no residual build, so the pair runs
+/// unfused, the tile then the add. Held to the Linear's f64 reference plus the residual, with the
+/// add as one more term of the sum.
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn a_ternary_kq_fma_linear_add_matches_its_reference() {
+    const ID: &str = "the ternary kq_fma Linear+Add";
+    let Some(probe) = run(
+        &Case::new(DType::F32, 1, 512),
+        &infr_testkit::gen_f32(512, 1),
+        &infr_testkit::f32_bytes(&infr_testkit::gen_f32(N * 512, 2)),
+    ) else {
+        infr_testkit::note_skip(&format_args!("{ID}: no Vulkan device"));
+        return;
+    };
+    let need_shared = crate::kernels::native_gemm_kq_fma_shared_bytes(64);
+    if need_shared > probe.max_shared {
+        infr_testkit::note_skip(&format_args!(
+            "{ID}: needs {need_shared} B shared, device has {} B",
+            probe.max_shared
+        ));
+        return;
+    }
+    let mut ran = 0;
+    // Each format's depth for two k slices of its own blocks.
+    for (dtype, k) in [(DType::Q2_0, 1152), (DType::Pq2_0, 1280)] {
+        // A partial second row tile, direct and split.
+        for splits in [1, 2] {
+            let case = KqFmaCase {
+                dtype,
+                bn: 64,
+                m: 130,
+                k,
+                n: N,
+                w_off: 0,
+                splits,
+            };
+            let inp = kq_fma_inputs(&case);
+            let residual = infr_testkit::gen_f32(case.m * case.n, 7);
+            let op = LinearRun {
+                dtype,
+                m: case.m,
+                k: case.k,
+                n: case.n,
+                w_off: 0,
+                no_coopmat: true,
+                tune: case.tune(),
+            };
+            let Some(r) = run_linear_add(&op, &inp.x, &inp.w_bytes, &residual) else {
+                panic!("{ID}: no device opened after {ran} cases ran");
+            };
+            let expect = case.stem();
+            let tiles: Vec<_> = r.tags.iter().filter(|t| t.kernel == expect).collect();
+            assert!(
+                tiles.len() == 1 && r.tags.iter().any(|t| t.kernel == "add"),
+                "{}: expected `{expect}` then `add`, got {:?}",
+                case.label(),
+                r.tags.iter().map(|t| t.kernel).collect::<Vec<_>>()
+            );
+            let reduced = r.tags.iter().any(|t| t.kernel == "splitk_reduce");
+            assert_eq!(reduced, splits > 1, "{}: split-K", case.label());
+            let tile = [*tiles[0]];
+            let (prec, row) = check_dispatch(&tile, expect).unwrap();
+            let (mut want, mut mag) =
+                reference_n(&prec, &inp.x, &inp.w, (case.m, case.k, case.n)).unwrap();
+            for ((w, m), &res) in want.iter_mut().zip(&mut mag).zip(&residual) {
+                *w += f64::from(res);
+                *m += f64::from(res.abs());
+            }
+            let score = bound::score(&r.got, &want, &mag, case.k + 1, &|v| slack(row, v));
+            say!("kq_fma Linear+Add {}: {score}", case.label());
+            assert!(
+                score.worst_ratio <= 1.0,
+                "{}: past its bound: {score}",
+                case.label()
+            );
+            ran += 1;
+        }
+    }
+    assert_eq!(ran, 4);
+}
+
 /// Planted fault for `kq_fma_gemm` + `splitk_reduce`: zeroing one K slice's activations models a
 /// split-K reduce dropping a plane (or the GEMM dropping a K range) without editing a shader. The
 /// unmodified split-K Q4_K kernel's output exceeds the bound against the original activations, and

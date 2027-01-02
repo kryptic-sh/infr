@@ -1,11 +1,12 @@
 #version 460
 // fp32 quantized-weight prefill GEMM (C = A·Wᵀ, BMxBN tile) for GPUs without fast int8 dot or
 // coopmat, where the dp4a mmq tile would emulate the int8 dot in ALU.
-// -DFMT_Q4K|-DFMT_Q5K|-DFMT_Q6K|-DFMT_Q3K|-DFMT_Q2K|-DFMT_IQ4XS|-DFMT_Q4_0|-DFMT_Q5_0|-DFMT_Q8_0|-DFMT_Q4_1|-DFMT_Q5_1|-DFMT_IQ4NL, -DBN
+// -DFMT_Q4K|-DFMT_Q5K|-DFMT_Q6K|-DFMT_Q3K|-DFMT_Q2K|-DFMT_IQ4XS|-DFMT_Q4_0|-DFMT_Q5_0|
+// -DFMT_Q8_0|-DFMT_Q4_1|-DFMT_Q5_1|-DFMT_IQ4NL|-DFMT_Q2_0 (PQ2_0 adds -DQ2_0_QK=128u), -DBN
 // (build.rs); requires n%BN, and k and w_base multiples of the format's weight block: 256 for
-// Q4_K/Q5_K/Q6_K/Q3_K/Q2_K/IQ4_XS, 32 for the rest (kernels/gemm.rs native_gemm_kq_fma_block). No subgroup ops, so the
-// workgroup does not depend on the subgroup width. The shared arrays below are
-// what the host's shared-memory gate counts (kernels/gemm.rs
+// Q4_K/Q5_K/Q6_K/Q3_K/Q2_K/IQ4_XS, 128 for PQ2_0, 64 for Q2_0, 32 for the rest (kernels/gemm.rs
+// native_gemm_kq_fma_block). No subgroup ops, so the workgroup does not depend on the subgroup
+// width. The shared arrays below are what the host's shared-memory gate counts (kernels/gemm.rs
 // native_gemm_kq_fma_shared_bytes / native_gemm_kq_fma_expert_shared_bytes).
 // Dense builds serve both the direct tile and split-K: the k range is cut into pc.splits slices,
 // and `splits = 1` is the plain tile writing c4 at offset 0. For splits > 1 every workgroup
@@ -156,6 +157,11 @@ uint wl[EPT / 4u + 1u];
 uint wqh[EPT / 4u + 1u];
 uint wsc;
 uint wd;
+#elif defined(FMT_Q2_0)
+// A thread's run is EPT 2-bit codes, EPT / 4 bytes from an even byte offset: one word where that
+// is 2 bytes, the two covering it where it is 4. wd holds the block's f16 d.
+uint wq[BN / 64];
+uint wd;
 #elif defined(FMT_Q4_0)
 // Q4_0: 18-byte blocks, d at bd, 16 qs bytes at bd+2. A thread's EPT nibbles
 // always sit in one 32-elem half (runs never cross a 16-elem half: BK=32-aligned
@@ -264,6 +270,17 @@ void loadRaw(uint k0) {
 #endif
     wsc = NW((bd + 192u + hf * 8u + og * 2u + lo / 16u) >> 2u);
     wd = NW((bd + 208u) >> 2u);
+#elif defined(FMT_Q2_0)
+    // Block index is exact: elem % 32 == 0, and a 64- or 128-element block holds whole 32-element
+    // runs. Blocks are [f16 d][qs], so the codes start 2 bytes in.
+    uint bd = (elem / Q2_0_QK) * Q2_0_BPB;
+    uint qoff = bd + 2u + (elem % Q2_0_QK) / 4u + part * (EPT / 4u);
+    wq[0] = NW(qoff >> 2u);
+#if BN == 128
+    // The last word the run touches: the first again when the run is aligned.
+    wq[1] = NW((qoff + EPT / 4u - 1u) >> 2u);
+#endif
+    wd = NW(bd >> 2u);
 #elif defined(FMT_Q4_0)
     // Block index is exact: w_base/k0/col*k are all 32-aligned (gate + BK stride),
     // so elem % 32 == 0 and one block covers the thread's whole run.
@@ -429,6 +446,19 @@ void storeTile(uint k0) {
             Ws[part * EPT + w * 4u + b][col >> 2u][col & 3u] =
                 dsc * (float((qq >> (8u * b)) & 0xFFu) - 32.0);
         }
+    }
+#elif defined(FMT_Q2_0)
+    uint bd = (elem / Q2_0_QK) * Q2_0_BPB;
+    uint sh = ((bd + 2u + (elem % Q2_0_QK) / 4u + part * (EPT / 4u)) & 3u) << 3u;
+    float d = unpackHalf2x16(wd >> ((bd & 2u) << 3u)).x;
+#if BN == 128
+    uint q = fun(wq[0], wq[1], sh);
+#else
+    uint q = wq[0] >> sh;
+#endif
+    // Element j of the run is the 2-bit code at bit 2j: w = (code - 1) * d.
+    [[unroll]] for (uint j = 0u; j < EPT; j++) {
+        Ws[part * EPT + j][col >> 2u][col & 3u] = d * (float((q >> (2u * j)) & 3u) - 1.0);
     }
 #elif defined(FMT_Q4_0)
     // Same half for the whole run (see loadRaw): one d, nibble select hoisted.

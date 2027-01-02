@@ -1873,6 +1873,84 @@ pub(super) const EXPERT_KQ_FMA: &[Entry] = &[
             "-DBN=64",
         ],
     ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q2_0_xp",
+        &["-DFMT_Q2_0", "-DEXPERT_GRID", "-DBM_TILE=64", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q2_0_xp32",
+        &["-DFMT_Q2_0", "-DEXPERT_GRID", "-DBM_TILE=32", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q2_0_xpg",
+        &[
+            "-DFMT_Q2_0",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=64",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q2_0_xpg32",
+        &[
+            "-DFMT_Q2_0",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=32",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_pq2_0_xp",
+        &[
+            "-DFMT_Q2_0",
+            "-DQ2_0_QK=128u",
+            "-DEXPERT_GRID",
+            "-DBM_TILE=64",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_pq2_0_xp32",
+        &[
+            "-DFMT_Q2_0",
+            "-DQ2_0_QK=128u",
+            "-DEXPERT_GRID",
+            "-DBM_TILE=32",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_pq2_0_xpg",
+        &[
+            "-DFMT_Q2_0",
+            "-DQ2_0_QK=128u",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=64",
+            "-DBN=64",
+        ],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_pq2_0_xpg32",
+        &[
+            "-DFMT_Q2_0",
+            "-DQ2_0_QK=128u",
+            "-DEXPERT_GRID",
+            "-DPAGED",
+            "-DBM_TILE=32",
+            "-DBN=64",
+        ],
+    ),
 ];
 
 pub(super) const ROUTER: &[Entry] = &[

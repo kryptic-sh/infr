@@ -165,6 +165,26 @@ pub(super) const KQ_FMA: &[Entry] = &[
         "native_gemm_kq_fma_iq4_nl_t128",
         &["-DFMT_IQ4NL", "-DBN=128"],
     ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q2_0_t64",
+        &["-DFMT_Q2_0", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_q2_0_t128",
+        &["-DFMT_Q2_0", "-DBN=128"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_pq2_0_t64",
+        &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DBN=64"],
+    ),
+    (
+        "native_gemm_kq_fma",
+        "native_gemm_kq_fma_pq2_0_t128",
+        &["-DFMT_Q2_0", "-DQ2_0_QK=128u", "-DBN=128"],
+    ),
 ];
 
 pub(super) const MMQ: &[Entry] = &[

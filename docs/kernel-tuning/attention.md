@@ -611,6 +611,24 @@ timed among discrete Xe1 cards
 
 ## Multi-head latent attention (`mla.*`)
 
+- **`mla.route`:** `{"single", "three_step", "flash"}`, default `single`
+  everywhere. How `Op::Mla` is lowered:
+  - `single`: `mla.comp`, one workgroup a (row, head).
+  - `three_step`: absorb and project as batched multi-head `Q8_0` GEMMs
+    (`native_gemm_warp -DBATCHED_HEADS`, or `native_gemm_fma_q8_0_bh` without
+    16x16x16 matrices), with `mla.comp -DABSORBED` as the core. Needs `Q8_0`
+    matrices, otherwise `single`.
+  - `flash`: the same, with a flash core at key width 576 and value width 512
+    (`attn_flash_own_bm16_hd576_512`, or `attn_nc_fa_hd576_512*` without
+    matrices; `_hfold` packs the heads of one token for decode). No key bias;
+    causal and without sinks on a card with matrices, causal or sliding-window
+    without them. Anything else takes the `three_step` core.
+
+  The loader keeps the two matrices in `Q8_0` when the route reads them so, and
+  widens them to f32 otherwise. Parity:
+  `crates/infr-vulkan/tests/mla_three_step_parity.rs`. Why it is off, and what
+  is left: [latent-attention-prefill](../plan/latent-attention-prefill.md).
+
 - **`mla.sg_width`:** `{4, 8, 16, 32, 64}`, default `64` on wave64-only (GCN)
   devices, `subgroup_max` on narrower-only devices, else `32` (never follows
   `device.sg_pref`). Subgroup width pinned via `params.glsl` (`P_SG`, with

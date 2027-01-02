@@ -3,8 +3,8 @@
 2026-12-27.
 
 **Tag:** vulkan · perf · **Blocked on:** the
-[latent attention plan](../plan/latent-attention-prefill.md), whose S2 makes
-this the largest cost
+[latent attention plan](../plan/latent-attention-prefill.md), whose flash route
+makes this the largest cost once it is on
 
 On the RX 9060 XT under RADV, a 512-token prefill of GLM-4.7-Flash `Q2_K` at
 depth 0 spends 370 ms in `expert_gateup` (252 ms, 92 dispatches of
@@ -13,7 +13,7 @@ depth 0 spends 370 ms in `expert_gateup` (252 ms, 92 dispatches of
 attention free, the rest of infr's forward would give about 1140 t/s, 0.6 of
 llama.cpp. The plan holds the full table and how it was measured.
 
-**What it would take:** profile the two ops by shape once the plan's S2 is in,
+**What it would take:** profile the two ops by shape once that route is on,
 since the attention hides them today, also at 1024 and 2048 rows a forward: with
 4 of 64 experts a token, each expert gets 32 rows on average at 512. Then
 compare the tiles they take with those of

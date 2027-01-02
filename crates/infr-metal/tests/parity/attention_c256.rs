@@ -196,21 +196,15 @@ fn deep_wide_c256_causal_and_masked_nonfinite_v_match_cpu() {
         be.assert_kernel_dispatched(must_run);
         be.observe_dispatches(false);
         // Row 0 (causal limit pos) must stay finite and match v_ref.
-        for row in 0..1 {
-            let base = row * nh * hd;
-            for c in 0..nh * hd {
-                let w = want[base + c];
-                let m = got[base + c];
-                assert!(
-                    m.is_finite(),
-                    "diag hd={hd} row={row} c={c}: non-finite {m}"
-                );
-                let err = (w - m).abs() / w.abs().max(1.0);
-                assert!(
-                    err <= 1.5e-4,
-                    "diag hd={hd} row={row} c={c}: {err:.6e} > 1.5e-4"
-                );
-            }
+        for c in 0..nh * hd {
+            let w = want[c];
+            let m = got[c];
+            assert!(m.is_finite(), "diag hd={hd} row=0 c={c}: non-finite {m}");
+            let err = (w - m).abs() / w.abs().max(1.0);
+            assert!(
+                err <= 1.5e-4,
+                "diag hd={hd} row=0 c={c}: {err:.6e} > 1.5e-4"
+            );
         }
     }
 }

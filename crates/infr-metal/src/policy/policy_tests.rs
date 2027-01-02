@@ -486,6 +486,24 @@ fn deep_wide_f16_prefill_takes_c256_flash_and_degrades_cleanly() {
         "wrapped ring window=4096",
     );
     check_not_asked(wrapped(4672), AttnKernel::Flash2, "wrapped ring % 256 != 0");
+    // Unwindowed launches still require coop_fits(256) to hold every tail row and reject wrapped
+    // causal caches.
+    check_not_asked(
+        AttnShape {
+            kv_cap_rows: 4362,
+            ..deep(259, 4, 1, 4103, 64, 0)
+        },
+        AttnKernel::Vec,
+        "buffer too short for C=256 tail read",
+    );
+    check_not_asked(
+        AttnShape {
+            window: 0,
+            ..wrapped(4608)
+        },
+        AttnKernel::Vec,
+        "causal launch on a wrapped cache",
+    );
     // Missing C=256 pipeline falls back cleanly to C=64.
     assert_eq!(
         pick(deep(512, 32, 8, 16384, 64, 0), |p| p

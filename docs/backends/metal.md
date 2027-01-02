@@ -218,10 +218,9 @@ O(kv_len) chain:
   diagonal pass on unaligned contexts). On wrapped sliding-window ring caches
   (wide launches with `rows * n_head >= 256`) whose row capacity is a multiple
   of the kernel's KV block (`C=64` or `C=128` for `attnflash2_c128_f16kv_hd128`)
-  and at least the call's
-  live key span (`policy::flash_coop_ring_fits`), each block maps contiguously
-  into the ring at `ic % cap_rows` with logical positions retained for bounds,
-  masks, the interior check, and `nkeys`.
+  and at least the call's live key span (`policy::flash_coop_ring_fits`), each
+  block maps contiguously into the ring at `ic % cap_rows` with logical
+  positions retained for bounds, masks, the interior check, and `nkeys`.
 - **`attnflash_f16kv`** — the single-simdgroup flash kernel, kept for hd % 8 ==
   0 shapes outside the hd 64/128 instantiations: one simdgroup per (8-query
   tile, head), K^T/V 8×8 fragments direct from the f16 cache, scalar masked

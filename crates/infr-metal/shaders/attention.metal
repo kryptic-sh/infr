@@ -970,14 +970,15 @@ kernel void attnflash_f16kv(device const half*  q   [[buffer(0)]],
 
 // ---- Cooperative flash attention for prefill (f16 KV cache, hd 64 or 128 instantiations): the
 // llama.cpp `kernel_flash_attn_ext` structure — NSG=4 simdgroups cooperate on ONE (8-query tile,
-// head) threadgroup, processing C=64, 128, or 256 KV positions per iteration. The phases split the work along
-// different axes so every lane stays busy (the single-simdgroup attnflash_f16kv above stalls in
-// its scalar softmax, 8 of 32 lanes active, one phase per 16 KV):
-//   QK^T    — the 8 score fragments (64 KV cols x 8 queries) split across simdgroups, 2 each;
+// head) threadgroup, processing C=64, 128, or 256 KV positions per iteration. The phases split the
+// work along different axes so every lane stays busy (the single-simdgroup attnflash_f16kv above
+// stalls in its scalar softmax, 8 of 32 lanes active, one phase per 16 KV):
+//   QK^T    — the C/8 score fragments (C KV cols x 8 queries) split across simdgroups, C/32 each;
 //             K^T fragments load DIRECTLY from the f16 cache (transposed, no staging).
-//   softmax — split by query ROWS (2 rows per simdgroup); each row's 64 scores are one float2
-//             per lane, so all 32 lanes work; the online max/sum (M/S) stats live in that
-//             simdgroup's registers for the whole KV loop — no cross-simdgroup stat merges.
+//   softmax — split by query ROWS (2 rows per simdgroup); each row's C scores are C/32 floats
+//             per lane (2, 4, or 8 for C=64/128/256), so all 32 lanes work; the online max/sum
+//             (M/S) stats live in that simdgroup's registers for the whole KV loop — no
+//             cross-simdgroup stat merges.
 //   P*V     — split by output COLUMNS (hd/32 8x8 O fragments per simdgroup) held in registers
 //             across the MMA; `hd=64` keeps them in registers across the whole KV loop
 //             (`attnflash2_body_rego`), while wider shapes stage through threadgroup `so` for the

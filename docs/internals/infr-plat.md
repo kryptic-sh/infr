@@ -85,17 +85,17 @@ case is documented at its definition rather than smoothed over:
 - **`localtime::strftime_local`** writes `%Z` as the C library names the zone:
   an abbreviation on Unix, the system's localized long name on Windows, where a
   name that is not UTF-8 in the ANSI code page makes the call an error
-  ([`strftime-zone-name-windows`](../backlog/strftime-zone-name-windows.md)).
-  Every other conversion it accepts writes the same "C" locale text everywhere:
-  on Unix through `libc::strftime`, and on Windows through a pure-Rust formatter
-  over the calendar fields returned by `localtime_s` / `gmtime_s` (with `%z`
-  computed from the local vs UTC calendar difference), so only C89 `%Z` ever
-  reaches the Windows CRT's `strftime`. That supports `msvc`, `gnu`
-  (`msvcrt.dll`), and `gnullvm` without risking invalid-parameter termination on
-  C99 specifiers; Unix tests also compare the pure-Rust formatter byte-for-byte
-  against `libc::strftime` across every accepted conversion except `%Z`. The C
-  library reads `TZ` unsynchronised with `std::env::set_var`, and when it reads
-  it differs by library; the doc comment says what was checked for each. This is
+  ([`windows-unverified`](../backlog/windows-unverified.md)). Every other
+  conversion it accepts writes the same "C" locale text everywhere: on Unix
+  through `libc::strftime`, and on Windows through a pure-Rust formatter over
+  the calendar fields returned by `localtime_s` / `gmtime_s` (with `%z` computed
+  from the local vs UTC calendar difference), so only C89 `%Z` ever reaches the
+  Windows CRT's `strftime`. That supports `msvc`, `gnu` (`msvcrt.dll`), and
+  `gnullvm` without risking invalid-parameter termination on C99 specifiers;
+  Unix tests also compare the pure-Rust formatter byte-for-byte against
+  `libc::strftime` across every accepted conversion except `%Z`. The C library
+  reads `TZ` unsynchronised with `std::env::set_var`, and when it reads it
+  differs by library; the doc comment says what was checked for each. This is
   the class of RUSTSEC-2020-0159, which `chrono` avoided by reading the zone
   files itself. The glibc 2.44 run was a C program and a Rust one: `setenv` one
   zone, `localtime_r` and `strftime`, `setenv` another, convert again; the musl

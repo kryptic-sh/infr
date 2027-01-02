@@ -1,19 +1,26 @@
-# Opening a backend takes a tenth of a 2 GB card
+# What infr takes of a 2 GB card before a model is in
 
 2026-11-30.
 
 **Kind:** gap, measured, not attributed. Ranked above most small-card work, for
-the standing goal of running any model on any hardware. On the NVIDIA MX550
-(TU117, a 2 GiB card whose driver reports a 2.24 GiB device-local heap, driver
-620.73.04, `INFR_DEV=Vulkan1`) opening one `VulkanBackend` raises the driver's
-in-use figure from 352 MiB at idle (which matches `nvidia-smi`) to 557 MiB
-before anything loads: about 205 MiB (the owner's scratch probe on 2026-11-30).
-The GPU tests' settled readings with one reader backend open read 584712192
-bytes (557.6 MiB) in every run of this slice. What the 205 MiB is has not been
-looked at: the staging ring, scratch buffers, query pools and the pipeline cache
-are the candidates. It matters twice on a small card: it comes out of every
-run's room, and any test or tool that holds a second backend (a reader, a probe)
-pays it again. The GPU tests now read a run's room on a backend opened for the
-reading (`hostroom::opened_room`), so the cost is priced, not removed. What
-would settle it: `vram()` before and after each allocation
-`VulkanBackend::new_with` makes, on the MX550 and on a large card.
+the standing goal of running any model on any hardware. Measured on the NVIDIA
+MX550 (TU117, 2 GiB, a 2.24 GiB device-local heap by its driver, 620.73.04) with
+a scratch probe that reads `vram()` before and after each allocation.
+
+- **Opening one `VulkanBackend` takes about 205 MiB**, from 352 MiB at idle
+  (which matches `nvidia-smi`) to 557 MiB. What it is has not been looked at:
+  the staging ring, scratch buffers, query pools and the pipeline cache are the
+  candidates. A test or tool that holds a second backend pays it again; the GPU
+  tests price it (`hostroom::opened_room`), which does not remove it. To settle:
+  `vram()` around each allocation `VulkanBackend::new_with` makes, on the MX550
+  and on a large card.
+- **The first weight opens a 64 MiB BDA block** (`BDA_BLOCK_MIN`) before a small
+  model needs it. To try: size the first block to what the model's weights ask
+  for. (The activation pool's first block, once 256 MiB, is 4 MiB now:
+  [`pool-growing-blocks`](pool-growing-blocks.md).)
+
+**What a real model had left** (`infr bench`, same day and card, while the first
+activation still opened 256 MiB, so measure again): Qwen3-1.7B Q4_K_M was
+refused at every context (0.16 GiB allocatable after the weights), Llama-3.2-1B
+Q4_K_M clamped to 2048 tokens, and Qwen3-0.6B Q4_K_M reached 5120. These totals
+were not split into the two costs above and the weights' own arena padding.

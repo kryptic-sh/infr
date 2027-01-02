@@ -27,3 +27,10 @@ Nothing here is known to be broken.
   Decode results were mixed, so no decode improvement is established. Figures:
   `docs/perf/devices/raphael-amdwin-ddr5-6000-64gb.md` at `8922bc0a9~1`, "Packed
   Q4_K follow-up (2026-10-08)".
+
+- **`%Z` in `strftime_now` under a non-English display language.** From the
+  UCRT's source, a localized zone name that is not ASCII makes `%Z` fail, and a
+  template that uses it does not render (`crates/infr-plat/src/localtime.rs`).
+  CI runs it only with an ASCII `TZ`; no cached template is known to use it. If
+  it fails, take the name from `wcsftime` or `GetTimeZoneInformation` and
+  convert it to UTF-8 in Rust.

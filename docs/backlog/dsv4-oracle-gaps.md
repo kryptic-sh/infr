@@ -14,12 +14,13 @@ design and the numbers. Open items:
   the general condition has, so with an indexer cache of no layers and a head
   width of 0 the `while (n_embd_head_k_all % (2*n_rot_k) == 0)` loop doubles
   `n_rot_k` until it wraps to 0, and the next test divides by zero. Filed as
-  ggml-org/llama.cpp issue 32424 (2026-11-17). And `build_hc_mixes` asserts
-  `hc_mult == 4`: not reported, which is the user's call. Neither affects the
-  shipped file. The oracle works around the first with a null ratio-4 tail layer
-  (`OracleCase::null_tail`), which is exact only while `attn_output_b`
-  multiplies a finite attention output; the layer can go once a llama.cpp with
-  the fix is the pinned reference.
+  ggml-org/llama.cpp issue 32424 (2026-11-17), which a bot closed as stale on
+  2027-01-01; the fix, llama.cpp pull request 32501, is still open. And
+  `build_hc_mixes` asserts `hc_mult == 4`: not reported, which is the user's
+  call. Neither affects the shipped file. The oracle works around the first with
+  a null ratio-4 tail layer (`OracleCase::null_tail`), which is exact only while
+  `attn_output_b` multiplies a finite attention output; the layer can go once a
+  llama.cpp with the fix is the pinned reference.
 - **Every case is scored in CI** since slice S7 (`ratio0`, `hca`, `mixed`,
   `csa`; max |logit diff| at most 1.6e-4 at any stored length). `csa`'s first
   data (4 indexer heads) missed by 3.4e-3 at 131 tokens; the bisect found exact

@@ -8,14 +8,13 @@ this host does not have
 `docs/internals/disk-streaming.md` carries the design, the per-phase
 verification and what phases 0-3 delivered. What is left:
 
-- **Phase 4, Metal / UMA collapse.** Unbuilt and **unverifiable here**: no Apple
-  hardware, and `infr-metal` does not compile on this box. Writing it blind
-  would produce code whose only evidence is that it type-checks in CI. Today the
-  Metal backend has no pager and does not mmap: every weight is a
+- **Phase 4, Metal / UMA collapse.** Unbuilt, and this host has no Apple
+  hardware: written here, its only evidence would be macOS CI's small virtual
+  GPU. Today the Metal backend has no pager and does not mmap: every weight is a
   `StorageModeShared` `MTLBuffer` (wired anonymous memory), so a model larger
   than RAM cannot load. Unified memory removes the VRAM/DRAM split but not the
   working-set limit. Its own precondition is the `qui_cache` gate below: the
-  cache keys on `MTLBuffer::id()`, but the factored arm copies the transformed
+  cache keys on the buffer's uid, but the factored arm copies the transformed
   weight out and retains it unboundedly, while the arm for formats in
   `weight_qui`'s `native_kern` table reads the bound buffer directly
   (`docs/internals/disk-streaming.md` still says Q4_K/Q6_K for that arm; the
@@ -46,9 +45,9 @@ Constraints the remaining phases must handle, recorded so they are not
 rediscovered:
 
 - `infr-metal`'s `qui_cache` factored arm copies the transformed weight out and
-  retains it unboundedly, keyed by `MTLBuffer::id()`. Correct, but it is a
-  second full copy of every touched weight in host RAM, so a paged Metal model
-  must gate or budget it (plan §3.4).
+  retains it unboundedly, keyed by the buffer's uid. Correct, but it is a second
+  full copy of every touched weight in host RAM, so a paged Metal model must
+  gate or budget it (plan §3.4).
 - **Host paging is single-process-shaped.** `HostPager`'s exhaustion error names
   `paging.dram`, but nothing sizes the arena against `infr serve --parallel N`:
   the floor is N concurrent working sets and only 1 is priced. A tight budget

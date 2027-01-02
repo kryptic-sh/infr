@@ -26,9 +26,10 @@ and parity-tested on CPU + Vulkan (and typechecked on Metal). What is left:
 - **`n_iter` is not exercised above 40, and `eps` only at 1e-6 / 1e-2.** The
   real V4 values come from `{arch}.hyper_connection.sinkhorn_iterations` and
   `.epsilon`, neither of which has been recorded from a real GGUF (the op is
-  described in `docs/models/deepseek-v4.md` § "Sinkhorn hyper-connections").
-  Blocked on the real model (`ggml-org/DeepSeek-V4-Flash-0731-GGUF`), which is
-  not cached here.
+  described in `docs/models/deepseek-v4.md` § "Sinkhorn hyper-connections"). The
+  file (`ggml-org/DeepSeek-V4-Flash-0731-GGUF`) has run on one machine
+  ([`dsv4-real-file-on-cpu`](dsv4-real-file-on-cpu.md)); read both keys there
+  with `gguf-dump`.
 - **The four eps sites are not all pinned at production eps.** At `eps = 1e-6`
   the over-dst site moves the answer by ~3e-7, below the 1e-5 tolerance the
   backend comparisons run at; only the synthetic `eps = 1e-2` case pins it for

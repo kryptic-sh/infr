@@ -1,4 +1,4 @@
-# DiffusionGemma has no tolerance case
+# DiffusionGemma's real-file tolerance case fails on RADV
 
 2026-12-23, last updated 2026-12-31.
 

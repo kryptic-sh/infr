@@ -16,5 +16,3 @@ over. It is not a split-K defect.
 which judges the GPU against the emulated reference, passes this cell (3.545e-5
 against 1.026e-4), and S9 makes it the binding gate. Until S9 is on for this
 card the row stays failing. Close this item then.
-
-Not explained: why `gemm.kq_fma` is never dispatched in that run on the XTX.

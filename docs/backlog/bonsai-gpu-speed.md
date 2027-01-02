@@ -34,7 +34,8 @@ through the other sessions.
     ([A/B](../perf/devices/rx9060xt-amdwin.md)).
   - **Order, after the re-measure:** measure the `Q2_0` / `PQ2_0` warp builds
     and give them a row ([`q2-warp-prefill-gemm`](q2-warp-prefill-gemm.md)),
-    then warp builds for `PTQ1_0`, then `Q1_0` / `PQ1_0`.
+    then the same for the `PTQ1_0`, `Q1_0` and `PQ1_0` warp builds, which exist
+    since 2026-12-29 and are on by row for RDNA3 RADV only.
 - **Gaps on the RX 7900 XTX (RADV)**, in the lagging table of
   `docs/perf/devices/rx7900xtx-radv.md`:
   - `native_gemm_warp` tiles (plus `_res` residual builds) landed 2026-12-29 for

@@ -28,7 +28,6 @@ Open:
   Xe1 under Mesa ANV is now the two-phase row-split build
   (`attn_decode_g4_rowsplit{,_dynac}`), which compiles with 0:0 spills:fills.
 - The 16-lane `attn_mrows` build still has 13 spills and 89 fills.
-- Discrete Xe1 has no `attn_mrows` settings: `attn_mrows.subgroup` stays 32.
 - No sweep of the other kernels that pin 32 lanes for spills and fills. This
   overlaps "Subgroup widths" in
   [`intel-igpu-performance`](intel-igpu-performance.md), which asks about speed

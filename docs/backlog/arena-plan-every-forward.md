@@ -19,9 +19,7 @@ in
   (`greedy_place`) and the hashing in `collect_extra_scratch` are what is left
   of planning. Neither holds wasted work of the kind removed so far; making them
   cheaper means other data structures.
-- Every static forward creates and destroys a timestamp query pool per segment
-  (`open_segment_stamps`), now two segments for a forward past the early count.
-  A pool reused across forwards was prototyped and not measured on its own.
+
 - The scratch pool's map hashes its keys with the standard library's SipHash.
 - Find the rest of the Qwen3-8B gap. Without the prefill Linear+Add fusion
   (`INFR_FUSE_ADD=0`) it was about 2% faster on a scratch build.

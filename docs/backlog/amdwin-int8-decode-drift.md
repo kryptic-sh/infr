@@ -25,13 +25,10 @@ tested:
 - **`rmsnorm.fuse_q8`**, new and on by default up to a width of 1,024, which is
   this model's.
 - **The hd256 BM=16 coopmat flash prefill** (`9bb80f5ae`), which can change the
-  state that decode starts from. No tuning parameter turns it off for this test:
-  `attn_flash.min_rows` moves only chunks under 64 rows, and from 64 rows flash
-  is taken whatever it says (`small_m_deep_covers`). Only `INFR_COOPMAT=0`
-  avoids the kernel today, and it changes the GEMMs too. A switch for it is
-  planned. In the same test one configuration's prefill now logs
-  `attention F32 F16-operand` where it logged `F32`.
+  state that decode starts from. `attn_flash.hd256=false` turns it off (added on
+  2026-12-27, after the runs above). In the same test one configuration's
+  prefill now logs `attention F32 F16-operand` where it logged `F32`.
 
-**To do:** run the test on two prompts with `rmsnorm.fuse_q8` off, and, once the
-switch exists, with the flash kernel off. If the fusion is the cause, also
-measure what it gains in t/s on this model, so that the owner can weigh the two.
+**To do:** run the test on two prompts with `rmsnorm.fuse_q8` off, and with
+`attn_flash.hd256` off. If the fusion is the cause, also measure what it gains
+in t/s on this model, so that the owner can weigh the two.

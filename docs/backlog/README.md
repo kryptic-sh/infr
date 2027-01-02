@@ -255,7 +255,6 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [`deltanet_seq` is 24% to 35% of Xe1 prefill on hybrid models](xe1-deltanet-prefill.md)
 - [Discrete Xe1 cards other than the A750 are untimed for the seven discrete rows](xe1-discrete-rows-untimed.md)
 - [On the Xe1 the four-output int8 GEMV is slower than the two-output one](xe1-mrow-two-outputs.md)
-- [Q5_K's new `native_gemm_mmq_wide` tiles have no Arc A770 timing cell](xe1-q5k-mmq-wide.md)
 - [The Intel ANV rows match every integrated Xe1 GPU](xe1-rows-match-all-xe1.md)
 - [Discrete Xe1: two int8 codes cost a third of the prefill speed](xe1-two-code-prefill-cost.md)
   (#208)

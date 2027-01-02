@@ -11,9 +11,10 @@ hotspot on hybrid models.
 Issue #246 (`@netkid4ever`, Arc A770 16 GB, Mesa 26.2.4 ANV, `main` `8990958`,
 `-r 3`): `pp2048` spends `303.8 ms` (`35.2%`, `108` dispatches) in
 `deltanet_seq` on `Qwen3.5-0.8B-Q4_K_M` (`6433.0 t/s`) and `304.4 ms` (`24.2%`)
-on `Ternary-Bonsai-2-2B-Q2_0` (`4406.7 t/s`). The same sweep turned the other
-modes negative on Xe1: `chunked_split` `-39.4%`, `chunked` `-50.1%`, so the
-default stands.
+on `Ternary-Bonsai-2-2B-Q2_0` (`4406.7 t/s`). At `1d02bff0f`, with the wide
+`Q5_K` tile in, it is the largest hotspot of `pp2048` on `Qwen3.5-0.8B-Q4_K_M`
+(`303.6 ms`, 2027-01-02). The same sweep turned the other modes negative on Xe1:
+`chunked_split` `-39.4%`, `chunked` `-50.1%`, so the default stands.
 
 What it would take: `deltanet_seq` is a token-serial scan with the state in
 registers and `deltanet_seq.ncol` fixed at `2` (`deltanet_seq.comp`'s `NCOL`;

@@ -154,6 +154,15 @@ session that learns another sends it to the orchestrator, which adds it here.
   card is the fastest, so the build that always goes second looks slower.
 - Measure before designing. Our guesses at what makes a kernel slow have been
   wrong more often than right.
+- A per-op profile can count the end of one dispatch under the next. Compare the
+  compiler's statistics or end-to-end runs before blaming a kernel: on an RX
+  9060 XT under RADV a norm seemed to go from 1.2 to 3.0 us while its machine
+  code had not got slower, and the GEMV before it seemed to gain as much. That
+  the time had moved from one to the other is inferred.
+- A setting that wins on one card or driver is worth trying on its neighbours at
+  once. Compare the rows in `table.toml` by architecture and driver for gaps:
+  `attn_flash.sg_rows` was missing on one of four, and cost it 20 to 50% on long
+  prompts.
 - A regression is diagnosed before it is reverted: keep the version that showed
   it until you know where the time went.
 - When a perf lock frees, gatr starts waiting jobs side by side up to its

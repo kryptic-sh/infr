@@ -15,10 +15,15 @@ list has none, and `infr serve` exposes `/v1/embeddings` but no rerank route
 because there is no LM head, so a reranker would need its own graph/head path
 and, for serving, an endpoint.
 
-**What it takes first:** the files' GGUF metadata (`general.architecture`, the
-classification head's tensors) from the reporter, to see how far each is from an
-encoder already wired (the encoders are open in
-[`encoders-diffusion-drafters-real-file-sweeps.md`](encoders-diffusion-drafters-real-file-sweeps.md)).
+**What the files hold** (GGUF headers from the reporter, 2027-01-02): both are
+`general.architecture=qwen3`, 28 blocks, 1024 wide, 16 heads and 8 KV heads, so
+the trunk is the decoder infr already runs.
+
+- `qwen3-reranker-0.6b-q8_0.gguf`: `qwen3.pooling_type=4`, two
+  `qwen3.classifier.output_labels`, a `tokenizer.chat_template.rerank`, and a
+  score head `cls.output.weight` (1024 x 2, `Q8_0`); no `output.weight`.
+- `jina-reranker-v3.5-Q8_0.gguf`: no pooling type, no `cls.output.weight` and no
+  `output.weight`, so the file alone doesn't say how it scores.
 
 **Decision for the owner:** support rerankers at all, and if so which shape
 (score head plus a `/v1/rerank` route, or nothing beyond loading).

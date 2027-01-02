@@ -928,6 +928,19 @@ ANV, `#208`, `3b96386`, `@netkid4ever`, default `mmq_lo=true`, `-r 3`, `ubatch`
   collapses `1101.8 -> 51.1 t/s` (`21.6×` slower, `split/24`), so discrete Xe1
   keeps `128x64`.
 
+**`Q5_K` on the same A770** (`#246`, `1d02bff`, 2027-01-02, `Qwen3.5-0.8B`
+`Q4_K_M`, `-r 3`), `Q5_K` prefill time in `pp2048` with op profiling on. Before
+the wide `Q5_K` tile the 64x64 one took `156.5 ms`:
+
+- one code (`intel-xe1-discrete-gemm-mmq-lo` disabled): `84.7 ms`; `pp2048`
+  `7437.0 t/s`. It is not the default: it misses an accuracy limit on the A750
+  (`#208`);
+- `gemm.mmq_lo_joint = true`: `139.2 ms`; `5920.7 t/s`;
+- default, two codes: `179.9 ms`; `5368.8 t/s`.
+
+`gemm.mmq_wide_min_m = 321` holds with `Q5_K` in: `64` loses `8%` to `17%` at
+every cell from `pp96` to `pp320`.
+
 ### `gemm.fma_wide_min_m`
 
 - **Type / default:** `2..=usize::MAX`, default `65`; built-in row

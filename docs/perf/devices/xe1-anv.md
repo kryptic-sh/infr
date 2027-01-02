@@ -1,14 +1,14 @@
 # Intel Xe1 (RPL-U iGPU, Xe-LP, 11.48 GiB unified) — Mesa ANV
 
-| Row                  | Value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| GPU and architecture | Intel Graphics (RPL-U), Xe-LP, PCI id `0xa721` (the closed Intel iGPU work; see [`intel-igpu-performance`](../../backlog/intel-igpu-performance.md)); EU count not recorded (the driver reports none, and the id ships in 80 and 96 EU parts)                                                                                                                                                                                                                                                                                                                                                                                |
-| Device memory        | carve-out not recorded; device-local heap 11.48 GiB, shared with the host (`vulkaninfo`; `infr devices` reports 11.5 GiB device-local)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| Host                 | 13th Gen Intel Core i7-1355U; 15 GiB total memory (`free -g`); memory type, configured speed and channel count not recorded                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| Driver               | Mesa ANV 26.3.1 (`vulkaninfo` `driverInfo` `Mesa 26.3.1-arch1.3` on 2026-12-07; `INFR_DEV=Vulkan0`); an entry below that names no version did not record it                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| OS                   | Arch Linux, kernel 7.3.7-arch1-1 on 2026-12-07 (`uname -r`); the 2026-12-05 sweep ran on `7.3.6-arch1-2`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| Owner                | `office-infr`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| Last full sweep      | 2026-12-05 at `e723a3e3` (`tune:59ed822e`, `ubatch=256`), with rows marked in the table re-measured at `706a435c` and on 2026-12-07; llama.cpp `d8c5a344f` (`-DGGML_VULKAN=ON`, release), `llama-bench` flags not recorded; and Ternary-Bonsai-1.7B, -4B, -8B and -2.5-27B `Q2_0_g64` at `706a435c` (baseline `dcf4d07a`, `tune:301d1221`), 2026-12-05, against the same llama.cpp; `Qwen3-0.6B` `Q4_K_M` and `Q4_0` on 2026-12-28 at `5aa099387` (Runs 4 and 5), llama.cpp `89a6a470` (b12940), Release, `GGML_VULKAN=ON`; on 2027-01-02 at `91554a7c8`, against the same llama.cpp: cells of `Qwen3-0.6B` `Q4_K_M` (Run 6) |
+| Row                  | Value                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GPU and architecture | Intel Graphics (RPL-U), Xe-LP, PCI id `0xa721` (the closed Intel iGPU work; see [`intel-igpu-performance`](../../backlog/intel-igpu-performance.md)); EU count not recorded (the driver reports none, and the id ships in 80 and 96 EU parts)                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Device memory        | carve-out not recorded; device-local heap 11.48 GiB, shared with the host (`vulkaninfo`; `infr devices` reports 11.5 GiB device-local)                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Host                 | 13th Gen Intel Core i7-1355U; 15 GiB total memory (`free -g`); memory type, configured speed and channel count not recorded                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Driver               | Mesa ANV 26.3.1 (`vulkaninfo` `driverInfo` `Mesa 26.3.1-arch1.3` on 2026-12-07; `INFR_DEV=Vulkan0`); an entry below that names no version did not record it                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| OS                   | Arch Linux, kernel 7.3.7-arch1-1 on 2026-12-07 (`uname -r`); the 2026-12-05 sweep ran on `7.3.6-arch1-2`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| Owner                | `office-infr`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Last full sweep      | 2026-12-05 at `e723a3e3` (`tune:59ed822e`, `ubatch=256`), with rows marked in the table re-measured at `706a435c` and on 2026-12-07; llama.cpp `d8c5a344f` (`-DGGML_VULKAN=ON`, release), `llama-bench` flags not recorded; and Ternary-Bonsai-1.7B, -4B, -8B and -2.5-27B `Q2_0_g64` at `706a435c` (baseline `dcf4d07a`, `tune:301d1221`), 2026-12-05, against the same llama.cpp; `Qwen3-0.6B` `Q4_K_M` and `Q4_0` on 2026-12-28 at `5aa099387` (Runs 4 and 5), llama.cpp `89a6a470` (b12940), Release, `GGML_VULKAN=ON`; on 2027-01-02 at `91554a7c8`, against the same llama.cpp: cells of `Qwen3-0.6B` `Q4_K_M` and `Q4_0` (Runs 6 and 7, the latter infr alone) |
 
 ## Lagging (infr/llama < 1.0)
 
@@ -17,12 +17,11 @@
 | Qwen3-0.6B    | Q4_K_M | pp512@d0  | 1,036    | 1,141         | 0.908      | 6, ref 4 |
 | Qwen3-0.6B    | Q4_K_M | pp2@d4k   | 41.1     | 42.6          | 0.963      | 6        |
 | Qwen3-0.6B    | Q4_K_M | pp2@d8k   | 27.1     | 28.4          | 0.954      | 6        |
-| Qwen3-0.6B    | Q4_0   | pp512@d0  | 960      | 1,163         | 0.825      | 5        |
-| Qwen3-0.6B    | Q4_0   | pp16@d0   | 337      | 353           | 0.957      | 5        |
-| Qwen3-0.6B    | Q4_0   | tg64@d4k  | 21.7     | 22.0          | 0.986      | 5        |
-| Qwen3-0.6B    | Q4_0   | pp2@d4k   | 40.2     | 41.5          | 0.969      | 5        |
-| Qwen3-0.6B    | Q4_0   | tg256@d4k | 21.5     | 21.8          | 0.988      | 5        |
-| Qwen3-0.6B    | Q4_0   | tg64@d16k | 8.8      | 9.0           | 0.979      | 5        |
+| Qwen3-0.6B    | Q4_0   | pp512@d0  | 1,136    | 1,163         | 0.977      | 7, ref 5 |
+| Qwen3-0.6B    | Q4_0   | pp16@d0   | 343      | 353           | 0.973      | 7, ref 5 |
+| Qwen3-0.6B    | Q4_0   | tg64@d4k  | 21.9     | 22.0          | 0.993      | 7, ref 5 |
+| Qwen3-0.6B    | Q4_0   | pp2@d4k   | 40.5     | 41.5          | 0.976      | 7, ref 5 |
+| Qwen3-0.6B    | Q4_0   | tg64@d16k | 8.9      | 9.0           | 0.990      | 7, ref 5 |
 | Qwen3-1.7B    | Q4_K_M | pp512     | 365      | 544           | 0.671      | 1        |
 | Qwen3-1.7B    | Q4_K_M | pp4@d4096 | 32       | 42            | 0.762      | 1        |
 | Qwen3-1.7B    | Q4_K_M | pp2@8k    | 14       | 18            | 0.778      | 1        |
@@ -75,6 +74,7 @@
 | Qwen3-0.6B    | Q4_0   | pp4k@d4k            | 274      | 134           | 2.040      | 5        |
 | Qwen3-0.6B    | Q4_0   | pp8@d4k             | 94.9     | 87.8          | 1.081      | 5        |
 | Qwen3-0.6B    | Q4_0   | pp16@d4k            | 163      | 112           | 1.450      | 5        |
+| Qwen3-0.6B    | Q4_0   | tg256@d4k           | 22.1     | 21.8          | 1.013      | 7, ref 5 |
 | Qwen3-0.6B    | Q4_0   | pg2048,256@d4k      | 108      | 82.0          | 1.314      | 5        |
 | Qwen3-0.6B    | Q4_0   | pp512@d16k          | 111      | 52.1          | 2.131      | 5        |
 | Qwen3-1.7B    | Q4_K_M | tg128               | 17       | 16            | 1.062      | 1        |
@@ -182,9 +182,8 @@ analysis is [`../vulkan-decode.md`](../vulkan-decode.md).
 - **Run 5 — 2026-12-28, `--standard` sweep of `Qwen3-0.6B Q4_0`.**
   - infr, llama.cpp, driver, commands, arm order and reps as Run 4, without
     `pp512@d32k`.
-  - `pp512@d0`: llama.cpp's two rounds read 1,058 and 1,267 t/s, each steady
-    (infr read 960 in both), so the cell's 0.825 is a mean and the ratio lies
-    between **0.76 and 0.91**.
+  - `pp512@d0`: llama.cpp's two rounds read 1,058 and 1,267 t/s, each steady, so
+    its figure is a mean.
   - Load: under `gatr perf`, one lock for the sweep and one for the 16k cells;
     1-minute load 0.11 to 0.92 (sweep), 0.23 to 0.96 (16k).
   - infr's rep pause, ms: `@d4k` 46.6 to 50.5, `pp512@d16k` 187.7, `tg64@d16k`
@@ -218,3 +217,30 @@ analysis is [`../vulkan-decode.md`](../vulkan-decode.md).
   - Load: under `gatr perf`; 1-minute load 0.17 to 0.90 (depth cells); the depth
     0 cells 0.95 at the start, 0.62 at the end and 0.62 to 0.87 after the cells.
   - infr's rep pause, ms: `@d4k` 46.6 to 47.3, `@d8k` 93.2 to 94.2.
+- **Run 7 — 2027-01-02, infr alone on cells of `Qwen3-0.6B Q4_0`.**
+  - infr: release build at `91554a7c8` (v0.12.0), `tune:7e2bae2b`, ubatch 256,
+    KV `f16/f16`.
+  - llama.cpp: not run; Run 5's figures.
+  - Model: `unsloth/Qwen3-0.6B-GGUF`.
+  - Driver: Mesa ANV 26.3.1, `--dev Vulkan0`, kernel `7.3.7-arch1-1`.
+  - Commands:
+    - `pp2@d4k`, `tg64@d4k`, `tg256@d4k` and `tg64@d16k`, with an empty
+      `--config` file:
+      `infr bench <gguf> --dev Vulkan0 -p <P> -n <G> -d <depth> -r 4 --json --config <empty file> --rep-pause-ms <ms>`,
+      `<ms>` being one pause of 48.5 for the three `@d4k` cells, about the
+      middle of Run 5's 46.6 to 50.5 (its own: `pp2` 46.9, `tg64` 50.5, `tg256`
+      49.7), and 192.4 at `@d16k`, as Run 5;
+    - `pp512@d0` and `pp16@d0`:
+      `infr bench <gguf> --dev Vulkan0 -p <P> -n 0 -d 0 -r <r> --json --config <empty file>`,
+      `<r>` being 5 for `pp512` and 40 for `pp16`.
+  - Arm order: at depth 2 rounds per cell, the first rep of each left out, the
+    figure being the mean of the two rounds' means. At `@d0`, two rounds,
+    `Q4_K_M` and `Q4_0` and the two shapes interleaved, the figure being the
+    mean of the two rounds' means over all reps.
+  - `pp512@d0`: against Run 5's two llama.cpp rounds (1,058 and 1,267 t/s) the
+    cell's 0.977 is a mean and the ratio lies between **0.90 and 1.07**.
+  - `tg64@d4k`: infr's two rounds read 21.48 and 22.24 t/s; the cell's 0.993 is
+    a mean and the ratio lies between **0.975 and 1.010**.
+  - Load: under `gatr perf`; 1-minute load 0.72 at the start of the depth cells
+    and 0.01 to 0.72 over them; the depth 0 cells 0.95 at the start, 0.62 at the
+    end and 0.62 to 0.87 after the cells.

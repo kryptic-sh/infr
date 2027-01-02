@@ -107,9 +107,9 @@ gate; see also [`bonsai-gpu-speed`](bonsai-gpu-speed.md) (and
 
 Profile `native_gemm_mmq_wide.comp` `-DACT_LO`
 ([`gemma3-dp4a-int8-left`](gemma3-dp4a-int8-left.md)) on Intel Xe1 to close the
-`pp512` gaps (`Qwen3-0.6B` 0.908x `Q4_K_M` on 2027-01-02, 0.825x `Q4_0` on
-2026-12-28) without compromising `gemma-3` accuracy; re-sweep the Xe1's other
-models and update its page and `docs/perf/results.md`.
+`pp512` gaps (`Qwen3-0.6B` 0.908x `Q4_K_M`, 0.977x `Q4_0` on 2027-01-02) without
+compromising `gemma-3` accuracy; re-sweep the Xe1's other models and update its
+page and `docs/perf/results.md`.
 
 The attention part is planned in
 [scalar-flash-attention](../plan/scalar-flash-attention.md).

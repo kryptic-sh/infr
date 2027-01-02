@@ -1,6 +1,6 @@
-# The warp prefill GEMM for `Q2_0` is off on every device
+# The warp prefill GEMM for `Q2_0` is on for RDNA3 under RADV only
 
-2026-12-26.
+2026-12-26, updated 2026-12-29.
 
 **Tag:** vulkan · speed · amd · bonsai
 

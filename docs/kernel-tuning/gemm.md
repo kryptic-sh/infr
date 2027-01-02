@@ -931,7 +931,8 @@ RADV.
 ### `gemm.kq_fma`
 
 - **Type / default:** `bool`, default `true` on a device whose packed int8 dot
-  is missing or not accelerated, `false` elsewhere.
+  is missing or not accelerated (`!dot_accelerated`), `false` elsewhere (follows
+  `linear.lineup` when that is set).
 
 Turns on the fp32 quantized-weight prefill GEMM (`native_gemm_kq_fma`:
 `Q4_K`/`Q6_K` weights with `in_f % 256 == 0`, and
@@ -957,6 +958,13 @@ On RADV, summing 32-element runs in `q4k_t128` went from 128 to 192 VGPRs and
 3002 to 3065 instructions vs a single running sum (`60b4e837a`, 2026-12-22); see
 [`testing/gpu-tolerance/findings.md`](../testing/gpu-tolerance/findings.md) for
 the float and mixed-prefill tolerance findings.
+
+**On a Vega 7** (Ryzen 5 5600G, RADV RENOIR, Mesa 26.2.4, `3b96386`, measured by
+the reporter of issue #207), the default float lineup, `pp512` in t/s:
+Qwen3-1.7B `Q4_K_M` 231.2 against 31.7 with `linear.lineup=int8`, gemma-4-E4B
+`Q4_K_M` 80.6 (9.8 before the tile) and `Q8_0` 81.3 (8.4), gemma-4-26B-A4B
+UD-`Q4_K_XL` 37.0 (20.4 before the batched fp32 expert GEMM, 12.0 before the
+tile). One row and 4 rows are level with int8.
 
 ### `gemm.kq_fma_split_k`
 

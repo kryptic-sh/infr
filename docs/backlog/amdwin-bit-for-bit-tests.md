@@ -35,7 +35,7 @@ Both cards, with the same figures: `kq_fma_gemm_matches_its_emulation` fails 76
 cases, their RMS error 2.18 to 5.39 times the floor where 2 is allowed, no
 output past 0.027 of its own bound; and
 `a_planted_dropped_kq_fma_k_slice_exceeds_the_bound`, whose unplanted half is at
-2.48. `gemm.kq_fma` is off by default.
+2.48. `gemm.kq_fma` is off by default on both cards.
 
 Open:
 

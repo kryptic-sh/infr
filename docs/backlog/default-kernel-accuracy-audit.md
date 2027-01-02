@@ -12,14 +12,12 @@ run natively take other kernels by default, and those have only been measured
 when a pull request forced them:
 
 - **The emulated-dot tier** (drivers that do not report the packed int8 dot as
-  accelerated: Polaris, Vega, older Intel): `gemm.kq_fma` (PR #112) failed
-  gemma-3's row when forced and is now default off on every device (with no int8
-  arm running, the compensated sum had fixed that float-row gap; S10 removed it,
-  so the pre-plan-23 `FloatNoCoopmat` `TABLE` row reopens until S9 retires
-  `TABLE`); `gemv.kq_fma` (PR #107, default on there) passes the whole gate
-  forced but is further from the reference on gemma-3, inside its bound, so it
-  stays on (the owner's rule: a kernel that passes its rows stays on). The
-  figures are in [`kq-fma-gemm-default`](kq-fma-gemm-default.md).
+  accelerated: Polaris, Vega, older Intel): since `924ea8822` every quantized
+  Linear there runs on f32 (`linear.lineup = float`, `gemm.kq_fma` and
+  `gemv.kq_fma` on). Each of the two failed or lost ground on gemma-3 only
+  beside int8 Linears, a mix that lineup no longer makes, but the gate has not
+  run with the lineup as it is now. What is owed is in
+  [`kq-fma-gemm-default`](kq-fma-gemm-default.md).
 - **To do:** for every default that depends on a device fact (the tuning
   parameters in `tuning/families/` whose default is a rule, and every kernel
   tier chosen from capabilities: no f16 matrix units, no int8 dot at all,

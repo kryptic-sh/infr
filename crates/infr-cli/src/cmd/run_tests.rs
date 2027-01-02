@@ -228,3 +228,20 @@ fn piped_output_of_harmony_holds_no_header() {
     render.finish();
     assert_eq!(render.piped, b"why\n\nParis");
 }
+
+#[test]
+fn run_refuses_an_embedding_only_model_and_names_serve() {
+    let tmp = crate::embed_fixture::llama_embed_gguf("run-embed-refused");
+    let mut cfg = Config::default();
+    cfg.device.dev = Some("cpu".into());
+    let err = cmd_run(
+        tmp.path().to_str().expect("a UTF-8 temp path"),
+        Some("hi"),
+        "auto",
+        &Arc::new(cfg),
+        &PartialConfig::default(),
+    )
+    .expect_err("an embedding-only model has nothing to run");
+    let err = format!("{err:#}");
+    assert!(err.contains("/v1/embeddings of `infr serve`"), "{err}");
+}

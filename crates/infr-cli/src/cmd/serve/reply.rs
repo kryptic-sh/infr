@@ -1,7 +1,7 @@
 //! One served reply: constraints, streaming and its finish reason.
 
 use super::constrained::ConstrainedReply;
-use super::prepare::{Plan, Prepared, prepare};
+use super::prepare::{Plan, Prepared, prepare, refuse_embedding_only};
 use super::stops::ReplyStops;
 use super::*;
 
@@ -66,6 +66,7 @@ pub(super) fn run_completion(
     on_text: &mut dyn FnMut(&str),
     on_logprob: Option<&mut dyn FnMut(infr_chat::TokenLogprob)>,
 ) -> anyhow::Result<infr_server::ChatOutcome> {
+    refuse_embedding_only(be)?;
     let prompt = be.renderer().with_bos(prompt);
     // No text and no BOS is no tokens: the request's fault, not the engine failure it would be.
     if prompt.is_empty() {

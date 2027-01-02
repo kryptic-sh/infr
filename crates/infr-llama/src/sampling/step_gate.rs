@@ -14,9 +14,10 @@
 ///    and no request is head-of-line blocked behind another's whole generation.
 ///
 /// The granularity is ONE decode step (or one chained decode chunk, or one prefill chunk) — see the
-/// `gate_pass()` call sites in `seam::runner`. Uncontended cost is one mutex acquire/release per
-/// step (~20ns against a multi-millisecond forward), and a `-np 1` server / `infr run` never
-/// constructs a gate at all.
+/// `gate_pass()` call sites in `seam::runner`. A bidirectional encoder's embedding is the
+/// exception: its whole pass is one unit, so a long input holds up the other slots for all of it.
+/// Uncontended cost is one mutex acquire/release per step (~20ns against a multi-millisecond
+/// forward), and a `-np 1` server / `infr run` never constructs a gate at all.
 #[derive(Debug, Default)]
 pub struct StepGate {
     inner: std::sync::Mutex<GateInner>,

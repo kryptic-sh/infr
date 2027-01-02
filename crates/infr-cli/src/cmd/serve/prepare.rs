@@ -60,6 +60,19 @@ pub(super) struct Prepared {
     pub(super) ignored_fields: Vec<&'static str>,
 }
 
+/// Refuse a chat or completion request to a model that cannot generate text: the request's
+/// fault (a `400`), not the server's failure it would be once the runner refused it.
+pub(super) fn refuse_embedding_only(be: &dyn GenBackend) -> anyhow::Result<()> {
+    if be.generates() {
+        return Ok(());
+    }
+    Err(infr_server::ParamError {
+        param: "model",
+        message: crate::chat_model::EMBEDDING_ONLY_REFUSAL.into(),
+    }
+    .into())
+}
+
 /// Render the request's prompt and build the constraint it needs.
 ///
 /// A request the backend cannot constrain, or whose schema the grammar engine rejects, fails with a
@@ -79,6 +92,7 @@ pub(super) fn prepare(
     tool_choice: Option<&infr_chat::ToolChoice>,
     params: &infr_server::GenParams,
 ) -> anyhow::Result<Prepared> {
+    refuse_embedding_only(be)?;
     let need_constraint = |param: &'static str| -> anyhow::Result<()> {
         if be.can_constrain() {
             return Ok(());
@@ -515,6 +529,7 @@ pub(super) fn prepare_completion_for_server(
     be: &dyn GenBackend,
     prompt: &str,
 ) -> anyhow::Result<infr_server::PreparedRequest> {
+    refuse_embedding_only(be)?;
     let renderer = be.renderer();
     let tokens = renderer.encode_ids(&renderer.with_bos(prompt))?;
     let saturate = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);

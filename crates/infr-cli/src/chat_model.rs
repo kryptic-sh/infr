@@ -2,6 +2,10 @@
 
 use crate::*;
 
+/// Why a model without an LM head is refused anything that generates text.
+pub const EMBEDDING_ONLY_REFUSAL: &str =
+    "this model is embedding-only and cannot generate text; use /v1/embeddings";
+
 /// The backends the chat funnel ([`build_chat_model`]) builds a model for: only the backends
 /// compiled for the current target OS, so a match over it is exhaustive on every target.
 enum ChatBackend {

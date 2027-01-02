@@ -2019,17 +2019,19 @@ fn chained_penalties_overflow_matches_host_vulkan() {
 /// CPU-backed spy that verifies GPU execution (`execute` and `execute_chain`) holds `StepGate`,
 /// and optionally simulates record-once chained execution (plus `u32::MAX` sample overflow)
 /// without needing a Vulkan GPU.
-struct DecodeGateSpy {
-    cpu: infr_cpu::CpuBackend,
+pub(super) struct DecodeGateSpy {
+    pub(super) cpu: infr_cpu::CpuBackend,
     gate: std::sync::Arc<crate::sampling::StepGate>,
     replay: bool,
     overflow_at: Option<usize>,
-    execs: std::sync::atomic::AtomicUsize,
+    /// Require the gate for `alloc`, `upload`, `download` and `compile` too.
+    every_call: bool,
+    pub(super) execs: std::sync::atomic::AtomicUsize,
     chains: std::sync::atomic::AtomicUsize,
 }
 
 impl DecodeGateSpy {
-    fn new(
+    pub(super) fn new(
         gate: std::sync::Arc<crate::sampling::StepGate>,
         replay: bool,
         overflow_at: Option<usize>,
@@ -2039,9 +2041,23 @@ impl DecodeGateSpy {
             gate,
             replay,
             overflow_at,
+            every_call: false,
             execs: std::sync::atomic::AtomicUsize::new(0),
             chains: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// Fail on an `alloc`, `upload`, `download` or `compile` made without the gate as well.
+    pub(super) fn holding_every_call(mut self) -> Self {
+        self.every_call = true;
+        self
+    }
+
+    fn check_held(&self, call: &str) {
+        assert!(
+            !self.every_call || self.gate.is_held(),
+            "Backend::{call} must run while StepGate is held"
+        );
     }
 }
 
@@ -2065,6 +2081,7 @@ impl infr_core::backend::Backend for DecodeGateSpy {
         bytes: usize,
         usage: infr_core::backend::BufferUsage,
     ) -> infr_core::error::Result<Box<dyn infr_core::backend::Buffer>> {
+        self.check_held("alloc");
         self.cpu.alloc(bytes, usage)
     }
 
@@ -2073,6 +2090,7 @@ impl infr_core::backend::Backend for DecodeGateSpy {
         dst: &dyn infr_core::backend::Buffer,
         src: &[u8],
     ) -> infr_core::error::Result<()> {
+        self.check_held("upload");
         self.cpu.upload(dst, src)
     }
 
@@ -2081,6 +2099,7 @@ impl infr_core::backend::Backend for DecodeGateSpy {
         src: &dyn infr_core::backend::Buffer,
         dst: &mut [u8],
     ) -> infr_core::error::Result<()> {
+        self.check_held("download");
         self.cpu.download(src, dst)
     }
 
@@ -2088,6 +2107,7 @@ impl infr_core::backend::Backend for DecodeGateSpy {
         &self,
         graph: &infr_core::graph::Graph,
     ) -> infr_core::error::Result<Box<dyn infr_core::backend::Plan>> {
+        self.check_held("compile");
         if self.replay && graph.replay_only {
             let mut g = graph.clone();
             g.replay_only = false;

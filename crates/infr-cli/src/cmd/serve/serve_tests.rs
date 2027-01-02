@@ -1249,6 +1249,7 @@ fn a_late_session_bounds_the_next_prepared_request() {
         max_prompt: 0.into(),
         embeds: false,
         embd_dim: None,
+        generates: true,
     };
     let ctx = || infr_server::ChatGenerator::status(&generator).ctx_per_slot;
     assert_eq!(GenBackend::max_prompt_tokens(&generator), None);

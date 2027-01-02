@@ -45,6 +45,15 @@ fn resolve_slots(parallel: Option<usize>) -> usize {
     parallel.unwrap_or(DEFAULT_SLOTS).max(1)
 }
 
+/// Refuse a chat harness on a model that cannot generate text, whose every turn would fail.
+/// `exec` may run an embedding client, so it takes any model.
+fn refuse_embedding_only(harness: LaunchHarness, generates: bool) -> anyhow::Result<()> {
+    if generates || harness == LaunchHarness::Exec {
+        return Ok(());
+    }
+    anyhow::bail!("{}", crate::chat_model::EMBEDDING_ONLY_REFUSAL)
+}
+
 /// Build the child [`Command`] with `args` and `env` overlaid on the caller's environment.
 fn launch_command(bin: &Path, args: &[OsString], env: &[(&str, OsString)]) -> Command {
     let mut command = Command::new(bin);
@@ -183,6 +192,7 @@ pub fn cmd_launch(
         );
     }
     let ready = prepare_server(model, parallel, DEFAULT_SLOTS, cfg, specified)?;
+    refuse_embedding_only(harness, ready.generates)?;
     if harness == LaunchHarness::Claude && ready.model_id.starts_with("claude-") {
         tracing::warn!(
             model = %ready.model_id,

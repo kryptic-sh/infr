@@ -43,6 +43,8 @@ pub(super) struct SeamGenerator {
     pub(super) max_prompt: std::sync::atomic::AtomicUsize,
     pub(super) embeds: bool,
     pub(super) embd_dim: Option<usize>,
+    /// Whether the model has an LM head to generate with: an embedding-only encoder does not.
+    pub(super) generates: bool,
 }
 
 impl SeamGenerator {
@@ -58,6 +60,7 @@ impl SeamGenerator {
         let model_cfg = model.render_model().config();
         let vocab = model_cfg.vocab;
         let embd_dim = model_cfg.embed_out_dim();
+        let generates = generates_text(model_cfg);
         let pooling_ok = !matches!(
             model_cfg.pooling_type,
             Some(infr_llama::PoolingType::None | infr_llama::PoolingType::Rank)
@@ -67,6 +70,7 @@ impl SeamGenerator {
         let mut out = Self::from_parts(model, renderer, watch, backend, vocab);
         out.embeds &= pooling_ok;
         out.embd_dim = Some(embd_dim);
+        out.generates = generates;
         Ok(out)
     }
 
@@ -86,6 +90,7 @@ impl SeamGenerator {
             max_prompt: model.max_prompt_tokens().unwrap_or(0).into(),
             embeds: model.supports_embeddings(),
             embd_dim: None,
+            generates: true,
             model: std::sync::Mutex::new(model),
             renderer,
             watch,
@@ -109,6 +114,11 @@ impl SeamGenerator {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+}
+
+/// Whether a model of this config can generate text: an embedding-only encoder has no LM head.
+pub(super) fn generates_text(model_cfg: &infr_llama::Config) -> bool {
+    !model_cfg.is_embedding_only()
 }
 
 /// A serialised model's part of [`infr_server::GeneratorStatus`].
@@ -146,6 +156,7 @@ pub(super) struct ParallelGenerator {
     vocab: usize,
     embeds: bool,
     embd_dim: usize,
+    generates: bool,
 }
 
 #[cfg(vulkan_backend)]
@@ -165,8 +176,10 @@ impl ParallelGenerator {
                 model_cfg.pooling_type,
                 Some(infr_llama::PoolingType::None | infr_llama::PoolingType::Rank)
             );
+        let generates = generates_text(model_cfg);
         let watch = engine.weight_watch()?;
         Ok(Self {
+            generates,
             vocab,
             embeds,
             embd_dim,
@@ -225,6 +238,12 @@ pub(super) trait GenBackend: Send + Sync {
     /// Vocabulary size for token-id bounds checking.
     fn vocab_size(&self) -> usize {
         0
+    }
+
+    /// Whether this backend's model can generate text; chat and completion requests are refused
+    /// before anything runs where it cannot.
+    fn generates(&self) -> bool {
+        true
     }
 
     /// Whether this backend supports sequence embeddings.
@@ -319,6 +338,10 @@ impl GenBackend for SeamGenerator {
 
     fn vocab_size(&self) -> usize {
         self.vocab
+    }
+
+    fn generates(&self) -> bool {
+        self.generates
     }
 
     fn supports_embeddings(&self) -> bool {
@@ -448,6 +471,10 @@ impl GenBackend for ParallelGenerator {
 
     fn vocab_size(&self) -> usize {
         self.vocab
+    }
+
+    fn generates(&self) -> bool {
+        self.generates
     }
 
     fn supports_embeddings(&self) -> bool {

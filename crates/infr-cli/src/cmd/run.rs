@@ -196,6 +196,14 @@ pub fn cmd_run(
     // user `--temp`/`--top-k`/`--top-p` already in the env wins).
     let cfg = apply_model_sampling_defaults(cfg, specified, &gguf);
     let mut model = build_chat_model(&gguf, tok.as_deref(), is_dg, &cfg)?;
+    // Before the warm-up, which an embedding-only model passes: the chat would open and every
+    // turn fail.
+    if model.render_model().config().is_embedding_only() {
+        anyhow::bail!(
+            "{} of `infr serve`",
+            crate::chat_model::EMBEDDING_ONLY_REFUSAL
+        );
+    }
     let watch = model.weight_watch()?;
     // Compile the lazily-built pipelines NOW (like `serve` does before its first request) so the
     // first turn's reported prefill rate measures prefill, not one-time pipeline builds — a cold

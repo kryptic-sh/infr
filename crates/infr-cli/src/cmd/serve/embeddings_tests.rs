@@ -11,13 +11,16 @@ use infr_server::{ContextLengthExceeded, EmbeddingInput, GenParams, ParamError};
 use infr_testkit::gguf::{Meta, SyntheticModel, TempGguf};
 
 use super::embeddings::{prepare_embeddings_for_server, run_embeddings};
-use super::generator::GenBackend;
+use super::generator::{GenBackend, SeamGenerator};
+use super::prepare::{prepare_completion_for_server, prepare_for_server};
+use super::reply::run_completion;
 
 struct MockEmbedBackend {
     gguf: TempGguf,
     renderer: infr_llama::chat::OaiRenderer,
     watch: infr_llama::WeightWatch,
     supports: bool,
+    generates: bool,
     dim: Option<usize>,
     vocab: usize,
     max_prompt: Option<usize>,
@@ -55,6 +58,7 @@ impl MockEmbedBackend {
             renderer,
             watch,
             supports,
+            generates: true,
             dim: Some(4),
             vocab,
             max_prompt,
@@ -85,6 +89,10 @@ impl GenBackend for MockEmbedBackend {
 
     fn vocab_size(&self) -> usize {
         self.vocab
+    }
+
+    fn generates(&self) -> bool {
+        self.generates
     }
 
     fn supports_embeddings(&self) -> bool {
@@ -177,4 +185,61 @@ fn prepare_embeddings_refuses_out_of_vocab_tokens_and_unsupported_backends() {
         unsupported.downcast_ref::<ParamError>().unwrap().param,
         "model"
     );
+}
+
+/// Every generating route's preparation refuses an embedding-only model as the request's fault.
+#[test]
+fn chat_and_completion_on_an_embedding_only_model_name_the_model() {
+    let mut be = MockEmbedBackend::open(false, true, None);
+    be.generates = false;
+    let messages = [infr_chat::ChatMessage {
+        role: "user".into(),
+        content: "a".into(),
+        ..Default::default()
+    }];
+    let chat = prepare_for_server(&be, &messages, None, None, &GenParams::default())
+        .expect_err("chat must be refused");
+    let completion =
+        prepare_completion_for_server(&be, "a").expect_err("completion must be refused");
+    let cancel = Arc::new(AtomicBool::new(false));
+    let unprepared = run_completion(&be, "a", &GenParams::default(), &cancel, &mut |_| {}, None)
+        .expect_err("an unprepared completion must be refused");
+    for err in [chat, completion, unprepared] {
+        let p = err.downcast_ref::<ParamError>().expect("a 400");
+        assert_eq!(p.param, "model");
+        assert!(p.message.contains("/v1/embeddings"), "{}", p.message);
+    }
+}
+
+/// A generator over a real embedding-only file takes from its config that it cannot generate.
+#[test]
+fn a_loaded_embedding_only_model_is_refused_chat_and_completion() {
+    let tmp = crate::embed_fixture::llama_embed_gguf("serve-embed-real");
+    let mut cfg = Config::default();
+    cfg.device.dev = Some("cpu".into());
+    let cfg = Arc::new(cfg);
+    let model = infr_llama::SeamModel::load_with(tmp.path(), None, cfg.clone()).expect("load");
+    let generator = SeamGenerator::new(
+        tmp.path(),
+        None,
+        Box::new(infr_llama::chat::CpuDenseChat::new(model)),
+        "cpu",
+        cfg,
+    )
+    .expect("generator");
+    let messages = [infr_chat::ChatMessage {
+        role: "user".into(),
+        content: "a".into(),
+        ..Default::default()
+    }];
+    let chat = prepare_for_server(&generator, &messages, None, None, &GenParams::default())
+        .expect_err("chat must be refused");
+    let completion =
+        prepare_completion_for_server(&generator, "a").expect_err("completion must be refused");
+    for err in [chat, completion] {
+        assert_eq!(
+            err.downcast_ref::<ParamError>().expect("a 400").param,
+            "model"
+        );
+    }
 }

@@ -3,8 +3,11 @@
 
 use super::EngineConfig;
 use super::bound::load_cpu;
-use super::harness::{Q35_NE, Q35_VOCAB, q35_values};
+use super::decode::DecodeGateSpy;
+use super::harness::{Q35_NE, Q35_VOCAB, llama_gguf, open_synthetic, q35_values};
 use crate::chat::{ChatModel, CpuDenseChat};
+use crate::seam::TokenEmbd;
+use crate::seam::job::EmbedTap;
 use crate::{PoolingType, SeamModel, l2_normalize, truncate_and_l2_normalize};
 use infr_testkit::gguf::{Fill, Meta, SyntheticModel, TempGguf, TensorSpec};
 
@@ -502,4 +505,51 @@ fn hc_mult_one_without_embedding_length_out_reads_post_norm_lm_in() {
         .expect("h_out copy");
     assert_eq!(copy4, (hcr4, 64));
     assert_ne!(copy4.0, hn4);
+}
+
+/// A bidirectional encoder's whole pass runs under the `StepGate`: it records on the command pool
+/// every slot of a `--parallel` engine shares.
+#[test]
+fn a_bidirectional_embedding_runs_under_the_step_gate() {
+    use std::sync::Arc;
+
+    let mut model = llama_gguf("llama-embed", None);
+    model
+        .meta
+        .push(("llama-embed.attention.causal".into(), Meta::Bool(false)));
+    let (g, cfg) = open_synthetic("embed-gate", &model);
+    assert!(cfg.non_causal, "the model is not bidirectional");
+    let ec = EngineConfig::default();
+    let gate = Arc::new(crate::sampling::StepGate::new());
+    let spy = DecodeGateSpy::new(Arc::clone(&gate), false, None).holding_every_call();
+    let bind = crate::seam::cpu_upload_bind(&spy.cpu);
+    let req =
+        crate::sampling::RequestCtx::with_gate(crate::sampling::RequestSampling::default(), gate);
+    let embd = std::sync::OnceLock::new();
+    let mut out = Vec::new();
+    super::generate_dense_backend(
+        &spy,
+        &bind,
+        &g,
+        &cfg,
+        &ec,
+        TokenEmbd::new(&embd, &g, &cfg),
+        None,
+        &[1, 2, 3],
+        0,
+        |_| {},
+        &mut None,
+        32,
+        super::ForwardJob {
+            req: Some(&req),
+            embed: Some(EmbedTap {
+                pooling: cfg.effective_pooling_type(),
+                out: &mut out,
+            }),
+            ..Default::default()
+        },
+    )
+    .expect("embedding");
+    assert_eq!(out.len(), Q35_NE);
+    assert!(spy.execs.load(std::sync::atomic::Ordering::Relaxed) >= 1);
 }

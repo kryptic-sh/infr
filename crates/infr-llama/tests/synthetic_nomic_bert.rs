@@ -14,6 +14,10 @@
 #[path = "support/llama_fixture.rs"]
 mod llama_fixture;
 
+#[cfg(vulkan_backend)]
+#[path = "support/parallel_embed.rs"]
+mod parallel_embed;
+
 use infr_core::tensor::DType;
 use infr_llama::chat::{ChatModel, CpuDenseChat};
 use infr_llama::{EmbeddingsUnsupported, SeamModel, l2_normalize, truncate_and_l2_normalize};
@@ -737,6 +741,30 @@ fn nomic_bert_and_moe_vulkan_matches_cpu() {
             err < max_err && dot > min_dot,
             "{tag}: vulkan diverges from cpu (max_abs_diff={err:e}, cosine={dot})"
         );
+    }
+}
+
+/// `infr serve` on Vulkan: the parallel engine starts on BERT-type encoders and both its slots
+/// embed.
+#[cfg(vulkan_backend)]
+#[test]
+#[ignore = "requires a Vulkan GPU"]
+fn nomic_bert_and_moe_serve_two_parallel_slots() {
+    let Some(_vk) = infr_testkit::gpu_or_skip_noted(infr_vulkan::VulkanBackend::new()) else {
+        return;
+    };
+    let dense = NomicOpts {
+        pooling_type: Some(1),
+        ..Default::default()
+    };
+    let moe = NomicOpts {
+        moe: true,
+        moe_every_n_layers: 2,
+        pooling_type: Some(1),
+        ..Default::default()
+    };
+    for (tag, opts) in [("nomic-par-dense", dense), ("nomic-par-moe", moe)] {
+        parallel_embed::two_slots_embed_like_the_cpu(tag, &nomic_model(opts), false);
     }
 }
 

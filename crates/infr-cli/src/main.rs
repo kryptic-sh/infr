@@ -18,6 +18,8 @@ mod sampling_defaults;
 mod tune_check;
 
 #[cfg(test)]
+mod embed_fixture;
+#[cfg(test)]
 mod test_log;
 
 use backend::{

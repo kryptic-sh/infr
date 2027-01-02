@@ -227,5 +227,7 @@ it. Each step gives the time before and after.
 
 ## Not in this plan
 
-- Metal: nobody runs the emulated gate on a Mac yet, so it keeps its tests.
+- Metal: nobody runs the emulated gate on a Mac yet, so it keeps its tests. The
+  owner decided on 2027-01-02 that it gets computed limits too, before the old
+  table is retired ([metal-parity-through-ci](metal-parity-through-ci.md) S8).
 - Cards nobody here owns get the same computed limits, unconfirmed.

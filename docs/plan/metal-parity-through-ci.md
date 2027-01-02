@@ -134,9 +134,9 @@ not run on a branch push. Two parts are open:
 - **Blockers named:** the shadow gate's emulated mode is vacuous without a
   precision report, so S2 forces the table-with-shadow mode or fails on "not
   exercised", and once [tolerance-by-data-type](tolerance-by-data-type.md) S9
-  retires the table Metal has no gate until S8 lands (an open question below).
-  Build and memory cost are unmeasured: run with `--test-threads=1` and record
-  the runner's peak RSS in the dispatch workflow's step summary.
+  retires the table Metal has no gate until S8 lands, so S8 comes first (decided
+  below). Build and memory cost are unmeasured: run with `--test-threads=1` and
+  record the runner's peak RSS in the dispatch workflow's step summary.
 - **Runner caps:** the `attnvec_*` kernels at head widths 64 and 128 are SHORT
   on the runner, so a model with heads that wide takes the fallback for decode
   attention on CI, and `attnsplit32_*` (SHORT too) falls back to the 8-wide
@@ -271,23 +271,26 @@ pipeline cache"); `tests/pcache.rs` prints the same table on any Mac.
 - **Blind iteration is slow:** each loop is a build, a queue wait and a run (the
   figures in run 49049926541 are one sample, not a bound).
 - **[tolerance-by-data-type](tolerance-by-data-type.md) S9 could leave Metal
-  with no gate** if it retires the table before S8.
+  with no gate** if it retires the table before S8, so S8 comes first.
 - **The model cache** is near its limit; the whole-model leg must not add a
   model without checking the budget. Runner memory is shared; S2 measures peak
   RSS.
 - **A paravirtual device** may take different code paths than Apple silicon; the
   MSL front-end figures from that run are not representative either.
 
-## Open questions for the owner
+## Decided by the owner (2027-01-02)
 
-1. **Which rows score Metal?** Score it against the Float and KvQ8 rows measured
-   on Vulkan, or give Metal rows of its own? Metal's rounding differs, and
-   borrowed rows hide that; own rows need a Mac to measure honestly.
-2. **Is S8 a prerequisite of [tolerance-by-data-type](tolerance-by-data-type.md)
-   S9?** If the table retires first, Metal has no gate in between.
-3. **Copy the `macos` job's Metal steps, or a reusable workflow?** A reusable
+- **Metal is scored on computed limits** from an emulation of its own rounding,
+  like every other card: neither borrowed Vulkan rows nor hand-set Metal ones
+  ([computed-limits](computed-limits.md)).
+- **S8 comes before [tolerance-by-data-type](tolerance-by-data-type.md) S9:**
+  the old table is not retired until Metal has its computed check.
+
+## Open questions
+
+1. **Copy the `macos` job's Metal steps, or a reusable workflow?** A reusable
    workflow changes the check's name; does branch protection match it?
-4. **Does [pq2_0m-kv-cache](pq2_0m-kv-cache.md) S4** (Metal `PQ2_0M`) wait for
+2. **Does [pq2_0m-kv-cache](pq2_0m-kv-cache.md) S4** (Metal `PQ2_0M`) wait for
    S2 and S8? Its op-level check may need only S1 and a Metal write and read;
    its whole-model check would need S2, and the shadow gate S8. Decide, then
    [pq2_0m-kv-cache](pq2_0m-kv-cache.md) can say so.

@@ -397,13 +397,11 @@ doing it on a running server is
 
 Still open:
 
-- **4. A host copy of a parked model's weights.** None beyond what the OS keeps
-  (free, uncounted, gone under pressure, and `paging.release_uploaded` already
-  drops the mapping's pages after a resident upload), or an arena the manager
-  owns (counted, survives pressure, costs host RAM the KV tiers want). With the
-  D slices the host tier under a demoted model is that copy while the model is
-  resident. Recommend none for parked models, until T0 measures a cold reload
-  against a warm one.
+- **4. A host copy of a parked model's weights: decided by the owner
+  (2027-01-02), from a measurement.** T0 times a reload from a host copy the
+  manager owns against one from the files as the OS keeps them cached, and one
+  from a cold disk. The faster way is built, and a copy is kept only while it
+  fits in RAM (counted in the host ledger, first to go under pressure).
 - **10. Order of a manager-owned host copy** in
   [kv-disk-store](kv-disk-store.md)'s ledger, only if decision 4 builds one:
   below the weights' host tier (it saves one reload per wake, a per-burst value)

@@ -13,10 +13,6 @@ Closes S6 of the Bonsai support plan (closed 2026-12-15, its record
 
 ## Waiting on the owner
 
-- **The rule for the bound** (S2, which does not land before the answer). The
-  ruling of 2026-12-06, the model's Float row plus 4 times the CPU reference's
-  floor, needs hand-set rows, and the switch-over ends those. Proposed: the
-  shadow gate's bound, the emulated noise floor times the fixed multiple.
 - **Metal** (S4, decided after S2): build a write and a read for `pq2_0m`, or
   keep refusing it and say why in the docs.
 - **The parked branch** `xtx-win/s6-pq2_0m-kv-parked`: may it be deleted when
@@ -211,15 +207,13 @@ may be a device effect on top: the negative-times-zero product, below. A bound
 taken from f32 would be meaningless, so the bound is taken from the emulated
 reference.
 
-**The rule changes, and the owner confirms it** ([open](#waiting-on-the-owner)).
-The owner's 2026-12-06 ruling (`B-PQ2_0M-BOUNDS`: a quantized-KV row is the
-model's Float row plus 4 times the CPU reference's floor) assumed hand-set
-`TABLE` rows. After the shadow-gate switch-over
-([computed-limits](computed-limits.md) Step 3), the shadow gate replaces `TABLE`
-and `DEEP_TABLE`, so that rule cannot apply. The bound is the shadow gate's: the
-emulated noise floor times the fixed multiple. S2 takes this change of rule to
-the owner and does not land until the owner confirms. The ruling's floor
-measurements stay as the expectations to compare with.
+**The bound is the computed limit** (owner, 2027-01-02): the emulated noise
+floor times the fixed multiple, as for every other case. The owner's 2026-12-06
+ruling (`B-PQ2_0M-BOUNDS`: a quantized-KV row is the model's Float row plus 4
+times the CPU reference's floor) assumed hand-set `TABLE` rows. After the
+shadow-gate switch-over ([computed-limits](computed-limits.md) Step 3), the
+shadow gate replaces `TABLE` and `DEEP_TABLE`, so that rule cannot apply. The
+ruling's floor measurements stay as the expectations to compare with.
 
 **The code S2 adds**, named from `crates/infr-llama/src/tolerance/shadow.rs` and
 `shadow/`, `offsets.rs` and `offsets.toml` as on `main` today:

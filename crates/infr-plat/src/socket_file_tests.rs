@@ -185,3 +185,20 @@ fn only_the_sticky_bit_keeps_others_files_in_a_shared_directory() {
         assert_eq!(others_can_replace(mode), replaceable, "{mode:o}");
     }
 }
+
+#[test]
+fn a_directory_that_cannot_be_written_is_refused_ahead_of_the_bind() {
+    // SAFETY: `geteuid` takes nothing and cannot fail.
+    if unsafe { libc::geteuid() } == 0 {
+        return; // Every directory is writable to root.
+    }
+    let dir = directory();
+    let inner = dir.path().join("d");
+    fs::create_dir(&inner).unwrap();
+    fs::set_permissions(&inner, fs::Permissions::from_mode(0o500)).unwrap();
+    let checked = check_bindable(&inner.join("s"));
+    // Before any assert, so that the temporary directory can be removed.
+    fs::set_permissions(&inner, fs::Permissions::from_mode(0o700)).unwrap();
+    let e = checked.unwrap_err();
+    assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{e}");
+}

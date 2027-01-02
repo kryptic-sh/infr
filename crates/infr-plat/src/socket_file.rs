@@ -2,6 +2,7 @@
 //! never taken from a server that answers on it nor put over a file that is not our socket, and
 //! removed on drop while it is still the one that was made.
 
+use std::ffi::CString;
 use std::fs::{self, File, Metadata, OpenOptions, TryLockError};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -95,12 +96,31 @@ fn check_place(path: &Path) -> io::Result<()> {
     if !directory.is_dir() {
         return Err(io::ErrorKind::NotADirectory.into());
     }
+    check_writable(path.parent().unwrap_or(path))?;
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
     if others_can_replace(directory.mode()) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "the socket's directory is writable by others and has no sticky bit",
         ));
+    }
+    Ok(())
+}
+
+/// Refuse a `directory` this process may not make files in.
+fn check_writable(directory: &Path) -> io::Result<()> {
+    let name = CString::new(directory.as_os_str().as_bytes())?;
+    // SAFETY: `name` is a live NUL-terminated path.
+    let refused = unsafe {
+        libc::faccessat(
+            libc::AT_FDCWD,
+            name.as_ptr(),
+            libc::W_OK | libc::X_OK,
+            libc::AT_EACCESS,
+        )
+    } < 0;
+    if refused {
+        return Err(io::Error::last_os_error());
     }
     Ok(())
 }

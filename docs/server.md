@@ -1532,11 +1532,12 @@ The socket is made after the models are loaded, mode `0600`, so only your user
 can connect; nobody can before the mode is set. Its directory must exist, and on
 macOS one that others can write to needs the sticky bit, as `/tmp` has. A socket
 left by a crash is replaced. The start fails, before any model is loaded, where
-a server answers on the path, where the path is anything but a socket, or a
-socket of another user's, and on a path longer than a socket address takes
-(about 100 bytes). The file is removed when the server stops, by a signal or at
-its idle time, unless another file has taken its place. An empty `<path>.lock`
-beside it, which keeps two servers from starting over each other, stays.
+its directory cannot be written, where a server answers on the path, where the
+path is anything but a socket, or a socket of another user's, and on a path
+longer than a socket address takes (about 100 bytes). The file is removed when
+the server stops, by a signal or at its idle time, unless another file has taken
+its place. An empty `<path>.lock` beside it, which keeps two servers from
+starting over each other, stays. Put the socket in a directory of your own.
 Keyless, it follows the loopback `Host` policy
 ([systemd.md](systemd.md#listen-on-a-unix-socket)). Windows has no `unix:`
 address.

@@ -214,10 +214,10 @@ pub fn attn_gqa_splits(s: &AttnShape) -> usize {
 /// routing order. The deep wide-batch C=256 pipeline (`hd` 64/128, `window == 0`, `rows >= 256`,
 /// `pos + rows / 2` >= 4,096 for `hd=64` or >= 8,192 for `hd=128`, `coop_fits(256)`) is tried first
 /// for wide launches before falling back to C=64; the four-row C=128 pipeline runs below 4,096
-/// active keys, for sliding-window launches on a plain cache (a wrapped ring needs `rows * n_head
-/// >= 256`), or when the GQA pipeline is unavailable, and is asked about only once its shape and
-/// ring/read-fit conditions hold; the standard cooperative one is asked about for every head size
-/// it is instantiated for whose ring/read-fit conditions hold, whatever the launch.
+/// active keys, for sliding-window launches on a plain cache (a wrapped ring needs
+/// `rows * n_head >= 256`), or when the GQA pipeline is unavailable, and is asked about only once
+/// its shape and ring/read-fit conditions hold; the standard cooperative one is asked about for
+/// every head size it is instantiated for whose ring/read-fit conditions hold, whatever the launch.
 ///
 /// Small-batch causal f16 launches (`window == 0`, `rows in 2..=16`, `pos + rows >= 4096`, or
 /// `>= 8192` for wide 9..=16-row `hd <= 128` launches with `rows * n_head >= 128` and narrow

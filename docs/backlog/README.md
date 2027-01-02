@@ -316,6 +316,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [DiffusionGemma on a Mac that only just holds the 26B is untested](metal-dg-small-mac-untested.md)
 - [Metal's pipeline archive saves leave folders in the GPU archiver cache](metal-gpuarchiver-folders.md)
 - [Q4_1, Q5_0 and Q5_1 KV caches take the f16 prepass on Metal](metal-kv-quant-prepass.md)
+- [Metal: most newer architectures and several ops have no check against the CPU](metal-new-model-parity.md)
 - [Q2_K and Q3_K: `kernels.metal.kquant_native` on and off are unmeasured](metal-perf-sweep.md)
 - [Metal's prefill levers, in order, once a Mac can measure them](metal-prefill-levers.md)
 - [Metal: what the slice written without a Mac left](metal-replay-leftovers.md)

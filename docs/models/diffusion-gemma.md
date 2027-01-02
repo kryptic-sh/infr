@@ -271,7 +271,7 @@ another shape is refused. Vulkan takes a forced selection only with resident
 experts: its paged MoE path refuses one. Metal has `Op::MoeRoute` and handles a
 forced `expert_ids` selection on `Op::MoeFfn`, but a tapped canvas step has not
 been run on Metal yet; that check is recorded in
-[metal-new-models](../plan/metal-new-models.md).
+[`metal-new-model-parity`](../backlog/metal-new-model-parity.md).
 
 ## FFN block wiring (exact, from `gemma4_build_ffn_moe`)
 

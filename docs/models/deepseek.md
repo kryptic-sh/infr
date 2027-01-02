@@ -149,10 +149,12 @@ is verified against. What is still missing:
   `deepseek41`): Metal's load refusals are lifted, and MLA, the router gating
   variants (including group-limited routing, `exp_probs_b` and sigmoid/softmax
   gating), `Op::MoeSharedExpertAdd`, and `Op::Attention::comp` are implemented
-  in `infr-metal`; the synthetic Metal-vs-CPU checks and `macos-15` CI run are
-  open ([metal-new-models](../plan/metal-new-models.md)). The V4 compressed-KV
-  tiers (`compress_ratio` 4 and 128) run on CPU and Metal; Vulkan refuses them
-  (`refuse_dsv4_compressed_on_gpu`). See [deepseek-v4.md](deepseek-v4.md) and
+  in `infr-metal`; the kernels pass their parity tests in CI, but no test runs a
+  whole DeepSeek model on Metal against the CPU
+  ([metal-parity-through-ci](../plan/metal-parity-through-ci.md)). The V4
+  compressed-KV tiers (`compress_ratio` 4 and 128) run on CPU and Metal; Vulkan
+  refuses them (`refuse_dsv4_compressed_on_gpu`). See
+  [deepseek-v4.md](deepseek-v4.md) and
   [`dsv4-graph-left`](../backlog/dsv4-graph-left.md).
 
 ### Places a new arch string must be registered

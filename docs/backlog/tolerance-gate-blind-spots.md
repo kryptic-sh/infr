@@ -53,8 +53,7 @@ Routed-expert (MoE) models:
   f32 branch only.
 - **Vulkan reads back the selection, not the scores**
   (`Op::MoeRoute::dst_scores` is refused), so only a CPU run can be a routing
-  reference; Metal refuses `Op::MoeRoute`, so a `ForcedOn::Metal` arm needs it
-  first.
+  reference. Metal runs `Op::MoeRoute`; there is no `ForcedOn::Metal` arm.
 - **The dual dense-and-MoE layers** (gemma-4 MoE, DiffusionGemma) take a
   supplied selection through `emit_route`: not run, no such model cached.
 - **A forced run does not run the path from a router's own pick into its

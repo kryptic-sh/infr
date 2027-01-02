@@ -17,9 +17,9 @@ On Metal, `Op::MsaIndexer`, `Op::MsaAttention`, `Op::Kda`, unroped `Op::Mla`,
 `Op::PleGate`, `Op::LightningIndexerCand`, `Op::IndexPool`/`IndexPoolSelect`,
 `Op::Mamba2`, `Op::AttnRes`, `Activation::Situ`, `SwigluClamp::PostAct`,
 `grouped_heads` DeltaNet, and Hyper-Connections are implemented in
-`crates/infr-metal` and `refusals.rs` allows Metal; only `macos-15` CI /
-real-file verification ([`metal-new-models`](../plan/metal-new-models.md))
-remains for those families.
+`crates/infr-metal` and `refusals.rs` allows Metal; a check against the CPU
+([`metal-new-model-parity`](metal-new-model-parity.md)) and real files remain
+for those families.
 
 Still open:
 

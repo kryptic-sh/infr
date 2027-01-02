@@ -36,6 +36,9 @@ infr minus llama.cpp, both in the dump's encoding, by a bootstrap over blocks of
   which leaves infr at most about 20% above; otherwise undecided, and the run
   takes more windows.
 
+The 10% is a proposal; the owner confirms it before the first verdict that rests
+on it.
+
 Wanted: one command that takes a model, a text, the settings of the two arms and
 llama.cpp's dump, and prints mean KL with its uncertainty, worst KL, top-1
 agreement and perplexity for both tools. Until it exists, a change that needs

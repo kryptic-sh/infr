@@ -271,8 +271,9 @@ on our GPUs and waits outside this scope.
    figures.
 5. **GPUs with a native int8 dot: measure, then prefer float where it is free.**
    Its own slice (S7), per kernel family on both GPUs here: float becomes the
-   default where it is not slower; where int8 is clearly faster it stays, with
-   the accuracy and the speed gap recorded for the owner to decide case by case.
+   default where it costs under 3% speed (the 3% rule of 2027-01-02; first
+   decided as "where it is not slower"); where int8 is faster than that it stays
+   if it passes the three gates, with the accuracy and the speed gap recorded.
 
 ## The RX 580 run
 

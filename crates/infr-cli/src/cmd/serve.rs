@@ -9,6 +9,7 @@ mod embeddings;
 #[path = "serve/embeddings_tests.rs"]
 mod embeddings_tests;
 mod generator;
+mod listen;
 mod managed;
 #[cfg(test)]
 #[path = "serve/managed_tests.rs"]
@@ -38,6 +39,7 @@ use embeddings::{PreparedEmbeddings, prepare_embeddings_for_server, run_embeddin
 #[cfg(vulkan_backend)]
 use generator::ParallelGenerator;
 use generator::{GenBackend, SeamGenerator};
+use listen::Listen;
 use prepare::{Prepared, PreparedCompletion, prepare_completion_for_server, prepare_for_server};
 use reply::{run_chat, run_completion, run_completion_tokens, run_prepared};
 
@@ -312,70 +314,6 @@ pub fn cmd_serve(
         };
     }
     managed::cmd_serve_managed(models, listen, parallel, cfg, specified)
-}
-
-/// The listener `infr serve` and `infr multi` serve on: the `--addr` this process binds, or the
-/// listener systemd handed it (see `infr_plat::socket`). The CLI owns socket activation;
-/// `infr_server::serve` keeps binding `addr` and does not read `LISTEN_*`, so an embedder that
-/// called it is unchanged.
-pub(super) enum Listen {
-    Addr(std::net::SocketAddr),
-    Inherited(infr_plat::socket::ActivatedListener),
-}
-
-impl Listen {
-    /// The listener inherited from systemd, if this process was socket-activated; otherwise
-    /// `addr`, the `--addr` the user asked for.
-    pub(super) fn resolve(addr: &str) -> anyhow::Result<Self> {
-        match inherited_listener()? {
-            Some(listener) => Ok(Self::Inherited(listener)),
-            None => Ok(Self::Addr(addr.parse().context("invalid --addr")?)),
-        }
-    }
-
-    /// The address [`infr_server::check_serve_config`]'s exposure rule reads.
-    pub(super) fn check_addr(&self) -> anyhow::Result<std::net::SocketAddr> {
-        match self {
-            Self::Addr(addr) => Ok(*addr),
-            Self::Inherited(listener) => infr_server::activated_addr(listener),
-        }
-    }
-
-    /// How a startup banner names this listener.
-    pub(super) fn banner(&self) -> String {
-        match self {
-            Self::Addr(addr) => format!("http://{addr}"),
-            Self::Inherited(listener) => activated_where(listener),
-        }
-    }
-}
-
-/// The listener systemd handed this process, if any. `None` when this process was not
-/// socket-activated. An error when the inherited socket is unusable, including on a platform
-/// that cannot import one.
-fn inherited_listener() -> anyhow::Result<Option<infr_plat::socket::ActivatedListener>> {
-    infr_plat::socket::activated_listener().context("systemd socket activation")
-}
-
-/// A banner phrase for an inherited listener: the TCP address, or the Unix socket path.
-fn activated_where(listener: &infr_plat::socket::ActivatedListener) -> String {
-    use infr_plat::socket::ActivatedListener;
-    match listener {
-        ActivatedListener::Tcp(listener) => match listener.local_addr() {
-            Ok(addr) => format!("systemd tcp {addr}"),
-            Err(_) => "systemd tcp".to_string(),
-        },
-        #[cfg(unix)]
-        ActivatedListener::Unix(listener) => listener
-            .local_addr()
-            .ok()
-            .and_then(|addr| {
-                addr.as_pathname()
-                    .map(|path| format!("systemd unix {}", path.display()))
-            })
-            .unwrap_or_else(|| "systemd unix".to_string()),
-        _ => "systemd socket".to_string(),
-    }
 }
 
 /// Split a `MODEL[@VulkanN]` spec into (model_ref, Option<device_index>). The device suffix is the

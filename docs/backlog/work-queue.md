@@ -14,11 +14,18 @@ its tag:
 - a tolerance gate run with the float lineup forced, gemma-3 included, since
   `[Unreleased]` turns that lineup on for cards without an accelerated int8 dot
   and no gate has run with it ([`kq-fma-gemm-default`](kq-fma-gemm-default.md));
-- the decode regression on the RX 9060 XT under RADV: Qwen3-0.6B `Q4_K_M`
-  `tg128@d0` went from 489 t/s at `1a45735d4` to 465 at `52f1da56e`, because
-  `native_q4k_rm2_reg` ran at 64 lanes and is now pinned to 32 (`9dccd8ed0`).
-  infr-linux-9060xt is writing a width per kernel family; the other cards are
-  being measured;
+- the decode regression on RDNA3 and RDNA4 under RADV: Qwen3-0.6B `Q4_K_M`
+  `tg128@d0` went from 489 t/s at `1a45735d4` to 465 at `52f1da56e` on the RX
+  9060 XT, and from 788 (v0.12.0) to 752 at `91554a7c8` on the RX 7900 XTX.
+  `native_q4k_rm2_reg` ran at 64 lanes on the RX 9060 XT and is now pinned to 32
+  (`9dccd8ed0`). infr-linux-9060xt is looking into a faster 32-lane build, with
+  a width per kernel family as the fallback. The Raphael, the Xe1 and the MX550
+  did not slow down;
+- a loss of 12 to 13% at `pp16k` and `pp32k` on the RX 9060 XT under AMD Windows
+  since `633b548e` (2026-12-14): our code or driver 26.12.1, infr-windows-9060xt
+  is finding out;
+- the MTP prime, which runs the prompt with the verify kernels instead of
+  prefill's, so token identity with plain greedy is not assured (being fixed);
 - the cause of DiffusionGemma's tolerance failure
   ([`diffusion-tolerance-case`](diffusion-tolerance-case.md)).
 

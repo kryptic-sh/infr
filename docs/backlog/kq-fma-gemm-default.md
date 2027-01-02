@@ -1,4 +1,4 @@
-# The float lineup is on for cards without an accelerated int8 dot, with no tolerance gate there
+# The float lineup on cards without an accelerated int8 dot: one model checked
 
 2026-11-26, updated 2027-01-02.
 
@@ -20,7 +20,9 @@ the forced gate run below is owed before the next release.
 
 Open:
 
-- **No tolerance gate has run with these defaults.** Owed: the gate with
+- **One tolerance check has run with these defaults on such a card:**
+  Qwen3.5-0.8B on a Vega 7, passed
+  ([`wave64-gcn-unverified`](wave64-gcn-unverified.md)). Owed: the gate with
   `INFR_TUNE=linear.lineup=float` and `INFR_COOPMAT=0`, once as it is and once
   with `INFR_FORCE_WAVE64=1`, gemma-3 included. The lineup has to be set that
   way: the default follows the device's own `dot_accelerated`, so turning

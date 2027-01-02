@@ -1011,6 +1011,16 @@ Qwen3-1.7B); one-row decode was not compared with int8. Earlier builds on Mesa
 25.0.7 gave 9.8 on E4B `Q4_K_M` before the tile, and on the 26B 12.0 before the
 tile and 20.4 before the batched fp32 expert GEMM.
 
+The same card with the tile's `Q2_0` build (`a80885a`, by the reporter of issue
+#248, `ubatch 512`, `prof.ops` on, a video decode running beside it):
+Ternary-Bonsai-2-2B `Q2_0` `pp512` 220.05 against 32.29 and `pp2048` 217.57
+against 32.22 before it, the tile at 88.8% of `pp2048`; decode did not change
+(`tg64` 20.96 against 21.49). With the earlier builds (`1d02bff`): LFM2-8B-A1B
+`Q8_0` `pp512` 168.60, gemma-4-E2B UD-`Q4_K_XL` (QAT) 160.02. On LFM2-8B-A1B
+`Q4_K_M` there, `gemv_kq_fma.rows=8` lost 3.5% on `tg64` and
+`gemm_kq_fma.split_k_per_cu` at 16 against 8 changed nothing (-0.4%), so the
+defaults hold.
+
 ### `gemm.kq_fma_split_k`
 
 - **Type / default:** `bool`, default `true` on every device.

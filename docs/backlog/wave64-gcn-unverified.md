@@ -35,12 +35,17 @@ filter on `coopmat_f16`).
   dot): every model tried loaded and ran on the wave64 path. Dense/hybrid
   `pp512`/`tg64`, t/s: Qwen3-1.7B-Q4_K_M 228.96 / 32.05, Qwen3.5-0.8B-Q4_K_M
   500.47 / 53.47, gemma-4-E2B-it-Q4_K_M 154.04 / 23.74, Ternary-Bonsai-2-2B-Q2_0
-  31.68 / 21.43. MoEs at `ubatch=64`: LFM2-8B-A1B 85.78 / ~29, gemma-4-26B-A4B
-  36.76 / 9.18, Qwen3-30B-A3B 40.01 / 12.52. Still no tolerance gate on GCN. The
-  `Q2_0` prefill has a tile since, untimed there
-  ([`gcn-q2_0-prefill`](gcn-q2_0-prefill.md)); the MoE chunk cap is fixed and
+  31.68 / 21.43 (`pp512` 220.05 with the fp32 tile for `Q2_0`,
+  [`kernel-tuning/gemm.md`](../kernel-tuning/gemm.md#gemmkq_fma)). MoEs at
+  `ubatch=64`: LFM2-8B-A1B 85.78 / ~29, gemma-4-26B-A4B 36.76 / 9.18,
+  Qwen3-30B-A3B 40.01 / 12.52. The MoE chunk cap is fixed and
   [`moe-chunk-cap-not-int8-only`](moe-chunk-cap-not-int8-only.md) now holds only
   its unrun Vega 7 measurement.
+- **One tolerance check has passed on GCN** (the same reporter, 2027-01-02,
+  `main` `1d02bff`, Mesa 26.2.4): `infr tune check` on Qwen3.5-0.8B Q4_K_M, with
+  decode mean KL 4.014e-8 against 2.5e-6, no top-1 miss in 88, and greedy decode
+  0 misses in 96 (`gpu`) and 123 (`gpu-float`). Owed there: gemma-3-1b, a MoE
+  model, and a `Q2_0` file, whose tile came after that commit.
 - **E4B's slow prefill there** has its cause and its fix in
   [`kq-fma-gemm-default`](kq-fma-gemm-default.md).
 - **Verified here (2026-11-16/17):** the same path on RDNA, forced with

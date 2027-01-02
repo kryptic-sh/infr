@@ -32,6 +32,11 @@ at that point:
    `BuildCx` is filled after the cold init, from the KV formats and window it
    settled. The pooled attention/MoE terms would still need the adapter's tier
    predicate (the old option 1).
+   - **A miss by five times, 2027-01-02,** from the reporter of #248:
+     Qwen3.5-0.8B Q4_K_M in `infr tune check` on a Vega 7 (RADV, Mesa 26.2.4,
+     `main` `1d02bff`): 195 MiB live against a 35 MiB reserve, at
+     `prefill_chunk` 512 and `ctx` 214. The short context may be what the
+     estimate gets wrong; not looked into.
    - **Another miss, 2026-12-08:** Qwen3.5-0.8B Q4_K_M on the RX 9060 XT (RADV,
      Mesa 26.3.1), main `40a9d669`, `infr bench -p 2048 -n 0` (ctx 2064,
      prefill_chunk 1024) warned `activation reserve too low`: `activation_peak`

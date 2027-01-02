@@ -24,6 +24,13 @@ the trunk is the decoder infr already runs.
 - `jina-reranker-v3.5-Q8_0.gguf`: no pooling type, no `cls.output.weight` and no
   `output.weight`, so the file alone doesn't say how it scores.
 
+**Reference scores** of llama.cpp's `llama-server --reranking` from the same
+reporter, for the query "What is Vulkan compute?" against "Vulkan is a
+low-overhead cross-platform 3D graphics and compute API." and "Bananas are
+yellow tropical fruits grown in warm climates.": the Qwen3 reranker gives
+0.998809 and 0.000081 (179 prompt tokens). The Jina file comes out inverted
+(2.98e-7 and 0.881520), since it lacks the head and the template.
+
 **Decided by the owner (2027-01-02):** support them, after the work in progress:
 load a reranker and serve it on `/v1/rerank`. Start with the Qwen3 reranker,
 whose file holds its score head and its template; Jina's needs its scoring read

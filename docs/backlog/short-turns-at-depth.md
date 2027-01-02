@@ -23,8 +23,9 @@ run 5 of 2026-12-21, runs 11 to 15 of 2026-12-26):
   [`moe-gap-rx7900xtx`](moe-gap-rx7900xtx.md)'s under RADV, where the experts'
   int8 prefill tier stays off.
 - The RX 9060 XT under AMD Windows (`docs/perf/devices/rx9060xt-amdwin.md`, runs
-  2 and 3): `pp2@d32k` 0.53 to 0.67 (0.6B 0.53, 1.7B 0.57, 8B Q4_K_M 0.57 on
-  2026-12-14; 8B Q6_K 0.67 on 2026-12-08), `pp4@d32k` 0.31 to 0.43.
+  2, 3, 5 and 6): `pp2@d32k` 0.49 to 0.67 (0.6B 0.49 and 8B Q4_K_M 0.55 on
+  2027-01-02; 1.7B 0.57 on 2026-12-14; 8B Q6_K 0.67 on 2026-12-08), `pp4@d32k`
+  0.30 to 0.43.
 
 **Evidence.** Why 2-row turns stay on the split-K partial (`attn_partial_bda`),
 and its cost per dispatch at 32k, are in

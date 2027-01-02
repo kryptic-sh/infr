@@ -168,6 +168,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [Whether to replace GLSL as the shader language](shader-language-question.md)
 - [Loose ends of the shared `VkInstance`](shared-instance-loose-ends.md)
 - [A short context can cost a prompt's last chunk the coopmat kernel](short-context-last-chunk.md)
+- [Short turns at 16k are slower than in v0.10.0 on the RX 9060 XT](short-turn-16k-v010-gap.md)
 - [The 2–4-row turns at 32k depth are still behind llama.cpp](short-turns-at-depth.md)
 - [SmolLM3 record-once replay on Metal](smollm3-record-once-replay.md)
 - [Split-K prefill partials pass `maxStorageBufferRange` at about 131k keys on the 512 chunk](split-k-partials-binding-range.md)
@@ -186,6 +187,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 ## AMD GPUs
 
 - [NaN logits on the Ryzen 9 9950X3D's iGPU after the budget probe: never explained](amdwin-igpu-nan-budget.md)
+- [Long prompts on the RX 9060 XT are slow under AMD's Windows driver](amdwin-long-prompt-loss.md)
 - [The AMD Windows mrows row fails rule (c) at depth 4096: drop it or narrow it](amdwin-mrows-row-depth4096.md)
 - [The float Q4_K decode GEMV is far below bandwidth under the AMD Windows driver](amdwin-q4k-gemv.md)
 - [Owed on AMD Windows: two profiles on the RX 9060 XT](amdwin-sweep-owed.md)

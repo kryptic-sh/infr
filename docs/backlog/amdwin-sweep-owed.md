@@ -10,8 +10,8 @@
 
 (a) also covers this: Qwen3-8B Q6_K prefill is at 0.74x to 0.76x of llama.cpp at
 pp512, 16k and 32k (`docs/perf/devices/rx9060xt-amdwin.md`, run 3), against
-0.79x to 0.89x for the Q4_K_M models. Not diagnosed: this profile, for the GEMM
-it takes and its share, is the first step.
+0.83x to 0.99x for the same model in Q4_K_M (run 6). Not diagnosed: this
+profile, for the GEMM it takes and its share, is the first step.
 
 The sweep per model there and on the Ryzen 5 7600 iGPU is S4 of
 [benchmark-standard](../plan/benchmark-standard.md).

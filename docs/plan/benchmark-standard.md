@@ -179,10 +179,10 @@ card (`docs/perf/README.md`), deleting what it supersedes:
 - windows-9060xt: 9060 XT AMD Windows (`pp512@dD`, `pp4k@dD` and `pp8k@d0`),
   Raphael AMD Windows 32 GB. One model at a time, between slices
   (`docs/perf/README.md`, "One model at a time"):
-  - The RX 9060 XT's sweeps date from 2026-12-08 and 2026-12-14, on an older
-    driver than 26.12.1, so every model on its page is due once. `Qwen3-0.6B`
-    and `Qwen3-8B` `Q4_K_M` come first, since the integer block sum
-    (`ef535e877`) changed their int8 kernels.
+  - The RX 9060 XT: `Qwen3-0.6B` and `Qwen3-8B` `Q4_K_M` are done (2027-01-02).
+    `Qwen3-1.7B` `Q4_K_M` and `Qwen3-8B` `Q6_K` date from 2026-12-14 and
+    2026-12-08, on an older driver than 26.12.1, and are due; so is ERNIE F16,
+    which the page lacks.
   - The Raphael owes Qwen3-0.6B's 8- and 16-row and `pp512` cells at 16k and
     32k, and every depth cell of Qwen3-1.7B and Qwen3-8B Q6_K
     (`docs/perf/devices/raphael-amdwin-ddr5-5600-32gb.md` marks them). Part of
@@ -197,8 +197,9 @@ this machine, so they stay open.
 ## Known gaps found by the audit
 
 - The AMD Windows pages have no `pp512@d16k` or `pp512@d32k` row against
-  llama.cpp; the MX550 and 64 GB Raphael RADV pages have no `@d32k` one, and the
-  32 GB Raphael RADV page no `@d16k` one (checked again 2027-01-02).
+  llama.cpp, except for Qwen3-0.6B and 8B on the RX 9060 XT; the MX550 and 64 GB
+  Raphael RADV pages have no `@d32k` one, and the 32 GB Raphael RADV page no
+  `@d16k` one (checked again 2027-01-02).
 - Several pages have `-r 1` rows (each machine checks its own).
 - Mixed trees in one table: Xe1, MX550.
 - Turn `pg8192,512@32k` exceeds Qwen3's trained window on all four dGPU pages.

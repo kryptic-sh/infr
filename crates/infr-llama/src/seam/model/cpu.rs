@@ -389,9 +389,10 @@ impl SeamModel {
 
     /// Compute the L2-normalized sequence embedding vector for `tokens` on the CPU backend.
     pub fn embed_ids(&self, tokens: &[u32]) -> Result<Vec<f32>> {
-        let want_ctx = tokens.len() + 1;
         let ctx = crate::seam::one_shot_ctx(&self.cfg, &self.ecfg);
-        if tokens.len() >= ctx {
+        let want_ctx = crate::seam::model::reply_rows(tokens.len(), 0, ctx);
+        // No reply row is kept: an embedding may fill the context.
+        if tokens.len() > ctx {
             return Err(crate::ContextOverflow {
                 prompt: tokens.len(),
                 r#gen: 0,

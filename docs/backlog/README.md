@@ -325,6 +325,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 ## Server and CLI
 
 - [Cancelling a DiffusionGemma request has never been tried on a live server](diffusion-cancel-live-server.md)
+- [`/v1/embeddings` refuses an input that just fills the context](embedding-input-fills-context.md)
 - [`infr run` drops a character that the reply cuts](held-utf8-tail.md)
 - [Model copies, crash leftovers and weak tests in the CLI, hub and platform crates](hub-and-chat-leftovers.md)
 - [`logprobs`: three changes to build](logprobs-reply-questions.md)

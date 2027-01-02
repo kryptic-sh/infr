@@ -193,9 +193,10 @@ pub(super) fn reply_room(
     } else {
         max_new
     };
-    // Compared with the room left, so that no `max_new` overflows a sum. Non-causal single-pass
-    // forwards (`max_new == 0`) need only `prompt.len() <= max_ctx`.
-    let overflow = if c.non_causal && max_new == 0 {
+    // Compared with the room left, so that no `max_new` overflows a sum. A forward that replies
+    // nothing (a non-causal single pass, an encoder's embedding) needs only
+    // `prompt.len() <= max_ctx`.
+    let overflow = if (c.non_causal || c.is_embedding_only()) && max_new == 0 {
         prompt.len() > max_ctx
     } else {
         max_new >= max_ctx.saturating_sub(prompt.len())

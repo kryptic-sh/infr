@@ -81,3 +81,34 @@ fn what_an_encoder_cannot_do_is_refused_with_the_reason() {
         assert!(e.contains(why), "{args:?} {pg:?}: {e}");
     }
 }
+
+/// An embedding replies nothing, so no row of the context is kept back; the fixture's is 64.
+#[test]
+fn a_prompt_may_fill_the_encoders_context() {
+    for causal in [false, true] {
+        let model = llama_embed_gguf_causal("bench-embed-full", causal);
+        embedding_bench(model.path(), None, 64, 1, true, &cpu_cfg())
+            .unwrap_or_else(|e| panic!("causal {causal}: {e:#}"));
+    }
+}
+
+#[test]
+fn an_embedding_bench_keeps_to_one_slot() {
+    let mut cfg = Config::default();
+    cfg.kv.slots = 4;
+    assert_eq!(bench_config(&cfg, false).kv.slots, 1);
+    assert_eq!(bench_config(&cfg, true).kv.slots, 1);
+}
+
+#[test]
+fn a_slow_rate_keeps_its_significant_digits() {
+    let bench = EmbeddingBench {
+        n_prompt: 2048,
+        samples: vec![64.0],
+        device: infr_llama::BenchDevice::cpu(),
+    };
+    let text = embedding_line(&bench, false);
+    assert!(text.contains("64.0 t/s, 0.0312 embeddings/s"), "{text}");
+    let json: serde_json::Value = serde_json::from_str(&embedding_line(&bench, true)).unwrap();
+    assert_eq!(json[0]["embeddings_per_s"], 0.0312);
+}

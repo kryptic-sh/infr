@@ -39,11 +39,7 @@ pub(super) fn embedding_bench(
         n_prompt <= trained,
         "`-p {n_prompt}` is past this model's context of {trained} tokens"
     );
-    let mut cfg = Config::clone(cfg);
-    if cpu {
-        cfg.device.dev = Some("cpu".into());
-    }
-    let mut model = build_chat_model(gguf, tok, false, &Arc::new(cfg))?;
+    let mut model = build_chat_model(gguf, tok, false, &Arc::new(bench_config(cfg, cpu)))?;
     let watch = model.render_model().weight_watch()?;
     let vocab = model.render_model().config().vocab.max(1);
     let mut ids = model.render_model().bench_prompt(n_prompt);
@@ -76,6 +72,29 @@ pub(super) fn embedding_bench(
     })
 }
 
+/// `cfg` as the bench runs it. Every rep's prompt is new, so a causal encoder, which keeps
+/// slots, would open another one and allocate its KV cache inside each timed rep: one slot is
+/// opened by the warm-up and reused.
+fn bench_config(cfg: &Config, cpu: bool) -> Config {
+    let mut cfg = cfg.clone();
+    cfg.kv.slots = 1;
+    if cpu {
+        cfg.device.dev = Some("cpu".into());
+    }
+    cfg
+}
+
+/// `rate` with at least `decimals` decimals, and as many as three significant digits take.
+fn rate(rate: f64, decimals: usize) -> String {
+    let leading = if rate > 0.0 {
+        rate.log10().floor() as i32
+    } else {
+        0
+    };
+    let decimals = decimals.max(usize::try_from(2 - leading).unwrap_or(0));
+    format!("{rate:.decimals$}")
+}
+
 /// The result line, as text or as the `--json` array `infr bench` prints elsewhere, whose
 /// `avg_ts` is prompt tokens per second.
 pub(super) fn embedding_line(bench: &EmbeddingBench, json: bool) -> String {
@@ -83,10 +102,12 @@ pub(super) fn embedding_line(bench: &EmbeddingBench, json: bool) -> String {
     let avg = samples.iter().sum::<f64>() / samples.len().max(1) as f64;
     let per_second = avg / bench.n_prompt as f64;
     if json {
-        let reps_ts: Vec<String> = samples.iter().map(|s| format!("{s:.2}")).collect();
+        let reps_ts: Vec<String> = samples.iter().map(|&s| rate(s, 2)).collect();
         return format!(
-            "[{{\"avg_ts\": {avg:.2}, \"embeddings_per_s\": {per_second:.2}, \"n_prompt\": {}, \
+            "[{{\"avg_ts\": {}, \"embeddings_per_s\": {}, \"n_prompt\": {}, \
              \"reps_ts\": [{}], \"workload\": \"{WORKLOAD}\", \"device\": {}}}]",
+            rate(avg, 2),
+            rate(per_second, 2),
             bench.n_prompt,
             reps_ts.join(", "),
             bench_device_json(&bench.device),
@@ -94,8 +115,10 @@ pub(super) fn embedding_line(bench: &EmbeddingBench, json: bool) -> String {
     }
     let backend = bench.device.backend;
     format!(
-        "pp{} embed [{backend}]: {avg:.1} t/s, {per_second:.1} embeddings/s  ({} reps{}){}",
+        "pp{} embed [{backend}]: {} t/s, {} embeddings/s  ({} reps{}){}",
         bench.n_prompt,
+        rate(avg, 1),
+        rate(per_second, 1),
         samples.len(),
         spread_note(samples, avg),
         workload_note(WORKLOAD),

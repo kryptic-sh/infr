@@ -201,13 +201,16 @@ random ids. It prints prompt tokens per second and embeddings per second (`t/s`
 divided by N); `--json` has `avg_ts` (tokens per second), `embeddings_per_s`,
 `n_prompt`, `reps_ts`, `workload` and `device`. One untimed warm-up comes first,
 and every rep's prompt opens with another id than the one before, so a causal
-encoder reuses nothing; a rep that reports cached tokens fails the run.
+encoder reuses nothing; a rep that reports cached tokens fails the run. It keeps
+one KV slot (`kv.slots`), so that the warm-up's allocation serves every rep.
 
 Inputs are embedded one after another, as serve does them. Short texts matter
 most, so measure `-p` 16, 128, 512 and 2048, as far as the model's context goes.
 `-n`, `-d`, `--pg`, `--mtp`, `--rep-pause-ms`, a `[multi]` split and the `text`
-workload are refused, as is a `-p` past the context. `infr compare` refuses an
-embedding model: it has no `llama-bench` arm for one yet.
+workload are refused, as is a `-p` past the context. `-p` may equal it, which
+`/v1/embeddings` does not take: serve keeps one token of the context back.
+`infr compare` refuses an embedding model: it has no `llama-bench` arm for one
+yet.
 
 ## Short runs can measure clock ramping, not kernels
 

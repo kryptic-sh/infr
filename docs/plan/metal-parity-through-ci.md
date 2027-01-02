@@ -289,7 +289,9 @@ pipeline cache"); `tests/pcache.rs` prints the same table on any Mac.
 ## Open questions
 
 1. **Copy the `macos` job's Metal steps, or a reusable workflow?** A reusable
-   workflow changes the check's name; does branch protection match it?
+   workflow changes the check's name; `CI verdict` is not a required check on
+   `main` ([ci-matrix](../testing/ci-matrix.md)), so only its `needs` would have
+   to follow.
 2. **Does [pq2_0m-kv-cache](pq2_0m-kv-cache.md) S4** (Metal `PQ2_0M`) wait for
    S2 and S8? Its op-level check may need only S1 and a Metal write and read;
    its whole-model check would need S2, and the shadow gate S8. Decide, then

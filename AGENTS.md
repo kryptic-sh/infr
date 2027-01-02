@@ -550,7 +550,8 @@ files.
 - **Priority:** blockers, accuracy defects, new model families, speed gaps,
   cleanup; accuracy and depth first:
   [`engineering-rules.md`](docs/contributing/engineering-rules.md).
-- **Two correct settings:** the more exact one wins if it costs under 3% speed.
+- **Two correct settings:** the more exact one wins if it costs under 3% speed,
+  else the faster.
 - **New tolerance tests use computed limits** (`emulated_only`): no new rows.
 - **No backward compatibility before 1.0:** remove or rename keys, flags, env
   vars, tuning params and public APIs outright with a `Breaking` changelog

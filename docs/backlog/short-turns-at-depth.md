@@ -6,17 +6,18 @@
 open.
 
 **What is open**, from `docs/perf/devices/rx7900xtx-radv.md` (infr/llama.cpp;
-run 5 of 2026-12-21, runs 11 to 15 of 2026-12-26):
+runs 11 to 15 of 2026-12-26, runs 22 and 23 of 2027-01-02):
 
-- `pp2@d32k`: Qwen3-8B Q4_K_M 0.792, Q6_K 0.804, Qwen3-30B-A3B 0.661,
-  Qwen3.6-35B-A3B 0.512, ERNIE-4.5-0.3B F16 0.670. 0.6B and 1.7B are ahead.
-- `pp4@d32k`: 35B 0.496 and ERNIE 0.665; 8B and 30B are ahead. 0.6B (0.857) and
-  1.7B (0.905) were measured before `radv-rdna3-flash-few-rows` (2026-12-25)
-  moved their 4-row turns to the flash tier, and are not re-measured.
+- `pp2@d32k`: Qwen3-0.6B 0.765, 1.7B 0.742, 8B Q4_K_M 0.792, Q6_K 0.804,
+  Qwen3-30B-A3B 0.661, Qwen3.6-35B-A3B 0.512, ERNIE-4.5-0.3B F16 0.670.
+- `pp4@d32k`: 0.6B 0.704, 1.7B 0.802, 35B 0.496, ERNIE 0.665; 8B and 30B are
+  ahead. 0.6B and 1.7B trail at 8 rows too (0.832, 0.837). Their runs pause infr
+  between reps; the older ones that showed them ahead timed a warm infr
+  ([`compare-depth-state`](compare-depth-state.md)).
 - At 16k, too (cells and figures in the lagging table of
-  [the XTX page](../perf/devices/rx7900xtx-radv.md)): `pp2@d16k` on ERNIE, 30B,
-  35B and 8B (both quants), and `pp4@d16k` on ERNIE, 35B and 0.6B (run 5, also
-  before the few-rows row).
+  [the XTX page](../perf/devices/rx7900xtx-radv.md)): `pp2@d16k` on 0.6B, 1.7B,
+  ERNIE, 30B, 35B and 8B (both quants), `pp4@d16k` on 0.6B, 1.7B, ERNIE and 35B,
+  and `pp8@d16k` on 0.6B and 1.7B.
 - The long replies are behind too: `tg256@d32k` and `pg2048,256@d32k` on 8B,
   30B, 35B and `tg256@d32k` on ERNIE; `tg256@d16k` and `pg2048,256@d16k` on 30B,
   35B and ERNIE, and `tg256@d16k` on 8B Q6_K. The MoE side is

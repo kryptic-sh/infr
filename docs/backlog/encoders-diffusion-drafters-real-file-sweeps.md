@@ -1,4 +1,4 @@
-# Encoders, diffusion and drafters: real-file tolerance rows and throughput checks
+# Encoders, diffusion and drafters: real-file tolerance cases and throughput checks
 
 2026-12-29.
 

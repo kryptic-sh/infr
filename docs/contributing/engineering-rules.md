@@ -30,7 +30,8 @@ invariants live in [`AGENTS.md`](../../AGENTS.md).
   reference, and the speed of prefill and decode. At 3% or more the faster one
   stays, and its docs hold the figures. A tolerance test cannot make this
   choice, since it passes either setting. This is no allowance for a change that
-  loses accuracy.
+  loses accuracy. Nor does it choose between float and int8 kernels: there
+  accuracy decides (int8 prefill on AMD Windows, 2027-01-02).
 - Depth outweighs shallow work. A performance change that makes shallow prefill
   or decode (short prompts, small KV depth) slower is acceptable when it makes
   long or deep prefill and decode (long prompts, deep KV) faster: coding agents

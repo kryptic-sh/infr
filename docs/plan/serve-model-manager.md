@@ -385,35 +385,38 @@ are what must read the share once M3 exists.
 ## Open decisions for the owner
 
 **Built as this plan recommended; no answer from the owner is recorded:** model
-tables keyed by id (1); `infr multi` kept (2); an unknown id falls back to the
-default model (3, which now also loads it); the `200` held until the slot (6);
-no share means the whole device and no co-residency (7, until S5 of
+tables keyed by id (1); `infr multi` kept (2); the `200` held until the slot
+(6); no share means the whole device and no co-residency (7, until S5 of
 [model-memory-sharing](model-memory-sharing.md)); a reload that cannot reproduce
 the first placement is refused (8); each model's own sampling defaults (9); a
 load whose waiters all left completes (11); the gate's configurations outside
 its prompts (12); `verify` in CI (15). `serve.queue_timeout_secs` exists, off by
 default (5).
 
-**Answered (2027-01-02):** the model set changes by a restart for now (13);
-doing it on a running server is
-[`serve-model-hot-reload`](../backlog/serve-model-hot-reload.md).
+**Answered by the owner (2027-01-02):**
 
-Still open:
-
-- **4. A host copy of a parked model's weights: decided by the owner
-  (2027-01-02), from a measurement.** T0 times a reload from a host copy the
-  manager owns against one from the files as the OS keeps them cached, and one
-  from a cold disk. The faster way is built, and a copy is kept only while it
-  fits in RAM (counted in the host ledger, first to go under pressure).
-- **10. Order of a manager-owned host copy** in
-  [kv-disk-store](kv-disk-store.md)'s ledger, only if decision 4 builds one:
-  below the weights' host tier (it saves one reload per wake, a per-burst value)
-  and above cached KV blocks, recommended, or below them.
+- **3. An unknown model id** answers 404 when several models are served, and
+  falls back to the only model otherwise
+  ([`unknown-model-name`](../backlog/unknown-model-name.md), not built).
+- **4. A host copy of a parked model's weights, decided by a measurement.** T0
+  times a reload from a host copy the manager owns against one from the files as
+  the OS keeps them cached, and one from a cold disk. The faster way is built,
+  and a copy is kept only while it fits in RAM (counted in the host ledger,
+  first to go under pressure).
+- **13. The model set changes by a restart for now;** doing it on a running
+  server is [`serve-model-hot-reload`](../backlog/serve-model-hot-reload.md).
 - **14. Demotable models load streamed: no longer a question.** The owner chose
   another design on 2027-01-02: every resident model can shrink, without being
   loaded streamed and without a cost while it is whole. It is
   [model-memory-sharing](model-memory-sharing.md), which replaces the D slices
   this plan had.
+
+Still open:
+
+- **10. Order of a manager-owned host copy** in
+  [kv-disk-store](kv-disk-store.md)'s ledger, only if decision 4 builds one:
+  below the weights' host tier (it saves one reload per wake, a per-burst value)
+  and above cached KV blocks, recommended, or below them.
 
 ## Out of scope
 

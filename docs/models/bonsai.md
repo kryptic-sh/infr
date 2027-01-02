@@ -9,11 +9,13 @@ it; "S1" to "S7" name that plan's slices. What is still open is in the backlog:
 [`bonsai-fork-parity`](../backlog/bonsai-fork-parity.md) (the rest of
 `prism.hadamard`, the plan's S2c, among it),
 [`bonsai-cpu-speed`](../backlog/bonsai-cpu-speed.md) and
-[`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md) (speed), and the owner
-decisions on the fork's optional extras (its S7). The `PQ2_0M` KV cache (its S6)
-is [`pq2_0m-kv-cache`](../plan/pq2_0m-kv-cache.md). The tolerance rows are in
-[`testing/gpu-tolerance.md`](../testing/gpu-tolerance.md), "The table", and
-format coverage per backend in [`perf/kernels.md`](../perf/kernels.md).
+[`bonsai-gpu-speed`](../backlog/bonsai-gpu-speed.md) (speed), and the fork's
+optional extras (its S7), in [`bonsai-mtp-head`](../backlog/bonsai-mtp-head.md)
+and [`kv-hadamard-rotation`](../backlog/kv-hadamard-rotation.md). The `PQ2_0M`
+KV cache (its S6) is [`pq2_0m-kv-cache`](../plan/pq2_0m-kv-cache.md). The
+tolerance rows are in [`testing/gpu-tolerance.md`](../testing/gpu-tolerance.md),
+"The table", and format coverage per backend in
+[`perf/kernels.md`](../perf/kernels.md).
 
 The reference is the Prism ML fork at `ref/llama.cpp-bonsai` (branch `prism`,
 `ba8becb`, a shallow clone), built on the Windows box for CPU

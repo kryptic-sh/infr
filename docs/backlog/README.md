@@ -8,7 +8,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 
 Open plans hold their own questions: see [the list of plans](../plan/README.md).
 
-- [What the GPU tolerance gate (`testing/gpu-tolerance.md`) cannot see, and left](tolerance-gate-blind-spots.md)
+- [`infr compare`: other ways to one state at depth, and short prompts](compare-depth-state.md)
 
 ## Work queue
 
@@ -80,8 +80,9 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [The shader scan cannot tell an f32 kernel from data movement](shader-scan-fma-blind.md)
 - [Shadow-gate findings: the entries and runs still owed](shadow-gate-findings.md)
 - [Int8 on prompts of up to 16 tokens costs Gemma-3 its first tokens' accuracy](short-prompt-int8-accuracy.md)
-- [No tolerance row exercises an 8–23-row prefill at depth](short-suffix-tolerance-depth.md)
+- [No tolerance case exercises an 8–23-row prefill at depth](short-suffix-tolerance-depth.md)
 - [Only the opt-in deep gate reaches the split-K flash prefill](split-k-flash-tolerance.md)
+- [What the GPU tolerance gate (`testing/gpu-tolerance.md`) cannot see, and left](tolerance-gate-blind-spots.md)
 - [Confirm `ernie-21b-moe` tolerance gate on RX 9060 XT after VRAM settle](tolerance-gate-vram-settle.md)
 - [Know a tolerance row's model by its sha256](tolerance-rows-by-content.md)
 - [The top-word check where the reference itself is undecided](top-word-check-undecided-reference.md)
@@ -100,7 +101,6 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [Chained decode has no time bound on a slow-class card before its cap tightens](chained-decode-unbounded.md)
 - [Codebook prefill without cooperative matrices is built and not timed](codebook-prefill-unmeasured.md)
 - [What `infr compare` and `infr bench` leave open](compare-and-bench-left.md)
-- [`infr compare`: other ways to one state at depth, and short prompts](compare-depth-state.md)
 - [Compute limits: what the workgroup-size guard does not cover](compute-limit-guards.md)
 - [The compute-only queue on Linux: what to measure; display detection declined](compute-queue-on-linux.md)
 - [The coopmat driver rules and the arch bucket exist now, and NONE of their non-RADV arms can be run here](coopmat-vendor-rules-unrun.md)
@@ -138,7 +138,6 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [Why the LM head slows down when it writes VRAM under replay on the RX 7900 XTX](lm-head-vram-write.md)
 - [What grows with depth on the Vulkan prefill-at-depth path](long-context-prefill-audit.md)
 - [Long-context performance is a priority: infr should serve coding agents](long-context-priority.md)
-- [Unrun Vega 7 cell of the MoE chunk cap fix](moe-chunk-cap-not-int8-only.md)
 - [What still separates Vulkan MoE prefill and decode from llama.cpp on the RX 7900 XTX](moe-gap-rx7900xtx.md)
 - [The int8 coopmat expert GEMM's `BM=32` tile is unmeasured on the RX 7900 XTX](moe-i8cm-bm32-tile-unmeasured.md)
 - [Owner's decisions on the MoE switches and accuracy](moe-switch-decisions-queued.md)
@@ -278,7 +277,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [BitNet paths no real model has run](bitnet-untested-paths.md)
 - [Support everything the Prism llama.cpp fork supports for Bonsai](bonsai-fork-parity.md)
 - [Run the MTP head of a Bonsai file](bonsai-mtp-head.md)
-- [2025–2026 decoders: real-file tolerance rows and ABBA perf sweeps](decoders-2025-2026-real-file-sweeps.md)
+- [2025–2026 decoders: real-file tolerance cases and ABBA perf sweeps](decoders-2025-2026-real-file-sweeps.md)
 - [The DeepSeek docs are pinned to an old llama.cpp](deepseek-reference-recheck.md)
 - [Load DeepSeek's own safetensors directories](deepseek-safetensors.md)
 - [DeepSeek V3.2's routing is checked on a real file on the CPU only](deepseek-v32-real-file-gaps.md)
@@ -286,7 +285,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [What the Sinkhorn hyper-connection ops do NOT cover yet](dsv4-hyperconnect-ops.md)
 - [Messages and comments still say V4's compressed layers are CPU-only](dsv4-messages-cpu-only.md)
 - [llama.cpp over the synthetic V4 file: what it covers and what it does not](dsv4-oracle-gaps.md)
-- [Encoders, diffusion and drafters: real-file tolerance rows and throughput checks](encoders-diffusion-drafters-real-file-sweeps.md)
+- [Encoders, diffusion and drafters: real-file tolerance cases and throughput checks](encoders-diffusion-drafters-real-file-sweeps.md)
 - [The native EXL3 Vulkan path: what is left after S7d-3](exl3-vulkan-left.md)
 - [What the optional shared-layer K/V slice did NOT verify](gemma4-shared-kv-unverified.md)
 - [Refuse the malformed GGUF metadata that llama.cpp refuses](gguf-strictness.md)
@@ -298,7 +297,7 @@ Open plans hold their own questions: see [the list of plans](../plan/README.md).
 - [Mistral Large 4: real-file metadata, tokenizer and oracle checks](mistral-large4-real-file-check.md)
 - [Mistral Small 4: real-file metadata, tokenizer and oracle checks](mistral4-real-file-check.md)
 - [Multimodal and audio backbones: real-file sweeps, vision splicing and vocoders](multimodal-audio-real-file-sweeps.md)
-- [Qwen3.8-27B: streamed logits, tolerance rows, and RX 7900 XTX benchmark](qwen38-27b-real-file-checks.md)
+- [Qwen3.8-27B: streamed logits, tolerance cases, and RX 7900 XTX benchmark](qwen38-27b-real-file-checks.md)
 - [No MoE model above 256 experts has been run](qwen38-flash-next-verification.md)
 - [Load reranker models and serve `/v1/rerank`](reranker-classification-heads.md)
 - [What is left of applying every rope scaling our architectures' models declare](rope-scaling-left.md)

@@ -18,7 +18,8 @@
 - **An older driver without `VK_EXT_shader_float8`** makes an RDNA4 card count
   as `AmdRdna3`, so under AMD's proprietary driver it would get
   `amd-proprietary-i8cm-kq`. llama.cpp classifies it the same way. No such
-  driver was tried.
+  driver was tried. That row is to go
+  ([`int8-prefill-accuracy-default`](int8-prefill-accuracy-default.md)).
 - **llama.cpp's own RDNA4 choices**, none ported: the `q_in_regs` pad for flash
   attention above head dim 256; Q4_1, Q5_1, Q4_K and Q5_K kept off its int8
   coopmat matmul; its row counts for Q3_K, Q5_K and IQ4_XS decode under the

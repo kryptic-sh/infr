@@ -110,9 +110,10 @@ there.
   waits; grow back; choose between shrinking and parking. It replaces the built
   rule that a model without a share owns the card (`prepare_device_for_load`,
   decision 7 of the manager plan) by decision 3 below. A draft model is charged
-  with its target. A shrink does not change the disk store's identity key. Where
-  several shrunk models need RAM, [kv-disk-store](kv-disk-store.md)'s host
-  ledger comes first.
+  with its target. A shrink does not change the disk store's identity key.
+  `/status` shows for a shrunk model how many of its layers are on the card, of
+  how many. Where several shrunk models need RAM,
+  [kv-disk-store](kv-disk-store.md)'s host ledger comes first.
 - **S6, MoE expert pools** on the same table: the reverse of
   `promote_moe_layer`, with a `MoePagerSession` built later as in S4a. Until
   then MoE models are only parked, and dense streaming and expert paging are not

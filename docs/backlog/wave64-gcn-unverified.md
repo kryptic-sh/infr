@@ -29,7 +29,7 @@ filter on `coopmat_f16`).
   packed int8 dot; gemma-3-1b `Q4_K_M` and gemma-4-26B-A4B UD-Q4_K_XL read
   right. `infr bench`, t/s: gemma-4-E4B `Q4_K_M` pp512 9.8, tg128 12.9; the
   26B-A4B pp512 12.0, tg128 9.4 (experts paged, ubatch 64). No llama.cpp figure,
-  and no accuracy test: the tolerance gate has not run on GCN.
+  and no accuracy test: the tolerance gate had not run on GCN then.
 - **Telemetry on a Vega 7 Renoir by the reporter of #248** (2027-01-01, the same
   Ryzen 5 5600G, Mesa 26.2.4, `main` `8990958`, `subgroup:64-64`, no packed int8
   dot): every model tried loaded and ran on the wave64 path. Dense/hybrid
@@ -38,9 +38,9 @@ filter on `coopmat_f16`).
   31.68 / 21.43 (`pp512` 220.05 with the fp32 tile for `Q2_0`,
   [`kernel-tuning/gemm.md`](../kernel-tuning/gemm.md#gemmkq_fma)). MoEs at
   `ubatch=64`: LFM2-8B-A1B 85.78 / ~29, gemma-4-26B-A4B 36.76 / 9.18,
-  Qwen3-30B-A3B 40.01 / 12.52. The MoE chunk cap is fixed and
-  [`moe-chunk-cap-not-int8-only`](moe-chunk-cap-not-int8-only.md) now holds only
-  its unrun Vega 7 measurement.
+  Qwen3-30B-A3B 40.01 / 12.52. With the MoE chunk cap fixed (`main` `1d02bff`),
+  LFM2-8B-A1B `Q4_K_M` reads `pp512` 168.91 by default and 169.41 at
+  `ubatch=512`.
 - **One tolerance check has passed on GCN** (the same reporter, 2027-01-02,
   `main` `1d02bff`, Mesa 26.2.4): `infr tune check` on Qwen3.5-0.8B Q4_K_M, with
   decode mean KL 4.014e-8 against 2.5e-6, no top-1 miss in 88, and greedy decode
@@ -51,8 +51,9 @@ filter on `coopmat_f16`).
   video decode running beside both): Ternary-Bonsai-2-2B `Q2_0` 220.05 / 409.90
   and 20.96 / 41.32; gemma-4-E4B 83.44 / 265.35 and 7.75 / 11.53;
   gemma-4-26B-A4B 76.45 / 133.79 and 9.12 / 13.31; Qwen4-35B-A3B 60.74 / 108.42
-  and 6.71 / 8.85 (the last three UD-`Q4_K_XL`, the gemmas QAT). Closing that
-  gap is a campaign of its own, with issue #248 as its channel.
+  and 6.71 / 8.85 (the last three UD-`Q4_K_XL`, the gemmas QAT; infr's Bonsai
+  run had `prof.ops` on, the others did not). Closing that gap is a campaign of
+  its own, with issue #248 as its channel.
 - **E4B's slow prefill there** has its cause and its fix in
   [`kq-fma-gemm-default`](kq-fma-gemm-default.md).
 - **Verified here (2026-11-16/17):** the same path on RDNA, forced with

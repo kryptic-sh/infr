@@ -1,4 +1,4 @@
-# No tolerance row exercises an 8–23-row prefill at depth
+# No tolerance case exercises an 8–23-row prefill at depth
 
 2026-12-03.
 
@@ -14,7 +14,6 @@ Qwen3-0.6B and -1.7B is byte-identical with `attn_flash.min_rows` at 8 and at 24
 that they do not cover it. Qwen3-8B Q6_K has no row at all (`infr tune check`
 refuses it), so its depth cells rest on the deep gate only.
 
-**To close:** a tolerance row measured on a suffix prefill at depth (or a
-`tune check` case with one), then the row's own planted-bug run. Until then a
-change to this tier is held only by its perf numbers and a unit test of the
-predicate.
+**To close:** an `emulated_only` tolerance case on a suffix prefill at depth (or
+a `tune check` case with one), then a planted-bug run of it. Until then a change
+to this tier is held only by its perf numbers and a unit test of the predicate.

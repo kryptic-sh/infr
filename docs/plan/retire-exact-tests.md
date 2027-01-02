@@ -691,7 +691,7 @@ shared, and their conflicts are settled at landing. Paths are under
   guarded, with a planted fault seen to fail on one.
 - S10's model cases wait for [tolerance-by-data-type](tolerance-by-data-type.md)
   S9; `penalties` does not. Then start with the small models and the continued
-  session. The MoE cases wait for ERNIE's row in the gate.
+  session. The MoE cases wait for ERNIE's case in the gate.
 - The A list needs no slice of its own. One goes at once; each of the other
   eight goes with the addition or run its row names.
 

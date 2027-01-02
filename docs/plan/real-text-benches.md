@@ -1,8 +1,8 @@
 # Benches on real text where the text changes the speed
 
-**Status:** in progress (2027-01-02): S1 and S2 are done. S3 has the RX 7900
-XTX's figures; its M3 Max run and the sparse self-conditioning rerun are open.
-No slice holds up v0.13.0.
+**Status:** in progress (2027-01-02): S1 and S2 are done. S3's RX 7900 XTX
+figures are in `docs/models/diffusion-gemma.md`; the device page, the M3 Max run
+and the sparse self-conditioning rerun are open. No slice holds up v0.13.0.
 
 **Goal:** bench figures match real use wherever the text changes the speed:
 DiffusionGemma, MoE models and MTP. Dense models keep random ids, because the

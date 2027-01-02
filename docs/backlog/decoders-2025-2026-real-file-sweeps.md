@@ -1,4 +1,4 @@
-# 2025–2026 decoders: real-file tolerance rows and ABBA perf sweeps
+# 2025–2026 decoders: real-file tolerance cases and ABBA perf sweeps
 
 2026-12-29.
 

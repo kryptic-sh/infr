@@ -559,7 +559,8 @@ and `</system>`, a blank line parting it from the turn's own text:
   and so do the user turns that directly follow a joined one. One they part from
   a tool result stays a turn of its own on the chat route, so that the user's
   words are not read as the tool's output, and on `/v1/messages` is appended to
-  the result, as that API makes the two one turn;
+  the result, as that API makes the two one turn, which also keeps the prompt
+  cache on Qwen's templates;
 - after an assistant turn, it goes in front of the user turn or tool result that
   follows, in the order written; where no user turn or tool result follows
   before the next assistant turn or the end, it is a user turn of its own.
@@ -1530,9 +1531,10 @@ request reuses only what its own key cached, so
 nothing about another client's prompts. Diffusion-gemma and Metal speculative
 decoding keep one cache and clear it when the key changes. With one key or none
 every request shares one cache. `serve.prefix_cache_per_key`
-(`INFR_SERVE_PREFIX_CACHE_PER_KEY`) overrides this either way: `false` shares
-across keys, for keys that trust each other, and `true` with no key is refused
-at startup. See [Configuration](config.md).
+(`INFR_SERVE_PREFIX_CACHE_PER_KEY`) (no CLI flag, as for every `serve.*` key;
+`--set` works) overrides this either way: `false` shares across keys, for keys
+that trust each other, and `true` with no key is refused at startup. See
+[Configuration](config.md).
 
 With `--parallel` slots, requests can also carry a soft session-affinity hint
 via `prompt_cache_key` (on `/v1/chat/completions` and `/v1/responses`),

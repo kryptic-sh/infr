@@ -88,10 +88,8 @@ are: `x / (1 + e^-x)` is `-inf/inf` and `0.5 x (1 + tanh(...))` is `-inf * 0`
 there (`helper_special_values` checks the helpers against those expressions on
 the platform functions). The mathematical limits are 0 and `-0`. The helpers
 keep today's NaN so the migration changes nothing but the platform's last bit;
-whether an activation should map `-inf` to 0 is a separate decision (an `-inf`
-activation input is already a broken forward). The owner kept NaN (2027-01-02):
-an activation of `-inf` already means a broken forward, and returning the limit
-would only hide it.
+the owner kept NaN (2027-01-02), since an `-inf` activation input is already a
+broken forward and returning the limit would only hide it.
 
 ## Slices
 

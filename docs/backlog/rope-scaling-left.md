@@ -19,9 +19,9 @@ a file declares").
   takes the `INFR_ROPE_*` variables), for qwen3 and for smollm3, whose per-layer
   gain has been checked against `smollm3.cpp` and `get_rope_params` by reading
   only.
-- **The gemma-3 4B tolerance row:** the next `measure_gpu_tolerance` run adds
-  `gemma-3-4b-it-Q4_K_M.gguf` on Vulkan0 and Vulkan1 and a gate for it (no row
-  reads a `linear` file today).
+- **The gemma-3 4B tolerance case:** add `gemma-3-4b-it-Q4_K_M.gguf` as an
+  `emulated_only` case, run on Vulkan0 and Vulkan1 (no row reads a `linear` file
+  today).
 - **Not checked for YaRN files:** how the gap grows with depth (the ramp touches
   the low-frequency pairs, which matter more as positions grow); one more YaRN
   model of another arch (qwen2 and qwen3moe share the path and have only the

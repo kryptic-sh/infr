@@ -1,4 +1,4 @@
-# Qwen3.8-27B: streamed logits, tolerance rows, and RX 7900 XTX benchmark
+# Qwen3.8-27B: streamed logits, tolerance cases, and RX 7900 XTX benchmark
 
 2026-12-30.
 

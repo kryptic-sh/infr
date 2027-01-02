@@ -53,8 +53,25 @@ pub async fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
 /// Where a [`HeldGen`] holds.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum HeldAt {
+    /// In [`held_model`]'s loader.
+    Load,
     Preparation,
     Generation,
+}
+
+/// A model whose load holds at [`HeldAt::Load`] and then succeeds, or fails.
+pub fn held_model(held: &Arc<HeldGen>, fails: bool) -> ManagedModel {
+    let held = held.clone();
+    ManagedModel::declared(
+        "m",
+        1,
+        ModelPolicy::default(),
+        Arc::new(move || {
+            held.hold(HeldAt::Load);
+            anyhow::ensure!(!fails, "no such weights");
+            Ok(LoadedModel::new(held.clone()))
+        }),
+    )
 }
 
 /// A generator whose preparation or generation does not return until released, whatever `cancel`

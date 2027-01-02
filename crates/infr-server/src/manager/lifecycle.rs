@@ -168,6 +168,16 @@ impl ManagedModel {
         &self,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<Arc<dyn ChatGenerator>, WaitModelError> {
+        self.wait_for_resident_holding(deadline, None).await
+    }
+
+    /// [`Self::wait_for_resident`] for a request holding the idle-exit lease `lease`: a load it
+    /// starts keeps a clone until it ends, whether or not anyone still waits for it.
+    pub(crate) async fn wait_for_resident_holding(
+        &self,
+        deadline: Option<tokio::time::Instant>,
+        lease: Option<&crate::idle::Guard>,
+    ) -> Result<Arc<dyn ChatGenerator>, WaitModelError> {
         // Fast path: already resident and healthy, avoid touching `waiting_model` or watch.
         if !self.sync_poisoned()
             && let Some(engine) = self.resident_engine()
@@ -223,7 +233,7 @@ impl ManagedModel {
                                 return Err(WaitModelError::NoLoader);
                             }
                             guard.lifecycle = ModelState::Loading;
-                            self.spawn_load_task();
+                            self.spawn_load_task(lease.cloned());
                             waited_for_load = true;
                         }
                         ModelState::Declared | ModelState::Parked => {
@@ -234,7 +244,7 @@ impl ManagedModel {
                                 return Err(WaitModelError::NoLoader);
                             }
                             guard.lifecycle = ModelState::Loading;
-                            self.spawn_load_task();
+                            self.spawn_load_task(lease.cloned());
                             waited_for_load = true;
                         }
                     }
@@ -253,9 +263,11 @@ impl ManagedModel {
     }
 
     /// Spawn the detached load task so a load whose waiters all cancel still completes cleanly.
-    fn spawn_load_task(&self) {
+    fn spawn_load_task(&self, lease: Option<crate::idle::Guard>) {
         let model = self.clone();
         tokio::spawn(async move {
+            // Dropped however the load ends: a loading server is not an idle one.
+            let _lease = lease;
             let _gate = model.ctx.load_gate.lock().await;
 
             if infr_core::shutdown::shutdown_requested() {

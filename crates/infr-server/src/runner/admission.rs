@@ -92,7 +92,9 @@ fn queue_closed(ctx: &ReqCtx) -> Failure {
 async fn wait_for_model(entry: &ModelEntry, ctx: &ReqCtx) -> Result<(), Failure> {
     let queued = QueuedGuard::for_count(&ctx.count);
     let qdl = ctx.effective_queue_deadline();
-    let res = entry.wait_for_resident(qdl.map(|dl| dl.at)).await;
+    let res = entry
+        .wait_for_resident_holding(qdl.map(|dl| dl.at), ctx.activity.as_ref())
+        .await;
     drop(queued);
     match res {
         Ok(_) | Err(crate::manager::WaitModelError::NoLoader) => Ok(()),

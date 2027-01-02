@@ -1,8 +1,9 @@
 //! In-flight request accounting for `serve.idle_exit_secs`.
 //!
-//! One lease per request, held until the response body is finished AND any generation that
-//! request started has returned. A client hang-up drops the body; the generation's own clone of
-//! the lease keeps the server from calling itself idle while that work is still running.
+//! One lease per request, held until the response body is finished AND any work that request
+//! started has returned: a model load, a preparation, a generation. A client hang-up drops the
+//! body; the work's own clone of the lease keeps the server from calling itself idle while it is
+//! still running.
 
 use std::{
     pin::Pin,
@@ -173,7 +174,7 @@ impl HttpBody for TrackedBody {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{HeldAt, HeldGen, wait_for};
+    use crate::tests::{HeldAt, HeldGen, held_model, wait_for};
     use axum::{Router, routing::get};
     use http_body_util::BodyExt;
     use tokio::{
@@ -295,11 +296,10 @@ mod tests {
             .unwrap();
     }
 
-    /// Hang up on a chat request while `at` is held: the lease must last until that step returns,
-    /// and no longer.
-    async fn hang_up_while_held(at: HeldAt, stream: bool) {
-        let held = HeldGen::new(at);
-        let served = serve(crate::AppState::new(held.clone(), "m", 1, config(3600))).await;
+    /// Hang up on a chat request to `state` while `held` holds: the lease must last until that
+    /// step returns, and no longer.
+    async fn hang_up_while_held(held: Arc<HeldGen>, state: crate::AppState, stream: bool) {
+        let served = serve(state).await;
         let (head, body) = chat_request(stream);
         let client = send(served.port, format!("{head}{body}").as_bytes()).await;
         held.entered().await;
@@ -317,19 +317,42 @@ mod tests {
         served.server.abort();
     }
 
+    async fn hang_up_on_a_generator(at: HeldAt, stream: bool) {
+        let held = HeldGen::new(at);
+        let state = crate::AppState::new(held.clone(), "m", 1, config(3600));
+        hang_up_while_held(held, state, stream).await;
+    }
+
+    async fn hang_up_on_a_load(fails: bool) {
+        let held = HeldGen::new(HeldAt::Load);
+        let manager = crate::ModelManager::new(vec![held_model(&held, fails)]);
+        let state = crate::AppState::from_manager(manager, config(3600));
+        hang_up_while_held(held, state, false).await;
+    }
+
     #[tokio::test]
     async fn a_hang_up_on_a_unary_request_keeps_the_lease_until_generation_ends() {
-        hang_up_while_held(HeldAt::Generation, false).await;
+        hang_up_on_a_generator(HeldAt::Generation, false).await;
     }
 
     #[tokio::test]
     async fn a_hang_up_on_a_stream_keeps_the_lease_until_generation_ends() {
-        hang_up_while_held(HeldAt::Generation, true).await;
+        hang_up_on_a_generator(HeldAt::Generation, true).await;
     }
 
     #[tokio::test]
     async fn a_hang_up_during_preparation_keeps_the_lease_until_it_ends() {
-        hang_up_while_held(HeldAt::Preparation, false).await;
+        hang_up_on_a_generator(HeldAt::Preparation, false).await;
+    }
+
+    #[tokio::test]
+    async fn a_hang_up_during_a_load_keeps_the_lease_until_the_model_is_loaded() {
+        hang_up_on_a_load(false).await;
+    }
+
+    #[tokio::test]
+    async fn a_load_that_fails_releases_its_lease() {
+        hang_up_on_a_load(true).await;
     }
 
     #[tokio::test(start_paused = true)]

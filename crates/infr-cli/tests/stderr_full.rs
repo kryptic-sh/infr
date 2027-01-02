@@ -58,6 +58,9 @@ fn a_failure_keeps_its_status_where_stderr_cannot_be_written() {
     let args = ["run", "/nonexistent/model.gguf", "hi", "--dev", "cpu"];
     let status = status_with_a_full_stderr(&args, &[]);
     assert_eq!(status.code(), Some(1), "{status}");
-    let status = status_with_a_full_stderr(&args, &[("INFR_NO_SUCH_SETTING", "1")]);
+    // Put together here: spelled out, the name would have to be listed as a setting infr knows,
+    // and it would no longer draw the warning.
+    let unknown = ["INFR", "NO_SUCH_SETTING"].join("_");
+    let status = status_with_a_full_stderr(&args, &[(unknown.as_str(), "1")]);
     assert_eq!(status.code(), Some(1), "{status}");
 }

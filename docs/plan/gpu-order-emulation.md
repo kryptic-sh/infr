@@ -96,39 +96,23 @@ built-ins are settled under D1.
 
 ### Where the order models live
 
-After S0a the order models live in `infr-core`; before it they were private and
-test-only in `infr-vulkan`: `kernel_precision` is `#[cfg(test)]` in `lib.rs`,
-and the models were its `Order` and `order_of`, `int8::Int8Order`, `Lanes`,
-`Term`, `Form` and `int8_order_of`, `attention::AttnOrder` and `attn_order_of`,
-and the shared trees `halving_tree`, `adjacent_tree` and `DOT8_CHUNK_ORDER`. S0a
-moved all of these but the `*_order_of` lookups into
-`infr_core::emulate::order`. The CPU emulation could not call them from where
-they were: `infr-cpu` depends on `infr-core`, `infr-gguf` and `infr-plat`, and
-`infr-vulkan` on `infr-core`, `infr-gguf` and `heapr`; neither depends on the
-other, and only `infr-llama` depends on both.
+In `infr_core::emulate::order`, the crate both `infr-vulkan` and `infr-cpu`
+depend on. The `*_order_of` lookups stay in `kernel_precision`, which is
+test-only.
 
-**The seam: `infr_core::emulate::order`.** `infr-core` is the crate both depend
-on, and `infr_core::emulate` already holds the host roundings both sides share
-(`emulate::quantize` is what the GPU harness and `infr_cpu::emulation` both
-call). The new module holds:
+The module holds:
 
 - **descriptors** as plain data: `ReduceOrder`, with one variant per reduction
   shape (the lane tree, `Dot8`, the sequential and split-K fma, the coopmat
   units, the int8 lanes with their block term, the attention shape, the norm's
   row sum), added by the slice that first declares each; today only `Int8Lanes`;
-- **evaluators**: the host f32 arithmetic of each descriptor, the code that is
-  in the harness today, moved, not rewritten.
+- **evaluators**: the host f32 arithmetic of each descriptor, which the
+  harness's floors and the emulation share, and the int8 weight-block decode
+  they need.
 
-`kernel_precision` then calls the moved code, so the harness's floors and the
-emulation share one implementation. A new crate was considered and is not
-proposed: it would sit exactly where `infr-core` already sits in the graph.
 `infr-core` is in the reference cache's code fingerprint
 (`crates/infr-llama/build.rs`, `REFERENCE_CRATES`), so an edit to an evaluator
 misses every cached reference.
-
-The int8 weight-block decode the int8 evaluator needs
-(`infr_core::emulate::order::decode`, `WBlock`) reads raw block bytes and moves
-with it.
 
 ### How a kernel declares its order
 
@@ -327,8 +311,11 @@ under RADV. What holds on every input run:
   8192 and 50 (every mantissa of `x`, four binades), and not for the other fixed
   divisors measured.
 
-**The next step of S2a** (the orchestrating session's decision; it waits for the
-int8 amplification result): measure whether each primitive's offsets from
+**The next step of S2a** (the orchestrating session's decision). The int8
+amplification it waited for is measured (2026-12-24,
+`docs/testing/gpu-tolerance/precision-and-op-tap.md`, "Int8 amplification of
+small differences"): no single family of ops carries the distance, so modelling
+one alone will not close a cell. Measure whether each primitive's offsets from
 correct rounding repeat across binades, and whether RDNA2 and RDNA4 agree bit
 for bit; then a table per primitive could model them. Two limits on such a
 table:

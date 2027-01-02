@@ -1,6 +1,8 @@
 # Every GPU accuracy test on computed limits
 
-**Status:** started 2026-12-28, with step 1.
+**Status:** in progress since 2026-12-28. Step 1 is landed but for the switch
+per card and its rule for mixed phases, which are on `rdna4-linux/gate-switch`.
+Of "Faster tests", steps 1 and 2 are done. No card is switched.
 
 **Goal:** no limit set by hand is left. The CPU repeats the card's own rounding
 and the limit is computed from that, so that a new model, format or card does
@@ -13,10 +15,10 @@ its inventory until the steps that use them are done.
 
 ## Steps
 
-1. **Land what is finished:** the gate in three steps (CPU reference, device
-   run, scoring), so that a card does not wait for the CPU; the switch per card
-   with the rule for phases that mix data types; the 4096-wide norm's order and
-   limit. No card is switched by this step.
+1. **Land what is finished:** the switch per card with the rule for phases that
+   mix data types. The gate in three steps (CPU reference, device run, scoring;
+   `2a8195d0a`) and the 4096-wide norm's order and limit (`5e3833aa3`) are in.
+   No card is switched by this step.
 2. **Explain the known gaps before switching.** Each gets a fix in the emulation
    or the kernel, never a wider limit:
    - Bonsai's short prompt, and GLM-4.7-Flash's routing misses
@@ -52,8 +54,7 @@ its inventory until the steps that use them are done.
    integer maths stay exact.
 7. **Delete the old table**, its measuring rule and the exceptions nobody needs.
    A test then fails when a limit set by hand comes back, or when a listed model
-   has no computed one. With the rows gone, no limit is in the reference cache's
-   fingerprint ([`reference-cache-cap`](../backlog/reference-cache-cap.md)).
+   has no computed one.
 8. **Write it down:** one short rule in `AGENTS.md`, and
    `docs/testing/gpu-tolerance.md` cut down to how it works then.
 
@@ -63,18 +64,18 @@ The owner's order (2026-12-28). No step weakens a check: what a slimmed test
 caught before, planted mistakes included, it still catches, and the change shows
 it. Each step gives the time before and after.
 
-1. **A limit is not in the reference cache's fingerprint**, right after step 1
-   and before the first card switches, since every switch edits limits: the rows
-   and bounds move to files that no reference depends on
-   ([`reference-cache-cap`](../backlog/reference-cache-cap.md)).
-2. **Measurements leave the GPU suite.** A test that only times and reports
-   returns at once without `INFR_MEASURE=1`, and one that also checks keeps its
-   checks and gates its timings (`interconnect_probe`, `decode_gemv_bw` and
-   others: `crates/infr-core/tests/measurements_on_request.rs` lists them).
-   Nothing is left to gate: the check `measure_reduction_orders` made of its
-   inputs, that most sums round, runs in host tests on a few rows of each case,
-   and its attention classes are cases the attention families run. On an RX 7900
-   XTX (RADV, `f627af3be` with the int16 block sums) `measure_reduction_orders`,
+1. **Done (2026-12-29):** a limit is not in the reference cache's fingerprint
+   (`EXCLUDED` in `tolerance/oracle/fingerprint.rs`), so a switch recomputes no
+   reference.
+2. **Done: measurements leave the GPU suite.** A test that only times and
+   reports returns at once without `INFR_MEASURE=1`, and one that also checks
+   keeps its checks and gates its timings (`interconnect_probe`,
+   `decode_gemv_bw` and others:
+   `crates/infr-core/tests/measurements_on_request.rs` lists them). Nothing is
+   left to gate: the check `measure_reduction_orders` made of its inputs, that
+   most sums round, runs in host tests on a few rows of each case, and its
+   attention classes are cases the attention families run. On an RX 7900 XTX
+   (RADV, `f627af3be` with the int16 block sums) `measure_reduction_orders`,
    `interconnect_probe` and `decode_gemv_bw` took 262 s of the 2,218 s that the
    626 timed tests of `infr-vulkan`'s ignored suite took.
 3. **One machine computes a reference, the others copy it.** The CPU's output is
@@ -120,8 +121,7 @@ it. Each step gives the time before and after.
 - A new model gets its limits by being added to the test list, with no figure
   typed by hand.
 - Gemma 3 no longer passes or fails by chance, shown with the 24 changed files.
-- Editing a limit recomputes no reference, and a machine can take its references
-  from another one.
+- A machine can take its references from another one.
 
 ## Not in this plan
 

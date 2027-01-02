@@ -3,9 +3,11 @@
 //! bounded-RAM `ExpertBytes::Host` sources, plus recorder/session assertions that the A/B path is
 //! the one taken and that it bypasses the per-expert LUT kernels.
 //!
-//! Scope is Q8_0 / non-SG: the non-paged tree-kernel `linear_native_id_multi_at` may select a
-//! subgroup or cooperative-vector build on Q6_K/Q5_K/F16, while the paged LUT path always builds
-//! the tree kernel, so parity is only expected on dtypes whose non-paged build is the tree kernel.
+//! Scope is Q8_0. On f32 activations the non-paged `linear_native_id_multi_at` may select a
+//! subgroup or cooperative-vector build on Q6_K/Q5_K/F16, while the paged LUT path builds the tree
+//! kernel, so parity is only expected on dtypes whose non-paged build is the tree kernel. On int8
+//! activations both paths run the multi-row `native_mmv_idm_*` kernel, an `_sg16` build of it
+//! where the device takes one.
 
 use super::quant_blocks::q8_0;
 use super::*;
@@ -412,57 +414,91 @@ fn whole_layer_ab_prefill_matches_touch_all_across_mmap_and_host_modes() {
 }
 
 /// The small-m id-GEMV arm's whole-layer A/B path matches its per-expert `touch_all` counterpart
-/// bit for bit, using the non-paged `native_idm_*` kernel instead of the `_paged` LUT twin.
+/// bit for bit, using the non-paged id-GEMV kernel instead of the `_paged` LUT twin: the int8
+/// `native_mmv_idm_*` pair with `moe.int8_experts` on, the f32 `native_idm_*` pair with it off.
 #[test]
 #[ignore = "requires a Vulkan-capable GPU"]
 fn whole_layer_ab_small_m_prefill_matches_touch_all() {
-    let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new()) else {
-        return; // no GPU — self-skip
-    };
-    let (rows, n_expert, n_used) = (4usize, 2usize, 2usize);
-    let model = build_model(rows, n_expert, n_used);
-    let plan = be_.compile(&model.graph).unwrap();
-    let non_paged = ["native_idm_q8_0"];
-    let paged = ["native_idm_q8_0_paged"];
+    for int8 in [false, true] {
+        let value = if int8 { "true" } else { "false" };
+        let cfg = Arc::new(infr_testkit::gpu_env::env_config_with_tune(&[(
+            "moe.int8_experts",
+            value,
+        )]));
+        let Some(be_) = infr_testkit::gpu_or_skip_noted(VulkanBackend::new_with(cfg)) else {
+            return; // no GPU — self-skip
+        };
+        let (rows, n_expert, n_used) = (4usize, 2usize, 2usize);
+        let model = build_model(rows, n_expert, n_used);
+        let plan = be_.compile(&model.graph).unwrap();
+        if int8 && !be_.tuning().int8_dot_active(be_.caps()) {
+            infr_testkit::note_skip(
+                &"whole_layer_ab_small_m_prefill_matches_touch_all: no int8 dot here, so no int8 \
+                 id-GEMV leg",
+            );
+            continue;
+        }
+        let (non_paged, paged): (&[&str], &[&str]) = if int8 {
+            (
+                &["native_mmv_idm_q8_0", "native_mmv_idm_q8_0_sg16"],
+                &[
+                    "native_mmv_idm_q8_0_paged",
+                    "native_mmv_idm_q8_0_paged_sg16",
+                ],
+            )
+        } else {
+            (&["native_idm_q8_0"], &["native_idm_q8_0_paged"])
+        };
 
-    let ab = run_leg(&be_, &model, plan.as_ref(), SourceMode::Mmap, true);
-    if !ab.enabled {
-        infr_testkit::note_skip(
-            &"whole_layer_ab_small_m_prefill_matches_touch_all: no device-local host-visible \
-             staging ring here",
+        let ab = run_leg(&be_, &model, plan.as_ref(), SourceMode::Mmap, true);
+        if !ab.enabled {
+            infr_testkit::note_skip(
+                &"whole_layer_ab_small_m_prefill_matches_touch_all: no device-local host-visible \
+                 staging ring here",
+            );
+            return;
+        }
+        assert_eq!(ab.layers_streamed, LAYERS as u64);
+        assert_eq!(ab.lut_windows, 0);
+        assert!(ab.out.iter().all(|v| v.is_finite()));
+        assert!(ab.out.iter().any(|&v| v != 0.0));
+        assert!(
+            has_kernel(&ab.built, non_paged),
+            "whole-layer A/B small-m prefill did not build the non-paged id-GEMV: {:?}",
+            ab.built
         );
-        return;
+        assert!(
+            !has_kernel(&ab.built, paged),
+            "whole-layer A/B small-m prefill built the paged LUT id-GEMV: {:?}",
+            ab.built
+        );
+        let built_before_fallback = be_.built_kernel_names();
+        let fb = run_leg(&be_, &model, plan.as_ref(), SourceMode::Mmap, false);
+        assert_eq!(fb.layers_streamed, 0);
+        assert_eq!(fb.lut_windows, (LAYERS * 3) as u64);
+        assert_eq!(
+            bits(&fb.out),
+            bits(&ab.out),
+            "whole-layer A/B small-m prefill output is not bit-identical to the per-expert path"
+        );
+        let newly_built: Vec<&'static str> = fb
+            .built
+            .iter()
+            .copied()
+            .filter(|k| !built_before_fallback.contains(k))
+            .collect();
+        assert!(
+            has_kernel(&newly_built, paged),
+            "the per-expert small-m fallback did not build the paged LUT id-GEMV; new kernels: \
+             {newly_built:?}"
+        );
+        // Neither path may mix the two: `fb.built` holds every kernel of both legs.
+        let ran = |prefix: &str| fb.built.iter().any(|k| k.starts_with(prefix));
+        assert_eq!(
+            (ran("native_mmv_idm_"), ran("native_idm_")),
+            (int8, !int8),
+            "moe.int8_experts={value} built the wrong id-GEMV: {:?}",
+            fb.built
+        );
     }
-    assert_eq!(ab.layers_streamed, LAYERS as u64);
-    assert_eq!(ab.lut_windows, 0);
-    assert!(
-        has_kernel(&ab.built, &non_paged),
-        "whole-layer A/B small-m prefill did not build the non-paged id-GEMV: {:?}",
-        ab.built
-    );
-    assert!(
-        !has_kernel(&ab.built, &paged),
-        "whole-layer A/B small-m prefill built the paged LUT id-GEMV: {:?}",
-        ab.built
-    );
-    let built_before_fallback = be_.built_kernel_names();
-    let fb = run_leg(&be_, &model, plan.as_ref(), SourceMode::Mmap, false);
-    assert_eq!(fb.layers_streamed, 0);
-    assert_eq!(fb.lut_windows, (LAYERS * 3) as u64);
-    assert_eq!(
-        bits(&fb.out),
-        bits(&ab.out),
-        "whole-layer A/B small-m prefill output is not bit-identical to the per-expert path"
-    );
-    let newly_built: Vec<&'static str> = fb
-        .built
-        .iter()
-        .copied()
-        .filter(|k| !built_before_fallback.contains(k))
-        .collect();
-    assert!(
-        has_kernel(&newly_built, &paged),
-        "the per-expert small-m fallback did not build the paged LUT id-GEMV; new kernels: \
-         {newly_built:?}"
-    );
 }

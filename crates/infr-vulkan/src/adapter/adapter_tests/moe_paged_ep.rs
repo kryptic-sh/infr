@@ -488,7 +488,7 @@ fn discarded_segment_forgets_staged_expert() {
 /// in infr-llama for the full-model integration test). Covers rows=1/4 (the small-m id-GEMV
 /// expert path) AND rows=16 (the batched dp4a `matmul_mmq_experts` path — its `n_expert_local`
 /// bucket dims + bucket-0 drop of out-of-band assignments). `n_expert=4`, world=2 → 2 experts on
-/// each device.
+/// each device. Both settings of `moe.int8_experts` run: the int8 routes and the f32 id-GEMV.
 #[test]
 #[ignore = "requires TWO Vulkan GPUs: run with --include-ignored on a multi-GPU box"]
 fn ep_matches_single_device_synthetic() {
@@ -523,11 +523,16 @@ fn ep_matches_single_device_synthetic() {
     // reference; world=2 = the real expert split). Weights: gate/up/down SHARDED by expert
     // across the ranks, router/x REPLICATED; the MoE `dst` is an internal `sub` (all-reduced),
     // copied to the graph output. Returns the downloaded output.
-    let run_ep = |devices: &[usize], x: &[f32], rows: usize| -> Vec<f32> {
+    let run_ep = |devices: &[usize], x: &[f32], rows: usize, int8: bool| -> Vec<f32> {
+        let int8_value = if int8 { "true" } else { "false" };
+        let cfg = std::sync::Arc::new(infr_testkit::gpu_env::env_config_with_tune(&[(
+            "moe.int8_experts",
+            int8_value,
+        )]));
         let world = devices.len();
         let mut backends = Vec::with_capacity(world);
         for &idx in devices {
-            backends.push(VulkanBackend::new_on(idx).expect("vulkan new_on"));
+            backends.push(VulkanBackend::new_on_with(idx, cfg.clone()).expect("vulkan new_on"));
         }
         let ep =
             crate::ep::ExpertParallelBackend::new(backends, n_expert, true).expect("ep backend");
@@ -620,8 +625,37 @@ fn ep_matches_single_device_synthetic() {
         let mut got = vec![0f32; rows * ne];
         ep.download(yb.as_ref(), bytemuck::cast_slice_mut(&mut got))
             .unwrap();
+        // Which small-m id-GEMV ran on each rank: int8 quantizes the activations and needs
+        // rows > 1, so rows=4 is where the two settings part.
+        if rows == 4 {
+            for r in 0..world {
+                let be_ = ep.rank(r);
+                let want_int8 = int8 && be_.tuning().int8_dot_active(be_.caps());
+                let built = be_.built_kernel_names();
+                let ran = |prefix: &str| built.iter().any(|k| k.starts_with(prefix));
+                assert_eq!(
+                    (ran("native_mmv_idm_"), ran("native_idm_")),
+                    (want_int8, !want_int8),
+                    "moe.int8_experts={int8_value} rank {r} built the wrong id-GEMV: {built:?}"
+                );
+            }
+        }
         got
     };
+
+    // The int8 leg compares the two-rank run with the one-rank run, so both devices must be on
+    // the same arithmetic.
+    let int8_dot = |idx| {
+        let be_ = VulkanBackend::new_on(idx).expect("vulkan new_on");
+        be_.tuning().int8_dot_active(be_.caps())
+    };
+    let int8_matches = int8_dot(d0) == int8_dot(d1);
+    if !int8_matches {
+        infr_testkit::note_skip(
+            &"ep_matches_single_device_synthetic: one device has the int8 dot and the other not, \
+             so no int8 leg",
+        );
+    }
 
     for &rows in &[1usize, 4usize, 16usize] {
         let x: Vec<f32> = (0..rows * ne).map(|i| f(i, 0.11) + 0.05).collect();
@@ -657,47 +691,50 @@ fn ep_matches_single_device_synthetic() {
             }
         }
 
-        let got1 = run_ep(&[d0], &x, rows); // world=1: single-device (identity band, no reduce)
-        let got2 = run_ep(&[d0, d1], &x, rows); // world=2: real 2-device expert split
-        // THE EP correctness bar: the 2-device expert split reproduces the single-device MoE
-        // (same runner path; world=1 is the identity lowering). Holds for BOTH the small-m
-        // id-GEMV path (rows=1/4) and the batched dp4a path (rows=16), so it validates the
-        // per-band compute + `moe_ep_band_remap` local-id rewrite + the P2P/all-reduce combine
-        // on both. Reduction-order tolerance (the cross-rank sum reassociates the weighted
-        // accumulate).
-        for i in 0..rows * ne {
-            assert!(
-                (got2[i] - got1[i]).abs() < 3e-3,
-                "ep world=2 (expert split across two GPUs) diverged from world=1 (single-device) \
-                 rows={rows} at {i}: 2-dev {} vs 1-dev {} — the band remap / expert shard / \
-                 all-reduce is not reproducing the single-device weighted expert sum",
-                got2[i],
-                got1[i]
-            );
-        }
-        // For the small-m id-GEMV path (rows <= moe_small_m_threshold()) the underlying expert
-        // math is bit-accurate to the host reference too, so pin the ACTUAL values — not just
-        // self-consistency. (The batched dp4a path's Q8_0 gate/up carries its own quant slack vs
-        // this exact-arithmetic host reference — a property of that kernel, orthogonal to EP,
-        // which single-vs-single above already isolates; the batched EP correctness is the
-        // world-2-vs-world-1 identity asserted for all rows above.)
-        if rows <= 8 {
+        for int8 in [true, false] {
+            if int8 && !int8_matches {
+                continue;
+            }
+            let got1 = run_ep(&[d0], &x, rows, int8); // world=1: single-device (identity band, no reduce)
+            let got2 = run_ep(&[d0, d1], &x, rows, int8); // world=2: real 2-device expert split
+            // THE EP correctness bar: the 2-device expert split reproduces the single-device MoE
+            // (same runner path; world=1 is the identity lowering). Holds for BOTH the small-m
+            // id-GEMV path (rows=1/4) and the batched dp4a path (rows=16), so it validates the
+            // per-band compute + `moe_ep_band_remap` local-id rewrite + the P2P/all-reduce combine
+            // on both. Reduction-order tolerance (the cross-rank sum reassociates the weighted
+            // accumulate).
             for i in 0..rows * ne {
                 assert!(
-                    (got1[i] - want[i]).abs() < 3e-3,
-                    "ep small-m mismatch vs host rows={rows} at {i}: got {} want {}",
-                    got1[i],
-                    want[i]
+                    (got2[i] - got1[i]).abs() < 3e-3,
+                    "ep world=2 (expert split across two GPUs) diverged from world=1 (single-device) \
+                     rows={rows} at {i}: 2-dev {} vs 1-dev {} — the band remap / expert shard / \
+                     all-reduce is not reproducing the single-device weighted expert sum",
+                    got2[i],
+                    got1[i]
                 );
             }
+            // The small-m id-GEMV runs on f32 activations, as this host reference does, with
+            // `moe.int8_experts` off, and at rows=1 under either setting: pin the ACTUAL values
+            // there, not just self-consistency. The int8 routes quantize the activations and differ
+            // from it by design; their EP correctness is the world-2-vs-world-1 identity above.
+            if rows <= 8 && (!int8 || rows == 1) {
+                for i in 0..rows * ne {
+                    assert!(
+                        (got1[i] - want[i]).abs() < 3e-3,
+                        "ep small-m mismatch vs host rows={rows} at {i}: got {} want {}",
+                        got1[i],
+                        want[i]
+                    );
+                }
+            }
+            eprintln!(
+                "[ep-synth] int8={int8} rows={rows}: 2-device expert split matches single-device \
+                 (max |Δ| 2dev-vs-1dev={:.2e})",
+                (0..rows * ne)
+                    .map(|i| (got2[i] - got1[i]).abs())
+                    .fold(0f32, f32::max)
+            );
         }
-        eprintln!(
-            "[ep-synth] rows={rows}: 2-device expert split matches single-device \
-             (max |Δ| 2dev-vs-1dev={:.2e})",
-            (0..rows * ne)
-                .map(|i| (got2[i] - got1[i]).abs())
-                .fold(0f32, f32::max)
-        );
     }
     assert_ne!(
         devs[0].name, devs[1].name,

@@ -182,6 +182,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Chunked MoE verify: an MTP prime past the small-m expert row cap](mtp-moe-verify-chunking.md)
 - [What keeps an MTP verify batch off the decode step's bits](mtp-verify-bit-identity.md)
 - [Multi-GPU modes infr does not have](multi-gpu-modes-missing.md)
+- [The multi-GPU modes have not been timed since their 2026-12-30 rework](multi-gpu-speed-unmeasured.md)
 - [Multi-GPU wrappers and shader bodies, 2026-11-12: fixed, refused and left](multi-gpu-wrappers-left.md)
 - [gpt-oss-20b `MXFP4` MoE prefill and decode trail llama.cpp on Vulkan](mxfp4-moe-vulkan-speed.md)
 - [Audit existing capability usage and add next-gen NVIDIA/AMD probes & opt-in kernels](nextgen-vulkan-capabilities.md)

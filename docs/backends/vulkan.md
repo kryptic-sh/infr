@@ -187,9 +187,30 @@ Every weight format in `ALL_DTYPES` (`linear.rs`) has a native kernel on Vulkan
 - **Multi-GPU (`pipeline.rs`, `tp.rs`, `ep.rs`):** Supports pipeline parallel
   (`PipelineBackend`), dense tensor parallel (`TensorParallelBackend`), and MoE
   expert parallel (`ExpertParallelBackend`). Cross-GPU transfers use
-  `VK_KHR_external_memory_fd` + `VK_EXT_external_memory_dma_buf` and opaque-fd
-  timeline semaphores (`tp_sem.rs`) when ranks share driver/extensions
-  (`use_p2p`), falling back to host bounce and host fences otherwise.
+  `VK_KHR_external_memory_fd` + `VK_EXT_external_memory_dma_buf` when ranks
+  share driver and extensions (`use_p2p`), and a host bounce otherwise. What the
+  three share, or differ in on purpose:
+  - **Ranks run a segment at the same time** (`multi::run_ranks_parallel`), then
+    meet in the all-reduce, which records a rank's gather copies and its sum in
+    one submission (`tp_gather_and_reduce`).
+  - **The all-reduce orders ranks on the host**: it waits for every rank's
+    publish fence in short slices, with a bound, before it submits a gather. No
+    GPU wait on another device is ever pending, so a lost rank cannot hang the
+    healthy ones. The opaque-fd timeline semaphores in `tp_sem.rs` would save
+    that round trip, and nothing selects them
+    ([`bounded-all-reduce-wait`](../backlog/bounded-all-reduce-wait.md)).
+  - **Decode replay, GPU sampling and argmax stay on**, one step per chain. The
+    embedding gather is on in tensor and expert parallel only: a tied LM head
+    puts `token_embd` on the pipeline's last device. The GPU penalties are on in
+    the pipeline only: in the other two the LM head's segment has no rope or
+    attention to drive them under replay.
+  - **Tensor parallel shards the fused QKV and gate+up weights**, each rank
+    holding its slice of every part.
+  - **The wire type is `multi.allreduce_dtype`**: `f16` and `bf16` halve the
+    traffic and still sum in `f32`. `f32` is the default until the others are
+    measured and held to the tolerance gate.
+  - None of it has been timed on two discrete GPUs by us
+    ([`multi-gpu-speed-unmeasured`](../backlog/multi-gpu-speed-unmeasured.md)).
 
 ## Testing and verification
 

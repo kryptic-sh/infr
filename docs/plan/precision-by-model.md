@@ -1,8 +1,9 @@
 # The right precision per op, format and model
 
 **Status: parked.** The owner's order (2026-11-30): finish the CPU perf pass
-(`docs/perf/cpu.md`), then the current GPU kernel work, then this. Nothing here
-is built.
+(`docs/perf/cpu.md`), then the current GPU kernel work, then this. The plan's
+own work is not started, and the gaps below were checked against the tree again
+on 2027-01-02.
 
 **Why.** The owner asked whether our kernels use the right numeric type for each
 case, and suspected gaps. A code-reading review (2026-11-30, at `96c46852`; no
@@ -38,10 +39,12 @@ From `crates/infr-vulkan/src/tuning/fixtures.toml`:
 Verified means read in code; impact is a guess until measured (M-numbers refer
 to "Measurements" below).
 
-1. **One run mixes int8 and f32** (verified). Decode splits by size (2M) and
-   format; m = 3..16 splits at 8M; (d) prefills f16 and decodes int8; MoE models
-   prefill experts int8 and decode f32. The two decode rows flip one phase only.
-   Mixes measured worse than either pure lineup on the MX550
+1. **One run mixes int8 and f32** (verified). The splits by weight size are gone
+   (`mmv_mw.min_elems` and `mmv_mrow.min_elems` default to 0), and classes (a)
+   and (b) run all-float (`linear.lineup`). Left on (c) and (d): decode splits
+   by format; (d) prefills f16 and decodes int8; MoE models prefill experts int8
+   and decode f32. The two decode rows flip one phase only. Mixes measured worse
+   than either pure lineup on the MX550
    ([`mx550-float-forward`](../backlog/mx550-float-forward.md): f32 decode with
    int8 prefill moved gemma-3 and Qwen3-0.6B away; with f32 prefill too,
    Qwen3-0.6B's decode `kl_max` fell from 3.6e-3 to 8.3e-6). Why is not
@@ -55,20 +58,23 @@ to "Measurements" below).
    M2.
 3. **Format routing ignores weight precision** (verified). Q6_K decodes int8;
    Q8_0 prefills int8 on (b) and (c) and at m = 3..16. M3.
-4. **No float expert GEMM on any device** (verified). Even (d) prefills experts
-   int8, and paged experts and non-K-quant formats lose the outlier quantizer
-   (`quant_q8.experts_hi` covers resident Q4_K/Q6_K only). M6.
-5. **No range guard in the f16 coopmat GEMMs** (verified). bf16 weights and
-   activations past 65504 become inf; small bf16 weights become f16 subnormals.
-   M7.
-6. **Class (b) on emulated int8:** fixed (`f7dcb944`), so M8 falls away.
+4. **Float expert GEMMs are opt-in** (verified). They exist for twelve formats,
+   resident and paged, behind `gemm.kq_fma` ([float-lineup](float-lineup.md)
+   S4), which classes (a) and (b) turn on; (c) and (d) still prefill experts
+   int8 or on coopmat, and paged experts and non-K-quant formats lose the
+   outlier quantizer (`quant_q8.experts_hi` covers resident Q4_K/Q6_K only). M6.
+5. **The range guard in the f16 coopmat GEMMs is off** (verified).
+   `gemm.act_scale=row` scales a loud row before the f16 cast, off by default
+   pending timings (`docs/kernel-tuning/gemm.md`). Small bf16 weights still
+   become f16 subnormals. M7.
+6. **Class (b) on emulated int8:** fixed (`f7dcb944`).
 7. **The same card has different precision under its two drivers** (verified):
    the RX 7900 XTX prefills K-quants int8 under the AMD Windows driver
    (`amd-proprietary-i8cm-kq`, evidence speed only) and f16 under RADV. M5.
 8. **Missing kernels force a worse choice** (verified): per-row f32 prefill for
-   most formats ([float-lineup](float-lineup.md) S3 and S5), uncompensated
-   `native_gemm_fma` ([reference-kernels](reference-kernels.md) S10), F32
-   weights on (d) as a row-tiled GEMV.
+   the formats with no tile ([float-lineup](float-lineup.md)'s generic arm),
+   uncompensated `native_gemm_fma` ([reference-kernels](reference-kernels.md)
+   S10).
 9. **Device facts do not predict the speed choice** (verified from the rows):
    the MX550 reports an accelerated dot yet decodes 20% faster on f32;
    `decode_int8`'s speed rationale was measured on RDNA3 only; no test checks a
@@ -95,12 +101,12 @@ cannot name a model:
 
 **Keying.** The GGUF `general.architecture`, an optional size band (`n_embd` min
 and max, as `cu_min` does), and a routed-experts flag; per format, the existing
-`Axis::Dtype` qualifier, extended to prefill by making
-`mrow_int8_prefill_dtypes` a qualified parameter. No file-hash keys in built-in
-rows. Scope: an allow-list of precision choices only (`gemm.mmq_lo`,
-`gemm.kq_fma`, `gemv.kq_fma`, `mmv_mw.decode_int8@fmt`, `mmv_mw.moe_float`,
-`quant_q8.experts_hi`, later [float-lineup](float-lineup.md)'s `linear.lineup`);
-shape and speed thresholds stay per device.
+`Axis::Dtype` qualifier, which `mmv_mrow.prefill_int8` and `gemm.mmq_lo` already
+use for prefill. No file-hash keys in built-in rows. Scope: an allow-list of
+precision choices only (`gemm.mmq_lo`, `gemm.kq_fma`, `gemv.kq_fma`,
+`mmv_mw.decode_int8@fmt`, `mmv_mw.moe_float`, `quant_q8.experts_hi`, later
+[float-lineup](float-lineup.md)'s `linear.lineup`); shape and speed thresholds
+stay per device.
 
 **Composition.** `Tuning` resolves at backend open, before a model is known, so
 model rows resolve at model load into a per-model overlay. The server holds
@@ -150,8 +156,6 @@ worth measuring, in rough priority. None is run yet.
 - **M7** CPU-only scan of the largest |x| at Linear inputs and of bf16 weight
   ranges across the gated models and one bf16 checkpoint, against the f16
   limits.
-- **M8** RX 580 (the contributor): emulated int8 against f32 per op, speed and
-  accuracy.
 - **M9** Per-model candidates: Intel one code against two on Qwen3-0.6B, LFM3
   and Llama; reuse the MX550 `gemm.kq_fma` per-model figures.
 - **M10** A Metal tolerance arm and rows (needs code).

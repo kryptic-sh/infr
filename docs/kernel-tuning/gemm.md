@@ -930,7 +930,8 @@ RADV.
 
 ### `gemm.kq_fma`
 
-- **Type / default:** `bool`, default `false` on every device.
+- **Type / default:** `bool`, default `true` on a device whose packed int8 dot
+  is missing or not accelerated, `false` elsewhere.
 
 Turns on the fp32 quantized-weight prefill GEMM (`native_gemm_kq_fma`:
 `Q4_K`/`Q6_K` weights with `in_f % 256 == 0`, and

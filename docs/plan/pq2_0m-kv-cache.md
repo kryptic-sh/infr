@@ -313,7 +313,7 @@ The shadow gate skips Metal (`precision: None`), so it cannot be the check.
 - **Machine:** Metal through CI only; nothing here can run it.
 - **Depends on:** may depend on
   [metal-parity-through-ci](metal-parity-through-ci.md)'s S2 and S8, pending its
-  open question 5.
+  open question 4.
 
 ### S5 — speed
 

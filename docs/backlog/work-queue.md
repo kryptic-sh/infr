@@ -151,7 +151,7 @@ of coders is a start: each session adjusts it to what its machine carries.
   have them), S4 and S8; S9 for its two GPUs;
   [`xe1-mx550-beat-llama`](xe1-mx550-beat-llama.md) (Slices 16 to 18);
   [`qwen35-mixed-decode`](qwen35-mixed-decode.md) and
-  [`qwen35-mx550-mixed-prefill`](qwen35-mx550-mixed-prefill.md) (re-check after
+  [`mx550-untiled-int8-margin`](mx550-untiled-int8-margin.md) (re-check after
   S9); [`experimental-int8-kq-warp`](experimental-int8-kq-warp.md);
   [`int8-tests-other-cards`](int8-tests-other-cards.md).
 - **infr-windows-9060xt**, only what needs AMD's Windows driver: its part of the

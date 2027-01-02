@@ -33,3 +33,10 @@ new run with it.
   held row: id `nvidia-mx550-mrow-untiled-int8`,
   `match = { vendor = "nvidia", driver = "NVIDIA_PROPRIETARY", device_id = "0x1f9f" }`,
   param `mmv_mrow.untiled_int8 = true`.
+
+**While the row is off,** every Qwen3.5-0.8B prefill on the card mixes data
+types: `ssm_alpha` and `ssm_beta` run `native_q8_0` in f32 beside the int8
+`native_gemm_mmq_*`, in `gpu` prompts 1 and 2 and `gpu-ub32` prompt 2. The gate
+only logs it under `TableWithShadow`; the prefill-mixed `-mx550` entry covers
+`gpu-ub32` alone. With the row on, none of the three warnings appeared. If the
+row stays off, `gpu` needs an entry too.

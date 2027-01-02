@@ -402,15 +402,21 @@ fn run_chat_turn(
         stats.n_gen,
         rate(stats.n_gen, stats.decode_secs),
     );
-    warn_if_cut(&stats);
+    warn_if_cut(&stats, max_new, infr_core::shutdown::shutdown_requested());
     Ok(())
 }
 
-/// Say on stderr that the context, and not `--max-new`, ended a reply.
-fn warn_if_cut(stats: &infr_llama::GenStats) {
+/// Say on stderr that a limit, the context's or `--max-new`'s, ended a reply the model had not.
+/// `aborted`: the user stopped the turn, which is neither.
+fn warn_if_cut(stats: &infr_llama::GenStats, max_new: usize, aborted: bool) {
     if stats.ctx_full {
         tracing::warn!(
             "the context cut the reply after {} tokens; --ctx sets a larger one",
+            stats.n_gen
+        );
+    } else if !aborted && !stats.natural_stop && stats.n_gen >= max_new {
+        tracing::warn!(
+            "the reply limit cut the reply after {} tokens; --max-new sets a larger one",
             stats.n_gen
         );
     }

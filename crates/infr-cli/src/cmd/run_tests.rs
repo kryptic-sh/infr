@@ -79,7 +79,7 @@ fn a_reply_the_context_cut_is_said_once() {
             ctx_full,
             ..Default::default()
         };
-        crate::test_log::logged(|| super::warn_if_cut(&stats))
+        crate::test_log::logged(|| super::warn_if_cut(&stats, 100, false))
     };
     let cut = said(true);
     assert_eq!(
@@ -89,6 +89,99 @@ fn a_reply_the_context_cut_is_said_once() {
     );
     assert!(cut.contains("--ctx"), "{cut}");
     assert_eq!(said(false), "");
+}
+
+/// What is said about a reply of `n_gen` tokens under a limit of 1024.
+fn said_of(n_gen: usize, natural_stop: bool, ctx_full: bool, aborted: bool) -> String {
+    let stats = infr_llama::GenStats {
+        n_gen,
+        natural_stop,
+        ctx_full,
+        ..Default::default()
+    };
+    crate::test_log::logged(|| super::warn_if_cut(&stats, 1024, aborted))
+}
+
+/// Autoregressive and diffusion paths alike end such a reply with the whole limit generated and
+/// no natural stop.
+#[test]
+fn a_reply_the_limit_cut_names_the_count_and_the_flag() {
+    let cut = said_of(1024, false, false, false);
+    assert_eq!(
+        cut.matches("cut the reply after 1024 tokens").count(),
+        1,
+        "{cut}"
+    );
+    assert!(cut.contains("--max-new"), "{cut}");
+    assert!(!cut.contains("--ctx"), "{cut}");
+}
+
+#[test]
+fn a_reply_that_ended_itself_on_the_limit_is_not_called_cut() {
+    assert_eq!(said_of(1024, true, false, false), "");
+}
+
+#[test]
+fn a_reply_short_of_the_limit_is_not_called_cut() {
+    assert_eq!(said_of(1023, false, false, false), "");
+}
+
+#[test]
+fn an_aborted_reply_is_not_called_cut_by_the_limit() {
+    assert_eq!(said_of(1024, false, false, true), "");
+}
+
+#[test]
+fn a_reply_the_context_cut_does_not_name_the_limit() {
+    let cut = said_of(1024, false, true, false);
+    assert!(cut.contains("--ctx"), "{cut}");
+    assert!(!cut.contains("--max-new"), "{cut}");
+}
+
+/// Answers every turn with the stats it holds.
+struct StatsChat(infr_llama::GenStats);
+
+impl infr_llama::chat::ChatModel for StatsChat {
+    fn render(&self, _: &[(&str, &str)]) -> anyhow::Result<String> {
+        Ok(String::new())
+    }
+
+    fn generate(
+        &mut self,
+        _: &str,
+        _: usize,
+        _: Option<&infr_llama::sampling::RequestCtx>,
+        _: &mut dyn FnMut(&str),
+    ) -> anyhow::Result<infr_llama::GenStats> {
+        Ok(self.0)
+    }
+}
+
+/// What a whole turn under a limit of 7 tokens logs, for a reply of 7 tokens.
+fn logged_by_a_turn(natural_stop: bool) -> String {
+    let file = WeightFile::new(if natural_stop { "natural" } else { "limit" });
+    let watch = file.watch();
+    let model = StatsChat(infr_llama::GenStats {
+        n_gen: 7,
+        natural_stop,
+        ..Default::default()
+    });
+    let mut chat =
+        infr_llama::chat::Chat::new(Box::new(model), false, infr_chat::OutputFormat::Tagged);
+    crate::test_log::logged(|| {
+        run_chat_turn(&mut chat, "hi", 7, None, &watch, false).expect("the turn succeeds");
+    })
+}
+
+#[test]
+fn a_turn_that_reaches_the_limit_is_said_once() {
+    let said = logged_by_a_turn(false);
+    assert_eq!(
+        said.matches("cut the reply after 7 tokens").count(),
+        1,
+        "{said}"
+    );
+    assert_eq!(logged_by_a_turn(true), "");
 }
 
 /// Piped output carries the model's text without the control-token marker characters.

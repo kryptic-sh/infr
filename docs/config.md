@@ -280,7 +280,11 @@ still overrides them. Accepted ranges, checked after all layers are merged
 `presence_penalty` -2 to 2, `repeat_penalty` finite and > 0 with finite
 reciprocal, `repeat_last_n` 0 to `2147483647`. A `NaN`, an infinity or a value
 outside the range is a startup error naming the key:
-``config `sampling.temp`: must be between 0 and 2, got NaN``.
+``config `sampling.temp`: must be between 0 and 2, got NaN``. Where no layer
+names `max_new`, `infr run` allows a reply 1024 tokens on diffusion-gemma and
+256 on the other text-diffusion models. `infr run` reports on stderr a reply the
+model had not ended when it reached the limit, naming `--max-new`, and one the
+context cut.
 
 **`[kv]`** — cache element format (`type_k` / `type_v`), prefix-cache `slots`,
 the sliding-window `ring`, and the host-overflow trio (`overflow`,

@@ -25,8 +25,9 @@ resident leg does not fit, the streamed one is held to the CPU reference
   spilled-logits test, and the two streamed-spill tests where their room is past
   what is free. The `clamped_sweeps` rooms up to 3200 MiB run at the card's own
   room instead, and pass.
-- **Test nits:** the five `STREAM_CACHE` constants in
-  `cpu_backend/dense_stream.rs` want to be one, and each fallback test takes two
+- **Test nits:** four of the five `STREAM_CACHE` constants in
+  `cpu_backend/dense_stream.rs` are the same 200 MiB and want to be one (the
+  fifth is 8 GiB, for Qwen3-14B Q8_0), and each fallback test takes two
   `settled`-backed room readings where one `VramRoom::now()` would price both.
 - **`RESIDENT_LOAD_ALLOWANCE` is stated, not derived.** On the MX550
   (2026-11-30) a resident Qwen3-1.7B Q4_K_M run used about 0.14 GB that is

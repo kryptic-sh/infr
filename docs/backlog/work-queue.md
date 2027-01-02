@@ -8,7 +8,10 @@ whenever the queue changes.
 **Next release (owner, 2027-01-02):** pause and cut one once the slices in
 flight land — v0.13.0 by the below-1.0 minor rule, since `[Unreleased]` carries
 `Breaking` entries; the section is the audit. The full round owed since v0.12.0
-is still owed on the tag.
+is still owed on the tag. Also owed before the tag: a tolerance gate run with
+the float lineup forced, gemma-3 included, since `[Unreleased]` turns that
+lineup on for cards without an accelerated int8 dot and no gate has run with it
+([`kq-fma-gemm-default`](kq-fma-gemm-default.md)).
 
 **Owed since v0.12.0:** the full round. The release was cut without it, since
 the other machines had been stopped. On its last code commit passed: the CPU
@@ -23,8 +26,8 @@ Bonsai 2, `lfm3_q4` and `ernie_q4`; a new defect means a fix release.
 **Under way** (2026-12-29; before the queues below). The branches named here are
 not on `main`; what each machine has running now was not checked.
 
-- **infr-linux-9060xt:** `rdna4-linux/streamed-fit` (a small context gets no
-  room for its KV cache; CPU checks green, review open, not measured);
+- **infr-linux-9060xt:** the measurement of the streamed fit on a 16 GB card
+  ([`streamed-fit-kv-before-blocks`](streamed-fit-kv-before-blocks.md));
   `rdna4-linux/gate-switch` (CPU checks green, review open, no card switched);
   the f32 reference for Qwen3.8-27B; then `mistral3`'s tolerance gate and speed,
   what `qwen4exp` still needs (Models, below), and step 5 of "Faster tests" in
@@ -36,8 +39,9 @@ not on `main`; what each machine has running now was not checked.
   [`mx550-16-row-turns`](mx550-16-row-turns.md) and the sweeps of both cards,
   one model at a time.
 - **mxaddict-pc:** landing; step 4 of "Faster tests" and the server's backlog
-  items; with its cards free, the sweeps of the models that changed and its part
-  of the full round.
+  items; with its cards free, the 8B `pp512@d32768` cell of the int8 block sums
+  on the RX 7900 XTX ([`int8-code-sum-xtx`](int8-code-sum-xtx.md)), the sweeps
+  of the models that changed and its part of the full round.
 
 Known red: gemma-3-1b on the Raphael and the RX 7900 XTX, documented as unstable
 ([`int8-activations.md`](../internals/int8-activations.md), "How far one ulp

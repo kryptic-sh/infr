@@ -296,6 +296,7 @@ the change that closes it; `git log` is the history. Rules: `AGENTS.md`,
 - [Per-expert paging on the CPU: what is left](cpu-expert-paging-left.md)
 - [What the FMA tier left](cpu-fma-tier-left.md)
 - [CPU bit-identity: what no test would catch](cpu-identity-test-gaps.md)
+- [CPU instruction sets not used yet, and three untimed kernels](cpu-next-isa-tiers.md)
 - [CPU prefill blocking: what is left](cpu-prefill-blocking-left.md)
 - [What the CPU backend still leaves on prefill and decode](cpu-prefill-decode-remaining.md)
 - [CPU tuning per CPU and per data type](cpu-tuning-table.md)

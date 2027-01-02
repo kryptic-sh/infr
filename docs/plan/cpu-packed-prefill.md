@@ -19,9 +19,9 @@ where that is faster, as it does on AVX-512 VNNI.
 - llama.cpp packs `Q4_K` for AVX2 and several formats for NEON
   (`ggml/src/ggml-cpu/repack.cpp`).
 
-[cpu-simd-completeness](cpu-simd-completeness.md) covers kernels for one row per
-format, [`cpu-prefill-blocking-left`](../backlog/cpu-prefill-blocking-left.md)
-the blocking of those. Neither plans packing.
+[`perf/cpu.md`](../perf/cpu.md) has the kernels for one row per format,
+[`cpu-prefill-blocking-left`](../backlog/cpu-prefill-blocking-left.md) the
+blocking of those. Neither plans packing.
 
 ## Slices
 

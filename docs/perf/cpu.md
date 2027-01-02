@@ -1535,3 +1535,13 @@ Optional repacked weight layout and fork benchmarks stay in
   `qemu-aarch64-static -cpu max`. Quiet-Mac host checks (prefill profile/A/B,
   `b0dbceea` scale hoist, `measure_math_against_std`) and toolchain-blocked
   `i8mm` remain in [`aarch64-cpu-kernels`](../backlog/aarch64-cpu-kernels.md).
+- **Grid formats, `avxvnni` and routed experts (2026-12-30, not timed):** the
+  seven `IQ1`/`IQ2`/`IQ3` formats have AVX2, AVX-VNNI and AVX-512 VNNI group
+  dots (`kernels/iquant/x86.rs`, `1dd49bbef`) and expand into per-thread scratch
+  instead of a `Vec` per row; 256-bit `avxvnni` covers the K-quant, `block32`,
+  FP4, `IQ4_XS` and `Q2_0` dots too (`5ce3ba3d3`); and a routed expert in one of
+  the 18 non-affine block formats decodes span by span on the stack
+  (`dequant_dot_rows` over `dequant_codebook_into`, `5bc1a5176`) instead of
+  widening the whole row. The results are bit-identical to scalar, except
+  `Q2_0`'s, which keeps the tolerance above. Timings are open in
+  [`cpu-next-isa-tiers`](../backlog/cpu-next-isa-tiers.md).
